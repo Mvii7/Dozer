@@ -8,6 +8,11 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- `nx2:gpu` 216 (`ExecuteSparseMapRequests`) maps and unmaps GPU ranges to the memory the game
+  registered, as 211 and 213 do. It was auto-stubbed, so the one 942 MiB map the Duskbloods network
+  test makes into its GPU-only regions never happened and its draws read nothing. Requests inside a
+  lazily backed sparse region are left to that region, and an unmap inside a GPU-only region shows
+  its own memory again. A smaller version of Lichii's tile handling.
 - Native shaders: the TEX forms whose texture handle sits in a uniform register (`0xf60`) or
   right after the coordinates (`0x361`) lower to Maxwell TEX.B. The Duskbloods network test's first pixel shader was rejected with "unsupported
   native opcode", so every draw was skipped and the screen stayed black. Ported from Lichii.
