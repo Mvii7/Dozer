@@ -15,8 +15,10 @@ and `=0` brings back the 2.0.0 code path.
   of it came after the release the acquire needed, the front's OS sleeps on suspended channels,
   how long the releases the front sends take to run on the back, and QMD releases until their
   fence lands. Guest side: per game thread its time in SVCs by kind (sleep, yield, wait
-  synchronization, locks, condition variables, address waits, IPC) against its run time, and
-  nvhost event waits. For telling a guest CPU limit apart from GPU round-trip latency.
+  synchronization, locks, condition variables, address waits, IPC) against its run time, the
+  lock, condition variable and address waits another thread's signal ended (how long they waited
+  for the signal, and from the signal to their return), the other SVCs called most, and nvhost
+  event waits. For telling a guest CPU limit apart from GPU round-trip latency.
 - `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
   the stage that owns the caches, in the stream's order, instead of on A with the stages parked.
   Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a second for its culling

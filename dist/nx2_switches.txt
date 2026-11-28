@@ -571,7 +571,8 @@
 # SYNC_DIAG=1: every 10 s, what the game and the GPU threads wait on each other for: the split
 # front's acquires (what met them, wait times, top semaphores), their drains (queued work, how much
 # came after the release they needed), the front's sleeps, how long releases take to run on the
-# back, QMD fence releases; and per guest thread its time in SVCs by kind against its run time.
+# back, QMD fence releases; per guest thread its time in SVCs by kind against its run time, and
+# for lock/cv/address waits a signal ended, the time to the signal and from it to the return.
 # Logging only.
 #EDEN_NX2_SYNC_DIAG=1
 # HLE_RENDER_ENABLE: NVN's render enable macro without the front waiting for the back (the back

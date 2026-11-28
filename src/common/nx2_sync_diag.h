@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <mutex>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include <fmt/format.h>
@@ -86,10 +87,16 @@ public:
     /// An SVC of the guest thread `id` took `ns` (wall). `cpu_ticks`: the thread's CPU time
     /// (KThread::GetCpuTime, CNTPCT ticks). `name` is called once per thread.
     template <typename NameFunc>
-    void NoteSvc(u64 id, u32 imm, s64 arg0, s64 start_ns, s64 ns, s64 cpu_ticks,
+    void NoteSvc(u64 id, u32 imm, s64 arg0, s64 arg1, s64 start_ns, s64 ns, s64 cpu_ticks,
                  const NameFunc& name) {
         const SvcKind kind = ClassifySvc(imm, arg0);
         std::scoped_lock lk{mutex};
+        NoteHandoff(imm, arg0, arg1, start_ns, start_ns + ns);
+        if (kind == SvcKind::Other) {
+            auto& other = others[imm & 0xff];
+            ++other.calls;
+            other.ns += ns;
+        }
         Thread* thread = Find(id);
         if (thread == nullptr) {
             threads.push_back(Thread{.id = id, .name = name(), .cpu_start = cpu_ticks});
@@ -111,6 +118,17 @@ public:
         }
     }
 
+    /// Before a waking SVC runs (svcArbitrateUnlock, svcSignalProcessWideKey,
+    /// svcSignalToAddress): when the wake of a thread waiting on that key started.
+    void NoteSignal(u32 imm, s64 arg0, s64 now_ns) {
+        const size_t index = imm == 0x1B ? 0 : imm == 0x1D ? 1 : imm == 0x35 ? 2 : 3;
+        if (index == 3) {
+            return;
+        }
+        std::scoped_lock lk{mutex};
+        signals[index][static_cast<u64>(arg0)] = now_ns;
+    }
+
     void NoteEventWait(EventWait outcome) {
         event_waits[static_cast<size_t>(outcome)].fetch_add(1, std::memory_order_relaxed);
     }
@@ -127,6 +145,42 @@ private:
         s64 cpu_start{-1};
         s64 cpu_end{};
     };
+
+    /// Waits on a lock, a condition variable or an address that a signal ended: how long the
+    /// thread waited for the signal (the holder's work) and from it to its return (the wake).
+    struct Handoff {
+        u64 count{};
+        s64 held_ns{};
+        s64 wake_ns{};
+        s64 wake_max_ns{};
+        std::array<u64, 5> buckets{}; ///< Wakes under 20/100/500/2000 us and over
+    };
+    static constexpr std::array<const char*, 3> handoff_names{"lock", "cv", "addr"};
+
+    void NoteHandoff(u32 imm, s64 arg0, s64 arg1, s64 start_ns, s64 end_ns) {
+        // svcArbitrateLock(handle, address, tag), svcWaitProcessWideKeyAtomic(address, key,
+        // tag, timeout), svcWaitForAddress(address, type, value, timeout).
+        const size_t index = imm == 0x1A ? 0 : imm == 0x1C ? 1 : imm == 0x34 ? 2 : 3;
+        if (index == 3) {
+            return;
+        }
+        const u64 key = static_cast<u64>(index == 2 ? arg0 : arg1);
+        const auto it = signals[index].find(key);
+        if (it == signals[index].end() || it->second < start_ns || it->second > end_ns) {
+            return;
+        }
+        Handoff& handoff = handoffs[index];
+        const s64 wake = end_ns - it->second;
+        ++handoff.count;
+        handoff.held_ns += it->second - start_ns;
+        handoff.wake_ns += wake;
+        handoff.wake_max_ns = (std::max)(handoff.wake_max_ns, wake);
+        ++handoff.buckets[wake < 20'000      ? 0
+                          : wake < 100'000   ? 1
+                          : wake < 500'000   ? 2
+                          : wake < 2'000'000 ? 3
+                                             : 4];
+    }
 
     Thread* Find(u64 id) {
         for (Thread& thread : threads) {
@@ -186,10 +240,55 @@ private:
         const u64 signalled = waits(EventWait::Signalled);
         const u64 not_yet = waits(EventWait::NotYet);
         const u64 error = waits(EventWait::Error);
+        std::string handoff_line;
+        for (size_t i = 0; i < handoffs.size(); ++i) {
+            const Handoff& h = handoffs[i];
+            if (h.count == 0) {
+                continue;
+            }
+            const double count = static_cast<double>(h.count);
+            handoff_line += fmt::format(
+                "{}{} {} (waited for the signal avg {:.0f} us, signal to return avg {:.0f} max "
+                "{:.0f} us; {}/{}/{}/{}/{})",
+                handoff_line.empty() ? "" : ", ", handoff_names[i], h.count,
+                static_cast<double>(h.held_ns) / count / 1000.0,
+                static_cast<double>(h.wake_ns) / count / 1000.0,
+                static_cast<double>(h.wake_max_ns) / 1000.0, h.buckets[0], h.buckets[1],
+                h.buckets[2], h.buckets[3], h.buckets[4]);
+        }
+        std::array<u32, 5> top_other{};
+        std::array<u64, 5> top_other_calls{};
+        for (u32 imm = 0; imm < others.size(); ++imm) {
+            const u64 calls = others[imm].calls;
+            for (size_t i = 0; i < top_other.size(); ++i) {
+                if (calls > top_other_calls[i]) {
+                    for (size_t j = top_other.size() - 1; j > i; --j) {
+                        top_other[j] = top_other[j - 1];
+                        top_other_calls[j] = top_other_calls[j - 1];
+                    }
+                    top_other[i] = imm;
+                    top_other_calls[i] = calls;
+                    break;
+                }
+            }
+        }
+        std::string other_line;
+        for (size_t i = 0; i < top_other.size() && top_other_calls[i] != 0; ++i) {
+            other_line += fmt::format("{}{:#04x} {:.0f}/s {:.1f} ms/s", i == 0 ? "" : ", ",
+                                      top_other[i], per_s(static_cast<double>(top_other_calls[i])),
+                                      per_s(static_cast<double>(others[top_other[i]].ns)) / 1e6);
+        }
         LOG_INFO(Kernel_SVC,
                  "Guest threads in {:.1f} s, most running first, ms/s (EDEN_NX2_SYNC_DIAG): {} | "
-                 "nvhost event waits: done {}, not yet {}, error {}",
-                 seconds, line.empty() ? "none" : line, signalled, not_yet, error);
+                 "waits a signal ended (wakes under 20/100/500/2000 us and over): {} | other SVCs: "
+                 "{} | nvhost event waits: done {}, not yet {}, error {}",
+                 seconds, line.empty() ? "none" : line, handoff_line.empty() ? "none" : handoff_line,
+                 other_line.empty() ? "none" : other_line, signalled, not_yet, error);
+        handoffs = {};
+        others = {};
+        for (auto& map : signals) {
+            map.clear();
+        }
         // Threads that made no SVC in the window drop out (they may have exited).
         std::erase_if(threads, [](const Thread& thread) {
             return std::ranges::all_of(thread.kinds, [](const Kind& kind) { return kind.calls == 0; });
@@ -202,6 +301,9 @@ private:
 
     std::mutex mutex;
     std::vector<Thread> threads;
+    std::array<std::unordered_map<u64, s64>, 3> signals; ///< Last signal by key: lock, cv, addr
+    std::array<Handoff, 3> handoffs{};
+    std::array<Kind, 0x100> others{};
     s64 window_start{};
     std::array<std::atomic<u64>, static_cast<size_t>(EventWait::Count)> event_waits{};
 };
