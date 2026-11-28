@@ -11,6 +11,16 @@ and `=0` brings back the 2.0.0 code path.
 - Native shaders: the TEX forms whose texture handle sits in a uniform register (`0xf60`) or
   right after the coordinates (`0x361`) lower to Maxwell TEX.B. The Duskbloods network test's first pixel shader was rejected with "unsupported
   native opcode", so every draw was skipped and the screen stayed black. Ported from Lichii.
+- Switch 2 `auddmg:u` (virtual audio output devices) and `audsmx:u` (the sound mixer) are served:
+  device list, properties, format support, stream creation, engage, gain, events and ring
+  cursors. Without them the Duskbloods network test called `GetDefaultVirtualOutputDevice` through a
+  null pointer, then, once the device manager existed, retried creating its audio streams every
+  second behind a black screen. There is no host sink behind the streams yet: output is consumed at
+  real time and dropped, and input captures silence, so the game has no sound. Ported from Lichii
+  without its sink changes.
+- Native shaders: the TEX forms whose texture handle sits in a uniform register (`0xf60`) or
+  right after the coordinates (`0x361`) lower to Maxwell TEX.B. The Duskbloods network test's first pixel shader was rejected with "unsupported
+  native opcode", so every draw was skipped and the screen stayed black. Ported from Lichii.
 - Switch 2 `auddmg:u` (virtual audio output devices) is served: device list, default device,
   format support (48 kHz PCM16 or float), properties and state event. Without it the Duskbloods network test jumped to a
   null pointer in `nn::audio::detail::GetDefaultVirtualOutputDevice` once its audio codec opened.
