@@ -2560,7 +2560,7 @@ void Call(Core::System& system, u32 imm) {
         const s64 arg0 = static_cast<s64>(GetArg64(args, 0));
         const s64 arg1 = static_cast<s64>(GetArg64(args, 1));
         const s64 start = Common::Nx2SyncDiag::NowNs();
-        diag.NoteSignal(imm, arg0, start);
+        diag.NoteSignal(thread.GetThreadId(), imm, arg0, start);
         if (process.Is64Bit()) {
             Call64(system, imm, args);
         } else {

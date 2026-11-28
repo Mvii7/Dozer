@@ -93,6 +93,9 @@ public:
         const SvcKind kind = ClassifySvc(imm, arg0);
         std::scoped_lock lk{mutex};
         NoteHandoff(id, imm, arg0, arg1, start_ns, start_ns + ns, core, priority, affinity);
+        if (imm == 0x34) {
+            NoteAddressWait(id, arg0, arg1, start_ns, start_ns + ns);
+        }
         if (imm == 0x1B && ns >= SlowUnlockNs) {
             // The unlock handed the lock to a waiter; the unlocker came back late.
             NoteOccupants(slow_unlocks, id, core, priority, affinity, start_ns, start_ns + ns);
@@ -130,13 +133,16 @@ public:
 
     /// Before a waking SVC runs (svcArbitrateUnlock, svcSignalProcessWideKey,
     /// svcSignalToAddress): when the wake of a thread waiting on that key started.
-    void NoteSignal(u32 imm, s64 arg0, s64 now_ns) {
+    void NoteSignal(u64 id, u32 imm, s64 arg0, s64 now_ns) {
         const size_t index = imm == 0x1B ? 0 : imm == 0x1D ? 1 : imm == 0x35 ? 2 : 3;
         if (index == 3) {
             return;
         }
         std::scoped_lock lk{mutex};
-        signals[index][static_cast<u64>(arg0)] = now_ns;
+        signals[index][static_cast<u64>(arg0)] = {now_ns, id};
+        if (index == 2) {
+            ++addresses[static_cast<u64>(arg0)].signals;
+        }
     }
 
     void NoteEventWait(EventWait outcome) {
@@ -177,13 +183,14 @@ private:
         }
         const u64 key = static_cast<u64>(index == 2 ? arg0 : arg1);
         const auto it = signals[index].find(key);
-        if (it == signals[index].end() || it->second < start_ns || it->second > end_ns) {
+        if (it == signals[index].end() || it->second.ns < start_ns || it->second.ns > end_ns) {
             return;
         }
         Handoff& handoff = handoffs[index];
-        const s64 wake = end_ns - it->second;
+        const s64 signal_ns = it->second.ns;
+        const s64 wake = end_ns - signal_ns;
         ++handoff.count;
-        handoff.held_ns += it->second - start_ns;
+        handoff.held_ns += signal_ns - start_ns;
         handoff.wake_ns += wake;
         handoff.wake_max_ns = (std::max)(handoff.wake_max_ns, wake);
         ++handoff.buckets[wake < 20'000      ? 0
@@ -192,8 +199,85 @@ private:
                           : wake < 2'000'000 ? 3
                                              : 4];
         if (index == 0 && wake >= LongWakeNs) {
-            NoteOccupants(long_wakes, id, core, priority, affinity, it->second, end_ns);
+            NoteOccupants(long_wakes, id, core, priority, affinity, signal_ns, end_ns);
         }
+    }
+
+    /// svcWaitForAddress by address: who waited how long, and whose svcSignalToAddress ended
+    /// the waits (a wait with no signal in it timed out or found the value already changed).
+    struct Address {
+        u64 waits{};
+        s64 ns{};
+        u64 signals{};   ///< svcSignalToAddress calls on it
+        u64 unsignalled{}; ///< Waits that no signal ended
+        std::array<u64, 4> types{}; ///< ArbitrationType: less than, decrement, equal, equal 64
+        std::vector<std::pair<u64, s64>> waiters;   ///< Thread id, ns waited
+        std::vector<std::pair<u64, u64>> signallers; ///< Thread id, waits ended
+    };
+
+    template <typename T>
+    static void Add(std::vector<std::pair<u64, T>>& list, u64 id, T value) {
+        for (auto& [entry_id, total] : list) {
+            if (entry_id == id) {
+                total += value;
+                return;
+            }
+        }
+        list.emplace_back(id, value);
+    }
+
+    void NoteAddressWait(u64 id, s64 arg0, s64 arg1, s64 start_ns, s64 end_ns) {
+        Address& address = addresses[static_cast<u64>(arg0)];
+        ++address.waits;
+        address.ns += end_ns - start_ns;
+        ++address.types[static_cast<u64>(arg1) & 3];
+        Add<s64>(address.waiters, id, end_ns - start_ns);
+        const auto it = signals[2].find(static_cast<u64>(arg0));
+        if (it == signals[2].end() || it->second.ns < start_ns || it->second.ns > end_ns) {
+            ++address.unsignalled;
+        } else {
+            Add<u64>(address.signallers, it->second.id, 1);
+        }
+    }
+
+    std::string AddressLine(double seconds) {
+        std::vector<std::pair<u64, const Address*>> top;
+        for (const auto& [key, address] : addresses) {
+            if (address.waits != 0) {
+                top.emplace_back(key, &address);
+            }
+        }
+        std::ranges::sort(top, [](const auto& a, const auto& b) { return a.second->ns > b.second->ns; });
+        const auto name = [this](u64 id) {
+            const Thread* thread = Find(id);
+            return fmt::format("{} t{}", thread != nullptr ? thread->name : "?", id);
+        };
+        std::string line;
+        for (size_t i = 0; i < top.size() && i < 6; ++i) {
+            const Address& a = *top[i].second;
+            auto waiters = a.waiters;
+            std::ranges::sort(waiters, [](const auto& x, const auto& y) { return x.second > y.second; });
+            auto signallers = a.signallers;
+            std::ranges::sort(signallers,
+                              [](const auto& x, const auto& y) { return x.second > y.second; });
+            std::string who;
+            for (size_t w = 0; w < waiters.size() && w < 4; ++w) {
+                who += fmt::format("{}{} {:.0f}", w == 0 ? "" : ", ", name(waiters[w].first),
+                                   static_cast<double>(waiters[w].second) / seconds / 1e6);
+            }
+            std::string by;
+            for (size_t w = 0; w < signallers.size() && w < 4; ++w) {
+                by += fmt::format("{}{} {}", w == 0 ? "" : ", ", name(signallers[w].first),
+                                  signallers[w].second);
+            }
+            line += fmt::format("{}{:#x}: {:.0f} ms/s in {} waits (types {}/{}/{}/{}) by {}; "
+                                "ended by a signal from {}; no signal in {}; signals {}",
+                                i == 0 ? "" : " || ", top[i].first,
+                                static_cast<double>(a.ns) / seconds / 1e6, a.waits, a.types[0],
+                                a.types[1], a.types[2], a.types[3], who, by.empty() ? "-" : by,
+                                a.unsignalled, a.signals);
+        }
+        return line.empty() ? "none" : line;
     }
 
     /// A thread that came back from an SVC late (a lock owner woken >= LongWakeNs after the
@@ -435,6 +519,11 @@ private:
         LOG_INFO(Kernel_SVC, "Late SVC returns in {:.1f} s (EDEN_NX2_SYNC_DIAG): {} | {}", seconds,
                  LateLine(long_wakes, "lock owners woken over 0.5 ms after the unlock"),
                  LateLine(slow_unlocks, "unlocks over 0.1 ms"));
+        LOG_INFO(Kernel_SVC,
+                 "Address waits in {:.1f} s, most waited first (EDEN_NX2_SYNC_DIAG; ms/s by "
+                 "thread, waits ended by thread, wait types less/decrement/equal/equal64): {}",
+                 seconds, AddressLine(seconds));
+        addresses.clear();
         long_wakes = {};
         slow_unlocks = {};
         LOG_INFO(Kernel_SVC,
@@ -460,7 +549,12 @@ private:
 
     std::mutex mutex;
     std::vector<Thread> threads;
-    std::array<std::unordered_map<u64, s64>, 3> signals; ///< Last signal by key: lock, cv, addr
+    struct Signal {
+        s64 ns{};
+        u64 id{};
+    };
+    std::array<std::unordered_map<u64, Signal>, 3> signals; ///< Last signal by key: lock, cv, addr
+    std::unordered_map<u64, Address> addresses;
     std::array<Handoff, 3> handoffs{};
     std::array<Kind, 0x100> others{};
     std::array<Core, 8> cores{};

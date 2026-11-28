@@ -900,6 +900,7 @@ private:
     s32 m_synced_index{};
     Result m_wait_result{ResultSuccess};
     s32 m_base_priority{};
+    bool m_lock_boost_hold{}; ///< EDEN_NX2_LOCK_BOOST=3: raised after an unlock until it waits
     s32 m_physical_ideal_core_id{};
     s32 m_virtual_ideal_core_id{};
     s32 m_num_kernel_waiters{};

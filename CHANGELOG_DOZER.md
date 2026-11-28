@@ -13,7 +13,8 @@ and `=0` brings back the 2.0.0 code path.
   Aimed at the first boss fight's slow part, where `SYNC_DIAG` showed the six pinned
   `VoxelDisplayMeshUpdater` threads holding a shared lock while higher-priority game threads ran
   on their core. This differs from the console's scheduler. `=2` changes nothing and logs every
-  10 s how many owners it would have raised, and from which priority.
+  10 s how many owners it would have raised, and from which priority. `=3` also keeps an
+  unlocking thread raised until it next waits, so it is not preempted right at the unlock.
 - `EDEN_NX2_SYNC_DIAG=1` (diagnostics, off): every 10 s, what the game and the GPU threads wait
   on each other for. GPU side: the split front's semaphore acquires (how many went on at once, the
   waits by what met them with their times and the back work queued, the semaphores waited on
@@ -29,6 +30,9 @@ and `=0` brings back the 2.0.0 code path.
   event waits. The game's GPU syncpoint waits (`nx2:syncpt` slot events): their times, and for
   the increment that ended each, whether the front had parsed it before the wait began, when its
   command list arrived and how long the back took to run it. For telling a guest CPU limit apart from GPU round-trip latency.
+  Address waits: the six addresses waited on longest through svcWaitForAddress, with the
+  threads waiting, the threads whose svcSignalToAddress ended the waits, and the waits no signal
+  ended.
 - `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
   the stage that owns the caches, in the stream's order, instead of on A with the stages parked.
   Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a second for its culling
