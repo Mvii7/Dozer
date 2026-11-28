@@ -8,6 +8,10 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Switch 2 `auddmg:u` (virtual audio output devices) is served: device list, default device,
+  format support, properties and state event. Without it the Duskbloods network test jumped to a
+  null pointer in `nn::audio::detail::GetDefaultVirtualOutputDevice` once its audio codec opened.
+  Attaching a stream just succeeds, as there is no host mixer behind it yet. Ported from Lichii.
 - `hwopus` 100 (`GetClientSession`) hands out a Switch 2 hardware audio codec session: its manager
   and instance work buffer sizes, and decoding Opus and multistream Opus on the host. Auto-stubbed
   with zeros, the Duskbloods network test called a null function pointer in
