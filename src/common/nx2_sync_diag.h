@@ -89,13 +89,13 @@ public:
     /// `core`, `priority`: the thread's emulated core and priority as the SVC returned.
     template <typename NameFunc>
     void NoteSvc(u64 id, u32 imm, s64 arg0, s64 arg1, s64 start_ns, s64 ns, s64 cpu_ticks,
-                 s32 core, s32 priority, const NameFunc& name) {
+                 s32 core, s32 priority, u64 affinity, const NameFunc& name) {
         const SvcKind kind = ClassifySvc(imm, arg0);
         std::scoped_lock lk{mutex};
-        NoteHandoff(id, imm, arg0, arg1, start_ns, start_ns + ns, core, priority);
+        NoteHandoff(id, imm, arg0, arg1, start_ns, start_ns + ns, core, priority, affinity);
         if (imm == 0x1B && ns >= SlowUnlockNs) {
             // The unlock handed the lock to a waiter; the unlocker came back late.
-            NoteOccupants(slow_unlocks, id, core, priority, start_ns, start_ns + ns);
+            NoteOccupants(slow_unlocks, id, core, priority, affinity, start_ns, start_ns + ns);
         }
         if (core >= 0 && static_cast<size_t>(core) < cores.size()) {
             Core& ring = cores[core];
@@ -168,7 +168,7 @@ private:
     static constexpr std::array<const char*, 3> handoff_names{"lock", "cv", "addr"};
 
     void NoteHandoff(u64 id, u32 imm, s64 arg0, s64 arg1, s64 start_ns, s64 end_ns, s32 core,
-                     s32 priority) {
+                     s32 priority, u64 affinity) {
         // svcArbitrateLock(handle, address, tag), svcWaitProcessWideKeyAtomic(address, key,
         // tag, timeout), svcWaitForAddress(address, type, value, timeout).
         const size_t index = imm == 0x1A ? 0 : imm == 0x1C ? 1 : imm == 0x34 ? 2 : 3;
@@ -192,7 +192,7 @@ private:
                           : wake < 2'000'000 ? 3
                                              : 4];
         if (index == 0 && wake >= LongWakeNs) {
-            NoteOccupants(long_wakes, id, core, priority, it->second, end_ns);
+            NoteOccupants(long_wakes, id, core, priority, affinity, it->second, end_ns);
         }
     }
 
@@ -211,6 +211,9 @@ private:
         u64 none{};
         std::array<u64, 8> by_core{};
         std::vector<std::pair<u64, u64>> occupants; ///< Thread id, times seen as the main one
+        u64 one_core{}; ///< Late threads whose affinity mask allows a single core
+        std::vector<std::pair<u64, u64>> late_threads; ///< Late thread id, times
+        std::vector<std::pair<u64, u64>> masks;        ///< Late thread id, its affinity mask
     };
     struct Exit {
         s64 end_ns;
@@ -222,9 +225,23 @@ private:
         u64 next{};
     };
 
-    void NoteOccupants(Late& late, u64 id, s32 core, s32 priority, s64 from_ns, s64 to_ns) {
+    void NoteOccupants(Late& late, u64 id, s32 core, s32 priority, u64 affinity, s64 from_ns,
+                       s64 to_ns) {
         ++late.count;
         late.ns += to_ns - from_ns;
+        late.one_core += (affinity & (affinity - 1)) == 0 ? 1 : 0;
+        bool known = false;
+        for (auto& [late_id, times] : late.late_threads) {
+            if (late_id == id) {
+                ++times;
+                known = true;
+                break;
+            }
+        }
+        if (!known) {
+            late.late_threads.emplace_back(id, 1);
+            late.masks.emplace_back(id, affinity);
+        }
         if (core < 0 || static_cast<size_t>(core) >= cores.size()) {
             ++late.none;
             return;
@@ -295,11 +312,28 @@ private:
                 per_core += fmt::format("{}{}:{}", per_core.empty() ? "" : " ", c, late.by_core[c]);
             }
         }
-        return fmt::format("{}: {} ({:.1f} ms; cores {}), on their core meanwhile a thread of "
-                           "higher priority {}, equal {}, lower {}, none seen {}; seen most: {}",
+        std::vector<std::pair<u64, u64>> late_threads = late.late_threads;
+        std::ranges::sort(late_threads,
+                          [](const auto& a, const auto& b) { return a.second > b.second; });
+        std::string late_top;
+        for (size_t i = 0; i < late_threads.size() && i < 6; ++i) {
+            const Thread* thread = Find(late_threads[i].first);
+            u64 mask = 0;
+            for (const auto& [mask_id, value] : late.masks) {
+                if (mask_id == late_threads[i].first) {
+                    mask = value;
+                }
+            }
+            late_top += fmt::format("{}{} t{} {} (cores {:#x})", i == 0 ? "" : ", ",
+                                    thread != nullptr ? thread->name : "?", late_threads[i].first,
+                                    late_threads[i].second, mask);
+        }
+        return fmt::format("{}: {} ({:.1f} ms; cores {}; one-core masks {}), on their core "
+                           "meanwhile a thread of higher priority {}, equal {}, lower {}, none "
+                           "seen {}; seen most: {}; late most: {}",
                            what, late.count, static_cast<double>(late.ns) / 1e6, per_core,
-                           late.higher, late.equal, late.lower, late.none,
-                           top.empty() ? "-" : top);
+                           late.one_core, late.higher, late.equal, late.lower, late.none,
+                           top.empty() ? "-" : top, late_top.empty() ? "-" : late_top);
     }
 
     Thread* Find(u64 id) {
