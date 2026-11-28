@@ -96,16 +96,18 @@ private:
         rb.Push(ResultSuccess);
     }
 
-    /// The one virtual device takes 48 kHz PCM16 with one or two channels in either direction.
+    /// The one virtual device takes 48 kHz PCM16 or float: stereo or 5.1 out, mono or stereo in.
     void IsStreamFormatSupported(HLERequestContext& ctx) {
         IPC::RequestParser rp{ctx};
         const auto type = rp.Pop<u32>();
         const auto channels = rp.Pop<u32>();
         const auto rate = rp.Pop<u32>();
         const auto functionality = rp.Pop<u32>();
-        const bool supported = (functionality == 1 || functionality == 2) && type == 3 &&
-                               (channels == 1 || channels == 2 || (functionality == 1 && channels == 6)) &&
-                               rate == 48000;
+        const bool pcm = type == 2 || type == 5;
+        const bool supported =
+            pcm && rate == 48000 &&
+            (functionality == 2 ? (channels == 1 || channels == 2)
+                                : functionality == 1 && (channels == 2 || channels == 6));
         const auto result = supported ? ResultSuccess : ResultNotSupported;
         LOG_INFO(Service_Audio,
                  "format support: sample type {}, {} channels, {} Hz, functionality {}, result {:#x}",

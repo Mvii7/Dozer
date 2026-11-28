@@ -8,8 +8,11 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Native shaders: the TEX form whose texture handle sits in a uniform register (`0xf60`) lowers to
+  Maxwell TEX.B. The Duskbloods network test's first pixel shader was rejected with "unsupported
+  native opcode", so every draw was skipped and the screen stayed black. Ported from Lichii.
 - Switch 2 `auddmg:u` (virtual audio output devices) is served: device list, default device,
-  format support, properties and state event. Without it the Duskbloods network test jumped to a
+  format support (48 kHz PCM16 or float), properties and state event. Without it the Duskbloods network test jumped to a
   null pointer in `nn::audio::detail::GetDefaultVirtualOutputDevice` once its audio codec opened.
   Attaching a stream just succeeds, as there is no host mixer behind it yet. Ported from Lichii.
 - `hwopus` 100 (`GetClientSession`) hands out a Switch 2 hardware audio codec session: its manager
