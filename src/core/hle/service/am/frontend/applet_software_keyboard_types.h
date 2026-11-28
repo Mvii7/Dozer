@@ -33,7 +33,7 @@ enum class SwkbdAppletVersion : u32_le {
     Version393227 = 0x6000B,   // 6.0.0 - 7.0.1
     Version524301 = 0x8000D,   // 8.0.0+
     Version1310736 = 0x140010, // 20.0.0 native
-    Version1376273 = 0x150011, // Switch 2 (Splatoon Raiders): native layout, UTF-8 text
+    Version1376273 = 0x150011, // Switch 2 (Splatoon Raiders): native layout as 0x140010, UTF-8 output
 };
 
 enum class SwkbdType : u32 {

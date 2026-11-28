@@ -195,8 +195,16 @@ void SoftwareKeyboard::InitializeForeground() {
 
     switch (swkbd_applet_version) {
     case SwkbdAppletVersion::Version1310736:
-    case SwkbdAppletVersion::Version1376273:
         ASSERT(DecodeNativeSwkbdConfig(swkbd_config_data, swkbd_config_common, swkbd_config_new));
+        break;
+    case SwkbdAppletVersion::Version1376273:
+        if (!DecodeNativeSwkbdConfig(swkbd_config_data, swkbd_config_common, swkbd_config_new)) {
+            LOG_WARNING(Service_AM, "Unexpected SwkbdConfig size={} for revision={}",
+                        swkbd_config_data.size(), swkbd_applet_version);
+            ASSERT(swkbd_config_data.size() >= sizeof(SwkbdConfigCommon) + sizeof(SwkbdConfigNew));
+            std::memcpy(&swkbd_config_new, swkbd_config_data.data() + sizeof(SwkbdConfigCommon),
+                        sizeof(SwkbdConfigNew));
+        }
         break;
     case SwkbdAppletVersion::Version5:
     case SwkbdAppletVersion::Version65542:
