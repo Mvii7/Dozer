@@ -6,6 +6,7 @@
 
 #include <array>
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 #include "common/assert.h"
 #include "common/logging.h"
@@ -218,6 +219,18 @@ void ApplyNx2Characteristics(GC& gc) {
     // Without the flag NvRm fails that call and the texture stays at GPU address 0 (title 1's
     // movie and the passes rendered into compressible pools never showed).
     gc.flags |= 1ULL << 34;
+    // NVGPU_GPU_FLAGS_SUPPORT_REMAP: NvRm's remap (nvnMemoryPoolMapVirtual) goes to the server
+    // (nx2:gpu 216) only with it. The Duskbloods network test sets a different memory flag without
+    // it and tears its GPU context down. Only for that title, or with EDEN_NX2_SPARSE_REMAP=1.
+    static const bool remap_everywhere = [] {
+        const char* value = std::getenv("EDEN_NX2_SPARSE_REMAP");
+        return value != nullptr && value[0] == '1';
+    }();
+    constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
+    if (remap_everywhere ||
+        Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == DuskbloodsNetworkTestProgramId) {
+        gc.flags |= 1ULL << 35;
+    }
     // Engine support bits 40-44 (2D, 3D, compute, inline-to-memory, ZBC). NvRm's newer device path
     // lists a class family in the device info only when its bit is set; without them a device has
     // no compute class and a CUDA driver reports no device.

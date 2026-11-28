@@ -8,6 +8,12 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Switch 2 GPU characteristics report `SUPPORT_REMAP` (bit 35) for the Duskbloods network test
+  (`EDEN_NX2_SPARSE_REMAP=1` for any title). In a Dozer and a Lichii log of the same title, every
+  memory registration (`nx2:gpu` 101) had a different flag word, and the game destroyed its
+  GPU-only region and context right after creating it; with the bit it should map memory through
+  `nx2:gpu` 216 as it does in Lichii. Dozer has no 216 handler yet, so the game may get further and
+  stop on that next. Ported from Lichii.
 - `nx2:gsv` 115 grants the features a title asks for instead of replying 0. The Duskbloods network
   test asks for feature 0x2; denied, it created its 942 MiB GPU-only region, destroyed it and
   every GPU memory object at once, and aborted with 2162-0001. A request of 0 still gets 0.
