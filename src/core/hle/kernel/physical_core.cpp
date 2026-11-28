@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <thread>
+#include "common/nx2_sync_diag.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/thread.h"
@@ -229,6 +230,12 @@ void PhysicalCore::LogBacktrace(KernelCore& kernel) {
 }
 
 void PhysicalCore::Idle(KernelCore& kernel) {
+    const s64 diag_start = Common::Nx2SyncDiag::On() ? Common::Nx2SyncDiag::NowNs() : 0;
+    SCOPE_EXIT {
+        if (diag_start != 0) {
+            Common::Nx2SyncDiag::NoteCoreIdle(m_core_index, Common::Nx2SyncDiag::NowNs() - diag_start);
+        }
+    };
 #if defined(_M_X64) || defined(__x86_64__)
     // EDEN_NX2_JIT_IDLE_COMPILE: the new blocks other cores compiled, until this core has work.
     if (!m_is_single_core) {

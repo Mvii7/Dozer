@@ -32,6 +32,7 @@ and `=0` brings back the 2.0.0 code path.
   Address waits: the six addresses waited on longest through svcWaitForAddress, and for the four
   threads that run most the addresses they wait on, with the threads whose svcSignalToAddress
   ended the waits and the waits no signal ended.
+  Per emulated core, the time it sat idle with no guest thread to run.
 - `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
   the stage that owns the caches, in the stream's order, instead of on A with the stages parked.
   Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a second for its culling

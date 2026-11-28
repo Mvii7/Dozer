@@ -74,6 +74,15 @@ inline SvcKind ClassifySvc(u32 imm, s64 arg0) {
     }
 }
 
+/// Host time each emulated core spent in PhysicalCore::Idle (no guest thread to run).
+inline std::array<std::atomic<s64>, 8> g_core_idle_ns{};
+
+inline void NoteCoreIdle(std::size_t core, s64 ns) {
+    if (core < g_core_idle_ns.size()) {
+        g_core_idle_ns[core].fetch_add(ns, std::memory_order_relaxed);
+    }
+}
+
 /// nvhost_ctrl event waits (IocCtrlEventWait) by result: done, not yet (the guest waits on the
 /// event or polls again), an error.
 enum class EventWait : u8 { Signalled, NotYet, Error, Count };
@@ -587,6 +596,16 @@ private:
         addresses.clear();
         long_wakes = {};
         slow_unlocks = {};
+        std::string idle_line;
+        for (size_t c = 0; c < g_core_idle_ns.size(); ++c) {
+            const s64 idle = g_core_idle_ns[c].exchange(0, std::memory_order_relaxed);
+            if (c < 6 || idle != 0) {
+                idle_line += fmt::format("{}{}:{:.0f}", idle_line.empty() ? "" : " ", c,
+                                         per_s(static_cast<double>(idle)) / 1e6);
+            }
+        }
+        LOG_INFO(Kernel_SVC, "Emulated cores idle in {:.1f} s, ms/s (EDEN_NX2_SYNC_DIAG): {}",
+                 seconds, idle_line);
         LOG_INFO(Kernel_SVC,
                  "Guest threads in {:.1f} s, most running first, ms/s (EDEN_NX2_SYNC_DIAG): {} | "
                  "waits a signal ended (wakes under 20/100/500/2000 us and over): {} | other SVCs: "
