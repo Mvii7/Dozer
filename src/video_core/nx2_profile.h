@@ -364,6 +364,7 @@ enum class Counter : u32 {
     VertexSyncSkipped,    ///< Clean streams of plain light draws not synchronized (LIGHT_SYNC_SKIP)
     VertexSyncWouldSkip,  ///< The same at EDEN_NX2_LIGHT_SYNC_SKIP=2 (synchronized and checked)
     VertexSyncGuarded,    ///< Clean ones synchronized as their range may have changed since
+    VertexPassSkipped,    ///< Light draws whose stream pass was skipped whole (LIGHT_STREAMS_SKIP)
     // UpdateVertexBuffers with Dirty::VertexBuffers set, and the streams it resolved again:
     VertexUpdates,
     VertexResolved,
@@ -783,7 +784,8 @@ inline void Report(const char* thread_name = "GPU thread") {
         };
         line += fmt::format(" | vertex streams per draw: {:.2f} enabled, {:.2f} buffers, {:.2f} "
                             "dirty, {:.2f} sync skipped ({:.2f} would skip, {:.2f} guarded); per "
-                            "update {:.2f} resolved ({:.2f} to nothing) in {:.0f} updates/s",
+                            "update {:.2f} resolved ({:.2f} to nothing) in {:.0f} updates/s; "
+                            "{:.0f} passes skipped whole",
                             per(Counter::VertexEnabled, draws), per(Counter::VertexBuffers, draws),
                             per(Counter::VertexDirtyEnabled, draws),
                             per(Counter::VertexSyncSkipped, draws),
@@ -791,7 +793,7 @@ inline void Report(const char* thread_name = "GPU thread") {
                             per(Counter::VertexSyncGuarded, draws),
                             per(Counter::VertexResolved, updates),
                             per(Counter::VertexResolvedDisabled, updates),
-                            counter(Counter::VertexUpdates));
+                            counter(Counter::VertexUpdates), counter(Counter::VertexPassSkipped));
     }
     if (const u64 sync_total = data.counters[static_cast<size_t>(Counter::SyncMemoHits)] +
                                data.counters[static_cast<size_t>(Counter::SyncMemoMissEmpty)] +

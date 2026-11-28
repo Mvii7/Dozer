@@ -8,6 +8,13 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- `EDEN_NX2_LIGHT_STREAMS_SKIP` (off): a light draw whose vertex streams, their bindings and
+  the memory they cover are what the previous draw left, with no stream flagged dirty, skips the
+  per-stream bind pass (~13 streams a draw in Donkey Kong Bananza, ~500,000 light draws a second
+  in its first boss fight), which would bind and synchronize nothing. `=2` runs the pass anyway
+  and logs one that did work.
+- Profile: the memory stage's light draws in parts on cut a (`light geometry`, `index bind`,
+  `vertex bind`, `light queries`, `light uniform`, `uniform storage/update/binds/record`).
 - `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
   the stage that owns the caches, in the stream's order, instead of on A with the stages parked.
   Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a second for its culling
