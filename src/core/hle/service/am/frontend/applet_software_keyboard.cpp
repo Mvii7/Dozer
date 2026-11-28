@@ -837,17 +837,24 @@ void SoftwareKeyboard::RequestCalc(std::span<const u8> request_data) {
 }
 
 void SoftwareKeyboard::RequestCalcOld() {
+    if (swkbd_calc_arg_common.flags.set_utf8_mode) {
+        inline_use_utf8 = swkbd_calc_arg_old.utf8_mode;
+    }
+
     if (swkbd_calc_arg_common.flags.set_input_text) {
-        current_text = Common::UTF16StringFromFixedZeroTerminatedBuffer(
-            swkbd_calc_arg_old.input_text.data(), swkbd_calc_arg_old.input_text.size());
+        const auto& input_text = swkbd_calc_arg_old.input_text;
+        // In UTF-8 mode the game stores UTF-8 bytes in this buffer.
+        current_text =
+            inline_use_utf8
+                ? Common::UTF8ToUTF16(Common::StringFromFixedZeroTerminatedBuffer(
+                      reinterpret_cast<const char*>(input_text.data()),
+                      input_text.size() * sizeof(char16_t)))
+                : Common::UTF16StringFromFixedZeroTerminatedBuffer(input_text.data(),
+                                                                   input_text.size());
     }
 
     if (swkbd_calc_arg_common.flags.set_cursor_position) {
         current_cursor_position = swkbd_calc_arg_old.cursor_position;
-    }
-
-    if (swkbd_calc_arg_common.flags.set_utf8_mode) {
-        inline_use_utf8 = swkbd_calc_arg_old.utf8_mode;
     }
 
     if (swkbd_state <= SwkbdState::InitializedIsHidden &&
@@ -887,17 +894,24 @@ void SoftwareKeyboard::RequestCalcOld() {
 }
 
 void SoftwareKeyboard::RequestCalcNew() {
+    if (swkbd_calc_arg_common.flags.set_utf8_mode) {
+        inline_use_utf8 = swkbd_calc_arg_new.utf8_mode;
+    }
+
     if (swkbd_calc_arg_common.flags.set_input_text) {
-        current_text = Common::UTF16StringFromFixedZeroTerminatedBuffer(
-            swkbd_calc_arg_new.input_text.data(), swkbd_calc_arg_new.input_text.size());
+        const auto& input_text = swkbd_calc_arg_new.input_text;
+        // In UTF-8 mode the game stores UTF-8 bytes in this buffer.
+        current_text =
+            inline_use_utf8
+                ? Common::UTF8ToUTF16(Common::StringFromFixedZeroTerminatedBuffer(
+                      reinterpret_cast<const char*>(input_text.data()),
+                      input_text.size() * sizeof(char16_t)))
+                : Common::UTF16StringFromFixedZeroTerminatedBuffer(input_text.data(),
+                                                                   input_text.size());
     }
 
     if (swkbd_calc_arg_common.flags.set_cursor_position) {
         current_cursor_position = swkbd_calc_arg_new.cursor_position;
-    }
-
-    if (swkbd_calc_arg_common.flags.set_utf8_mode) {
-        inline_use_utf8 = swkbd_calc_arg_new.utf8_mode;
     }
 
     if (swkbd_state <= SwkbdState::InitializedIsHidden &&
