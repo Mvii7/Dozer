@@ -195,6 +195,7 @@ void SoftwareKeyboard::InitializeForeground() {
 
     switch (swkbd_applet_version) {
     case SwkbdAppletVersion::Version1310736:
+    case SwkbdAppletVersion::Version1376273:
         ASSERT(DecodeNativeSwkbdConfig(swkbd_config_data, swkbd_config_common, swkbd_config_new));
         break;
     case SwkbdAppletVersion::Version5:
