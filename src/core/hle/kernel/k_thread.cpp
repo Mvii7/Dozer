@@ -72,18 +72,13 @@ static void ResetThreadContext64(Kernel::Svc::ThreadContext& ctx, u64 stack_top,
 namespace Kernel {
     namespace LockBoost {
         // EDEN_NX2_LOCK_BOOST: while a guest thread owns a mutex others wait on, raise it to
-        // the process's highest allowed priority until it unlocks. 2 only logs where it would;
-        // 3 keeps the unlocker raised until it next waits.
+        // the process's highest allowed priority until it unlocks. 2 only logs where it would.
         int Mode() {
             static const int mode = [] {
                 const char* v = std::getenv("EDEN_NX2_LOCK_BOOST");
-                return v != nullptr && v[0] >= '1' && v[0] <= '3' ? v[0] - '0' : 0;
+                return v != nullptr && (v[0] == '1' || v[0] == '2') ? v[0] - '0' : 0;
             }();
             return mode;
-        }
-
-        bool Raises() {
-            return Mode() == 1 || Mode() == 3;
         }
 
         s32 Priority(const KThread* thread) {
@@ -148,7 +143,7 @@ namespace Kernel {
                      "Lock boost in {:.1f} s (EDEN_NX2_LOCK_BOOST={}): owners of waited-on "
                      "mutexes {} {} to priority {} (from priority: {}), already at or above it {}",
                      static_cast<double>(now - stats.window_ns) / 1e9, Mode(),
-                     Raises() ? "raised" : "that would be raised", stats.raised, boost,
+                     Mode() == 1 ? "raised" : "that would be raised", stats.raised, boost,
                      top.empty() ? "none" : top, stats.skipped);
             stats = {};
             stats.window_ns = now;
@@ -1112,13 +1107,10 @@ namespace Kernel {
         while (thread != nullptr) {
             // We want to inherit priority where possible.
             s32 new_priority = thread->GetBasePriority();
-            if (thread->m_lock_boost_hold) {
-                new_priority = (std::min)(new_priority, LockBoost::Priority(thread));
-            }
             for (const auto& held_lock : thread->m_held_lock_info_list) {
                 new_priority =
                     (std::min)(new_priority, held_lock.GetHighestPriorityWaiter()->GetPriority());
-                if (LockBoost::Raises() && !held_lock.GetIsKernelAddressKey()) {
+                if (LockBoost::Mode() == 1 && !held_lock.GetIsKernelAddressKey()) {
                     new_priority = (std::min)(new_priority, LockBoost::Priority(thread));
                 }
             }
@@ -1177,7 +1169,7 @@ namespace Kernel {
         }
         if (boost_note) {
             LockBoost::Note(this, LockBoost::Priority(this));
-            if (LockBoost::Raises()) {
+            if (LockBoost::Mode() == 1) {
                 RestorePriority(kernel, this);
             }
         }
@@ -1189,7 +1181,7 @@ namespace Kernel {
         // If our priority is the same as the thread's (and we've inherited), we may need to restore to
         // lower priority.
         if (this->GetPriority() < this->GetBasePriority() &&
-            (LockBoost::Raises() || this->GetPriority() == thread->GetPriority())) {
+            (LockBoost::Mode() == 1 || this->GetPriority() == thread->GetPriority())) {
             RestorePriority(kernel, this);
         }
     }
@@ -1243,19 +1235,15 @@ namespace Kernel {
 
         // If our priority is the same as the next owner's (and we've inherited), we may need to restore
         // to lower priority.
-        if (LockBoost::Mode() == 3 && !is_kernel_address_key_ &&
-            this->GetPriority() < this->GetBasePriority()) {
-            m_lock_boost_hold = true;
-        }
         if (this->GetPriority() < this->GetBasePriority() &&
-            (LockBoost::Raises() || this->GetPriority() == next_lock_owner->GetPriority())) {
+            (LockBoost::Mode() == 1 || this->GetPriority() == next_lock_owner->GetPriority())) {
             RestorePriority(kernel, this);
             // NOTE: No need to restore priority on the next lock owner, because it was already the
             // highest priority waiter on the lock.
             }
         if (*out_has_waiters && LockBoost::Mode() != 0 && !is_kernel_address_key_) {
             LockBoost::Note(next_lock_owner, LockBoost::Priority(next_lock_owner));
-            if (LockBoost::Raises()) {
+            if (LockBoost::Mode() == 1) {
                 RestorePriority(kernel, next_lock_owner);
             }
         }
@@ -1461,11 +1449,6 @@ namespace Kernel {
     void KThread::BeginWait(KernelCore& kernel, KThreadQueue* queue) {
         // Set our state as waiting.
         this->SetState(kernel, ThreadState::Waiting);
-
-        if (m_lock_boost_hold) {
-            m_lock_boost_hold = false;
-            RestorePriority(kernel, this);
-        }
 
         // Set our wait queue.
         m_wait_queue = queue;

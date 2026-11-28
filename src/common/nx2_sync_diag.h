@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <mutex>
+#include <tuple>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -238,6 +239,63 @@ private:
         } else {
             Add<u64>(address.signallers, it->second.id, 1);
         }
+    }
+
+    /// For the busiest threads (window less SVC time), the addresses they wait on most.
+    std::string BusyAddressLine(double seconds, s64 window_ns) {
+        std::vector<std::pair<s64, u64>> busy; ///< Run ns, thread id
+        for (const Thread& thread : threads) {
+            s64 svc_ns = 0;
+            u64 calls = 0;
+            for (const Kind& kind : thread.kinds) {
+                svc_ns += kind.ns;
+                calls += kind.calls;
+            }
+            if (calls != 0) {
+                busy.emplace_back(window_ns - svc_ns, thread.id);
+            }
+        }
+        std::ranges::sort(busy, [](const auto& a, const auto& b) { return a.first > b.first; });
+        std::string line;
+        for (size_t t = 0; t < busy.size() && t < 4; ++t) {
+            const u64 id = busy[t].second;
+            std::vector<std::tuple<s64, u64, const Address*>> mine; ///< ns, address, info
+            for (const auto& [key, address] : addresses) {
+                for (const auto& [waiter, ns] : address.waiters) {
+                    if (waiter == id) {
+                        mine.emplace_back(ns, key, &address);
+                    }
+                }
+            }
+            std::ranges::sort(mine, [](const auto& a, const auto& b) {
+                return std::get<0>(a) > std::get<0>(b);
+            });
+            const Thread* thread = Find(id);
+            std::string parts;
+            for (size_t i = 0; i < mine.size() && i < 3; ++i) {
+                const auto& [ns, key, a] = mine[i];
+                auto signallers = a->signallers;
+                std::ranges::sort(signallers,
+                                  [](const auto& x, const auto& y) { return x.second > y.second; });
+                std::string by;
+                for (size_t w = 0; w < signallers.size() && w < 4; ++w) {
+                    const Thread* signaller = Find(signallers[w].first);
+                    by += fmt::format("{}{} t{} {}", w == 0 ? "" : ", ",
+                                      signaller != nullptr ? signaller->name : "?",
+                                      signallers[w].first, signallers[w].second);
+                }
+                parts += fmt::format("{}{:#x} {:.0f} ms/s (all waiters {} waits, no signal in {}; "
+                                     "ended by {})",
+                                     i == 0 ? "" : ", ", key,
+                                     static_cast<double>(ns) / seconds / 1e6, a->waits,
+                                     a->unsignalled, by.empty() ? "-" : by);
+            }
+            line += fmt::format("{}{} t{} (runs {:.0f} ms/s): {}", t == 0 ? "" : " || ",
+                                thread != nullptr ? thread->name : "?", id,
+                                static_cast<double>(busy[t].first) / seconds / 1e6,
+                                parts.empty() ? "no address waits" : parts);
+        }
+        return line.empty() ? "none" : line;
     }
 
     std::string AddressLine(double seconds) {
@@ -523,6 +581,9 @@ private:
                  "Address waits in {:.1f} s, most waited first (EDEN_NX2_SYNC_DIAG; ms/s by "
                  "thread, waits ended by thread, wait types less/decrement/equal/equal64): {}",
                  seconds, AddressLine(seconds));
+        LOG_INFO(Kernel_SVC,
+                 "Address waits of the threads running most in {:.1f} s (EDEN_NX2_SYNC_DIAG): {}",
+                 seconds, BusyAddressLine(seconds, now_ns - window_start));
         addresses.clear();
         long_wakes = {};
         slow_unlocks = {};
