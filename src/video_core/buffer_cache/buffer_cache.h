@@ -2021,7 +2021,9 @@ void BufferCache<P>::BindHostVertexBuffers() {
         if (streams_skip != 0 && (plain_light_draw || uniform_light_draw) &&
             (uniform_light_draw ? Nx2UniformSyncSkip() : Nx2LightSyncSkip()) == 1 &&
             enabled_mask == vertex_pass_mask && vertex_pass_updates == vertex_slot_updates &&
-            vertex_pass_engine == maxwell3d && vertex_pass_epoch == memory_tracker.CpuSetEpoch()) {
+            vertex_pass_engine == maxwell3d && vertex_pass_epoch != ~0ULL &&
+            memory_tracker.RegionsUnsetSince(vertex_pass_regions.data(), vertex_pass_region_count,
+                                             vertex_pass_epoch)) {
             pass_skippable = true;
             for (u32 mask = enabled_mask; mask != 0; mask &= mask - 1) {
                 if (flags[Dirty::VertexBuffer0 + std::countr_zero(mask)]) {
@@ -2152,8 +2154,21 @@ void BufferCache<P>::BindHostVertexBuffers() {
         vertex_pass_mask = pass_mask;
         vertex_pass_updates = vertex_slot_updates;
         vertex_pass_engine = maxwell3d;
-        vertex_pass_epoch =
-            memory_tracker.CpuSetEpoch() == pass_start_epoch ? pass_start_epoch : ~0ULL;
+        vertex_pass_epoch = ~0ULL;
+        if (streams_skip != 0 && memory_tracker.CpuSetEpoch() == pass_start_epoch) {
+            // Each stream's range was found or left with nothing set at this epoch.
+            bool regions_ok = true;
+            vertex_pass_region_count = 0;
+            for (u32 mask = pass_mask; mask != 0 && regions_ok; mask &= mask - 1) {
+                const Binding& stream = v_buffer[std::countr_zero(mask)];
+                regions_ok = memory_tracker.AddRegions(
+                    stream.device_addr, stream.size, vertex_pass_regions.data(),
+                    vertex_pass_region_count, static_cast<u32>(vertex_pass_regions.size()));
+            }
+            if (regions_ok) {
+                vertex_pass_epoch = pass_start_epoch;
+            }
+        }
         if (Nx2Profile::Enabled()) {
             vertex_note.sync_skipped = sync_skipped;
             vertex_note.sync_would_skip = sync_would_skip;

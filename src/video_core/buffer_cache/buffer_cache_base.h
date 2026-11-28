@@ -903,6 +903,9 @@ private:
     u64 vertex_pass_epoch = ~0ULL;
     u32 vertex_pass_mask = 0;
     const void* vertex_pass_engine = nullptr;
+    /// The memory tracker regions of the last pass's streams (RegionsUnsetSince).
+    std::array<u32, 16> vertex_pass_regions{};
+    u32 vertex_pass_region_count = 0;
     std::array<Binding, 32> v_buffer{};
 
     /// EDEN_NX2_VERTEX_SKIP (UpdateVertexBuffer): vertex stream address ranges and what they
