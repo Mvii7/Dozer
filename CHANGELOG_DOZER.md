@@ -8,6 +8,10 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- `nx2:gsv` 115 grants the features a title asks for instead of replying 0. The Duskbloods network
+  test asks for feature 0x2; denied, it created its 942 MiB GPU-only region, destroyed it and
+  every GPU memory object at once, and aborted with 2162-0001. A request of 0 still gets 0.
+  Found by comparing a Dozer log with a Lichii log of the same title. Ported from Lichii.
 - Switch 2 GPU characteristics report the 2D, 3D, compute, inline-to-memory and ZBC engine bits,
   and `NVGPU_GPU_IOCTL_VSMS_MAPPING` is answered. Without them the Duskbloods network test's CUDA
   driver found no device, read a null object, closed its GPU address space and aborted with
