@@ -188,6 +188,10 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                 const bool diag = Diag::Tracking();
                 if (auto* submit_list = std::get_if<SubmitListCommand>(&next.data)) {
                     Profile::Scope scope{Profile::Zone::Push};
+                    if (sync_diag) {
+                        Common::Nx2SyncDiag::Syncpoints::Get().NoteListArrived(
+                            submit_list->channel, Common::Nx2SyncDiag::NowNs());
+                    }
                     // Held-back guest CPU writes first (see the single-thread path below).
                     split.Defer([gpu = &system.GPU()] { gpu->InvalidateGPUCache(); });
                     wait_for_maps();

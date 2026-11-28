@@ -308,4 +308,155 @@ private:
     std::array<std::atomic<u64>, static_cast<size_t>(EventWait::Count)> event_waits{};
 };
 
+/// The guest's syncpoint waits (nx2:syncpt slot events) and the increments that end them: when
+/// the command list holding the increment reached the split front, when the front parsed it, when
+/// the back ran it. Logged every 10 s.
+class Syncpoints {
+public:
+    static Syncpoints& Get() {
+        static Syncpoints syncpoints;
+        return syncpoints;
+    }
+
+    /// Front: a command list for `channel` arrived (taken from the GPU thread's queue).
+    void NoteListArrived(s32 channel, s64 ns) {
+        if (channel >= 0 && static_cast<size_t>(channel) < arrived.size()) {
+            arrived[channel].store(ns, std::memory_order_relaxed);
+        }
+    }
+    [[nodiscard]] s64 ListArrived(s32 channel) const {
+        return channel >= 0 && static_cast<size_t>(channel) < arrived.size()
+                   ? arrived[channel].load(std::memory_order_relaxed)
+                   : 0;
+    }
+
+    /// Back, before it runs an increment the front parsed at `parsed_ns`.
+    void SetPending(s64 arrived_ns, s64 parsed_ns) {
+        std::scoped_lock lk{mutex};
+        pending = {0, arrived_ns, parsed_ns, 0};
+    }
+    /// Back, just before syncpoint `id` is incremented to `value`.
+    void NoteIncrement(u32 id, u32 value, s64 now_ns) {
+        std::scoped_lock lk{mutex};
+        if (id >= rings.size()) {
+            pending = {};
+            return;
+        }
+        rings[id][value % RingSize] = {value, pending.arrived_ns, pending.parsed_ns, now_ns};
+        pending = {};
+    }
+
+    /// nx2:syncpt: a wait for (`id`, `target`) asked at `request_ns` with the syncpoint at
+    /// `current`, signalled at `end_ns`.
+    void NoteWait(u32 id, u32 target, u32 current, s64 request_ns, s64 end_ns) {
+        std::scoped_lock lk{mutex};
+        ++stats.waits;
+        const s64 wait = end_ns - request_ns;
+        stats.wait_ns += wait;
+        stats.wait_max_ns = (std::max)(stats.wait_max_ns, wait);
+        ++stats.buckets[wait < 100'000     ? 0
+                        : wait < 1'000'000 ? 1
+                        : wait < 4'000'000 ? 2
+                        : wait < 8'000'000 ? 3
+                                           : 4];
+        if (static_cast<s32>(target - current) <= 0) {
+            ++stats.met_at_once;
+        } else {
+            stats.behind += target - current;
+        }
+        const Entry* entry =
+            id < rings.size() && rings[id][target % RingSize].value == target &&
+                    rings[id][target % RingSize].parsed_ns != 0
+                ? &rings[id][target % RingSize]
+                : nullptr;
+        if (entry == nullptr) {
+            ++stats.untracked;
+        } else if (entry->parsed_ns <= request_ns) {
+            ++stats.parsed_before;
+            stats.before_parse_to_run_ns += entry->ran_ns - entry->parsed_ns;
+            stats.before_wait_ns += wait;
+        } else {
+            ++stats.parsed_after;
+            stats.after_wait_ns += wait;
+            stats.after_parse_to_run_ns += entry->ran_ns - entry->parsed_ns;
+            if (entry->arrived_ns > request_ns) {
+                ++stats.arrived_after;
+                stats.request_to_arrive_ns += entry->arrived_ns - request_ns;
+                stats.arrive_to_parse_ns += entry->parsed_ns - entry->arrived_ns;
+            } else {
+                stats.held_ns += entry->parsed_ns - request_ns;
+            }
+        }
+        if (window_start == 0) {
+            window_start = end_ns;
+        } else if (end_ns - window_start >= 10'000'000'000LL) {
+            Log(static_cast<double>(end_ns - window_start) / 1e9);
+            window_start = end_ns;
+        }
+    }
+
+private:
+    static constexpr u32 RingSize = 256;
+    struct Entry {
+        u32 value;
+        s64 arrived_ns;
+        s64 parsed_ns;
+        s64 ran_ns;
+    };
+    struct Stats {
+        u64 waits{};
+        s64 wait_ns{};
+        s64 wait_max_ns{};
+        std::array<u64, 5> buckets{}; ///< Under 0.1/1/4/8 ms and over
+        u64 met_at_once{};
+        u64 behind{};
+        u64 untracked{};
+        u64 parsed_before{};
+        s64 before_wait_ns{};
+        s64 before_parse_to_run_ns{};
+        u64 parsed_after{};
+        s64 after_wait_ns{};
+        s64 after_parse_to_run_ns{};
+        u64 arrived_after{};
+        s64 request_to_arrive_ns{};
+        s64 arrive_to_parse_ns{};
+        s64 held_ns{}; ///< Arrived before the request, parsed after it: request to parse
+    };
+
+    void Log(double seconds) {
+        const auto ms = [](s64 total, u64 count) {
+            return count == 0 ? 0.0 : static_cast<double>(total) / static_cast<double>(count) / 1e6;
+        };
+        const Stats& t = stats;
+        const u64 arrived_before = t.parsed_after - t.arrived_after;
+        LOG_INFO(Service,
+                 "Syncpoint waits (nx2:syncpt) in {:.1f} s (EDEN_NX2_SYNC_DIAG): {} ({:.1f} ms, "
+                 "avg {:.2f} max {:.2f}; under 0.1/1/4/8 ms and over {}/{}/{}/{}/{}), met at once "
+                 "{}, else behind by avg {:.1f} | increment parsed before the request {} (wait avg "
+                 "{:.2f} ms; parse to run {:.2f}) | parsed after it {} (wait avg {:.2f}; parse to "
+                 "run {:.2f}): list arrived after the request {} (request to arrival {:.2f}, "
+                 "arrival to parse {:.2f}), before it {} (request to parse {:.2f}) | untracked {}",
+                 seconds, t.waits, static_cast<double>(t.wait_ns) / 1e6, ms(t.wait_ns, t.waits),
+                 static_cast<double>(t.wait_max_ns) / 1e6, t.buckets[0], t.buckets[1],
+                 t.buckets[2], t.buckets[3], t.buckets[4], t.met_at_once,
+                 t.waits == t.met_at_once
+                     ? 0.0
+                     : static_cast<double>(t.behind) / static_cast<double>(t.waits - t.met_at_once),
+                 t.parsed_before, ms(t.before_wait_ns, t.parsed_before),
+                 ms(t.before_parse_to_run_ns, t.parsed_before), t.parsed_after,
+                 ms(t.after_wait_ns, t.parsed_after), ms(t.after_parse_to_run_ns, t.parsed_after),
+                 t.arrived_after, ms(t.request_to_arrive_ns, t.arrived_after),
+                 ms(t.arrive_to_parse_ns, t.arrived_after), arrived_before,
+                 ms(t.held_ns, arrived_before), t.untracked);
+        stats = {};
+    }
+
+    std::mutex mutex;
+    std::array<std::atomic<s64>, 64> arrived{};
+    Entry pending{};
+    std::array<std::array<Entry, RingSize>, 8> rings{};
+    Stats stats;
+    s64 window_start{};
+};
+
 } // namespace Common::Nx2SyncDiag

@@ -18,7 +18,9 @@ and `=0` brings back the 2.0.0 code path.
   synchronization, locks, condition variables, address waits, IPC) against its run time, the
   lock, condition variable and address waits another thread's signal ended (how long they waited
   for the signal, and from the signal to their return), the other SVCs called most, and nvhost
-  event waits. For telling a guest CPU limit apart from GPU round-trip latency.
+  event waits. The game's GPU syncpoint waits (`nx2:syncpt` slot events): their times, and for
+  the increment that ended each, whether the front had parsed it before the wait began, when its
+  command list arrived and how long the back took to run it. For telling a guest CPU limit apart from GPU round-trip latency.
 - `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
   the stage that owns the caches, in the stream's order, instead of on A with the stages parked.
   Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a second for its culling

@@ -1032,14 +1032,25 @@ void Puller::ProcessFenceActionMethod(DmaPusher& dma_pusher) {
             VideoCommon::Nx2FrontDiag::NoteWork(VideoCommon::Nx2FrontDiag::WorkKind::Fences);
         }
         break;
-    case Puller::FenceOperation::Increment:
-        OnBack([rasterizer = dma_pusher.rasterizer, id = static_cast<u32>(regs.fence_action.syncpoint_id.Value())] {
+    case Puller::FenceOperation::Increment: {
+        // EDEN_NX2_SYNC_DIAG: when its command list arrived and when the front parsed it.
+        const s64 parsed = SyncDiag::On() ? SyncDiag::NowNs() : 0;
+        const s64 arrived =
+            parsed != 0 ? Common::Nx2SyncDiag::Syncpoints::Get().ListArrived(
+                              dma_pusher.channel_state.bind_id)
+                        : 0;
+        OnBack([rasterizer = dma_pusher.rasterizer, id = static_cast<u32>(regs.fence_action.syncpoint_id.Value()),
+                arrived, parsed] {
+            if (parsed != 0) {
+                Common::Nx2SyncDiag::Syncpoints::Get().SetPending(arrived, parsed);
+            }
             rasterizer->SignalSyncPoint(id);
         });
         if (VideoCommon::Nx2FrontDiag::Tracking()) [[unlikely]] {
             VideoCommon::Nx2FrontDiag::NoteWork(VideoCommon::Nx2FrontDiag::WorkKind::Syncpoint);
         }
         break;
+    }
     default:
         UNIMPLEMENTED_MSG("Unimplemented operation {}", regs.fence_action.op.Value());
         break;
