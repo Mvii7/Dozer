@@ -1094,7 +1094,7 @@ bool CondPostEnabled() {
 } // namespace
 
 void Maxwell3D::ProcessQueryCondition() {
-    if (stage_capture && VideoCommon::Nx2Stages::Forwarding()) [[unlikely]] {
+    if (stage_capture && VideoCommon::Nx2Stages::Forwarding()) {
         if (CondPostEnabled()) {
             using Override = Regs::RenderEnable::Override;
             using Mode = Regs::RenderEnable::Mode;
@@ -2273,7 +2273,7 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
     }
     bool render_enable = false;
     if (fs.hle_render_enable != 0 && fs.parameters.size() == 3 &&
-        fs.control != Regs::ShadowRamControl::Replay) [[unlikely]] {
+        fs.control != Regs::ShadowRamControl::Replay) {
         if (fs.render_enable_generation != engine.native_code_generation) {
             fs.render_enable_checks.fill({});
             fs.render_enable_generation = engine.native_code_generation;
@@ -2304,7 +2304,11 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
             split.DeferTo<VideoCommon::DeferTarget::OnA>(
                 [this, system_ptr = &system] { FinishFrontMacro(*system_ptr); });
         }
-        if (fs.lean) [[unlikely]] {
+        if ((fs.macro_lean ? fs.front_verify : FrontVerifyEnabled()) &&
+            (++fs.calls & 4095) == 0) {
+            FrontVerify(split, fs);
+        }
+        if (fs.lean) {
             fs.FlushLean();
         }
         return;
@@ -2376,9 +2380,14 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
         const Diag::Timer diag_timer = diag ? Diag::MacroBegin(start) : Diag::Timer{};
         u32 diag_emits = 0;
         u32 diag_reads = 0;
-        const auto read = [&fs, diag, &diag_reads](u32 address) {
+        const auto read = [this, &split, &fs, diag, &diag_reads](u32 address) {
             if (diag) [[unlikely]] {
                 ++diag_reads;
+            }
+            if (address == MAXWELL3D_REG_INDEX(render_enable.mode) &&
+                fs.hle_render_enable == 1) {
+                // =1: the back sets the mode, the front's copy is not kept.
+                FrontVerify(split, fs);
             }
             return address < Regs::NUM_REGS ? fs.regs[address] : 0U;
         };
@@ -2401,8 +2410,9 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
             }
             return true;
         };
+        // =1: BackRenderEnable notes the calls, with the mode it set.
         const bool cond_diag =
-            VideoCommon::Nx2CondDiag::On() &&
+            VideoCommon::Nx2CondDiag::On() && fs.hle_render_enable != 1 &&
             VideoCommon::Nx2CondDiag::Get().IsMacro(engine.native_code,
                                                     engine.native_code_generation, start);
         const u32 cond_parameter = cond_diag && !fs.parameters.empty() ? fs.parameters[0] : 0;
@@ -2451,7 +2461,7 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
             return jit->Execute(start, fs.parameters, data_ram, read, write,
                                 fs.same.mode == 1 ? &fs.same.ctx : nullptr);
         }();
-        if (cond_diag) [[unlikely]] {
+        if (cond_diag) {
             fs.cond_call = false;
             VideoCommon::Nx2CondDiag::Get().NoteCall(
                 cond_parameter, fs.regs[MAXWELL3D_REG_INDEX(render_enable.mode)]);
@@ -2500,7 +2510,7 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
             }
         }
     }
-    if (render_enable) [[unlikely]] {
+    if (render_enable) {
         // =2: the back reads the words itself and compares the mode with the macro's.
         const u32 parameter = fs.parameters[0];
         const GPUVAddr address = (GPUVAddr{fs.parameters[1] & 0x1ffffff} << 32) | fs.parameters[2];
@@ -2598,7 +2608,7 @@ void Maxwell3D::FrontDmaRead(VideoCommon::GpuSplit& split, FrontState& fs, u32 m
         Diag::DmaReadAfter(probe, memory_manager, source, words, method == 0x158, waited,
                            gpu_dirty);
     }
-    if (fs.cond_call) [[unlikely]] {
+    if (fs.cond_call) {
         const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
             std::chrono::steady_clock::now() - cond_start);
         VideoCommon::Nx2CondDiag::Get().NoteRead(waited, gpu_dirty,
@@ -2635,7 +2645,10 @@ void Maxwell3D::FrontVerify(VideoCommon::GpuSplit& split, FrontState& fs) {
     }
     for (u32 i = 0; i < Regs::NUM_REGS; ++i) {
         if (fs.regs[i] != expected[i]) {
-            if (differences++ < 64) {
+            // =1: the back sets render_enable.mode (BackRenderEnable), the front's copy is stale.
+            const bool back_owned = i == MAXWELL3D_REG_INDEX(render_enable.mode) &&
+                                    fs.hle_render_enable == 1;
+            if (!back_owned && differences++ < 64) {
                 LOG_WARNING(HW_GPU, "Split front register {:#x}: front {:#x}, back {:#x}", i,
                             fs.regs[i], expected[i]);
             }
@@ -2846,6 +2859,9 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
     const u32 mode = Hle::ModeFor(parameter, words);
     if (expected == ~0U) {
         CallMethod(system, MAXWELL3D_REG_INDEX(render_enable.mode), mode, true);
+        if (VideoCommon::Nx2CondDiag::On()) {
+            VideoCommon::Nx2CondDiag::Get().NoteCall(parameter, mode);
+        }
         return;
     }
     static u64 checks{};

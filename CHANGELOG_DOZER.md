@@ -23,7 +23,9 @@ and `=0` brings back the 2.0.0 code path.
   waiting for the back. `=1` sends the macro's writes and has the back read the two counters and
   set `render_enable.mode` at the same point of the stream (stages parked, as for a conditional
   render), so the result is the one the macro gets today; `=2` runs the macro as before and logs
-  where the back's mode would differ.
+  where the back's mode would differ. With `=1` the front's copy of the mode is not kept: a macro
+  that reads it waits for the back first, and `EDEN_NX2_COND_DIAG` counts the calls on the back
+  (no read times).
 - `EDEN_NX2_COND_DIAG=1` (diagnostics, off): every 10 s, NVN's render enable macro on the split
   front, which reads two counters the GPU writes and sets `render_enable.mode` by whether they
   differ (Donkey Kong Bananza: 670-820 calls a second in its first boss fight, each draining the

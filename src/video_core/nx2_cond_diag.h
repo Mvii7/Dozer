@@ -34,13 +34,13 @@ inline std::atomic<u64> g_skipped_draws{};
 inline std::atomic<u64> g_skipped_clears{};
 
 inline void NoteSkippedDraw() {
-    if (On()) [[unlikely]] {
+    if (On()) {
         g_skipped_draws.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
 inline void NoteSkippedClear() {
-    if (On()) [[unlikely]] {
+    if (On()) {
         g_skipped_clears.fetch_add(1, std::memory_order_relaxed);
     }
 }
