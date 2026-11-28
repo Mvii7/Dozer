@@ -102,49 +102,6 @@ public:
         return true;
     }
 
-    /// EDEN_NX2_LIGHT_STREAMS_SKIP: adds the 4 MiB regions of a range to `regions` (`count` of
-    /// `capacity` used, no duplicates). False when one is not made or they do not fit.
-    [[nodiscard]] bool AddRegions(VAddr query_cpu_addr, u64 query_size, u32* regions, u32& count,
-                                  u32 capacity) const noexcept {
-        if (query_size == 0) {
-            return true;
-        }
-        const size_t first = static_cast<size_t>(query_cpu_addr >> HIGHER_PAGE_BITS);
-        const size_t last =
-            static_cast<size_t>((query_cpu_addr + query_size - 1) >> HIGHER_PAGE_BITS);
-        if (last >= NUM_HIGH_PAGES) {
-            return false;
-        }
-        for (size_t page_index = first; page_index <= last; ++page_index) {
-            if (top_tier[page_index] == nullptr) {
-                return false;
-            }
-            const u32 region = static_cast<u32>(page_index);
-            if (std::find(regions, regions + count, region) != regions + count) {
-                continue;
-            }
-            if (count == capacity) {
-                return false;
-            }
-            regions[count++] = region;
-        }
-        return true;
-    }
-
-    /// UnsetSince for ranges whose regions AddRegions collected (made when they were collected).
-    [[nodiscard]] bool RegionsUnsetSince(const u32* regions, u32 count, u64 epoch) const noexcept {
-        if (epoch == cpu_set_epoch) {
-            return true;
-        }
-        for (u32 i = 0; i < count; ++i) {
-            const Manager* const manager = top_tier[regions[i]];
-            if (manager == nullptr || manager->cpu_set_stamp > epoch) {
-                return false;
-            }
-        }
-        return true;
-    }
-
     /// Mark region as CPU modified, notifying the device_tracker about this change
     void MarkRegionAsCpuModified(VAddr dirty_cpu_addr, u64 query_size) {
         ++cpu_set_epoch;

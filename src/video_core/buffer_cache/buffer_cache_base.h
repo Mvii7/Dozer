@@ -174,16 +174,6 @@ inline int Nx2LightSyncSkip() {
     return ReadNx2Mode(mode, "EDEN_NX2_LIGHT_SYNC_SKIP");
 }
 
-/// EDEN_NX2_LIGHT_STREAMS_SKIP: a light draw (EDEN_NX2_LIGHT_SYNC_SKIP / UNIFORM_SYNC_SKIP =1)
-/// whose enabled streams, their bindings, the engine and the memory tracker's epoch are what the
-/// last stream pass left, with no stream flagged dirty, skips BindHostVertexBuffers' pass: each
-/// stream would be clean with nothing set in its range since its synchronization, so the pass
-/// would bind and synchronize nothing. =2 runs the pass anyway and logs one that did work.
-inline int Nx2LightStreamsSkip() {
-    static std::atomic<s8> mode{-1};
-    return ReadNx2Mode(mode, "EDEN_NX2_LIGHT_STREAMS_SKIP");
-}
-
 using BufferId = Common::SlotId;
 
 using VideoCore::Surface::PixelFormat;
@@ -896,16 +886,6 @@ private:
 
     u32 enabled_vertex_buffers_mask = 0;
     u64 vertex_buffers_serial = 0;
-    /// EDEN_NX2_LIGHT_STREAMS_SKIP: what the last stream pass left (UpdateVertexBufferSlot calls
-    /// counted in vertex_slot_updates; vertex_pass_epoch ~0 when the tracker's epoch moved in it).
-    u64 vertex_slot_updates = 0;
-    u64 vertex_pass_updates = ~0ULL;
-    u64 vertex_pass_epoch = ~0ULL;
-    u32 vertex_pass_mask = 0;
-    const void* vertex_pass_engine = nullptr;
-    /// The memory tracker regions of the last pass's streams (RegionsUnsetSince).
-    std::array<u32, 16> vertex_pass_regions{};
-    u32 vertex_pass_region_count = 0;
     std::array<Binding, 32> v_buffer{};
 
     /// EDEN_NX2_VERTEX_SKIP (UpdateVertexBuffer): vertex stream address ranges and what they

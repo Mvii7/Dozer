@@ -1913,7 +1913,6 @@ void BufferCache<P>::UpdateVertexBufferSlot(u32 index, const Binding& binding) {
     // and VertexBufferSlot's ASSERT is an out-of-line lambda call each time (~0.5% of the split
     // back on the wide view with BindHostVertexBuffers' one).
     Binding& slot = Nx2VertexFast() ? v_buffer[index] : VertexBufferSlot(index);
-    ++vertex_slot_updates;
     if (slot.device_addr != binding.device_addr || slot.size != binding.size) {
         ++vertex_buffers_serial;
     }
@@ -2014,36 +2013,6 @@ void BufferCache<P>::BindHostVertexBuffers() {
         if (Nx2Profile::Enabled()) {
             NoteVertexStreams(enabled_mask);
         }
-        // EDEN_NX2_LIGHT_STREAMS_SKIP: the pass below would find every stream clean and
-        // unchanged (see Nx2LightStreamsSkip).
-        const int streams_skip = Nx2LightStreamsSkip();
-        bool pass_skippable = false;
-        if (streams_skip != 0 && (plain_light_draw || uniform_light_draw) &&
-            (uniform_light_draw ? Nx2UniformSyncSkip() : Nx2LightSyncSkip()) == 1 &&
-            enabled_mask == vertex_pass_mask && vertex_pass_updates == vertex_slot_updates &&
-            vertex_pass_engine == maxwell3d && vertex_pass_epoch != ~0ULL &&
-            memory_tracker.RegionsUnsetSince(vertex_pass_regions.data(), vertex_pass_region_count,
-                                             vertex_pass_epoch)) {
-            pass_skippable = true;
-            for (u32 mask = enabled_mask; mask != 0; mask &= mask - 1) {
-                if (flags[Dirty::VertexBuffer0 + std::countr_zero(mask)]) {
-                    pass_skippable = false;
-                    break;
-                }
-            }
-        }
-        if (pass_skippable && streams_skip == 1) {
-            if (Nx2Profile::Enabled()) {
-                vertex_note.sync_skipped = static_cast<u32>(std::popcount(enabled_mask));
-                vertex_note.sync_would_skip = 0;
-                vertex_note.sync_guarded = 0;
-                Nx2Profile::Add(Nx2Profile::Counter::VertexPassSkipped, 1);
-            }
-            return;
-        }
-        const u32 pass_mask = enabled_mask;
-        const u64 pass_start_epoch = memory_tracker.CpuSetEpoch();
-        bool pass_work = false;
         HostBindings<Buffer> bindings{};
         u32 last_index = (std::numeric_limits<u32>::max)();
         // EDEN_NX2_GPU_PROFILE: clean streams of a plain light draw skipped, checked instead
@@ -2100,7 +2069,6 @@ void BufferCache<P>::BindHostVertexBuffers() {
                 }
                 ++sync_guarded;
             }
-            pass_work = true;
             const Binding& binding = Nx2VertexFast() ? v_buffer[index] : VertexBufferSlot(index);
             Buffer& buffer = slot_buffers[binding.buffer_id];
             // Touch returns at once for a buffer already touched this frame: skip its LRU lookup
@@ -2144,31 +2112,6 @@ void BufferCache<P>::BindHostVertexBuffers() {
             last_index = index;
         }
         flush_bindings();
-        if (pass_skippable && pass_work) {
-            static u32 reported{};
-            if (reported++ < 16) {
-                LOG_ERROR(HW_GPU, "EDEN_NX2_LIGHT_STREAMS_SKIP=2: a light draw's stream pass it "
-                                  "would skip synchronized or bound a stream");
-            }
-        }
-        vertex_pass_mask = pass_mask;
-        vertex_pass_updates = vertex_slot_updates;
-        vertex_pass_engine = maxwell3d;
-        vertex_pass_epoch = ~0ULL;
-        if (streams_skip != 0 && memory_tracker.CpuSetEpoch() == pass_start_epoch) {
-            // Each stream's range was found or left with nothing set at this epoch.
-            bool regions_ok = true;
-            vertex_pass_region_count = 0;
-            for (u32 mask = pass_mask; mask != 0 && regions_ok; mask &= mask - 1) {
-                const Binding& stream = v_buffer[std::countr_zero(mask)];
-                regions_ok = memory_tracker.AddRegions(
-                    stream.device_addr, stream.size, vertex_pass_regions.data(),
-                    vertex_pass_region_count, static_cast<u32>(vertex_pass_regions.size()));
-            }
-            if (regions_ok) {
-                vertex_pass_epoch = pass_start_epoch;
-            }
-        }
         if (Nx2Profile::Enabled()) {
             vertex_note.sync_skipped = sync_skipped;
             vertex_note.sync_would_skip = sync_would_skip;

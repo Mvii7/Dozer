@@ -577,9 +577,6 @@
 # STAGE_COMPUTE=1 (back stages, cut a): compute engine methods run on BC in order, without
 # parking the stages. Off.
 #EDEN_NX2_STAGE_COMPUTE=1
-# LIGHT_STREAMS_SKIP=1: light draws skip the vertex stream pass when nothing changed since the
-# last one. =2 runs it anyway and logs any that did work. Off.
-#EDEN_NX2_LIGHT_STREAMS_SKIP=1
 # MACRO_DUMP=<n>: log the code of the macros called most and <n> of their calls (parameters, data
 # RAM, every write), for writing hand-made versions of them. Logging only.
 #EDEN_NX2_MACRO_DUMP=16
