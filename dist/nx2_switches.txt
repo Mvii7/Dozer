@@ -577,6 +577,11 @@
 # the game's GPU syncpoint waits and when the increment ending each arrived, was parsed and ran.
 # Logging only.
 #EDEN_NX2_SYNC_DIAG=1
+# LOCK_BOOST=1: a game thread that owns a mutex others wait on runs at the game's highest
+# allowed priority until it unlocks (LOCK_BOOST_PRIO=<0-63> picks another one). Differs from the
+# console. =2 only logs every 10 s how many owners it would raise, and from which priority.
+#EDEN_NX2_LOCK_BOOST=1
+#EDEN_NX2_LOCK_BOOST_PRIO=28
 # HLE_RENDER_ENABLE: NVN's render enable macro without the front waiting for the back (the back
 # reads the counters and sets the mode in order). =2 runs the macro and logs differences. Off.
 #EDEN_NX2_HLE_RENDER_ENABLE=1

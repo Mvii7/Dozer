@@ -8,6 +8,12 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- `EDEN_NX2_LOCK_BOOST=1` (off): while a game thread owns a mutex other threads wait on, it
+  runs at the game's highest allowed priority (or `EDEN_NX2_LOCK_BOOST_PRIO`) until it unlocks.
+  Aimed at the first boss fight's slow part, where `SYNC_DIAG` showed the six pinned
+  `VoxelDisplayMeshUpdater` threads holding a shared lock while higher-priority game threads ran
+  on their core. This differs from the console's scheduler. `=2` changes nothing and logs every
+  10 s how many owners it would have raised, and from which priority.
 - `EDEN_NX2_SYNC_DIAG=1` (diagnostics, off): every 10 s, what the game and the GPU threads wait
   on each other for. GPU side: the split front's semaphore acquires (how many went on at once, the
   waits by what met them with their times and the back work queued, the semaphores waited on
