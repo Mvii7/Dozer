@@ -8,6 +8,8 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Profile: the memory stage's light draws in parts on cut a (`light geometry`, `index bind`,
+  `vertex bind`, `light queries`, `light uniform`, `uniform storage/update/binds/record`).
 - `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
   the stage that owns the caches, in the stream's order, instead of on A with the stages parked.
   Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a second for its culling
