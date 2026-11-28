@@ -17,7 +17,9 @@ and `=0` brings back the 2.0.0 code path.
   fence lands. Guest side: per game thread its time in SVCs by kind (sleep, yield, wait
   synchronization, locks, condition variables, address waits, IPC) against its run time, the
   lock, condition variable and address waits another thread's signal ended (how long they waited
-  for the signal, and from the signal to their return), the other SVCs called most, and nvhost
+  for the signal, and from the signal to their return; for lock owners woken over 0.5 ms after
+  the unlock and unlocks over 0.1 ms, which other threads used their core meanwhile and at what
+  priority against theirs), the other SVCs called most, and nvhost
   event waits. The game's GPU syncpoint waits (`nx2:syncpt` slot events): their times, and for
   the increment that ended each, whether the front had parsed it before the wait began, when its
   command list arrived and how long the back took to run it. For telling a guest CPU limit apart from GPU round-trip latency.

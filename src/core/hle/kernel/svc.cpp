@@ -2569,6 +2569,7 @@ void Call(Core::System& system, u32 imm) {
         const s64 ns = Common::Nx2SyncDiag::NowNs() - start;
         diag.NoteSvc(
             thread.GetThreadId(), imm, arg0, arg1, start, ns, thread.GetCpuTime(),
+            static_cast<s32>(kernel.CurrentPhysicalCoreIndex()), thread.GetPriority(),
             [&thread] { return Core::GetThreadName(&thread).value_or("?"); });
     } else if (process.Is64Bit()) {
         Call64(system, imm, args);

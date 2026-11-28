@@ -86,12 +86,22 @@ public:
 
     /// An SVC of the guest thread `id` took `ns` (wall). `cpu_ticks`: the thread's CPU time
     /// (KThread::GetCpuTime, CNTPCT ticks). `name` is called once per thread.
+    /// `core`, `priority`: the thread's emulated core and priority as the SVC returned.
     template <typename NameFunc>
     void NoteSvc(u64 id, u32 imm, s64 arg0, s64 arg1, s64 start_ns, s64 ns, s64 cpu_ticks,
-                 const NameFunc& name) {
+                 s32 core, s32 priority, const NameFunc& name) {
         const SvcKind kind = ClassifySvc(imm, arg0);
         std::scoped_lock lk{mutex};
-        NoteHandoff(imm, arg0, arg1, start_ns, start_ns + ns);
+        NoteHandoff(id, imm, arg0, arg1, start_ns, start_ns + ns, core, priority);
+        if (imm == 0x1B && ns >= SlowUnlockNs) {
+            // The unlock handed the lock to a waiter; the unlocker came back late.
+            NoteOccupants(slow_unlocks, id, core, priority, start_ns, start_ns + ns);
+        }
+        if (core >= 0 && static_cast<size_t>(core) < cores.size()) {
+            Core& ring = cores[core];
+            ring.exits[ring.next % ring.exits.size()] = {start_ns + ns, id, priority};
+            ++ring.next;
+        }
         if (kind == SvcKind::Other) {
             auto& other = others[imm & 0xff];
             ++other.calls;
@@ -157,7 +167,8 @@ private:
     };
     static constexpr std::array<const char*, 3> handoff_names{"lock", "cv", "addr"};
 
-    void NoteHandoff(u32 imm, s64 arg0, s64 arg1, s64 start_ns, s64 end_ns) {
+    void NoteHandoff(u64 id, u32 imm, s64 arg0, s64 arg1, s64 start_ns, s64 end_ns, s32 core,
+                     s32 priority) {
         // svcArbitrateLock(handle, address, tag), svcWaitProcessWideKeyAtomic(address, key,
         // tag, timeout), svcWaitForAddress(address, type, value, timeout).
         const size_t index = imm == 0x1A ? 0 : imm == 0x1C ? 1 : imm == 0x34 ? 2 : 3;
@@ -180,6 +191,115 @@ private:
                           : wake < 500'000   ? 2
                           : wake < 2'000'000 ? 3
                                              : 4];
+        if (index == 0 && wake >= LongWakeNs) {
+            NoteOccupants(long_wakes, id, core, priority, it->second, end_ns);
+        }
+    }
+
+    /// A thread that came back from an SVC late (a lock owner woken >= LongWakeNs after the
+    /// unlock, an unlocker after >= SlowUnlockNs): the other threads seen leaving SVCs on its core
+    /// meanwhile, by their priority against its own (lower value = higher priority). None seen:
+    /// the core ran one thread without SVCs, sat idle, or the thread came back on another core.
+    static constexpr s64 LongWakeNs = 500'000;
+    static constexpr s64 SlowUnlockNs = 100'000;
+    struct Late {
+        u64 count{};
+        s64 ns{};
+        u64 higher{}; ///< A thread of higher priority used its core meanwhile
+        u64 equal{};
+        u64 lower{};
+        u64 none{};
+        std::array<u64, 8> by_core{};
+        std::vector<std::pair<u64, u64>> occupants; ///< Thread id, times seen as the main one
+    };
+    struct Exit {
+        s64 end_ns;
+        u64 id;
+        s32 priority;
+    };
+    struct Core {
+        std::array<Exit, 256> exits{};
+        u64 next{};
+    };
+
+    void NoteOccupants(Late& late, u64 id, s32 core, s32 priority, s64 from_ns, s64 to_ns) {
+        ++late.count;
+        late.ns += to_ns - from_ns;
+        if (core < 0 || static_cast<size_t>(core) >= cores.size()) {
+            ++late.none;
+            return;
+        }
+        ++late.by_core[core];
+        const Core& ring = cores[core];
+        u64 main_id = 0;
+        u64 main_count = 0;
+        s32 best = 0x7fffffff; ///< Highest priority (lowest value) seen
+        std::array<std::pair<u64, u64>, 8> seen{};
+        const u64 count = (std::min<u64>)(ring.next, ring.exits.size());
+        for (u64 i = 0; i < count; ++i) {
+            const Exit& exit = ring.exits[(ring.next - 1 - i) % ring.exits.size()];
+            if (exit.end_ns < from_ns) {
+                break;
+            }
+            if (exit.end_ns > to_ns || exit.id == id) {
+                continue;
+            }
+            best = (std::min)(best, exit.priority);
+            for (auto& [seen_id, times] : seen) {
+                if (seen_id == exit.id || seen_id == 0) {
+                    seen_id = exit.id;
+                    if (++times > main_count) {
+                        main_count = times;
+                        main_id = exit.id;
+                    }
+                    break;
+                }
+            }
+        }
+        if (main_id == 0) {
+            ++late.none;
+            return;
+        }
+        if (best < priority) {
+            ++late.higher;
+        } else if (best == priority) {
+            ++late.equal;
+        } else {
+            ++late.lower;
+        }
+        for (auto& [occupant, times] : late.occupants) {
+            if (occupant == main_id) {
+                ++times;
+                return;
+            }
+        }
+        late.occupants.emplace_back(main_id, 1);
+    }
+
+    std::string LateLine(const Late& late, const char* what) {
+        if (late.count == 0) {
+            return fmt::format("{}: none", what);
+        }
+        std::vector<std::pair<u64, u64>> occupants = late.occupants;
+        std::ranges::sort(occupants, [](const auto& a, const auto& b) { return a.second > b.second; });
+        std::string top;
+        for (size_t i = 0; i < occupants.size() && i < 4; ++i) {
+            const Thread* thread = Find(occupants[i].first);
+            top += fmt::format("{}{} t{} {}", i == 0 ? "" : ", ",
+                               thread != nullptr ? thread->name : "?", occupants[i].first,
+                               occupants[i].second);
+        }
+        std::string per_core;
+        for (size_t c = 0; c < late.by_core.size(); ++c) {
+            if (late.by_core[c] != 0) {
+                per_core += fmt::format("{}{}:{}", per_core.empty() ? "" : " ", c, late.by_core[c]);
+            }
+        }
+        return fmt::format("{}: {} ({:.1f} ms; cores {}), on their core meanwhile a thread of "
+                           "higher priority {}, equal {}, lower {}, none seen {}; seen most: {}",
+                           what, late.count, static_cast<double>(late.ns) / 1e6, per_core,
+                           late.higher, late.equal, late.lower, late.none,
+                           top.empty() ? "-" : top);
     }
 
     Thread* Find(u64 id) {
@@ -278,6 +398,11 @@ private:
                                       top_other[i], per_s(static_cast<double>(top_other_calls[i])),
                                       per_s(static_cast<double>(others[top_other[i]].ns)) / 1e6);
         }
+        LOG_INFO(Kernel_SVC, "Late SVC returns in {:.1f} s (EDEN_NX2_SYNC_DIAG): {} | {}", seconds,
+                 LateLine(long_wakes, "lock owners woken over 0.5 ms after the unlock"),
+                 LateLine(slow_unlocks, "unlocks over 0.1 ms"));
+        long_wakes = {};
+        slow_unlocks = {};
         LOG_INFO(Kernel_SVC,
                  "Guest threads in {:.1f} s, most running first, ms/s (EDEN_NX2_SYNC_DIAG): {} | "
                  "waits a signal ended (wakes under 20/100/500/2000 us and over): {} | other SVCs: "
@@ -304,6 +429,9 @@ private:
     std::array<std::unordered_map<u64, s64>, 3> signals; ///< Last signal by key: lock, cv, addr
     std::array<Handoff, 3> handoffs{};
     std::array<Kind, 0x100> others{};
+    std::array<Core, 8> cores{};
+    Late long_wakes;
+    Late slow_unlocks;
     s64 window_start{};
     std::array<std::atomic<u64>, static_cast<size_t>(EventWait::Count)> event_waits{};
 };

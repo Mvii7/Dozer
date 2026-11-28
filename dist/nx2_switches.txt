@@ -572,7 +572,8 @@
 # front's acquires (what met them, wait times, top semaphores), their drains (queued work, how much
 # came after the release they needed), the front's sleeps, how long releases take to run on the
 # back, QMD fence releases; per guest thread its time in SVCs by kind against its run time, and
-# for lock/cv/address waits a signal ended, the time to the signal and from it to the return;
+# for lock/cv/address waits a signal ended, the time to the signal and from it to the return
+# (and for late ones, which threads held their core);
 # the game's GPU syncpoint waits and when the increment ending each arrived, was parsed and ran.
 # Logging only.
 #EDEN_NX2_SYNC_DIAG=1
