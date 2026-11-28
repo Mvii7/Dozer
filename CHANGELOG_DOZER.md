@@ -8,6 +8,11 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- `hwopus` 100 (`GetClientSession`) hands out a Switch 2 hardware audio codec session: its manager
+  and instance work buffer sizes, and decoding Opus and multistream Opus on the host. Auto-stubbed
+  with zeros, the Duskbloods network test called a null function pointer in
+  `nn::codec::hwacod::shim::WorkBufferSizeCalculator` right after its first frame. The shared
+  Opus decode objects are left as they were. Ported from Lichii.
 - Switch 2 GPU characteristics report `SUPPORT_REMAP` (bit 35) for the Duskbloods network test
   (`EDEN_NX2_SPARSE_REMAP=1` for any title). In a Dozer and a Lichii log of the same title, every
   memory registration (`nx2:gpu` 101) had a different flag word, and the game destroyed its

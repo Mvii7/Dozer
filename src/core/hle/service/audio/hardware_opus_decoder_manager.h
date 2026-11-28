@@ -13,6 +13,8 @@
 namespace Service::Audio {
 
 class IHardwareOpusDecoder;
+class IClientSession;
+class HardwareAudioCodecTags;
 
 using AudioCore::OpusDecoder::OpusMultiStreamParameters;
 using AudioCore::OpusDecoder::OpusMultiStreamParametersEx;
@@ -39,6 +41,8 @@ private:
                                      OpusParametersEx params, u32 tmem_size,
                                      InCopyHandle<Kernel::KTransferMemory> tmem_handle);
     Result GetWorkBufferSizeEx(Out<u32> out_size, OpusParametersEx params);
+    Result GetClientSession(Out<SharedPointer<IClientSession>> out_client);
+    void GetClientSessionRequest(HLERequestContext& ctx);
     Result OpenHardwareOpusDecoderForMultiStreamEx(
         Out<SharedPointer<IHardwareOpusDecoder>> out_decoder,
         InLargeData<OpusMultiStreamParametersEx, BufferAttr_HipcPointer> params, u32 tmem_size,
@@ -51,6 +55,7 @@ private:
 
     Core::System& system;
     AudioCore::OpusDecoder::OpusDecoderManager impl;
+    std::shared_ptr<HardwareAudioCodecTags> codec_tags;
 };
 
 } // namespace Service::Audio
