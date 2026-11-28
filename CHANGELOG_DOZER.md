@@ -8,6 +8,11 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Orbitals boot: ported from Lichii and Orchid. `hwopus` command 100 (the Switch 2 hardware
+  audio codec client session, hwacod) is implemented, so the game's codec setup no longer aborts
+  with 2010-0212. A native QMD release with a four-word structure (payload and timestamp) is
+  decoded instead of failing the launch, and an undecodable release slot is skipped on its own
+  rather than dropping the others.
 - Profile: the memory stage's light draws in parts on cut a (`light geometry`, `index bind`,
   `vertex bind`, `light queries`, `light uniform`, `uniform storage/update/binds/record`).
 - `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
