@@ -180,6 +180,8 @@ public:
     const void* nzcv_live_pos = nullptr;
     const void* nzcv_flags_pos = nullptr;
     const void* nzcv_flags_inst = nullptr;
+    // FPCompare also loads its NZCV result into the host flags (A64 fp_compare_host_flags).
+    bool fp_compare_host_flags = false;
 
     // Address folding (A64 fold_address_offsets), per block: Add64(base, disp) instructions whose
     // only use is the address of a fastmem access. The Add is not emitted (its value is the base);

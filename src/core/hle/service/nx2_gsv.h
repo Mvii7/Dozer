@@ -29,6 +29,7 @@
 #include "common/display_hdr.h"
 #include "common/div_ceil.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_sync_diag.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "core/core.h"
@@ -260,9 +261,18 @@ private:
         auto& manager = system.Host1x().GetSyncpointManager();
         // The action runs on the GPU thread under the manager's lock, or inline if the value is
         // already reached.
+        // EDEN_NX2_SYNC_DIAG: the wait's request, for its time and what it waited for.
+        const s64 diag_request = Common::Nx2SyncDiag::On() ? Common::Nx2SyncDiag::NowNs() : 0;
+        const u32 diag_current = diag_request != 0 ? manager.GetGuestSyncpointValue(syncpoint) : 0;
         request.handle = manager.RegisterGuestAction(
             syncpoint, static_cast<u32>(value),
-            [shared = m_shared, &kernel = system.Kernel(), &request, event] {
+            [shared = m_shared, &kernel = system.Kernel(), &request, event, diag_request,
+             diag_current, syncpoint, target = static_cast<u32>(value)] {
+                if (diag_request != 0) {
+                    Common::Nx2SyncDiag::Syncpoints::Get().NoteWait(
+                        syncpoint, target, diag_current, diag_request,
+                        Common::Nx2SyncDiag::NowNs());
+                }
                 std::scoped_lock lk{shared->mutex};
                 if (!shared->alive) {
                     return;
