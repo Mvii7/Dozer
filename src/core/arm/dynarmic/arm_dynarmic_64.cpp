@@ -340,8 +340,8 @@ void Fit(const ReadyBlocks& ready, size_t fitted) {
 
 } // namespace JitBlockList
 
-// EDEN_NX2_MEMSET_HLE=1 / EDEN_NX2_MEMCPY_HLE=1: the SDK's memset / memcpy and memmove run as
-// host code instead of JIT loops that move 32 bytes per pass and reload their registers each
+// EDEN_NX2_MEMSET_HLE / EDEN_NX2_MEMCPY_HLE (on with the x64 JIT; =0 off): the SDK's memset /
+// memcpy and memmove run as host code instead of JIT loops that move 32 bytes per pass and reload their registers each
 // time. They are found by their code: when the JIT reads a function's first instruction, it gets
 // a reserved SVC, handled in CallSVC without leaving the JIT. =2 only finds them and counts the
 // calls; the guest code still runs.
@@ -359,8 +359,13 @@ constexpr u32 SvcWord(Function function) {
 }
 
 int ReadMode(const char* name) {
+#if defined(_M_X64) || defined(__x86_64__)
+    constexpr int Default = 1;
+#else
+    constexpr int Default = 0;
+#endif
     const char* v = std::getenv(name);
-    return v != nullptr && (v[0] == '1' || v[0] == '2') ? v[0] - '0' : 0;
+    return v != nullptr && v[0] >= '0' && v[0] <= '2' ? v[0] - '0' : Default;
 }
 
 int Mode(Function function) {
@@ -1039,10 +1044,10 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // address: the CPU's return predictor predicts guest returns instead of one shared
         // indirect jump through the return stack buffer (multicore only, no cycle counter).
         config.host_call_return = !config.enable_cycle_counting;
-        // EDEN_NX2_JIT_SCALAR_FWD=1: scalar FP results stay in host vector registers between
-        // instructions instead of round-tripping through the guest state and a GPR.
+        // EDEN_NX2_JIT_SCALAR_FWD (on; =0 off): scalar FP results stay in host vector registers
+        // between instructions instead of round-tripping through the guest state and a GPR.
         const char* scalar_fwd = std::getenv("EDEN_NX2_JIT_SCALAR_FWD");
-        config.scalar_vector_forwarding = scalar_fwd != nullptr && scalar_fwd[0] == '1';
+        config.scalar_vector_forwarding = scalar_fwd == nullptr || scalar_fwd[0] != '0';
         // EDEN_NX2_JIT_FCMP_FLAGS=1: FCMP also leaves its result in the host flags for an FCSEL,
         // CSEL or B.cond right after it, which then skip reloading NZCV from the guest state.
         const char* fcmp_flags = std::getenv("EDEN_NX2_JIT_FCMP_FLAGS");

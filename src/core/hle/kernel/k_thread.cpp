@@ -71,12 +71,13 @@ static void ResetThreadContext64(Kernel::Svc::ThreadContext& ctx, u64 stack_top,
 
 namespace Kernel {
     namespace LockBoost {
-        // EDEN_NX2_LOCK_BOOST: while a guest thread owns a mutex others wait on, raise it to
-        // the process's highest allowed priority until it unlocks. 2 only logs where it would.
+        // EDEN_NX2_LOCK_BOOST (on; =0 off): while a guest thread owns a mutex others wait on,
+        // raise it to the process's highest allowed priority until it unlocks. 2 only logs where
+        // it would.
         int Mode() {
             static const int mode = [] {
                 const char* v = std::getenv("EDEN_NX2_LOCK_BOOST");
-                return v != nullptr && (v[0] == '1' || v[0] == '2') ? v[0] - '0' : 0;
+                return v != nullptr && (v[0] == '0' || v[0] == '2') ? v[0] - '0' : 1;
             }();
             return mode;
         }

@@ -8,19 +8,24 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
-- `EDEN_NX2_MEMSET_HLE=1` (CPU, off): the SDK's `memset` runs as host code. In Donkey Kong
+- On by default (`=0` turns each off): `EDEN_NX2_LOCK_BOOST`, `EDEN_NX2_JIT_SCALAR_FWD`,
+  `EDEN_NX2_MEMSET_HLE` and `EDEN_NX2_MEMCPY_HLE` (the last two with the x64 JIT). In Donkey
+  Kong Bananza's first boss fight (Windows, CPU accuracy Auto) the late part went from 29.4 ms
+  per frame (p95 53.3) without the JIT switch to 25.5 ms (p95 33.9) with it, and the end from
+  37.0 ms to 33.5 ms with the memset/memcpy switches; Mario Kart World runs with them too.
+- `EDEN_NX2_MEMSET_HLE` (CPU): the SDK's `memset` runs as host code. In Donkey Kong
   Bananza it is the hottest guest code at the end of the first boss fight (about 6% of the main
   thread), and the JIT ran it 32 bytes per loop pass, reloading its registers each time. It is
   found by its instructions; writes go through the emulator's memory functions, so GPU memory
   tracking sees them. `=2` only finds it and logs the calls and sizes every 10 s.
-- `EDEN_NX2_MEMCPY_HLE=1` (CPU, off): the same for the SDK's `memcpy` and `memmove`, which the
+- `EDEN_NX2_MEMCPY_HLE` (CPU): the same for the SDK's `memcpy` and `memmove`, which the
   main thread and the GameUpdater threads call through the fight. A `memcpy` with overlapping
   ranges still runs the guest code. The 10 s line ("SDK functions as host code") covers all three.
 - `EDEN_NX2_JIT_FCMP_FLAGS=1` (CPU JIT, off): a float compare (FCMP) that is followed right away
   by an FCSEL, CSEL or conditional branch also loads its result into the host flags, so the
   reader uses them instead of reloading NZCV from the guest state. Startup now logs which JIT
   switches are on ("JIT switches: ...").
-- `EDEN_NX2_JIT_SCALAR_FWD=1` (CPU JIT, off): a scalar float written to a vector register is
+- `EDEN_NX2_JIT_SCALAR_FWD` (CPU JIT): a scalar float written to a vector register is
   handed straight to the next instruction that reads it, instead of being stored to the guest
   state and read back, and taking element 0 of a scalar is the scalar itself. Scalar float code
   then stays in host vector registers instead of going through memory and a GPR for every
@@ -36,7 +41,7 @@ and `=0` brings back the 2.0.0 code path.
   module+offset), and the instruction words of the hottest code with the size of the host code
   compiled for it. Once per run, the host code of up to 40 of the hottest blocks is logged too,
   to see how the JIT translated them. x64 JIT only.
-- `EDEN_NX2_LOCK_BOOST=1` (off): while a game thread owns a mutex other threads wait on, it
+- `EDEN_NX2_LOCK_BOOST`: while a game thread owns a mutex other threads wait on, it
   runs at the game's highest allowed priority (or `EDEN_NX2_LOCK_BOOST_PRIO`) until it unlocks.
   Aimed at the first boss fight's slow part, where `SYNC_DIAG` showed the six pinned
   `VoxelDisplayMeshUpdater` threads holding a shared lock while higher-priority game threads ran

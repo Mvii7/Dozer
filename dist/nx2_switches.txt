@@ -45,18 +45,18 @@
 # is compiled by the other cores while they have nothing to run, instead of by each one in the
 # frame it first runs it (x64 only).
 #EDEN_NX2_JIT_IDLE_COMPILE=0
-# JIT_SCALAR_FWD=1 (off): scalar float values stay in host vector registers between
+# JIT_SCALAR_FWD (on; =0 off): scalar float values stay in host vector registers between
 # instructions instead of going through the guest state and a GPR (x64 only).
-#EDEN_NX2_JIT_SCALAR_FWD=1
+#EDEN_NX2_JIT_SCALAR_FWD=0
 # JIT_FCMP_FLAGS=1 (off): a float compare leaves its result in the host flags for an FCSEL,
 # CSEL or B.cond right after it, which then skip reloading the flags from memory (x64 only).
 #EDEN_NX2_JIT_FCMP_FLAGS=1
-# MEMSET_HLE=1 (off): the SDK's memset runs as host code instead of guest code (found by its
-# instructions). =2 only finds it and logs how it is called every 10 s.
-#EDEN_NX2_MEMSET_HLE=1
-# MEMCPY_HLE=1 (off): the same for the SDK's memcpy and memmove (a memcpy with overlapping
-# ranges still runs the guest code). =2 only finds them and logs the calls.
-#EDEN_NX2_MEMCPY_HLE=1
+# MEMSET_HLE (on with the x64 JIT; =0 off): the SDK's memset runs as host code instead of guest
+# code (found by its instructions). =2 only finds it and logs how it is called every 10 s.
+#EDEN_NX2_MEMSET_HLE=0
+# MEMCPY_HLE (on with the x64 JIT; =0 off): the same for the SDK's memcpy and memmove (a memcpy
+# with overlapping ranges still runs the guest code). =2 only finds them and logs the calls.
+#EDEN_NX2_MEMCPY_HLE=0
 
 # --- GPU thread shortcuts (on by default; =0 as before; added by Dozer) ---
 # =2 keeps them on and logs what they would get wrong: VERTEX_CLEAN, LIGHT_SYNC_SKIP,
@@ -595,10 +595,10 @@
 # core about once per GUEST_PROFILE_US (default 1000).
 #EDEN_NX2_GUEST_PROFILE=1
 #EDEN_NX2_GUEST_PROFILE_US=1000
-# LOCK_BOOST=1: a game thread that owns a mutex others wait on runs at the game's highest
-# allowed priority until it unlocks (LOCK_BOOST_PRIO=<0-63> picks another one). Differs from the
-# console. =2 only logs every 10 s how many owners it would raise, and from which priority.
-#EDEN_NX2_LOCK_BOOST=1
+# LOCK_BOOST (on; =0 off): a game thread that owns a mutex others wait on runs at the game's
+# highest allowed priority until it unlocks (LOCK_BOOST_PRIO=<0-63> picks another one). Differs
+# from the console. =2 only logs every 10 s how many owners it would raise, and from which priority.
+#EDEN_NX2_LOCK_BOOST=0
 #EDEN_NX2_LOCK_BOOST_PRIO=28
 # HLE_RENDER_ENABLE: NVN's render enable macro without the front waiting for the back (the back
 # reads the counters and sets the mode in order). =2 runs the macro and logs differences. Off.
