@@ -74,7 +74,12 @@ function(yuzu_find_nxformat)
         endif()
     endif()
 
-    find_package(nxformat ${version} REQUIRED CONFIG PATHS "${root}/lib/cmake/nxformat" NO_DEFAULT_PATH)
+    find_package(nxformat ${version} CONFIG PATHS "${root}/lib/cmake/nxformat" NO_DEFAULT_PATH)
+    if (NOT nxformat_FOUND)
+        message(WARNING "NX converter disabled: no nxformat ${version} in ${root}. "
+                        "Loading .nx games is not affected.")
+        return()
+    endif()
     set_target_properties(nxformat::static_nozstd PROPERTIES IMPORTED_GLOBAL TRUE)
     set_property(TARGET nxformat::static_nozstd APPEND PROPERTY INTERFACE_LINK_LIBRARIES zstd::zstd)
     if (MSVC)
