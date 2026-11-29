@@ -112,6 +112,29 @@ bool KSystemControl::Init::ShouldIncreaseThreadResourceLimit() {
     return true;
 }
 
+namespace {
+u64 g_application_program_id{};
+bool g_pool_growth_dropped{};
+
+// The Duskbloods network test's heap asks for more than the 12 GB arrangement leaves, and the game
+// also asks for remote memory (InfoType 31), which the application pool backs. From Lichii.
+constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
+constexpr size_t DuskbloodsPoolGrowth = 1152_MiB;
+constexpr size_t DuskbloodsRemoteMemorySize = 512_MiB;
+} // Anonymous namespace
+
+void KSystemControl::SetApplicationProgramId(u64 program_id) {
+    g_application_program_id = program_id;
+    g_pool_growth_dropped = false;
+}
+
+size_t KSystemControl::Nx2RemoteMemorySize() {
+    // The pool backs it: with the growth dropped there is nothing behind it.
+    return g_application_program_id == DuskbloodsNetworkTestProgramId && !g_pool_growth_dropped
+               ? DuskbloodsRemoteMemorySize
+               : 0;
+}
+
 std::size_t KSystemControl::Init::GetApplicationPoolSize() {
     // Get the base pool size.
     const size_t base_pool_size = []() -> size_t {
@@ -138,7 +161,18 @@ std::size_t KSystemControl::Init::GetApplicationPoolSize() {
     }();
 
     // Return (possibly) adjusted size.
-    return base_pool_size;
+    return base_pool_size + GetApplicationPoolGrowth();
+}
+
+std::size_t KSystemControl::Init::GetApplicationPoolGrowth() {
+    if (g_application_program_id != DuskbloodsNetworkTestProgramId || g_pool_growth_dropped) {
+        return 0;
+    }
+    return DuskbloodsPoolGrowth + DuskbloodsRemoteMemorySize;
+}
+
+void KSystemControl::Init::DropApplicationPoolGrowth() {
+    g_pool_growth_dropped = true;
 }
 
 size_t KSystemControl::Init::GetAppletPoolSize() {
