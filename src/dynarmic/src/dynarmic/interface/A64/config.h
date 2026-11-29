@@ -345,6 +345,10 @@ struct UserConfig {
     /// of reloading NZCV from the guest state (the state is still written).
     bool reuse_host_flags = false;
 
+    /// x64 only, with reuse_host_flags. FCMP also leaves its NZCV in the host flags, so a
+    /// following FCSEL, CSEL or B.cond reads them instead of reloading NZCV from the guest state.
+    bool fp_compare_host_flags = false;
+
     /// x64 only, without cycle counting and with omit_block_frame. BL and BLR become a host
     /// `call` and RET a host `ret` once the guest return address matches the one the call
     /// pushed (else the fast dispatcher runs), so the host's return predictor predicts guest

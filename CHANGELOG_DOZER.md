@@ -8,6 +8,10 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- `EDEN_NX2_JIT_FCMP_FLAGS=1` (CPU JIT, off): a float compare (FCMP) that is followed right away
+  by an FCSEL, CSEL or conditional branch also loads its result into the host flags, so the
+  reader uses them instead of reloading NZCV from the guest state. Startup now logs which JIT
+  switches are on ("JIT switches: ...").
 - `EDEN_NX2_JIT_SCALAR_FWD=1` (CPU JIT, off): a scalar float written to a vector register is
   handed straight to the next instruction that reads it, instead of being stored to the guest
   state and read back, and taking element 0 of a scalar is the scalar itself. Scalar float code

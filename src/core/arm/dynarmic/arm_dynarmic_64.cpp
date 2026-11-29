@@ -784,6 +784,16 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // instructions instead of round-tripping through the guest state and a GPR.
         const char* scalar_fwd = std::getenv("EDEN_NX2_JIT_SCALAR_FWD");
         config.scalar_vector_forwarding = scalar_fwd != nullptr && scalar_fwd[0] == '1';
+        // EDEN_NX2_JIT_FCMP_FLAGS=1: FCMP also leaves its result in the host flags for an FCSEL,
+        // CSEL or B.cond right after it, which then skip reloading NZCV from the guest state.
+        const char* fcmp_flags = std::getenv("EDEN_NX2_JIT_FCMP_FLAGS");
+        config.fp_compare_host_flags = fcmp_flags != nullptr && fcmp_flags[0] == '1';
+        static std::once_flag jit_switches_logged;
+        std::call_once(jit_switches_logged, [&] {
+            LOG_INFO(Core_ARM, "JIT switches: EDEN_NX2_JIT_SCALAR_FWD={} EDEN_NX2_JIT_FCMP_FLAGS={} (host flag reuse {})",
+                     config.scalar_vector_forwarding ? 1 : 0, config.fp_compare_host_flags ? 1 : 0,
+                     config.reuse_host_flags ? "on" : "off");
+        });
     }
 #endif
     m_jit.emplace(config);
