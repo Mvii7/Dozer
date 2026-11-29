@@ -138,3 +138,30 @@ TEST_CASE("Ampere: a linked NOINC call ends the capture at its callee's RET", "[
     REQUIRE(end == 3);
     REQUIRE(LowerToMaxwell(std::span{program}.first(4)));
 }
+
+// Compute shaders from an Orbitals gameplay log, whose dispatches were skipped.
+TEST_CASE("Ampere: the surface, gradient, reduction and conversion forms of Orbitals' compute lower",
+          "[video_core]") {
+    constexpr std::array<Instruction, 15> instructions{{
+        {{0x04057b97, 0x20c00400, 0x001e0100, 0x000f6200}}, // SULD, buffer
+        {{0x00047b97, 0xa0c00000, 0x001e0f00, 0x000f6400}}, // SULD, 3D
+        {{0x04008b97, 0x20c00000, 0x001e0100, 0x00016200}}, // SULD under a guard
+        {{0x06067f6c, 0x20000400, 0x0c1e01ff, 0x000fc200}}, // TXD, uniform handle
+        {{0x0c0c7f6c, 0x20000400, 0x081e02ff, 0x00014400}},
+        {{0x0100759f, 0x20c00400, 0x0010e000, 0x001fe200}}, // SURED
+        {{0x070573c4, 0x00000000, 0x00004000, 0x000e6a00}}, // REDUX.OR
+        {{0x04060899, 0x0000001c, 0x0800063f, 0x000fe200}}, // USHF under a UP guard
+        {{0x06047b6f, 0x00c00000, 0x00000703, 0x000f4400}}, // TXQ, three channels
+        {{0xff007387, 0x00000000, 0x00100a00, 0x0001e400}}, // local spill
+        {{0x001b7305, 0x4000002b, 0x00207000, 0x000e7000}}, // F2I
+        {{0x000d7306, 0x10000000, 0x00001000, 0x000e6200}}, // I2F
+        {{0x00057306, 0x10000003, 0x00001000, 0x000e6200}},
+        {{0x00037306, 0x20000000, 0x00001000, 0x000e7000}},
+        {{0x040a7b97, 0x20c00400, 0x001e0100, 0x000f6200}},
+    }};
+    for (const auto& instruction : instructions) {
+        const auto lowered = Lower(instruction);
+        INFO(lowered.error);
+        REQUIRE(lowered);
+    }
+}

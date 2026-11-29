@@ -8,6 +8,12 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Native shader lowering, from Lichii, for the compute dispatches Orbitals makes in gameplay (about
+  40 distinct shaders were rejected and their dispatches skipped): surface loads on buffer and 3D
+  surfaces (`0xb97`), TXD with a uniform handle (`0xf6c`), SURED (`0x59f`/`0x3a0`), REDUX with MIN,
+  AND, OR, XOR and signed order (`0x3c4`), USHF under a uniform guard and the left funnel
+  (`0x899`), TXQ with up to four channels and the TXQ.B forms (`0xb6f`/`0x370`/`0xf6f`), the
+  F2I and I2F conversion modes (`0x305`, `0x306`) and the local scalar spill (`0x387`).
 - Orbitals audio: `auddmg:u`/`audsmx:u` are Orchid's implementation, which plays the game's output
   on a host sink stream. With the previous (main's) services Orbitals listed the device again and
   again and never created an audio stream, so the menu had no sound.
