@@ -71,6 +71,7 @@ static void ResetThreadContext64(Kernel::Svc::ThreadContext& ctx, u64 stack_top,
 } // namespace
 
 namespace Kernel {
+    namespace {
     namespace LockBoost {
         // EDEN_NX2_LOCK_BOOST (on for Switch 2 titles; =1 also for others, =0 off): while a guest
         // thread owns a mutex others wait on, raise it to just below the game's highest-priority
@@ -182,6 +183,7 @@ namespace Kernel {
             stats.window_ns = now;
         }
     } // namespace LockBoost
+    } // namespace
 
     namespace {
 
