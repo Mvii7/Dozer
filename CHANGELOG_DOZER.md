@@ -26,6 +26,9 @@ and `=0` brings back the 2.0.0 code path.
   (the shift clamps at 32), which 32 rejected Orbitals vertex shaders used.
 - `EDEN_NX2_AMPERE_REJECT=<hex opcodes>` (diagnostic, none): rejects native programs using those
   opcodes as before, to find which lowering a rendering fault comes from.
+- Native shader lowering: USHF on uniform registers above UR15 (`0x899`) and SUATOM (`0x593`).
+  Orbitals' menu background is drawn by the vertex shaders using `0x419`; with those rejected it is
+  black, and with its other rejected shaders and dispatches the picture was incomplete.
 - Native shader lowering, the rest of Orbitals' rejects: MATCH.ALL on one word (`0x3a1`), 1D and
   buffer surface stores with a partial channel mask and strong stores (`0xb9b`), a shift by a
   constant-buffer amount (`0xa19`) and the bindless gather with a texel offset (`0xf63`).

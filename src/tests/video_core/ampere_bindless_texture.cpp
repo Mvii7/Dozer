@@ -108,3 +108,11 @@ TEST_CASE("Ampere: a warp match and a constant-amount shift lower", "[video_core
     REQUIRE(Lower({{0x08ff73a1, 0x00000000, 0x00000000, 0x000e2400}}));
     REQUIRE(Lower({{0xff007a19, 0x01000000, 0x00011e04, 0x000fe400}}));
 }
+
+TEST_CASE("Ampere: a uniform shift of UR16 and a surface atomic lower", "[video_core]") {
+    // USHF.R.U32.HI UR17, URZ, 20, UR16: a uniform register above UR15.
+    const auto shift = Lower({{0x3f117899, 0x00000014, 0x08011610, 0x000fe200}});
+    REQUIRE(shift);
+    REQUIRE(shift.instructions.front() == 0x382800000147e8e9ULL);
+    REQUIRE(Contains(Lower({{0x01017593, 0x20c00003, 0x001ee000, 0x000ea400}}).instructions, "SUATOM"));
+}
