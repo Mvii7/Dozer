@@ -1129,6 +1129,10 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
     default:
         break;
     }
+    // The caller's GPU work (DMA buffer/image copies, indirect dispatches, query writes) uses
+    // these bytes: unmarked, a later upload to them in the same command buffer was reordered in
+    // front of that work.
+    buffer.MarkUsage(buffer.Offset(device_addr), size);
 
     return {&buffer, buffer.Offset(device_addr)};
 }
@@ -2083,14 +2087,16 @@ void BufferCache<P>::BindHostVertexBuffers() {
             const u64 sync_epoch = memory_tracker.CpuSetEpoch();
             SynchronizeBuffer(buffer, binding.device_addr, binding.size);
             vertex_synced_epoch[index] = sync_epoch;
+            const u32 offset = buffer.Offset(binding.device_addr);
+            // Still read by this draw when the binding is unchanged: unmarked, a later upload to
+            // these vertices was reordered in front of this draw.
+            buffer.MarkUsage(offset, binding.size);
             if (!flags[Dirty::VertexBuffer0 + index]) {
                 flush_bindings();
                 continue;
             }
             flags[Dirty::VertexBuffer0 + index] = false;
             const u32 stride = maxwell3d->regs.vertex_streams[index].stride;
-            const u32 offset = buffer.Offset(binding.device_addr);
-            buffer.MarkUsage(offset, binding.size);
             if constexpr (!IS_OPENGL) {
                 // Each changed stream on its own (~40 bytes recorded) instead of in a batch
                 // carrying four 32-entry arrays (~1.3 KiB a record: a full command chunk,
@@ -3678,6 +3684,17 @@ void BufferCache<P>::MappedUploadMemory([[maybe_unused]] Buffer& buffer,
         }
         const bool can_reorder = runtime.CanReorderUpload(buffer, copies);
         runtime.CopyBuffer(buffer, upload_staging.buffer, copies, true, can_reorder);
+        MarkUploaded(buffer, copies);
+    }
+}
+
+template <class P>
+void BufferCache<P>::MarkUploaded(Buffer& buffer, std::span<const BufferCopy> copies) {
+    // An upload that stayed in this command buffer (its region was in use, or the stream buffer
+    // was full) did not mark its bytes: a later upload to them was reordered in front of it, and
+    // this older copy overwrote the newer data.
+    for (const BufferCopy& copy : copies) {
+        buffer.MarkUsage(copy.dst_offset, copy.size);
     }
 }
 
@@ -3724,6 +3741,7 @@ void BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, size_t copy_
         std::memcpy(src_pointer, inlined_buffer.data(), copy_size);
         const bool can_reorder = runtime.CanReorderUpload(buffer, copies);
         runtime.CopyBuffer(buffer, upload_staging.buffer, copies, true, can_reorder);
+        MarkUploaded(buffer, copies);
     } else {
         buffer.ImmediateUpload(buffer.Offset(dest_address), inlined_buffer.first(copy_size));
     }
@@ -3816,6 +3834,7 @@ bool BufferCache<P>::FlushInlineBatch(InlineBatch& batch) {
         // gives the same while nothing marked a use since.
         const bool can_reorder = batch.can_reorder && runtime.CanReorderUpload(buffer, copies);
         runtime.CopyBuffer(buffer, upload_staging.buffer, copies, true, can_reorder);
+        MarkUploaded(buffer, copies);
     } else {
         for (const BufferCopy& copy : batch.copies) {
             buffer.ImmediateUpload(copy.dst_offset,

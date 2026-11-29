@@ -747,6 +747,8 @@ private:
 
     void BindHostIndexBuffer();
 
+    void MarkUploaded(Buffer& buffer, std::span<const BufferCopy> copies);
+
     void BindHostVertexBuffers();
 
     /// EDEN_NX2_GPU_PROFILE: notes the streams a draw binds (BindHostVertexBuffers).
