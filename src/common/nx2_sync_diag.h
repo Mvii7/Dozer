@@ -260,13 +260,17 @@ private:
                 svc_ns += kind.ns;
                 calls += kind.calls;
             }
-            if (calls != 0) {
+            const bool address_waiter = std::ranges::any_of(addresses, [&](const auto& entry) {
+                return std::ranges::any_of(entry.second.waiters,
+                                           [&](const auto& w) { return w.first == thread.id; });
+            });
+            if (calls != 0 && address_waiter) {
                 busy.emplace_back(window_ns - svc_ns, thread.id);
             }
         }
         std::ranges::sort(busy, [](const auto& a, const auto& b) { return a.first > b.first; });
         std::string line;
-        for (size_t t = 0; t < busy.size() && t < 4; ++t) {
+        for (size_t t = 0; t < busy.size() && t < 6; ++t) {
             const u64 id = busy[t].second;
             std::vector<std::tuple<s64, u64, const Address*>> mine; ///< ns, address, info
             for (const auto& [key, address] : addresses) {
@@ -591,7 +595,7 @@ private:
                  "thread, waits ended by thread, wait types less/decrement/equal/equal64): {}",
                  seconds, AddressLine(seconds));
         LOG_INFO(Kernel_SVC,
-                 "Address waits of the threads running most in {:.1f} s (EDEN_NX2_SYNC_DIAG): {}",
+                 "Address waits of the threads running most (of those with address waits) in {:.1f} s (EDEN_NX2_SYNC_DIAG): {}",
                  seconds, BusyAddressLine(seconds, now_ns - window_start));
         addresses.clear();
         long_wakes = {};
