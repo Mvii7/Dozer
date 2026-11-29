@@ -2553,8 +2553,9 @@ void Call(Core::System& system, u32 imm) {
         LOG_DEBUG(Kernel_SVC, "Switch 2 svc 0x80 addr={:#x} size={:#x} mask={:#x} attr={:#x} -> {:#x}",
                   address, size, mask, attr, result.raw);
         args[0] = result.raw;
-    } else if (Common::Nx2SyncDiag::On()) {
+    } else if (Common::Nx2SyncDiag::On() && imm != 0x07 && imm != 0x0A) {
         // EDEN_NX2_SYNC_DIAG: the thread's time in the SVC (it may come back on another core).
+        // Not ExitProcess/ExitThread: the thread may be torn down when they return.
         auto& thread = GetCurrentThread(kernel);
         auto& diag = Common::Nx2SyncDiag::GuestThreads::Get();
         const s64 arg0 = static_cast<s64>(GetArg64(args, 0));

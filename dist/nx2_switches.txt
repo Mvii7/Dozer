@@ -51,8 +51,9 @@
 # JIT_FCMP_FLAGS=1 (off): a float compare leaves its result in the host flags for an FCSEL,
 # CSEL or B.cond right after it, which then skip reloading the flags from memory (x64 only).
 #EDEN_NX2_JIT_FCMP_FLAGS=1
-# MEMSET_HLE (on with the x64 JIT; =0 off): the SDK's memset runs as host code instead of guest
-# code (found by its instructions). =2 only finds it and logs how it is called every 10 s.
+# MEMSET_HLE (on with the x64 JIT, multicore only; =0 off): the SDK's memset runs as host code
+# instead of guest code (found by its instructions). =2 only finds it and logs how it is called
+# every 10 s. The switches take 0/1/2 (or off/on, false/true, no/yes).
 #EDEN_NX2_MEMSET_HLE=0
 # MEMCPY_HLE (on with the x64 JIT; =0 off): the same for the SDK's memcpy and memmove (a memcpy
 # with overlapping ranges still runs the guest code). =2 only finds them and logs the calls.
@@ -595,9 +596,10 @@
 # core about once per GUEST_PROFILE_US (default 1000).
 #EDEN_NX2_GUEST_PROFILE=1
 #EDEN_NX2_GUEST_PROFILE_US=1000
-# LOCK_BOOST (on; =0 off): a game thread that owns a mutex others wait on runs at the game's
-# highest allowed priority until it unlocks (LOCK_BOOST_PRIO=<0-63> picks another one). Differs
-# from the console. =2 only logs every 10 s how many owners it would raise, and from which priority.
+# LOCK_BOOST (on for Switch 2 titles; =1 also for others, =0 off): a game thread that owns a mutex
+# others wait on runs one priority level below the game's highest-priority thread (no higher than
+# the process may go) until it unlocks (LOCK_BOOST_PRIO=<0-63> picks another one). Differs from
+# the console. =2 only logs every 10 s how many owners it would raise, and from which priority.
 #EDEN_NX2_LOCK_BOOST=0
 #EDEN_NX2_LOCK_BOOST_PRIO=28
 # HLE_RENDER_ENABLE: NVN's render enable macro without the front waiting for the back (the back

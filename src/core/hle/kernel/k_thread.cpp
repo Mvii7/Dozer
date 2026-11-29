@@ -22,6 +22,7 @@
 #include "common/common_types.h"
 #include "common/fiber.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/settings.h"
 #include "common/random.h"
 #include "core/core.h"
@@ -71,33 +72,64 @@ static void ResetThreadContext64(Kernel::Svc::ThreadContext& ctx, u64 stack_top,
 
 namespace Kernel {
     namespace LockBoost {
-        // EDEN_NX2_LOCK_BOOST (on; =0 off): while a guest thread owns a mutex others wait on,
-        // raise it to the process's highest allowed priority until it unlocks. 2 only logs where
-        // it would.
-        int Mode() {
-            static const int mode = [] {
-                const char* v = std::getenv("EDEN_NX2_LOCK_BOOST");
-                return v != nullptr && (v[0] == '0' || v[0] == '2') ? v[0] - '0' : 1;
+        // EDEN_NX2_LOCK_BOOST (on for Switch 2 titles; =1 also for others, =0 off): while a guest
+        // thread owns a mutex others wait on, raise it to just below the game's highest-priority
+        // thread (and no higher than the process may go) until it unlocks. 2 only logs where it
+        // would.
+        constexpr s32 None = Svc::LowestThreadPriority + 1;
+        constexpr int Default = -1;
+
+        int Setting() {
+            static const int setting = [] {
+                const int value = Common::Nx2SwitchMode("EDEN_NX2_LOCK_BOOST", Default);
+                LOG_INFO(Kernel, "EDEN_NX2_LOCK_BOOST={}", value == Default ? "default (Switch 2 titles)" : std::to_string(value));
+                return value;
             }();
-            return mode;
+            return setting;
+        }
+
+        int Mode() {
+            return Setting() == Default ? 1 : Setting();
+        }
+
+        // The highest priority (lowest value) an application thread was created with.
+        std::atomic<const KProcess*> top_process{};
+        std::atomic<s32> top_used{None};
+
+        void NoteThreadPriority(const KProcess* process, s32 prio) {
+            if (process == nullptr || !process->IsApplication()) {
+                return;
+            }
+            if (top_process.exchange(process, std::memory_order_relaxed) != process) {
+                top_used.store(None, std::memory_order_relaxed);
+            }
+            s32 current = top_used.load(std::memory_order_relaxed);
+            while (prio < current && !top_used.compare_exchange_weak(current, prio, std::memory_order_relaxed)) {
+            }
         }
 
         s32 Priority(const KThread* thread) {
-            constexpr s32 None = Svc::LowestThreadPriority + 1;
             static const s32 forced = [] {
                 const char* v = std::getenv("EDEN_NX2_LOCK_BOOST_PRIO");
                 const int prio = v != nullptr ? std::atoi(v) : -1;
                 return prio >= 0 && prio <= Svc::LowestThreadPriority ? prio : -1;
             }();
             const KProcess* process = thread->GetOwnerProcess();
-            if (process == nullptr || !process->IsApplication()) {
+            if (process == nullptr || !process->IsApplication() || (Setting() == Default && !process->IsSwitch2())) {
                 return None;
             }
             if (forced >= 0) {
                 return process->CheckThreadPriority(forced) ? forced : None;
             }
             const u64 mask = process->GetPriorityMask();
-            return mask != 0 ? std::countr_zero(mask) : None;
+            if (mask == 0 || top_process.load(std::memory_order_relaxed) != process) {
+                return None;
+            }
+            // One below the top thread, so the game's own highest-priority threads (audio, render
+            // submission) still preempt a boosted owner.
+            const s32 below_top = top_used.load(std::memory_order_relaxed) + 1;
+            const s32 boost = (std::max)(static_cast<s32>(std::countr_zero(mask)), below_top);
+            return boost <= Svc::LowestThreadPriority ? boost : None;
         }
 
         struct Stats {
@@ -266,6 +298,9 @@ namespace Kernel {
         // Set priorities.
         m_priority = prio;
         m_base_priority = prio;
+        if (type == ThreadType::User) {
+            LockBoost::NoteThreadPriority(owner, prio);
+        }
 
         // Initialize sleeping queue.
         m_wait_queue = nullptr;

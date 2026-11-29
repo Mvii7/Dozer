@@ -9,7 +9,9 @@ and `=0` brings back the 2.0.0 code path.
 ## Unreleased (Dozer)
 
 - On by default (`=0` turns each off): `EDEN_NX2_LOCK_BOOST`, `EDEN_NX2_JIT_SCALAR_FWD`,
-  `EDEN_NX2_MEMSET_HLE` and `EDEN_NX2_MEMCPY_HLE` (the last two with the x64 JIT). In Donkey
+  `EDEN_NX2_MEMSET_HLE` and `EDEN_NX2_MEMCPY_HLE` (the last two with the x64 JIT and multicore;
+  `LOCK_BOOST` for Switch 2 titles, `=1` for others, boosting to one level below the game's
+  highest-priority thread). They also take `off`/`on`, and startup logs what was read. In Donkey
   Kong Bananza's first boss fight (Windows, CPU accuracy Auto) the late part went from 29.4 ms
   per frame (p95 53.3) without the JIT switch to 25.5 ms (p95 33.9) with it, and the end from
   37.0 ms to 33.5 ms with the memset/memcpy switches; Mario Kart World runs with them too.

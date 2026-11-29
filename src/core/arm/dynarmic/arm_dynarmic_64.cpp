@@ -24,6 +24,7 @@
 #endif
 #include "common/fs/path_util.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_slow_frame.h"
 #include "common/settings.h"
 #include "core/arm/dynarmic/arm_dynarmic.h"
@@ -364,8 +365,7 @@ int ReadMode(const char* name) {
 #else
     constexpr int Default = 0;
 #endif
-    const char* v = std::getenv(name);
-    return v != nullptr && v[0] >= '0' && v[0] <= '2' ? v[0] - '0' : Default;
+    return Common::Nx2SwitchMode(name, Default);
 }
 
 int Mode(Function function) {
@@ -596,6 +596,10 @@ std::optional<u32> DynarmicCallbacks64::MemoryReadCode(u64 vaddr) {
         last_code_addr = aligned_vaddr;
     }
     const u32 word = cached_code_page.inst[(vaddr & Core::Memory::YUZU_PAGEMASK) / sizeof(u32)];
+    // Not with cycle counting (single core): the host code would be charged no guest ticks.
+    if (!m_parent.m_uses_wall_clock) {
+        return word;
+    }
     if (const auto function = SdkHle::Identify(m_memory, vaddr, word)) {
         return SdkHle::SvcWord(*function);
     }
@@ -1046,17 +1050,20 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         config.host_call_return = !config.enable_cycle_counting;
         // EDEN_NX2_JIT_SCALAR_FWD (on; =0 off): scalar FP results stay in host vector registers
         // between instructions instead of round-tripping through the guest state and a GPR.
-        const char* scalar_fwd = std::getenv("EDEN_NX2_JIT_SCALAR_FWD");
-        config.scalar_vector_forwarding = scalar_fwd == nullptr || scalar_fwd[0] != '0';
+        config.scalar_vector_forwarding = Common::Nx2SwitchMode("EDEN_NX2_JIT_SCALAR_FWD", 1) != 0;
         // EDEN_NX2_JIT_FCMP_FLAGS=1: FCMP also leaves its result in the host flags for an FCSEL,
         // CSEL or B.cond right after it, which then skip reloading NZCV from the guest state.
-        const char* fcmp_flags = std::getenv("EDEN_NX2_JIT_FCMP_FLAGS");
-        config.fp_compare_host_flags = fcmp_flags != nullptr && fcmp_flags[0] == '1';
+        config.fp_compare_host_flags = Common::Nx2SwitchMode("EDEN_NX2_JIT_FCMP_FLAGS", 0) == 1;
         static std::once_flag jit_switches_logged;
         std::call_once(jit_switches_logged, [&] {
-            LOG_INFO(Core_ARM, "JIT switches: EDEN_NX2_JIT_SCALAR_FWD={} EDEN_NX2_JIT_FCMP_FLAGS={} (host flag reuse {})",
+            LOG_INFO(Core_ARM,
+                     "JIT switches: EDEN_NX2_JIT_SCALAR_FWD={} EDEN_NX2_JIT_FCMP_FLAGS={} "
+                     "EDEN_NX2_MEMSET_HLE={} EDEN_NX2_MEMCPY_HLE={} (host flag reuse {}, SDK "
+                     "functions as host code {})",
                      config.scalar_vector_forwarding ? 1 : 0, config.fp_compare_host_flags ? 1 : 0,
-                     config.reuse_host_flags ? "on" : "off");
+                     SdkHle::Mode(SdkHle::Function::Memset), SdkHle::Mode(SdkHle::Function::Memcpy),
+                     config.reuse_host_flags ? "on" : "off",
+                     m_uses_wall_clock ? "on" : "off with cycle counting");
         });
     }
 #endif
