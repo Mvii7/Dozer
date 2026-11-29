@@ -80,3 +80,19 @@ TEST_CASE("Ampere SHF.L.U32.HI lowers without its wrap bit", "[video_core][amper
         CHECK(((lowered.instructions[1] >> 39) & 1) == wrap);
     }
 }
+
+TEST_CASE("Yoshi logged forms that were rejected now lower", "[video_core][ampere][yoshi]") {
+    for (const Instruction& capture : std::array{
+             Instruction{{0x12167f60, 0x30000413, 0x0c9e0f12, 0x101f4200}}, // TEX, uniform handle
+             Instruction{{0x00007b9b, 0x20c00004, 0x00100f00, 0x000fe200}}, // SUST, buffer
+             Instruction{{0x00057b97, 0xa0c00400, 0x001e0100, 0x000f6200}}, // SULD, 3D
+             Instruction{{0x09060593, 0x20c00006, 0x001ee000, 0x004ea200}}, // SUATOM
+             Instruction{{0x00047d06, 0x10000005, 0x08101000, 0x000e2200}}, // I2F byte, uniform
+             Instruction{{0x00007c11, 0x00000005, 0x0f8e38ff, 0x001fc800}}, // LEA, uniform Rb
+             Instruction{{0x040473a8, 0x00000007, 0x041ee100, 0x00016800}}, // ATOMG
+         }) {
+        const auto lowered = LowerToMaxwell(std::array{capture, Exit});
+        INFO(lowered.error);
+        CHECK(lowered);
+    }
+}
