@@ -60,6 +60,26 @@ inline u64 BranchOffsetField(const Instruction& insn) {
     return flag_ignored && (raw & 0xf) == 1 ? raw & ~u64{0xf} : raw;
 }
 
+/// EDEN_NX2_AMPERE_REJECT=<hex opcodes, comma separated> (diagnostic): programs using one of them
+/// are rejected as if the opcode were not lowered, to find which lowering a rendering fault comes
+/// from (e.g. EDEN_NX2_AMPERE_REJECT=419,f60).
+inline bool OpcodeRejected(u32 opcode) {
+    static const std::vector<u32> rejected = [] {
+        std::vector<u32> list;
+        if (const char* text = std::getenv("EDEN_NX2_AMPERE_REJECT")) {
+            while (*text) {
+                char* end{};
+                const unsigned long value = std::strtoul(text, &end, 16);
+                if (end != text) list.push_back(static_cast<u32>(value));
+                text = end != text ? end : text + 1;
+                while (*text == ',' || *text == ' ') ++text;
+            }
+        }
+        return list;
+    }();
+    return !rejected.empty() && std::find(rejected.begin(), rejected.end(), opcode) != rejected.end();
+}
+
 // Lower only operations whose semantics are representable by the existing
 // Maxwell frontend. These are new instructions, not reinterpretations of the
 // native bytes. Scheduling/control words are added by the environment adapter.
@@ -116,6 +136,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
         result.source_instruction_offsets.push_back(static_cast<u32>(result.instructions.size()));
         u32 opcode = insn.Bits(0, 12);
         if (insn.Bits(12, 4) == 15) continue; // @!PT: never executes (compiler padding)
+        if (OpcodeRejected(opcode)) return fail(index, "native opcode rejected by EDEN_NX2_AMPERE_REJECT");
         std::optional<u32> active_link;
         u32 active_entry = 0;
         if (main_exited) {

@@ -24,6 +24,8 @@ and `=0` brings back the 2.0.0 code path.
   shaders and compute dispatches using them were rejected, so their draws were skipped.
 - Native shader lowering: the immediate funnel shift (`0x419`) also lowers without the wrap bit
   (the shift clamps at 32), which 32 rejected Orbitals vertex shaders used.
+- `EDEN_NX2_AMPERE_REJECT=<hex opcodes>` (diagnostic, none): rejects native programs using those
+  opcodes as before, to find which lowering a rendering fault comes from.
 - Native shader lowering, the rest of Orbitals' rejects: MATCH.ALL on one word (`0x3a1`), 1D and
   buffer surface stores with a partial channel mask and strong stores (`0xb9b`), a shift by a
   constant-buffer amount (`0xa19`) and the bindless gather with a texel offset (`0xf63`).
