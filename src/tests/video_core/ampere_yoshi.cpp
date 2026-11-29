@@ -1,0 +1,82 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <algorithm>
+#include <array>
+#include <catch2/catch_test_macros.hpp>
+
+#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+
+namespace {
+using Shader::Ampere::Instruction;
+using Shader::Ampere::LowerToMaxwell;
+constexpr Instruction Exit{{0x0000794d, 0, 0x03800000, 0x000fea00}};
+constexpr Instruction MinMax{{0x0b037817, 0x1fffffff, 0x03800000, 0x001fc800}};
+constexpr Instruction Reduction{{0x0500759f, 0x20c00206, 0x0010e000, 0x000fe200}};
+} // namespace
+
+TEST_CASE("Yoshi captured IMNMX keeps full-width immediates", "[video_core][ampere][yoshi]") {
+    for (const u32 value : {0x80000U, 0x1fffffffU, 0x80000000U}) {
+        auto instruction = MinMax;
+        instruction.words[1] = value;
+        const auto lowered = LowerToMaxwell(std::array{instruction, Exit});
+        INFO(lowered.error);
+        REQUIRE(lowered);
+        REQUIRE(lowered.instructions.size() == 3);
+        CHECK(lowered.instructions[0] == (0x010000000007f0fbULL | (u64{value} << 20)));
+    }
+    for (const u32 value : {0U, 0x7ffffU, 0xfff80000U, 0xffffffffU}) {
+        auto instruction = MinMax;
+        instruction.words[1] = value;
+        const auto lowered = LowerToMaxwell(std::array{instruction, Exit});
+        REQUIRE(lowered);
+        CHECK(lowered.instructions.size() == 2);
+    }
+}
+
+TEST_CASE("Yoshi captured SURED lowers buffer, 2D and 3D reductions", "[video_core][ampere][yoshi]") {
+    for (const u32 dimension : {1U, 3U, 5U}) {
+        auto instruction = Reduction;
+        instruction.words[1] = (instruction.words[1] & 0x1fffffffU) | (dimension << 29);
+        const auto lowered = LowerToMaxwell(std::array{instruction, Exit});
+        INFO(lowered.error);
+        REQUIRE(lowered);
+        CHECK(lowered.required_texture_buffer == 3);
+        CHECK(((lowered.instructions[0] >> 33) & 7) == dimension);
+    }
+    for (const u32 dimension : {0U, 2U, 4U, 6U, 7U}) {
+        auto instruction = Reduction;
+        instruction.words[1] = (instruction.words[1] & 0x1fffffffU) | (dimension << 29);
+        REQUIRE_FALSE(LowerToMaxwell(std::array{instruction, Exit}));
+    }
+}
+
+TEST_CASE("Yoshi logged bindless gathers lower with their offset mode", "[video_core][ampere][yoshi]") {
+    struct Capture {
+        Instruction instruction;
+        u32 predicate;
+        u32 offsets;
+    };
+    for (const auto& capture : std::array{
+             Capture{Instruction{{0x00247f63, 0x3000040e, 0x0c1e1f0e, 0x000f4200}}, 7, 1},
+             Capture{Instruction{{0x02101364, 0x38000010, 0x001e0f12, 0x00014200}}, 1, 0}}) {
+        const auto lowered = LowerToMaxwell(std::array{capture.instruction, Exit});
+        INFO(lowered.error);
+        REQUIRE(lowered);
+        const auto gather = std::ranges::find_if(lowered.instructions, [](u64 word) {
+            return (word & 0xffc0000000000000ULL) == 0xdec0000000000000ULL;
+        });
+        REQUIRE(gather != lowered.instructions.end());
+        CHECK(((*gather >> 16) & 0xf) == capture.predicate);
+        CHECK(((*gather >> 36) & 3) == capture.offsets);
+    }
+}
+
+TEST_CASE("Ampere SHF.L.U32.HI lowers without its wrap bit", "[video_core][ampere][yoshi]") {
+    for (const u32 wrap : {0U, 1U}) {
+        const Instruction shift{{0xff1a7419, 0x1, 0x00010600 | (wrap << 11), 0}};
+        const auto lowered = LowerToMaxwell(std::array{shift, Exit});
+        INFO(lowered.error);
+        REQUIRE(lowered);
+        CHECK(((lowered.instructions[1] >> 39) & 1) == wrap);
+    }
+}
