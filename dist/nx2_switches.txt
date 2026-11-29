@@ -45,6 +45,9 @@
 # is compiled by the other cores while they have nothing to run, instead of by each one in the
 # frame it first runs it (x64 only).
 #EDEN_NX2_JIT_IDLE_COMPILE=0
+# JIT_SCALAR_FWD=1 (off): scalar float values stay in host vector registers between
+# instructions instead of going through the guest state and a GPR (x64 only).
+#EDEN_NX2_JIT_SCALAR_FWD=1
 
 # --- GPU thread shortcuts (on by default; =0 as before; added by Dozer) ---
 # =2 keeps them on and logs what they would get wrong: VERTEX_CLEAN, LIGHT_SYNC_SKIP,

@@ -8,6 +8,14 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- `EDEN_NX2_JIT_SCALAR_FWD=1` (CPU JIT, off): a scalar float written to a vector register is
+  handed straight to the next instruction that reads it, instead of being stored to the guest
+  state and read back, and taking element 0 of a scalar is the scalar itself. Scalar float code
+  then stays in host vector registers instead of going through memory and a GPR for every
+  instruction. On the 40 hottest blocks of Donkey Kong Bananza's first boss fight the x64 code is
+  12.5% smaller, and up to 36% for float-heavy ones (built on Linux; Windows code is larger).
+  The results are identical: the off and on code were run from the same random states and
+  compared (x64 only).
 - `EDEN_NX2_GUEST_PROFILE=1` (diagnostics, off): a guest CPU profiler. Each emulated core is
   stopped at a JIT block boundary about once per `EDEN_NX2_GUEST_PROFILE_US` (default 1000) while
   it runs guest code, and the guest PC and frame-pointer chain are recorded. Every 10 s: the

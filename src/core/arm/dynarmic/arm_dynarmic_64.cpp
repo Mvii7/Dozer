@@ -780,6 +780,10 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // address: the CPU's return predictor predicts guest returns instead of one shared
         // indirect jump through the return stack buffer (multicore only, no cycle counter).
         config.host_call_return = !config.enable_cycle_counting;
+        // EDEN_NX2_JIT_SCALAR_FWD=1: scalar FP results stay in host vector registers between
+        // instructions instead of round-tripping through the guest state and a GPR.
+        const char* scalar_fwd = std::getenv("EDEN_NX2_JIT_SCALAR_FWD");
+        config.scalar_vector_forwarding = scalar_fwd != nullptr && scalar_fwd[0] == '1';
     }
 #endif
     m_jit.emplace(config);
