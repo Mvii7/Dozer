@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -338,6 +339,107 @@ void Fit(const ReadyBlocks& ready, size_t fitted) {
 }
 
 } // namespace JitBlockList
+
+// EDEN_NX2_MEMSET_HLE=1: the SDK's memset runs as host code instead of a JIT loop that stores
+// 32 bytes per pass and reloads its registers each time. It is found by its code: when the JIT
+// reads its first instruction, it gets a reserved SVC, handled in CallSVC without leaving the JIT.
+// =2 only finds it and counts the calls; the guest code still runs.
+namespace MemsetHle {
+
+constexpr u32 Svc = 0xFFFF;
+constexpr u32 SvcWord = 0xD4000001U | (Svc << 5);
+// The function's first 32 instructions and its 32-byte loop through the RET (at +0xC0..+0xD8).
+constexpr std::array<u32, 32> Head{
+    0xb40006c2, 0x8b000048, 0x39000001, 0x381ff101, 0xf1000c5f, 0x54000623, 0x39000401, 0x39000801,
+    0x381fe101, 0x381fd101, 0xf1001c5f, 0x54000563, 0x8b000048, 0x39000c01, 0x381fc101, 0xf100245f,
+    0x540004c3, 0x4b0003e8, 0x3200c3eb, 0x92400509, 0x8b090008, 0xcb090049, 0x927ef52a, 0x12001c29,
+    0x1b0b7d29, 0x8b0a010b, 0xb9000109, 0xb81fc169, 0xf100255f, 0x54000323, 0x2900a509, 0x293ea569};
+constexpr u64 TailOffset = 0xC0;
+constexpr std::array<u32, 7> Tail{0xa9002509, 0xd100814a, 0xa9012509, 0x91008108,
+                                  0xf1007d5f, 0x54ffff68, 0xd65f03c0};
+constexpr u64 Size = TailOffset + Tail.size() * sizeof(u32);
+
+int Mode() {
+    static const int mode = [] {
+        const char* v = std::getenv("EDEN_NX2_MEMSET_HLE");
+        return v != nullptr && (v[0] == '1' || v[0] == '2') ? v[0] - '0' : 0;
+    }();
+    return mode;
+}
+
+bool Matches(Core::Memory::Memory& memory, u64 pc) {
+    if (!memory.IsValidVirtualAddressRange(pc, Size)) {
+        return false;
+    }
+    for (size_t i = 0; i < Head.size(); ++i) {
+        if (memory.Read32(pc + i * sizeof(u32)) != Head[i]) {
+            return false;
+        }
+    }
+    for (size_t i = 0; i < Tail.size(); ++i) {
+        if (memory.Read32(pc + TailOffset + i * sizeof(u32)) != Tail[i]) {
+            return false;
+        }
+    }
+    static std::mutex mutex;
+    static std::unordered_set<u64> logged;
+    std::scoped_lock lock{mutex};
+    if (logged.insert(pc).second) {
+        std::string words;
+        for (u64 offset = 0; offset < Size; offset += sizeof(u32)) {
+            words += fmt::format("{:08x}", memory.Read32(pc + offset));
+        }
+        LOG_INFO(Core_ARM, "memset found at {:#x} (EDEN_NX2_MEMSET_HLE={}): {}", pc, Mode(), words);
+    }
+    return true;
+}
+
+struct Stats {
+    std::atomic<u64> calls{};
+    std::atomic<u64> bytes{};
+    std::atomic<u64> guest{}; ///< Left to the guest code (=2, debugger, unmapped range)
+    std::array<std::atomic<u64>, 4> sizes{}; ///< Under 64 B, 1 KiB, 64 KiB, and more
+    std::atomic<s64> window_start{};
+};
+Stats stats;
+
+void Note(u64 size, bool ran_guest) {
+    const u64 calls = stats.calls.fetch_add(1, std::memory_order_relaxed) + 1;
+    stats.bytes.fetch_add(size, std::memory_order_relaxed);
+    if (ran_guest) {
+        stats.guest.fetch_add(1, std::memory_order_relaxed);
+    }
+    const size_t bucket = size < 64 ? 0 : size < 1024 ? 1 : size < 65536 ? 2 : 3;
+    stats.sizes[bucket].fetch_add(1, std::memory_order_relaxed);
+    if (calls % 256 != 0) {
+        return;
+    }
+    const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count();
+    s64 start = stats.window_start.load(std::memory_order_relaxed);
+    if (start == 0) {
+        stats.window_start.compare_exchange_strong(start, now, std::memory_order_relaxed);
+        return;
+    }
+    if (now - start < 10'000'000'000 ||
+        !stats.window_start.compare_exchange_strong(start, now, std::memory_order_relaxed)) {
+        return;
+    }
+    const double seconds = static_cast<double>(now - start) / 1e9;
+    const u64 n = stats.calls.exchange(0, std::memory_order_relaxed);
+    const u64 b = stats.bytes.exchange(0, std::memory_order_relaxed);
+    LOG_INFO(Core_ARM,
+             "memset in {:.1f} s (EDEN_NX2_MEMSET_HLE={}): {:.0f} calls/s, {:.1f} MB/s, avg {} B "
+             "(under 64 B {}, 1 KiB {}, 64 KiB {}, larger {}), ran as guest code {}",
+             seconds, Mode(), static_cast<double>(n) / seconds, static_cast<double>(b) / seconds / 1e6,
+             n != 0 ? b / n : 0, stats.sizes[0].exchange(0, std::memory_order_relaxed),
+             stats.sizes[1].exchange(0, std::memory_order_relaxed),
+             stats.sizes[2].exchange(0, std::memory_order_relaxed),
+             stats.sizes[3].exchange(0, std::memory_order_relaxed),
+             stats.guest.exchange(0, std::memory_order_relaxed));
+}
+
+} // namespace MemsetHle
 } // namespace
 
 using namespace Common::Literals;
@@ -414,7 +516,11 @@ std::optional<u32> DynarmicCallbacks64::MemoryReadCode(u64 vaddr) {
         m_memory.ReadBlock(aligned_vaddr, &cached_code_page, sizeof(cached_code_page));
         last_code_addr = aligned_vaddr;
     }
-    return cached_code_page.inst[(vaddr & Core::Memory::YUZU_PAGEMASK) / sizeof(u32)];
+    const u32 word = cached_code_page.inst[(vaddr & Core::Memory::YUZU_PAGEMASK) / sizeof(u32)];
+    if (word == MemsetHle::Head[0] && MemsetHle::Mode() != 0 && MemsetHle::Matches(m_memory, vaddr)) {
+        return MemsetHle::SvcWord;
+    }
+    return word;
 }
 
 void DynarmicCallbacks64::MemoryWrite(Dynarmic::A64::VAddr vaddr, u64 value, std::size_t size) {
@@ -500,8 +606,42 @@ void DynarmicCallbacks64::ExceptionRaised(u64 pc, Dynarmic::A64::Exception excep
 }
 
 void DynarmicCallbacks64::CallSVC(u32 svc) {
+    if (svc == MemsetHle::Svc && MemsetHle::Mode() != 0) {
+        RunMemset();
+        return;
+    }
     m_parent.m_svc = svc;
     m_parent.m_jit->HaltExecution(SupervisorCall);
+}
+
+// memset(x0, w1, x2) at the replaced first instruction (`cbz x2` to the RET). The SVC already
+// set the PC to the second one, where the guest code goes on when it is not run here.
+void DynarmicCallbacks64::RunMemset() {
+    auto& jit = *m_parent.m_jit;
+    const u64 dst = jit.GetRegister(0);
+    const u8 value = static_cast<u8>(jit.GetRegister(1));
+    const u64 size = jit.GetRegister(2);
+    if (size == 0) {
+        jit.SetPC(jit.GetRegister(30));
+        return;
+    }
+    if (MemsetHle::Mode() == 2 || m_debugger_enabled || size > (u64{1} << 32) ||
+        !m_memory.IsValidVirtualAddressRange(dst, size)) {
+        MemsetHle::Note(size, true);
+        return;
+    }
+    if (value == 0) {
+        m_memory.ZeroBlock(dst, size);
+    } else {
+        std::array<u8, 4096> buffer;
+        std::memset(buffer.data(), value, static_cast<size_t>(std::min<u64>(size, buffer.size())));
+        for (u64 offset = 0; offset < size; offset += buffer.size()) {
+            m_memory.WriteBlock(dst + offset, buffer.data(),
+                                static_cast<size_t>(std::min<u64>(size - offset, buffer.size())));
+        }
+    }
+    MemsetHle::Note(size, false);
+    jit.SetPC(jit.GetRegister(30));
 }
 
 void DynarmicCallbacks64::AddTicks(u64 ticks) {

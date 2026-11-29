@@ -8,6 +8,11 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- `EDEN_NX2_MEMSET_HLE=1` (CPU, off): the SDK's `memset` runs as host code. In Donkey Kong
+  Bananza it is the hottest guest code at the end of the first boss fight (about 6% of the main
+  thread), and the JIT ran it 32 bytes per loop pass, reloading its registers each time. It is
+  found by its instructions; writes go through the emulator's memory functions, so GPU memory
+  tracking sees them. `=2` only finds it and logs the calls and sizes every 10 s.
 - `EDEN_NX2_JIT_FCMP_FLAGS=1` (CPU JIT, off): a float compare (FCMP) that is followed right away
   by an FCSEL, CSEL or conditional branch also loads its result into the host flags, so the
   reader uses them instead of reloading NZCV from the guest state. Startup now logs which JIT
