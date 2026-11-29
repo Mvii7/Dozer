@@ -8,6 +8,9 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Orbitals: the virtual audio output device reports two channels instead of six. With six the
+  game listed the device, checked the format and read its properties again every few ms and never
+  created a stream, so the menu had no sound. Other titles keep the channel count audren reports.
 - Native QMD releases with a four-word structure (payload and timestamp) are decoded instead of
   failing the launch, and an undecodable release slot is skipped on its own rather than dropping
   the others. Orbitals' first launch failed on one.

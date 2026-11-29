@@ -229,10 +229,13 @@ private:
         };
         put32(0x100, 3);
         put32(0x104, 2);
-        // Match the output channel count audren reports. Orbitals rejects a stereo device after
-        // GetActiveChannelCount said six and retries forever.
+        // Match the output channel count audren reports, except for Orbitals: it lists, checks
+        // and reads the device's properties again and again without creating a stream when the
+        // device reports six channels, and plays through a stereo device (as Orchid reports).
+        constexpr u64 OrbitalsProgramId = 0x040032B023CA4000ULL;
         const bool surround =
-            !input && system.AudioCore().GetOutputSink().GetSystemChannels() == 6;
+            !input && system.AudioCore().GetOutputSink().GetSystemChannels() == 6 &&
+            system.GetApplicationProcessProgramID() != OrbitalsProgramId;
         put32(0x108, surround ? 6 : 2);
         put32(0x10c, 48000); // Hz
         CopyName(block.data() + 0x110, input ? PhysicalInputDeviceName : PhysicalDeviceName);
