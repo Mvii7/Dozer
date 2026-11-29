@@ -201,6 +201,7 @@ public:
      */
     u32 Read32(Common::ProcessAddress addr);
 
+    /// Atomically reads an aligned 32-bit value; returns false if the address is unmapped.
     bool Read32Acquire(Common::ProcessAddress addr, u32& value);
 
     /**

@@ -204,9 +204,9 @@ struct Memory::Impl {
         if (!pointer) {
             return false;
         }
-        u32_le actual{};
-        static_cast<void>(Common::AtomicCompareAndSwap(reinterpret_cast<u32_le*>(pointer),
-                                                     u32_le{0}, u32_le{0}, actual));
+        u32 actual{};
+        static_cast<void>(Common::AtomicCompareAndSwap(reinterpret_cast<u32*>(pointer), u32{0},
+                                                       u32{0}, actual));
         value = actual;
         return true;
     }

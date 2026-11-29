@@ -8,20 +8,15 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
-- Orbitals boot: ported from Lichii and Orchid. `hwopus` command 100 (the Switch 2 hardware
-  audio codec client session, hwacod) is implemented, so the game's codec setup no longer aborts
-  with 2010-0212. A native QMD release with a four-word structure (payload and timestamp) is
-  decoded instead of failing the launch, and an undecodable release slot is skipped on its own
-  rather than dropping the others.
+- Native QMD releases with a four-word structure (payload and timestamp) are decoded instead of
+  failing the launch, and an undecodable release slot is skipped on its own rather than dropping
+  the others. Orbitals' first launch failed on one.
 - `nx2:vi2` command 53 (GetRecordedTimestamps) is implemented, with a tick recorded per present.
   Without it Orbitals' frame history never saw a frame as shown, froze after the logo and
   aborted on its render fence timeout (2162-0001) about 100 s later.
-- `auddmg:u` and `audsmx:u` (the Switch 2 audio device manager and sound mixer) are implemented,
-  from Orchid. Orbitals asked for `auddmg:u`, got the generic stub and jumped to a null pointer.
-- Native shader lowering (from Lichii): bindless texture samples with the handle in a uniform
-  register (TEX `0xf60`, as Maxwell TEX.B) or a register (`0x361`), the bindless 2D gather
-  (`0xf63`, TLD4.B), LEA with a uniform operand (`0xc11`) and UPOPC (`0x2bf`). Orbitals' fragment
-  shaders and compute dispatches using them were rejected, so their draws were skipped.
+- Native shader lowering (from Lichii): the bindless 2D gather (`0xf63`, TLD4.B), LEA with a
+  uniform operand (`0xc11`) and UPOPC (`0x2bf`). Orbitals' fragment shaders and compute dispatches
+  using them were rejected, so their draws were skipped.
 - Native shader lowering: the immediate funnel shift (`0x419`) also lowers without the wrap bit
   (the shift clamps at 32), which 32 rejected Orbitals vertex shaders used.
 - `EDEN_NX2_AMPERE_REJECT=<hex opcodes>` (diagnostic, none): rejects native programs using those
@@ -36,6 +31,49 @@ and `=0` brings back the 2.0.0 code path.
 - Native shader lowering, the rest of Orbitals' rejects: MATCH.ALL on one word (`0x3a1`), 1D and
   buffer surface stores with a partial channel mask and strong stores (`0xb9b`), a shift by a
   constant-buffer amount (`0xa19`) and the bindless gather with a texel offset (`0xf63`).
+- `nx2:gpu` 216 (`ExecuteSparseMapRequests`) maps and unmaps GPU ranges to the memory the game
+  registered, as 211 and 213 do. It was auto-stubbed, so the one 942 MiB map the Duskbloods network
+  test makes into its GPU-only regions never happened and its draws read nothing. Requests inside a
+  lazily backed sparse region are left to that region, and an unmap inside a GPU-only region shows
+  its own memory again; a request that crosses a region's edge is applied piece by piece. A
+  smaller version of Lichii's tile handling.
+- Switch 2 `auddmg:u` (virtual audio output devices) and `audsmx:u` (the sound mixer) are served:
+  device list, default device, properties, format support (48 kHz PCM16 or float), stream creation,
+  attach, engage, gain, events and ring cursors. Without them the Duskbloods network test called
+  `GetDefaultVirtualOutputDevice` through a null pointer, then, once the device manager existed,
+  retried creating its audio streams every second behind a black screen. There is no host sink
+  behind the streams yet: output is consumed at real time and dropped, and input captures
+  silence, so the game has no sound. The 5 ms pump runs only while a stream exists. Ported from
+  Lichii without its sink changes.
+- Native shaders: the TEX forms whose texture handle sits in a uniform register (`0xf60`) or
+  right after the coordinates (`0x361`) lower to Maxwell TEX.B. The Duskbloods network test's
+  first pixel shader was rejected with "unsupported native opcode", so every draw was skipped and
+  the screen stayed black. Ported from Lichii.
+- `hwopus` 100 (`GetClientSession`) hands out a Switch 2 hardware audio codec session: its manager
+  and instance work buffer sizes, and decoding Opus and multistream Opus on the host. Auto-stubbed
+  with zeros, the Duskbloods network test called a null function pointer in
+  `nn::codec::hwacod::shim::WorkBufferSizeCalculator` right after its first frame. The shared
+  Opus decode objects are left as they were. Ported from Lichii.
+- Switch 2 GPU characteristics report `SUPPORT_REMAP` (bit 35) for the Duskbloods network test
+  (`EDEN_NX2_SPARSE_REMAP=1` for any title). In a Dozer and a Lichii log of the same title, every
+  memory registration (`nx2:gpu` 101) had a different flag word, and the game destroyed its
+  GPU-only region and context right after creating it; with the bit it should map memory through
+  `nx2:gpu` 216 as it does in Lichii (216 is handled now, see above). Ported from Lichii.
+- `nx2:gsv` 115 grants the features the Duskbloods network test asks for instead of replying 0;
+  other titles keep the 0 reply. The test asks for feature 0x2; denied, it created its 942 MiB GPU-only region, destroyed it and
+  every GPU memory object at once, and aborted with 2162-0001. A request of 0 still gets 0.
+  Found by comparing a Dozer log with a Lichii log of the same title. Ported from Lichii.
+- Switch 2 GPU characteristics report the 2D, 3D, compute, inline-to-memory and ZBC engine bits,
+  and `NVGPU_GPU_IOCTL_VSMS_MAPPING` is answered. Without them the Duskbloods network test's CUDA
+  driver found no device, read a null object, closed its GPU address space and aborted with
+  2162-0001. Ported from Lichii.
+- `/dev/nvhost-prof-gpu` opens as a stub device for Switch 2 callers instead of failing. The
+  Duskbloods network test's CUDA driver opens it, and with the open refused the game read a null
+  object and aborted with 2162-0001. Switch 1 callers still get the refusal. Ported from Lichii.
+- The Duskbloods network test boots: its remote memory (`svcGetInfo` type 31) was 0 and the game
+  wrote to a null pointer about 2 s in and exited. Now the game gets 512 MiB, the application pool
+  grows by 1152 MiB plus that (dropped with a log line, remote memory included, if the pools do not
+  fit), and the memory totals it reads leave the remote memory out. Only for this title. Ported from Lichii.
 - Profile: the memory stage's light draws in parts on cut a (`light geometry`, `index bind`,
   `vertex bind`, `light queries`, `light uniform`, `uniform storage/update/binds/record`).
 - `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,

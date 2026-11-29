@@ -25,10 +25,8 @@ class IHardwareOpusDecoderManager final : public ServiceFramework<IHardwareOpusD
 public:
     explicit IHardwareOpusDecoderManager(Core::System& system_);
     ~IHardwareOpusDecoderManager() override;
-    Result GetClientSession(Out<SharedPointer<IClientSession>> out_client);
 
 private:
-    void GetClientSessionRequest(HLERequestContext& ctx);
     Result OpenHardwareOpusDecoder(Out<SharedPointer<IHardwareOpusDecoder>> out_decoder,
                                    OpusParameters params, u32 tmem_size,
                                    InCopyHandle<Kernel::KTransferMemory> tmem_handle);
@@ -43,6 +41,8 @@ private:
                                      OpusParametersEx params, u32 tmem_size,
                                      InCopyHandle<Kernel::KTransferMemory> tmem_handle);
     Result GetWorkBufferSizeEx(Out<u32> out_size, OpusParametersEx params);
+    Result GetClientSession(Out<SharedPointer<IClientSession>> out_client);
+    void GetClientSessionRequest(HLERequestContext& ctx);
     Result OpenHardwareOpusDecoderForMultiStreamEx(
         Out<SharedPointer<IHardwareOpusDecoder>> out_decoder,
         InLargeData<OpusMultiStreamParametersEx, BufferAttr_HipcPointer> params, u32 tmem_size,

@@ -154,7 +154,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
         // need not be aligned, which these lowerings accept: texture and surface ops (TEX, TLD,
         // TLD4 including its .PTP source pairs, TMML, TXD, SULD, SUST), LDSM and ALD / AST. 64- and
         // 128-bit memory and arithmetic operands are aligned to their size and stop at R239.
-        const bool unaligned_list = opcode == 0xb60 || opcode == 0xb66 || opcode == 0xb63 ||
+        const bool unaligned_list = opcode == 0xb60 || opcode == 0xf60 || opcode == 0xb66 || opcode == 0xb63 ||
                                     opcode == 0xb69 || opcode == 0xb6c || opcode == 0xb97 ||
                                     opcode == 0xb9b || opcode == 0x83b || opcode == 0x321 ||
                                     opcode == 0x322;
@@ -1760,11 +1760,11 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             break;
         }
         case 0xb60: case 0xf60: case 0x361: { // TEX; 0xf60: handle in a uniform register; 0x361: TEX.B
-            // Bindless forms become Maxwell TEX.B, the handle first among the meta registers (the
-            // texture pass tracks it back to its constant buffer words). 0x361 lists the handle
-            // right after the coordinates, then the LOD and the offsets (see general_tex).
+            // Bindless forms become Maxwell TEX.B with the handle first among the meta registers
+            // (the texture pass tracks it back to its constant buffer words). 0x361 lists the
+            // handle right after the coordinates, then the LOD and the offsets (see general_tex).
             const bool bindless = opcode != 0xb60;
-            const u32 handle = opcode == 0xf60 ? uniform_register(insn.Bits(40, 6)) : 255U;
+            const u32 handle = opcode == 0xf60 ? uniform_register(insn.Bits(40, 6)) : 255;
             if (bindless && ((opcode == 0xf60 && (handle == ~0U || handle >= 246 || insn.Bits(46, 13))) ||
                              (opcode == 0x361 && (insn.Bits(40, 19) || insn.Bits(87, 3) > 3))))
                 return fail(index, "native bindless texture mode");
@@ -1824,7 +1824,6 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 constexpr std::array<u32, 8> coordinate_count{1, 2, 3, 3, 2, 3, 0, 4};
                 constexpr std::array<u32, 8> maxwell_type{0, 2, 4, 6, 1, 3, 0, 7};
                 const bool offsets = insn.Bits(76, 1) != 0;
-                // Bit 59 is .B, set in 0x361's encoding.
                 if (dimension == 6 || insn.Bits(77, 1) || insn.Bits(81, 3) != 7 ||
                     insn.Bits(59, 1) != (opcode == 0x361 ? 1U : 0U) ||
                     (!bindless && (insn.Bits(40, 14) > 0x1fff || insn.Bits(54, 5) >= 18)) ||
@@ -1834,11 +1833,11 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 const bool has_lod = lod == 2 || lod == 3 || lod == 6 || lod == 7;
                 // 0x361's handle is one more value after the coordinates: 2D.DC is (x, y | handle,
                 // reference), ARRAY_2D is (layer, x | y, handle); with five or more values the
-                // coordinates keep Ra (CUBE.LL is (x, y, z | handle, LOD)).
+                // coordinates keep Ra. Unpacked 0x361 (bit 60 clear) keeps the coordinates in Ra
+                // and the handle and the rest in Rb.
                 const u32 handle_slot = opcode == 0x361 ? 1 : 0;
                 const u32 count = coordinates + handle_slot + (has_lod ? 1 : 0) + (offsets ? 1 : 0) +
                                   (depth_compare ? 1 : 0);
-                // Unpacked 0x361 (bit 60 clear): Ra holds the coordinates, Rb the handle and the rest.
                 const u32 in_a = opcode == 0x361 && !insn.Bits(60, 1) ? coordinates
                                : count <= 4 ? (count + 1) / 2 : opcode == 0x361 ? coordinates : 4;
                 const auto value = [&](u32 i) -> u32 {
@@ -1850,8 +1849,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                     return false;
                 const u32 texture_handle = opcode == 0x361 ? value(coordinates) : handle;
                 if (bindless && texture_handle >= 246) return false;
+                const u32 binding = insn.Bits(54, 5);
                 if (!bindless) {
-                    const u32 binding = insn.Bits(54, 5);
                     if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
                         return false;
                     result.required_texture_buffer = binding;
@@ -1874,11 +1873,11 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                          (u64{offsets} << 36) | (u64{lod} << 37) | (u64{insn.Bits(90, 1)} << 49) |
                          (u64{depth_compare} << 50) | (u64{7} << 51));
                 } else {
-                    emit(0xc000000000000000ULL | predicate | 250 | (u64{250} << 8) |
-                         (u64{meta == 246 ? 255U : 246U} << 20) | (u64{maxwell_type[dimension]} << 28) |
-                         (u64{mask} << 31) | (u64{insn.Bits(40, 14)} << 36) |
-                         (u64{insn.Bits(90, 1)} << 49) | (u64{depth_compare} << 50) | (u64{7} << 51) |
-                         (u64{offsets} << 54) | (u64{lod} << 55));
+                emit(0xc000000000000000ULL | predicate | 250 | (u64{250} << 8) |
+                     (u64{meta == 246 ? 255U : 246U} << 20) | (u64{maxwell_type[dimension]} << 28) |
+                     (u64{mask} << 31) | (u64{insn.Bits(40, 14)} << 36) |
+                     (u64{insn.Bits(90, 1)} << 49) | (u64{depth_compare} << 50) | (u64{7} << 51) |
+                     (u64{offsets} << 54) | (u64{lod} << 55));
                 }
                 const u32 components = static_cast<u32>(std::popcount(mask));
                 if (insn.Bits(79, 1)) {
