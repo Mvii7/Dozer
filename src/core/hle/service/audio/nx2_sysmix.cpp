@@ -10,12 +10,8 @@
 #include <mutex>
 #include <span>
 #include <string>
-#include <vector>
-
-#include <fmt/format.h>
 
 #include "audio_core/sink/sink.h"
-#include "audio_core/sink/sink_stream.h"
 #include "common/logging.h"
 #include "core/core.h"
 #include "core/core_timing.h"
@@ -37,25 +33,6 @@ constexpr u32 MaxChannels = 6;
 u64 AlignUp(u64 value, u64 alignment) {
     return (value + alignment - 1) & ~(alignment - 1);
 }
-
-/// Guest S16 or F32 samples to the sink's S16, with the stream gain applied.
-std::vector<s16> ConvertPcm(std::span<const u8> raw, bool is_float, f32 gain) {
-    const size_t bytes = is_float ? sizeof(f32) : sizeof(s16);
-    std::vector<s16> samples(raw.size() / bytes);
-    for (size_t i = 0; i < samples.size(); ++i) {
-        f32 value;
-        if (is_float) {
-            std::memcpy(&value, raw.data() + i * bytes, bytes);
-        } else {
-            s16 sample;
-            std::memcpy(&sample, raw.data() + i * bytes, bytes);
-            value = static_cast<f32>(sample) / 32768.0f;
-        }
-        value = std::isfinite(value) ? std::clamp(value * gain, -1.0f, 1.0f) : 0.0f;
-        samples[i] = static_cast<s16>(std::clamp(static_cast<s32>(value * 32768.0f), -32768, 32767));
-    }
-    return samples;
-}
 } // namespace
 
 struct SysmixOutput::Impl {
@@ -74,16 +51,8 @@ struct SysmixOutput::Impl {
         context.CloseEvent(state_event);
     }
 
-    void CloseHost() {
-        if (host && sink) {
-            sink->CloseStream(host);
-        }
-        host = nullptr;
-    }
-
     void Close() {
         std::scoped_lock lock{mutex};
-        CloseHost();
         open = false;
         engaged = false;
         data_mode = 0;
@@ -147,16 +116,12 @@ struct SysmixOutput::Impl {
     bool engaged{};
     bool faulted{};
     SysmixOutputCounters counters{};
-    AudioCore::Sink::Sink* sink{};
-    AudioCore::Sink::SinkStream* host{};
-    u64 host_tag{};
 };
 
 SysmixOutput::SysmixOutput(Core::System& system, Kernel::KProcess& process,
-                           AudioCore::Sink::Sink& sink, u32 id, u64 buffer, u64 size,
+                           AudioCore::Sink::Sink& /*sink*/, u32 id, u64 buffer, u64 size,
                            u32 creation_flags, bool input)
     : impl{std::make_unique<Impl>(system, process, id, buffer, size, creation_flags, input)} {
-    impl->sink = &sink;
 }
 
 SysmixOutput::~SysmixOutput() = default;
@@ -172,7 +137,7 @@ Result SysmixOutput::ValidateRegion(Kernel::KProcess& process, u64 buffer, u64 s
     R_SUCCEED();
 }
 
-/// Accept 48 kHz S16 or F32 output in stereo or 5.1. Pump plays output on a host sink stream.
+/// Accept 48 kHz S16 or F32 output in stereo or 5.1. There is no host sink yet: Pump discards it.
 bool SysmixOutput::IsFormatSupported(u32 sample_type, u32 channels, u32 rate) {
     return (sample_type == static_cast<u32>(AudioCore::SampleFormat::PcmInt16) ||
             sample_type == static_cast<u32>(AudioCore::SampleFormat::PcmFloat)) &&
@@ -228,18 +193,10 @@ Result SysmixOutput::Open(u32 sample_type, u32 channels, u32 rate, u32 frames, u
     p.engaged = false;
     p.gain = 1.0f;
     p.counters = {};
-    if (!p.input_stream) {
-        p.CloseHost();
-        p.host = p.sink->AcquireSinkStream(p.system, channels, fmt::format("nx2-sysmix-{}", p.id),
-                                           AudioCore::Sink::StreamType::Out);
-        if (p.host) {
-            p.host->Start();
-        }
-    }
     p.state_event->Signal(p.system.Kernel());
     p.Notify(static_cast<u32>((write + slots - read) % slots));
     LOG_INFO(Service_Audio,
-             "sysmix stream {} ready: input={} sample type {} channels={} 48000 slots={} "
+             "sysmix stream {} ready (no host audio): input={} sample type {} channels={} 48000 slots={} "
              "payload={:#x}",
              p.id, p.input_stream, sample_type, channels, p.slots, PayloadOffset);
     R_SUCCEED();
@@ -378,25 +335,10 @@ void SysmixOutput::Pump() {
         p.Notify(filled);
         return;
     }
-    // Play one block of queued output per tick, which is real time at 48 kHz (240 frames every
-    // 5 ms), so the guest sees its ring drain at the speed hardware would.
+    // No host sink: drop one block of queued output per tick, which is real time at 48 kHz
+    // (240 frames every 5 ms), so the guest sees its ring drain at the speed hardware would.
     const u32 taken = std::min(filled, BlockFrames);
     if (taken) {
-        if (p.host) {
-            std::vector<u8> raw(size_t{taken} * p.frame_bytes);
-            const u32 first = std::min(taken, p.slots - read);
-            if (!memory.ReadBlock(p.buffer + PayloadOffset + u64{read} * p.frame_bytes, raw.data(),
-                                  first * p.frame_bytes) ||
-                (taken > first &&
-                 !memory.ReadBlock(p.buffer + PayloadOffset, raw.data() + first * p.frame_bytes,
-                                   (taken - first) * p.frame_bytes))) {
-                p.Fault();
-                return;
-            }
-            auto samples = ConvertPcm(raw, p.format == AudioCore::SampleFormat::PcmFloat, p.gain);
-            AudioCore::Sink::SinkBuffer block{taken, 0, p.host_tag++, false};
-            p.host->AppendBuffer(block, samples);
-        }
         const u32 next = (read + taken) % p.slots;
         u32 checked{};
         if (!memory.Read32Acquire(p.buffer + ReadOffset, checked) || checked != read ||

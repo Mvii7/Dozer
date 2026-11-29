@@ -8,9 +8,9 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
-- Orbitals: the virtual audio output device reports two channels instead of six. With six the
-  game listed the device, checked the format and read its properties again every few ms and never
-  created a stream, so the menu had no sound. Other titles keep the channel count audren reports.
+- Orbitals audio: `auddmg:u`/`audsmx:u` are Orchid's implementation, which plays the game's output
+  on a host sink stream. With the previous (main's) services Orbitals listed the device again and
+  again and never created an audio stream, so the menu had no sound.
 - Native QMD releases with a four-word structure (payload and timestamp) are decoded instead of
   failing the launch, and an undecodable release slot is skipped on its own rather than dropping
   the others. Orbitals' first launch failed on one.
@@ -44,9 +44,10 @@ and `=0` brings back the 2.0.0 code path.
   device list, default device, properties, format support (48 kHz PCM16 or float), stream creation,
   attach, engage, gain, events and ring cursors. Without them the Duskbloods network test called
   `GetDefaultVirtualOutputDevice` through a null pointer, then, once the device manager existed,
-  retried creating its audio streams every second behind a black screen. Output is played on a host
-  sink stream (from Orchid), consumed at real time; input captures silence. The 5 ms pump runs only
-  while a stream exists. Ported from Lichii.
+  retried creating its audio streams every second behind a black screen. There is no host sink
+  behind the streams yet: output is consumed at real time and dropped, and input captures
+  silence, so the game has no sound. The 5 ms pump runs only while a stream exists. Ported from
+  Lichii without its sink changes.
 - Native shaders: the TEX forms whose texture handle sits in a uniform register (`0xf60`) or
   right after the coordinates (`0x361`) lower to Maxwell TEX.B. The Duskbloods network test's
   first pixel shader was rejected with "unsupported native opcode", so every draw was skipped and
