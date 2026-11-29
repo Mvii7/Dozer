@@ -1,0 +1,84 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include <array>
+#include <string_view>
+#include <vector>
+#include <catch2/catch_test_macros.hpp>
+
+#include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+
+namespace {
+using Shader::Ampere::Instruction;
+using Shader::Ampere::LowerToMaxwell;
+
+constexpr Instruction EXIT{{0x0000794d, 0, 0x03800000, 0}};
+
+// The first entry of the Maxwell decoder's table that matches, as Shader::Maxwell::Decode picks it.
+std::string_view MaxwellOpcode(u64 word) {
+    const auto matches = [word](std::string_view encoding) {
+        u64 mask = 0, value = 0, bit = u64{1} << 63;
+        for (const char c : encoding) {
+            if (c == '0' || c == '1') {
+                mask |= bit;
+                value |= c == '1' ? bit : 0;
+            }
+            if (c != ' ') bit >>= 1;
+        }
+        return (word & mask) == value;
+    };
+#define INST(name, cute, encode) \
+    if (matches(encode)) return #name;
+#include "shader_recompiler/frontend/maxwell/maxwell.inc"
+#undef INST
+    return {};
+}
+
+auto Lower(const Instruction& instruction) {
+    const std::array code{instruction, EXIT};
+    return LowerToMaxwell(code);
+}
+
+bool Contains(const std::vector<u64>& words, std::string_view opcode) {
+    for (const u64 word : words) {
+        if (MaxwellOpcode(word) == opcode) return true;
+    }
+    return false;
+}
+} // Anonymous namespace
+
+// Instructions from an Orbitals log, which skipped the draws and dispatches using them.
+TEST_CASE("Ampere: a bindless 2D sample lowers to TEX.B", "[video_core]") {
+    const auto lowered = Lower({{0x03047f60, 0x30000402, 0x0c1e0f06, 0x10014200}});
+    REQUIRE(lowered);
+    REQUIRE(Contains(lowered.instructions, "TEX_b"));
+    REQUIRE(lowered.required_texture_buffer == ~0U);
+}
+
+TEST_CASE("Ampere: a bindless sample with offsets lowers to TEX.B", "[video_core]") {
+    const auto lowered = Lower({{0x0a067f60, 0x30000409, 0x0d1e02ff, 0x10014600}});
+    REQUIRE(lowered);
+    REQUIRE(Contains(lowered.instructions, "TEX_b"));
+}
+
+TEST_CASE("Ampere: a TEX.B with its handle in a register lowers", "[video_core]") {
+    const auto lowered = Lower({{0x04060361, 0x38000006, 0x009e03ff, 0x100f4200}});
+    REQUIRE(lowered);
+    REQUIRE(Contains(lowered.instructions, "TEX_b"));
+}
+
+TEST_CASE("Ampere: a bindless 2D gather lowers to TLD4.B", "[video_core]") {
+    const auto lowered = Lower({{0x00007f63, 0x30000401, 0x0c1e0f0e, 0x100f4200}});
+    REQUIRE(lowered);
+    REQUIRE(Contains(lowered.instructions, "TLD4_b"));
+}
+
+TEST_CASE("Ampere: LEA with a uniform register and UPOPC lower", "[video_core]") {
+    REQUIRE(Lower({{0x00007c11, 0x00000005, 0x0f8e38ff, 0x001fc800}}));
+    REQUIRE(Lower({{0x000572bf, 0x00000004, 0x08000000, 0x000fcc00}}));
+}
+
+TEST_CASE("Ampere: a bindless sample with an unsupported handle register is rejected", "[video_core]") {
+    // UR63 (URZ) cannot hold a handle.
+    REQUIRE_FALSE(Lower({{0x03047f60, 0x30003f02, 0x0c1e0f06, 0x10014200}}));
+}
