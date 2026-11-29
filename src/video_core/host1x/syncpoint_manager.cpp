@@ -88,6 +88,11 @@ void SyncpointManager::Increment(std::atomic<u32>& syncpoint, std::condition_var
         // must not see it ahead of the page.
         guest_mirror(*mirrored_id, syncpoint.load(std::memory_order_relaxed) + 1);
     }
+    if (mirrored_id) {
+        // Whoever takes the bit finds the new value in the page.
+        guest_moved[*mirrored_id / 64].fetch_or(u64{1} << (*mirrored_id % 64),
+                                                std::memory_order_acq_rel);
+    }
     const u32 new_value{syncpoint.fetch_add(1, std::memory_order_acq_rel) + 1};
     auto it = action_storage.begin();
     while (it != action_storage.end()) {

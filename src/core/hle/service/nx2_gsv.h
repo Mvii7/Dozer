@@ -3985,6 +3985,7 @@ private:
             return;
         }
         UpdateSyncptValues();
+        auto& manager = system.Host1x().GetSyncpointManager();
         bool acked = false;
         const u32 words = (m_syncpt_count + 63) / 64;
         for (u32 w = 0; w < words; ++w) {
@@ -3992,6 +3993,13 @@ private:
             const u64 ro_address = m_syncpt_ro + SyncptRoBitsOffset + w * 8;
             if (m_syncpt_memory->Read64(ro_address) != rw_bits) {
                 m_syncpt_memory->Write64(ro_address, rw_bits);
+                acked = true;
+            }
+            // A wait armed on a syncpoint that moved is woken too: re-arming the same bit leaves
+            // the bit set unchanged, and a client that only re-arms would sleep until its own
+            // timeout (Yoshi and the Mysterious Book stuck while a level loads). The page cannot
+            // say, the mirror has already updated it.
+            if (w < HostSyncpoints / 64 && (rw_bits & manager.TakeMovedGuest(w)) != 0) {
                 acked = true;
             }
         }
