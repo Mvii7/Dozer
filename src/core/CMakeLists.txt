@@ -349,6 +349,7 @@ add_library(core STATIC
     hle/kernel/memory_types.h
     hle/kernel/message_buffer.h
     hle/kernel/nx2_event_diag.h
+    hle/kernel/nx2_guest_profile.h
     hle/kernel/physical_core.cpp
     hle/kernel/physical_core.h
     hle/kernel/slab_helpers.h

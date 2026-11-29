@@ -8,6 +8,9 @@
 #include <cstdlib>
 #include <thread>
 #include "common/nx2_sync_diag.h"
+#include "core/arm/debug.h"
+#include "core/hle/kernel/nx2_guest_profile.h"
+#include "core/memory.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/thread.h"
@@ -28,7 +31,53 @@ PhysicalCore::PhysicalCore(KernelCore& kernel, std::size_t core_index)
     : m_core_index{core_index}
 {
     m_is_single_core = !kernel.IsMulticore();
+    if (Nx2GuestProfile::On() && !m_is_single_core) {
+        m_profiler = std::jthread([this](std::stop_token stop) {
+            const auto interval = Nx2GuestProfile::Interval();
+            while (!stop.stop_requested()) {
+                std::this_thread::sleep_for(interval);
+                std::scoped_lock lk{m_guard};
+                if (m_arm_interface != nullptr) {
+                    m_arm_interface->SignalProfileSample();
+                }
+            }
+        });
+    }
 }
+
+namespace {
+
+void NoteProfileSample(Core::ArmInterface* interface, KThread* thread, KProcess* process) {
+    Svc::ThreadContext ctx{};
+    interface->GetContext(ctx);
+    auto& memory = process->GetMemory();
+    std::array<u64, Nx2GuestProfile::MaxFrames> frames{};
+    size_t depth = 0;
+    frames[depth++] = ctx.lr;
+    u64 fp = ctx.fp;
+    while (depth < frames.size() && fp != 0 && (fp & 0xf) == 0 &&
+           memory.IsValidVirtualAddressRange(fp, 16)) {
+        const u64 next = memory.Read64(fp);
+        const u64 ret = memory.Read64(fp + 8);
+        if (ret == 0) {
+            break;
+        }
+        frames[depth++] = ret;
+        if (next <= fp) {
+            break;
+        }
+        fp = next;
+    }
+    Nx2GuestProfile::Profile::Get().Note(
+        thread->GetThreadId(), ctx.pc, frames, depth,
+        [thread] { return Core::GetThreadName(thread).value_or("?"); },
+        [process] { return Core::FindModules(process); },
+        [&memory](u64 address) -> u32 {
+            return memory.IsValidVirtualAddressRange(address, 4) ? memory.Read32(address) : 0;
+        });
+}
+
+} // namespace
 PhysicalCore::~PhysicalCore() = default;
 
 void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
@@ -124,6 +173,9 @@ void PhysicalCore::RunThread(KernelCore& kernel, Kernel::KThread* thread) {
         const bool breakpoint = !step_completed && True(hr & Core::HaltReason::InstructionBreakpoint);
         const bool data_abort = !step_completed && True(hr & Core::HaltReason::DataAbort);
         const bool interrupt = !step_completed && True(hr & Core::HaltReason::BreakLoop);
+        if (True(hr & Core::HaltReason::ProfileSample)) {
+            NoteProfileSample(interface, thread, process);
+        }
 
         // Since scheduling may occur here, we cannot use any cached
         // state after returning from calls we make.

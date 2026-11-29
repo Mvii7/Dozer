@@ -577,6 +577,11 @@
 # the game's GPU syncpoint waits and when the increment ending each arrived, was parsed and ran.
 # Logging only.
 #EDEN_NX2_SYNC_DIAG=1
+# GUEST_PROFILE=1: guest CPU profiler, logs every 10 s the threads sampled most, their hottest
+# code and the functions they run under, and the hottest code's instruction words. Samples each
+# core about once per GUEST_PROFILE_US (default 1000).
+#EDEN_NX2_GUEST_PROFILE=1
+#EDEN_NX2_GUEST_PROFILE_US=1000
 # LOCK_BOOST=1: a game thread that owns a mutex others wait on runs at the game's highest
 # allowed priority until it unlocks (LOCK_BOOST_PRIO=<0-63> picks another one). Differs from the
 # console. =2 only logs every 10 s how many owners it would raise, and from which priority.

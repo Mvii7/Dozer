@@ -12,6 +12,7 @@
 #include <cstddef>
 #include <memory>
 #include <mutex>
+#include <thread>
 
 #include "core/arm/arm_interface.h"
 
@@ -76,6 +77,7 @@ private:
     std::atomic<bool> m_is_interrupted{};
     bool m_is_single_core{};
     std::chrono::nanoseconds m_idle_poll{};
+    std::jthread m_profiler; ///< EDEN_NX2_GUEST_PROFILE sampler
 };
 
 } // namespace Kernel
