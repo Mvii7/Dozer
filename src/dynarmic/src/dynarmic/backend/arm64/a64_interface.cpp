@@ -310,4 +310,8 @@ std::string Jit::Disassemble() const {
     return impl->Disassemble();
 }
 
+std::vector<std::uint8_t> Jit::GetBlockHostCode(std::uint64_t) const {
+    return {};
+}
+
 }  // namespace Dynarmic::A64

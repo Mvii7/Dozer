@@ -97,6 +97,10 @@ public:
 
     // EDEN_NX2_GUEST_PROFILE: stop at the next block boundary with HaltReason::ProfileSample.
     virtual void SignalProfileSample() {}
+    // The host code compiled for the block at this guest PC, if any (EDEN_NX2_GUEST_PROFILE).
+    virtual std::vector<u8> GetBlockHostCode(u64 pc) const {
+        return {};
+    }
 
     // Stack trace generation.
     void LogBacktrace(Kernel::KProcess* process) const;

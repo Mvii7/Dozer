@@ -12,7 +12,9 @@ and `=0` brings back the 2.0.0 code path.
   stopped at a JIT block boundary about once per `EDEN_NX2_GUEST_PROFILE_US` (default 1000) while
   it runs guest code, and the guest PC and frame-pointer chain are recorded. Every 10 s: the
   threads sampled most, each one's hottest code and the functions it spends most time under (as
-  module+offset), and the instruction words of the hottest code. x64 JIT only.
+  module+offset), and the instruction words of the hottest code with the size of the host code
+  compiled for it. Once per run, the host code of up to 40 of the hottest blocks is logged too,
+  to see how the JIT translated them. x64 JIT only.
 - `EDEN_NX2_LOCK_BOOST=1` (off): while a game thread owns a mutex other threads wait on, it
   runs at the game's highest allowed priority (or `EDEN_NX2_LOCK_BOOST_PRIO`) until it unlocks.
   Aimed at the first boss fight's slow part, where `SYNC_DIAG` showed the six pinned

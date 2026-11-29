@@ -16,6 +16,7 @@
 #include <map>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <unordered_map>
 #include <vector>
 
@@ -54,9 +55,11 @@ public:
 
     /// `frames`: return addresses, innermost first. `name` is called once per thread. `modules`
     /// (base -> name) and `read32` are used only when the window is logged.
-    template <typename NameFunc, typename ModulesFunc, typename ReadFunc>
+    /// `host_code(pc)`: this core's compiled host code for the block at pc (used when logging).
+    template <typename NameFunc, typename ModulesFunc, typename ReadFunc, typename HostFunc>
     void Note(u64 id, u64 pc, const std::array<u64, MaxFrames>& frames, size_t depth,
-              const NameFunc& name, const ModulesFunc& modules, const ReadFunc& read32) {
+              const NameFunc& name, const ModulesFunc& modules, const ReadFunc& read32,
+              const HostFunc& host_code) {
         std::scoped_lock lk{mutex};
         Thread& thread = threads[id];
         if (thread.name.empty()) {
@@ -84,7 +87,7 @@ public:
         if (window_start == 0) {
             window_start = now;
         } else if (now - window_start >= 10'000'000'000LL) {
-            Log(static_cast<double>(now - window_start) / 1e9, modules(), read32);
+            Log(static_cast<double>(now - window_start) / 1e9, modules(), read32, host_code);
             window_start = now;
         }
     }
@@ -116,8 +119,9 @@ private:
         return top;
     }
 
-    template <typename ReadFunc>
-    void Log(double seconds, const std::map<u64, std::string>& modules, const ReadFunc& read32) {
+    template <typename ReadFunc, typename HostFunc>
+    void Log(double seconds, const std::map<u64, std::string>& modules, const ReadFunc& read32,
+             const HostFunc& host_code) {
         std::vector<std::pair<u64, const Thread*>> order;
         for (const auto& [id, thread] : threads) {
             order.emplace_back(id, &thread);
@@ -162,16 +166,38 @@ private:
             for (u64 offset = 0; offset < 32 * 4; offset += 4) {
                 words += fmt::format("{}{:08x}", offset == 0 ? "" : " ", read32(address + offset));
             }
-            LOG_INFO(Kernel, "Guest code at {} ({:#x}, {:.1f}% of all samples), 32 words: {}",
+            const std::vector<u8> host = host_code(address);
+            LOG_INFO(Kernel,
+                     "Guest code at {} ({:#x}, {:.1f}% of all samples; host block {} bytes), 32 "
+                     "words: {}",
                      Where(modules, address), address, 100.0 * static_cast<double>(count) / all,
-                     words);
+                     host.size(), words);
+            // Each block's host code once per run, up to MaxHostDumps blocks.
+            if (host.empty() || dumped.size() >= MaxHostDumps || !dumped.insert(address).second) {
+                continue;
+            }
+            const size_t bytes = (std::min<size_t>)(host.size(), 4096);
+            std::string hex;
+            hex.reserve(bytes * 2);
+            for (size_t i = 0; i < bytes; ++i) {
+                hex += fmt::format("{:02x}", host[i]);
+            }
+            std::string guest;
+            for (u64 offset = 0; offset < 128 * 4; offset += 4) {
+                guest += fmt::format("{:08x}", read32(address + offset));
+            }
+            LOG_INFO(Kernel, "Host code for {} ({} of {} bytes): {} | guest words from there: {}",
+                     Where(modules, address), bytes, host.size(), hex, guest);
         }
         threads.clear();
         self_all.clear();
         total = 0;
     }
 
+    static constexpr size_t MaxHostDumps = 40;
+
     std::mutex mutex;
+    std::unordered_set<u64> dumped;
     std::unordered_map<u64, Thread> threads;
     std::unordered_map<u64, u32> self_all;
     u64 total{};

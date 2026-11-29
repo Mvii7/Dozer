@@ -959,6 +959,10 @@ void ArmDynarmic64::SignalProfileSample() {
     m_jit->HaltExecution(ProfileSample);
 }
 
+std::vector<u8> ArmDynarmic64::GetBlockHostCode(u64 pc) const {
+    return m_jit->GetBlockHostCode(pc);
+}
+
 void ArmDynarmic64::ClearInstructionCache() {
     m_cb->last_code_addr = u64(-1);
     m_jit->ClearCache();

@@ -578,7 +578,8 @@
 # Logging only.
 #EDEN_NX2_SYNC_DIAG=1
 # GUEST_PROFILE=1: guest CPU profiler, logs every 10 s the threads sampled most, their hottest
-# code and the functions they run under, and the hottest code's instruction words. Samples each
+# code and the functions they run under, and the hottest code's instruction words (and, once per
+# run, the JIT's host code for up to 40 of those blocks). Samples each
 # core about once per GUEST_PROFILE_US (default 1000).
 #EDEN_NX2_GUEST_PROFILE=1
 #EDEN_NX2_GUEST_PROFILE_US=1000

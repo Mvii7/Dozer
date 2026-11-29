@@ -74,7 +74,8 @@ void NoteProfileSample(Core::ArmInterface* interface, KThread* thread, KProcess*
         [process] { return Core::FindModules(process); },
         [&memory](u64 address) -> u32 {
             return memory.IsValidVirtualAddressRange(address, 4) ? memory.Read32(address) : 0;
-        });
+        },
+        [interface](u64 address) { return interface->GetBlockHostCode(address); });
 }
 
 } // namespace
