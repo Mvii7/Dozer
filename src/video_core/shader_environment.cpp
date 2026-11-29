@@ -463,7 +463,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
         // in a lost device points at the programs built last (EDEN_NX2_REJECT=<address> drops one).
         std::string used;
         for (const u32 op : {0xb97U, 0xf6cU, 0x59fU, 0x3a0U, 0x3c4U, 0xb6fU, 0x370U, 0xf6fU, 0x387U,
-                             0x983U, 0x987U, 0x305U, 0xb05U, 0xd05U, 0x306U, 0xd06U, 0x899U}) {
+                             0x983U, 0x987U, 0x305U, 0xb05U, 0xd05U, 0x306U, 0xd06U, 0x899U, 0x38cU, 0xa11U}) {
             if (std::any_of(native.begin(), native.end(),
                             [op](const auto& insn) { return insn.Bits(0, 12) == op; })) {
                 used += fmt::format(" {:x}", op);

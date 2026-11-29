@@ -14,7 +14,7 @@ and `=0` brings back the 2.0.0 code path.
   AND, OR, XOR and signed order (`0x3c4`), USHF under a uniform guard and the left funnel
   (`0x899`), TXQ with up to four channels and the TXQ.B forms (`0xb6f`/`0x370`/`0xf6f`), the
   F2I and I2F conversion modes (`0x305`, `0x306`), the local scalar spill (`0x387`), ATOMS with
-  every operation (`0x38c`) and a constant-buffer LEA without a carry (`0xa11`). A lowered compute
+  the operations Orchid lowers, not INC or DEC (`0x38c`) and a constant-buffer LEA without a carry (`0xa11`). A lowered compute
   program that uses any of these is logged with its address, so a log that ends in a lost device
   shows the programs built last (`EDEN_NX2_REJECT=<address>` drops one).
 - Orbitals audio: `auddmg:u`/`audsmx:u` are Orchid's implementation, which plays the game's output
