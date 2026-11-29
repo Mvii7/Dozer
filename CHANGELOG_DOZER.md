@@ -22,6 +22,8 @@ and `=0` brings back the 2.0.0 code path.
   register (TEX `0xf60`, as Maxwell TEX.B) or a register (`0x361`), the bindless 2D gather
   (`0xf63`, TLD4.B), LEA with a uniform operand (`0xc11`) and UPOPC (`0x2bf`). Orbitals' fragment
   shaders and compute dispatches using them were rejected, so their draws were skipped.
+- Native shader lowering: the immediate funnel shift (`0x419`) also lowers without the wrap bit
+  (the shift clamps at 32), which 32 rejected Orbitals vertex shaders used.
 - Profile: the memory stage's light draws in parts on cut a (`light geometry`, `index bind`,
   `vertex bind`, `light queries`, `light uniform`, `uniform storage/update/binds/record`).
 - `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,

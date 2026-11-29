@@ -82,3 +82,8 @@ TEST_CASE("Ampere: a bindless sample with an unsupported handle register is reje
     // UR63 (URZ) cannot hold a handle.
     REQUIRE_FALSE(Lower({{0x03047f60, 0x30003f02, 0x0c1e0f06, 0x10014200}}));
 }
+
+TEST_CASE("Ampere: a clamping and a wrapping immediate funnel shift lower", "[video_core]") {
+    REQUIRE(Lower({{0xff007419, 0x00000001, 0x00010603, 0x080fe200}}));
+    REQUIRE(Lower({{0xff017419, 0x00000002, 0x00010e05, 0x080fe200}}));
+}
