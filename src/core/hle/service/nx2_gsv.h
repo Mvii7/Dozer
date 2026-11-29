@@ -1246,6 +1246,16 @@ private:
         }
         const auto waited = std::chrono::steady_clock::now();
         Composite(w[5], ~w[22], w[24], w[6], w[7], w[8]);
+        if (m_heartbeat_count < 60 && waited - m_heartbeat_last >= std::chrono::seconds{1}) {
+            m_heartbeat_last = waited;
+            ++m_heartbeat_count;
+            LOG_INFO(Service,
+                     "nx2:vi2 heartbeat: present #{} image {} fence ({}, {}) now {}, previous ({}, {})",
+                     m_presents, w[5], ~w[22], w[24],
+                     ~w[22] < 192 ? system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(~w[22])
+                                  : 0U,
+                     m_previous_fence_id, m_previous_fence_value);
+        }
         const auto composited = std::chrono::steady_clock::now();
         if (m_pace_one) [[unlikely]] {
             if (!m_pace_one_logged) {
@@ -1419,6 +1429,8 @@ private:
         u32 samples{};       // frame times in m_frame_samples
     } m_stats{};
     std::array<u32, 600> m_frame_samples{}; // this block's frame times, us
+    std::chrono::steady_clock::time_point m_heartbeat_last{};
+    u32 m_heartbeat_count{};
     u32 m_previous_fence_id{~0U}; // none yet (WaitForFrame ignores ids >= 192)
     u32 m_previous_fence_value{};
     u32 m_rate{};       // EDEN_NX2_PRESENT_RATE: the last present's rate, 0: 60 Hz
