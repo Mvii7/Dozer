@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "shader_recompiler/frontend/ampere/lower_to_maxwell.h"
+#include "shader_recompiler/frontend/ampere/program_capture.h"
 
 namespace {
 using Shader::Ampere::Instruction;
@@ -115,4 +116,25 @@ TEST_CASE("Ampere: a uniform shift of UR16 and a surface atomic lower", "[video_
     REQUIRE(shift);
     REQUIRE(shift.instructions.front() == 0x382800000147e8e9ULL);
     REQUIRE(Contains(Lower({{0x01017593, 0x20c00003, 0x001ee000, 0x000ea400}}).instructions, "SUATOM"));
+}
+
+TEST_CASE("Ampere: a linked NOINC call ends the capture at its callee's RET", "[video_core]") {
+    // MOV R55, 0x20; CALL.REL.NOINC +1; EXIT; RET.REL.NODEC R55 (the callee, after the EXIT).
+    std::vector<Instruction> program{
+        {{0x00377802, 32, 0xf00, 0}},
+        {{0x00007944, 16, 0x03c00000, 0}},
+        EXIT,
+        {{0x37007950, 0xffffffc0U, 0x03c3ffff, 0}},
+    };
+    program.resize(64, Instruction{{0, 0, 0, 0}});
+    Shader::Ampere::ProgramCaptureState capture;
+    u32 end = ~0U;
+    for (u32 index = 0; index < program.size(); ++index) {
+        if (capture.Observe(program[index], index) == Shader::Ampere::ProgramCaptureState::Result::Complete) {
+            end = index;
+            break;
+        }
+    }
+    REQUIRE(end == 3);
+    REQUIRE(LowerToMaxwell(std::span{program}.first(4)));
 }

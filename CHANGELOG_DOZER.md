@@ -26,6 +26,10 @@ and `=0` brings back the 2.0.0 code path.
   (the shift clamps at 32), which 32 rejected Orbitals vertex shaders used.
 - `EDEN_NX2_AMPERE_REJECT=<hex opcodes>` (diagnostic, none): rejects native programs using those
   opcodes as before, to find which lowering a rendering fault comes from.
+- Native program capture: a linked `CALL.REL.NOINC` is a call whose callee returns with RET.REL.NODEC
+  (as the lowering already treated it), so the program ends at that RET. Taken as a jump, the
+  capture never saw the end of such a program, read on into data and rejected it ("branch outside
+  capture bounds"); one of Orbitals' menu draws was skipped for it.
 - Native shader lowering: USHF on uniform registers above UR15 (`0x899`) and SUATOM (`0x593`).
   Orbitals' menu background is drawn by the vertex shaders using `0x419`; with those rejected it is
   black, and with its other rejected shaders and dispatches the picture was incomplete.
