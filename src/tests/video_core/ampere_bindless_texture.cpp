@@ -142,7 +142,7 @@ TEST_CASE("Ampere: a linked NOINC call ends the capture at its callee's RET", "[
 // Compute shaders from an Orbitals gameplay log, whose dispatches were skipped.
 TEST_CASE("Ampere: the surface, gradient, reduction and conversion forms of Orbitals' compute lower",
           "[video_core]") {
-    constexpr std::array<Instruction, 15> instructions{{
+    constexpr std::array<Instruction, 17> instructions{{
         {{0x04057b97, 0x20c00400, 0x001e0100, 0x000f6200}}, // SULD, buffer
         {{0x00047b97, 0xa0c00000, 0x001e0f00, 0x000f6400}}, // SULD, 3D
         {{0x04008b97, 0x20c00000, 0x001e0100, 0x00016200}}, // SULD under a guard
@@ -158,6 +158,8 @@ TEST_CASE("Ampere: the surface, gradient, reduction and conversion forms of Orbi
         {{0x00057306, 0x10000003, 0x00001000, 0x000e6200}},
         {{0x00037306, 0x20000000, 0x00001000, 0x000e7000}},
         {{0x040a7b97, 0x20c00400, 0x001e0100, 0x000f6200}},
+        {{0xffff138c, 0x00000008, 0x03000000, 0x0001e200}}, // ATOMS with an operation
+        {{0x38147a11, 0x01008c00, 0x078e08ff, 0x001fc800}}, // LEA with a constant, no carry
     }};
     for (const auto& instruction : instructions) {
         const auto lowered = Lower(instruction);
