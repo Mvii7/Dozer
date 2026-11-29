@@ -84,6 +84,14 @@ enum class Zone : u32 {
     PacketSend,    ///< A draw packet written to ring 3 (SendStageDraw)
     JoinOp,        ///< A join's op run on B (JoinFromB, JoinFromBLocked)
     CbData,        ///< A ring 2 constant buffer data record on B (its pool check included)
+    // The light draw's parts on the unstaged path and cut a (TryLightDraw; FineScope):
+    IndexBind,     ///< BindHostIndexBuffer (any draw)
+    VertexBind,    ///< BindHostVertexBuffers (any draw)
+    LightQueries,  ///< A light draw's query, transform feedback and counter calls
+    UniformStorage, ///< A uniform light draw's storage buffers bound again (rebind_storage)
+    UniformUpdate,  ///< A uniform light draw's UpdateGraphicsBuffers
+    UniformBinds,   ///< A uniform light draw's stage buffers bound and image entries added
+    UniformRecord,  ///< A uniform light draw's descriptor queue acquired and recorded
     Count,
 };
 
@@ -98,6 +106,8 @@ inline constexpr std::array<const char*, static_cast<size_t>(Zone::Count)> zone_
     "stage in wait", "stage out wait", "join wait", "park wait", "replica apply",
     "packet build", "list replay", "light repair", "light geometry", "light uniform",
     "mark streams", "light decide", "stage presets", "packet send", "join op", "cb data",
+    "index bind", "vertex bind", "light queries", "uniform storage", "uniform update",
+    "uniform binds", "uniform record",
 };
 
 /// Report's thread names for the back stages (nx2_stages.h): A, B (BC with cut a alone), C.
@@ -384,6 +394,7 @@ enum class Counter : u32 {
     DeltaWords,            ///< Register delta words sent
     SideStates,            ///< Side states sent
     PassThrough,           ///< =3: ring 1 words run from A's ranges
+    StageComputeWords,     ///< EDEN_NX2_STAGE_COMPUTE: compute ring 1 words run on BC
     LightRepairsState,     ///< Light draws C repaired: command state (cut c)
     LightRepairsTexture,   ///< ... textures set up again
     GeometryReplays,       ///< The geometry mirror recorded in full again (cut c)
@@ -813,8 +824,8 @@ inline void Report(const char* thread_name = "GPU thread") {
             " | stages: joins from A {:.0f} (engine {:.0f}, channel {:.0f}, value {:.0f}, flush "
             "{:.0f}, condition {:.0f}, upload {:.0f}, tagged {:.0f}, other {:.0f}; candidates "
             "{:.0f}, compute {:.0f}), joins from B {:.0f}, parks {:.0f}, ring KiB B {:.0f} C "
-            "{:.0f}, delta words {:.0f}, side states {:.0f}, pass-through words {:.0f}, light "
-            "repairs state {:.0f} textures {:.0f}, geometry replays {:.0f}",
+            "{:.0f}, delta words {:.0f}, side states {:.0f}, pass-through words {:.0f}, compute "
+            "words {:.0f}, light repairs state {:.0f} textures {:.0f}, geometry replays {:.0f}",
             counter(Counter::JoinsA), counter(Counter::JoinsAEngine),
             counter(Counter::JoinsAChannel), counter(Counter::JoinsAValue),
             counter(Counter::JoinsAFlush), counter(Counter::JoinsACondition),
@@ -824,6 +835,7 @@ inline void Report(const char* thread_name = "GPU thread") {
             counter(Counter::Parks), counter(Counter::RingBytesB) / 1024.0,
             counter(Counter::RingBytesC) / 1024.0, counter(Counter::DeltaWords),
             counter(Counter::SideStates), counter(Counter::PassThrough),
+            counter(Counter::StageComputeWords),
             counter(Counter::LightRepairsState), counter(Counter::LightRepairsTexture),
             counter(Counter::GeometryReplays));
     }
