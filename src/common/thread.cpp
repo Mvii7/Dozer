@@ -790,13 +790,12 @@ void Event::WakeSleeper() {
 // Timer and wake event as in Eglantine #538 (a51de161ed, pretend7979): a high-resolution timer
 // can expire between timer-resolution ticks.
 bool Event::SleepFor(const std::chrono::nanoseconds time) {
+    // Without a high-resolution timer (before Windows 10 1803) a wait ends on a timer tick, up to
+    // 15.6 ms late, so WaitFor is used instead.
     struct Timer {
         Timer() {
             handle = CreateWaitableTimerExW(nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
                                             TIMER_ALL_ACCESS);
-            if (!handle) {
-                handle = CreateWaitableTimerExW(nullptr, nullptr, 0, TIMER_ALL_ACCESS);
-            }
         }
         ~Timer() {
             if (handle) {
@@ -806,6 +805,9 @@ bool Event::SleepFor(const std::chrono::nanoseconds time) {
         HANDLE handle;
     };
     static thread_local Timer timer;
+    if (!timer.handle) {
+        return WaitFor(time);
+    }
     using TimerTicks = std::chrono::duration<s64, std::ratio<1, 10'000'000>>;
 
     std::unique_lock lk{mutex};
@@ -822,7 +824,7 @@ bool Event::SleepFor(const std::chrono::nanoseconds time) {
         }
         LARGE_INTEGER due{};
         due.QuadPart = -std::chrono::ceil<TimerTicks>(remaining).count();
-        if (!sleep_wake || !timer.handle ||
+        if (!sleep_wake ||
             !SetWaitableTimerEx(timer.handle, &due, 0, nullptr, nullptr, nullptr, 0)) {
             condvar.wait_until(lk, deadline, [this] { return is_set.load(); });
             continue;

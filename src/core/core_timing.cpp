@@ -29,8 +29,9 @@ namespace Core::Timing {
 constexpr s64 MAX_SLICE_LENGTH = 10000;
 
 // The timer thread sleeps in the OS until this long before the next event and waits the rest with
-// Event::WaitFor, which on x86 Windows is a hardware wait that keeps the thread running.
-constexpr s64 HOST_WAIT_MARGIN_NS = 0;
+// Event::WaitFor, which on x86 Windows is a precise hardware wait that keeps the thread running.
+// The margin absorbs how late the OS timer wakes.
+constexpr s64 HOST_WAIT_MARGIN_NS = 250'000;
 
 constexpr u32 CPU_CLOCK_BASE_MHZ = 1020;
 constexpr u32 CPU_CLOCK_BOOST_MHZ = 1734;
@@ -176,7 +177,10 @@ void CoreTiming::WaitForEvent(s64 next_time) {
     }
     const s64 sleep_ns = now - start;
     if (!signalled && next_time > now) {
-        signalled = event.WaitFor(std::chrono::nanoseconds{next_time - now});
+        // Some Windows WaitFor paths return true on timeout, so a wake at the deadline counts as
+        // a timeout.
+        signalled = event.WaitFor(std::chrono::nanoseconds{next_time - now}) &&
+                    GetGlobalTimeNs().count() < next_time;
     }
     if (!host_wait_stats.load(std::memory_order_relaxed)) {
         return;
@@ -348,23 +352,26 @@ std::optional<s64> CoreTiming::Advance() {
         if (const auto event_type{evt.type.lock()}) {
             const auto evt_time = evt.time;
             const auto evt_sequence_num = event_type->sequence_number;
-            const std::chrono::nanoseconds late{GetGlobalTimeNs().count() - evt_time};
-            if (is_multicore && host_wait_stats.load(std::memory_order_relaxed)) {
-                t_host_wait.event_late.push_back(late.count());
-            }
+            const auto measure_late = [&] {
+                const std::chrono::nanoseconds late{GetGlobalTimeNs().count() - evt_time};
+                if (is_multicore && host_wait_stats.load(std::memory_order_relaxed)) {
+                    t_host_wait.event_late.push_back(late.count());
+                }
+                return late;
+            };
 
             if (evt.reschedule_time == 0) {
                 event_queue.pop();
 
                 basic_lock.unlock();
 
-                event_type->callback(evt_time, late);
+                event_type->callback(evt_time, measure_late());
 
                 basic_lock.lock();
             } else {
                 basic_lock.unlock();
 
-                const auto new_schedule_time{event_type->callback(evt_time, late)};
+                const auto new_schedule_time{event_type->callback(evt_time, measure_late())};
 
                 basic_lock.lock();
 
