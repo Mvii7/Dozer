@@ -21,10 +21,14 @@ public:
             const s64 target = s64{index} * 16 + 16 + relative;
             if (target < 0 || target % 16 || target >= MaximumInstructions * 16)
                 return Result::InvalidTarget;
-            // CALL.REL.NOINC (bit 86) pushes no return address: the compiler uses it as a jump
-            // (the lowering treats it as one), so it never pairs with a RET.
-            const bool noinc_call = opcode == 0x944 && (instruction.words[2] & 0x400000) != 0;
-            if (opcode == 0x944 && !noinc_call) {
+            // CALL.REL.NOINC (bit 86) pushes no return address. Predicated it is a loop-exit jump
+            // inside the program; unpredicated it is the real call, with its function (and the RET
+            // that ends the capture) behind the main EXIT. Treated as a jump, the EXIT never
+            // marked the main program as finished and the capture ran on into whatever followed
+            // the shader in GPU memory (Yoshi and the Mysterious Book: draws skipped).
+            const bool noinc_jump = opcode == 0x944 && (instruction.words[2] & 0x400000) != 0 &&
+                                    instruction.words[0] != 0x7944;
+            if (opcode == 0x944 && !noinc_jump) {
                 last_call_target = std::max(last_call_target, static_cast<u32>(target / 16));
             } else {
                 last_forward_target = std::max(last_forward_target, static_cast<u32>(target / 16));
