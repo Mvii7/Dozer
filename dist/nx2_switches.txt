@@ -54,6 +54,9 @@
 # MEMSET_HLE=1 (off): the SDK's memset runs as host code instead of guest code (found by its
 # instructions). =2 only finds it and logs how it is called every 10 s.
 #EDEN_NX2_MEMSET_HLE=1
+# MEMCPY_HLE=1 (off): the same for the SDK's memcpy and memmove (a memcpy with overlapping
+# ranges still runs the guest code). =2 only finds them and logs the calls.
+#EDEN_NX2_MEMCPY_HLE=1
 
 # --- GPU thread shortcuts (on by default; =0 as before; added by Dozer) ---
 # =2 keeps them on and logs what they would get wrong: VERTEX_CLEAN, LIGHT_SYNC_SKIP,

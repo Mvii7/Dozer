@@ -13,6 +13,9 @@ and `=0` brings back the 2.0.0 code path.
   thread), and the JIT ran it 32 bytes per loop pass, reloading its registers each time. It is
   found by its instructions; writes go through the emulator's memory functions, so GPU memory
   tracking sees them. `=2` only finds it and logs the calls and sizes every 10 s.
+- `EDEN_NX2_MEMCPY_HLE=1` (CPU, off): the same for the SDK's `memcpy` and `memmove`, which the
+  main thread and the GameUpdater threads call through the fight. A `memcpy` with overlapping
+  ranges still runs the guest code. The 10 s line ("SDK functions as host code") covers all three.
 - `EDEN_NX2_JIT_FCMP_FLAGS=1` (CPU JIT, off): a float compare (FCMP) that is followed right away
   by an FCSEL, CSEL or conditional branch also loads its result into the host flags, so the
   reader uses them instead of reloading NZCV from the guest state. Startup now logs which JIT
