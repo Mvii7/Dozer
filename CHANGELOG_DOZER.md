@@ -8,6 +8,10 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- The HostTiming thread sleeps in the OS between events and waits only the last 250 us in MWAITX /
+  UMWAIT, which used to keep a whole core busy on x86 Windows (from Lichii `b9bb5a09`; Lichii
+  measured about one core less CPU and no change in fps). Without a high-resolution timer (Windows
+  10 before 1803) it waits as before. `EDEN_NX2_HOSTTIMING_STATS=1` logs its waits once a second.
 - `nx2:gpu` 216 (`ExecuteSparseMapRequests`) maps and unmaps GPU ranges to the memory the game
   registered, as 211 and 213 do. It was auto-stubbed, so the one 942 MiB map the Duskbloods network
   test makes into its GPU-only regions never happened and its draws read nothing. Requests inside a
