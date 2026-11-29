@@ -16,6 +16,8 @@ and `=0` brings back the 2.0.0 code path.
 - `nx2:vi2` command 53 (GetRecordedTimestamps) is implemented, with a tick recorded per present.
   Without it Orbitals' frame history never saw a frame as shown, froze after the logo and
   aborted on its render fence timeout (2162-0001) about 100 s later.
+- `auddmg:u` and `audsmx:u` (the Switch 2 audio device manager and sound mixer) are implemented,
+  from Orchid. Orbitals asked for `auddmg:u`, got the generic stub and jumped to a null pointer.
 - Profile: the memory stage's light draws in parts on cut a (`light geometry`, `index bind`,
   `vertex bind`, `light queries`, `light uniform`, `uniform storage/update/binds/record`).
 - `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
