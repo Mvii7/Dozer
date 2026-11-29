@@ -595,11 +595,13 @@ void GpuSplit::StageExecute(u64 position, u64 words) {
         const size_t size = ExecuteIn<true>(&ring[index], end - position);
         position += size != 0 ? size : RingWords - index;
         if (position - last_store >= 4096 && position != end) {
-            consumed.store(position, std::memory_order_release);
+            StageConsumed(position, false);
             last_store = position;
         }
     }
-    Nx2Profile::Add(Nx2Profile::Counter::PassThrough, words);
+    Nx2Profile::Add(stage_compute ? Nx2Profile::Counter::StageComputeWords
+                                  : Nx2Profile::Counter::PassThrough,
+                    words);
 }
 
 namespace {
@@ -882,7 +884,7 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
         u64 last_mark = read_position;
         while (read_position != available) {
             const size_t index = read_position & RingMask;
-            if (stage_compute && StageComputeStarts(&ring[index])) [[unlikely]] {
+            if (stage_compute && StageComputeStarts(&ring[index])) {
                 // EDEN_NX2_STAGE_COMPUTE: BC runs the compute engine's entries in the stream's
                 // order (it owns the caches; A never touches the engine), without a join. Ring
                 // space goes back only when the last stage marks past them.

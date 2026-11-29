@@ -394,6 +394,7 @@ enum class Counter : u32 {
     DeltaWords,            ///< Register delta words sent
     SideStates,            ///< Side states sent
     PassThrough,           ///< =3: ring 1 words run from A's ranges
+    StageComputeWords,     ///< EDEN_NX2_STAGE_COMPUTE: compute ring 1 words run on BC
     LightRepairsState,     ///< Light draws C repaired: command state (cut c)
     LightRepairsTexture,   ///< ... textures set up again
     GeometryReplays,       ///< The geometry mirror recorded in full again (cut c)
@@ -823,8 +824,8 @@ inline void Report(const char* thread_name = "GPU thread") {
             " | stages: joins from A {:.0f} (engine {:.0f}, channel {:.0f}, value {:.0f}, flush "
             "{:.0f}, condition {:.0f}, upload {:.0f}, tagged {:.0f}, other {:.0f}; candidates "
             "{:.0f}, compute {:.0f}), joins from B {:.0f}, parks {:.0f}, ring KiB B {:.0f} C "
-            "{:.0f}, delta words {:.0f}, side states {:.0f}, pass-through words {:.0f}, light "
-            "repairs state {:.0f} textures {:.0f}, geometry replays {:.0f}",
+            "{:.0f}, delta words {:.0f}, side states {:.0f}, pass-through words {:.0f}, compute "
+            "words {:.0f}, light repairs state {:.0f} textures {:.0f}, geometry replays {:.0f}",
             counter(Counter::JoinsA), counter(Counter::JoinsAEngine),
             counter(Counter::JoinsAChannel), counter(Counter::JoinsAValue),
             counter(Counter::JoinsAFlush), counter(Counter::JoinsACondition),
@@ -834,6 +835,7 @@ inline void Report(const char* thread_name = "GPU thread") {
             counter(Counter::Parks), counter(Counter::RingBytesB) / 1024.0,
             counter(Counter::RingBytesC) / 1024.0, counter(Counter::DeltaWords),
             counter(Counter::SideStates), counter(Counter::PassThrough),
+            counter(Counter::StageComputeWords),
             counter(Counter::LightRepairsState), counter(Counter::LightRepairsTexture),
             counter(Counter::GeometryReplays));
     }

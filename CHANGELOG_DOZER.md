@@ -49,6 +49,51 @@ and `=0` brings back the 2.0.0 code path.
   threads that run most the addresses they wait on, with the threads whose svcSignalToAddress
   ended the waits and the waits no signal ended.
   Per emulated core, the time it sat idle with no guest thread to run.
+- `nx2:gpu` 216 (`ExecuteSparseMapRequests`) maps and unmaps GPU ranges to the memory the game
+  registered, as 211 and 213 do. It was auto-stubbed, so the one 942 MiB map the Duskbloods network
+  test makes into its GPU-only regions never happened and its draws read nothing. Requests inside a
+  lazily backed sparse region are left to that region, and an unmap inside a GPU-only region shows
+  its own memory again; a request that crosses a region's edge is applied piece by piece. A
+  smaller version of Lichii's tile handling.
+- Switch 2 `auddmg:u` (virtual audio output devices) and `audsmx:u` (the sound mixer) are served:
+  device list, default device, properties, format support (48 kHz PCM16 or float), stream creation,
+  attach, engage, gain, events and ring cursors. Without them the Duskbloods network test called
+  `GetDefaultVirtualOutputDevice` through a null pointer, then, once the device manager existed,
+  retried creating its audio streams every second behind a black screen. There is no host sink
+  behind the streams yet: output is consumed at real time and dropped, and input captures
+  silence, so the game has no sound. The 5 ms pump runs only while a stream exists. Ported from
+  Lichii without its sink changes.
+- Native shaders: the TEX forms whose texture handle sits in a uniform register (`0xf60`) or
+  right after the coordinates (`0x361`) lower to Maxwell TEX.B. The Duskbloods network test's
+  first pixel shader was rejected with "unsupported native opcode", so every draw was skipped and
+  the screen stayed black. Ported from Lichii.
+- `hwopus` 100 (`GetClientSession`) hands out a Switch 2 hardware audio codec session: its manager
+  and instance work buffer sizes, and decoding Opus and multistream Opus on the host. Auto-stubbed
+  with zeros, the Duskbloods network test called a null function pointer in
+  `nn::codec::hwacod::shim::WorkBufferSizeCalculator` right after its first frame. The shared
+  Opus decode objects are left as they were. Ported from Lichii.
+- Switch 2 GPU characteristics report `SUPPORT_REMAP` (bit 35) for the Duskbloods network test
+  (`EDEN_NX2_SPARSE_REMAP=1` for any title). In a Dozer and a Lichii log of the same title, every
+  memory registration (`nx2:gpu` 101) had a different flag word, and the game destroyed its
+  GPU-only region and context right after creating it; with the bit it should map memory through
+  `nx2:gpu` 216 as it does in Lichii (216 is handled now, see above). Ported from Lichii.
+- `nx2:gsv` 115 grants the features the Duskbloods network test asks for instead of replying 0;
+  other titles keep the 0 reply. The test asks for feature 0x2; denied, it created its 942 MiB GPU-only region, destroyed it and
+  every GPU memory object at once, and aborted with 2162-0001. A request of 0 still gets 0.
+  Found by comparing a Dozer log with a Lichii log of the same title. Ported from Lichii.
+- Switch 2 GPU characteristics report the 2D, 3D, compute, inline-to-memory and ZBC engine bits,
+  and `NVGPU_GPU_IOCTL_VSMS_MAPPING` is answered. Without them the Duskbloods network test's CUDA
+  driver found no device, read a null object, closed its GPU address space and aborted with
+  2162-0001. Ported from Lichii.
+- `/dev/nvhost-prof-gpu` opens as a stub device for Switch 2 callers instead of failing. The
+  Duskbloods network test's CUDA driver opens it, and with the open refused the game read a null
+  object and aborted with 2162-0001. Switch 1 callers still get the refusal. Ported from Lichii.
+- The Duskbloods network test boots: its remote memory (`svcGetInfo` type 31) was 0 and the game
+  wrote to a null pointer about 2 s in and exited. Now the game gets 512 MiB, the application pool
+  grows by 1152 MiB plus that (dropped with a log line, remote memory included, if the pools do not
+  fit), and the memory totals it reads leave the remote memory out. Only for this title. Ported from Lichii.
+- Profile: the memory stage's light draws in parts on cut a (`light geometry`, `index bind`,
+  `vertex bind`, `light queries`, `light uniform`, `uniform storage/update/binds/record`).
 - `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
   the stage that owns the caches, in the stream's order, instead of on A with the stages parked.
   Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a second for its culling
@@ -62,7 +107,9 @@ and `=0` brings back the 2.0.0 code path.
   waiting for the back. `=1` sends the macro's writes and has the back read the two counters and
   set `render_enable.mode` at the same point of the stream (stages parked, as for a conditional
   render), so the result is the one the macro gets today; `=2` runs the macro as before and logs
-  where the back's mode would differ.
+  where the back's mode would differ. With `=1` the front's copy of the mode is not kept: a macro
+  that reads it waits for the back first, and `EDEN_NX2_COND_DIAG` counts the calls on the back
+  (no read times).
 - `EDEN_NX2_COND_DIAG=1` (diagnostics, off): every 10 s, NVN's render enable macro on the split
   front, which reads two counters the GPU writes and sets `render_enable.mode` by whether they
   differ (Donkey Kong Bananza: 670-820 calls a second in its first boss fight, each draining the
@@ -79,6 +126,23 @@ and `=0` brings back the 2.0.0 code path.
   most and `<n>` of their calls (parameters, data RAM reads and writes, every register write,
   marked where it changes the register), and per macro how many of its writes change a register.
   Each logged call runs again on a copy of the data RAM; the real call is unchanged.
+- Tuning: the global tab has no preset any more. It is the boxes and a **Preset**
+  box (Default, Experimental, Safe) that only ticks the boxes. Every game follows the
+  boxes unless its Properties changes one, which gets a cross to reset it. Before, a game whose
+  preset differed from the global one (Donkey Kong Bananza always did) ran that preset's boxes and
+  ignored yours, so turning the RTSS overlay off for all games left it on there. Safe's shortcuts and
+  Experimental's `RX_RT_FIT=3` are boxes now. Bananza has a **Graphics preset** (Performance,
+  Quality) for its foliage, reflection and shadow levels. An older `qt-config.ini` is carried over:
+  a global Safe or Experimental becomes its boxes, and a game's own preset becomes the boxes and
+  levels it changed.
+- Launchers: `start-performance.bat` is now `start-default.bat`, and `start-quality.bat` is gone (it
+  only cleared Bananza's three level lines; set Foliage, Reflection updates and Shadow quality to
+  High in Bananza's Properties instead).
+- Tuning: the Frame generation box is gone; frame generation is only in the Graphics tab, where
+  *Enable Frame Generation* is the only checkbox of its rows now. Safe no longer turns it off.
+- Tuning: the FPS overlay in RivaTuner is off until ticked (the Default and the first start no
+  longer tick it, and neither do `start-default.bat` and `start-reactive-experimental.bat`). It is
+  off after an upgrade too (it was on by default before): tick it again if you want it. The per-game tab no longer labels each box; only the cross shows a change.
 - GPU threads, Windows (`EDEN_NX2_BACK_CPU=0` leaves them where Windows puts them): with at least 8
   cores, the split back, and with the back stages the front, each take a physical core, and the
   other threads stay off those cores. They were sharing a core with the game. The Safe launcher
