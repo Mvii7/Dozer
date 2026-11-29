@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <thread>
 #include <chrono>
 #include <condition_variable>
@@ -1144,6 +1145,7 @@ public:
             {1, &INx2Vi2Session::ReturnOne, "Unknown1"},
             {3, &INx2Vi2Session::ReturnOne, "GetDisplayCount (guessed)"},
             {5, &INx2Vi2Session::GetTimestampRecorderCount, "GetTimestampRecorderCount (guessed)"},
+            {53, &INx2Vi2Session::GetRecordedTimestamps, "GetRecordedTimestamps"},
             {11, &INx2Vi2Session::GetNotificationEvent, "GetNotificationEvent"},
             {13, &INx2Vi2Session::SucceedQuietly, "ReleaseNotificationEvent"},
             {21, &INx2Vi2Session::GetNotifications, "GetNotifications"},
@@ -1370,6 +1372,10 @@ private:
             }
         }
         const auto paced = std::chrono::steady_clock::now();
+        // Word 18 is only part of the request if its data size reaches it.
+        if (const u32 recorder = (w[1] & 0x3ff) + 2 > 18 ? w[18] & 0xf : 0; recorder != 0) {
+            m_recorded_ticks[recorder - 1] = system.CoreTiming().GetClockTicks();
+        }
         if (m_vrr_present_timer) {
             PresentVrrVsync();
         }
@@ -2598,6 +2604,32 @@ private:
         TipcReplyWords(ctx, {7});
     }
 
+    // 53(B buffer, u32 recorder, u64 checkpoint bits, u64 max count): one u64 tick per checkpoint
+    // bit, in bit order, then the u64 byte count written and a u8 "still pending". A present names
+    // its recorder in word 18 (bits 0-3, recorder + 1). nn::vi::ListFrameHistory reports a frame as
+    // shown only once its recorder has a tick, and Unreal's frame flip tracking waits for that:
+    // Orbitals froze after the Unreal logo and aborted on its render fence timeout without it.
+    // The recorder here is the client's index, so a present's word 18 less one. Every checkpoint
+    // gets the present's tick, an approximation of the hardware's per-stage times.
+    void GetRecordedTimestamps(HLERequestContext& ctx) {
+        const auto* w = ctx.CommandBuffer();
+        const u32 recorder = w[5];
+        const u64 checkpoints = (u64{w[6]} | (u64{w[7]} << 32)) & 0x1f;
+        const u64 max_count = u64{w[8]} | (u64{w[9]} << 32);
+        if (recorder >= m_recorded_ticks.size() || !m_recorded_ticks[recorder]) {
+            TipcReplyWords(ctx, {0, 0, 1});
+            return;
+        }
+        std::vector<u64> ticks((std::min<u64>)(std::popcount(checkpoints), max_count),
+                               *m_recorded_ticks[recorder]);
+        const size_t size = (std::min)(ticks.size() * sizeof(u64), ctx.GetWriteBufferSize(0)) &
+                            ~size_t{7};
+        if (size != 0) {
+            ctx.WriteBufferB(ticks.data(), size, 0);
+        }
+        TipcReplyWords(ctx, {static_cast<u32>(size), 0, 0});
+    }
+
     // 11: the notification event the SDK's render thread waits on while it tears a client down.
     // One event per session, signalled as bitmaps fill (201/202, 101/102); a fresh, never
     // signalled event per call left that thread blocked forever after 202.
@@ -3208,6 +3240,7 @@ private:
     }
     std::shared_ptr<Core::Timing::EventType> m_vsync_timer;
     u64 m_presents{};
+    std::array<std::optional<u64>, 15> m_recorded_ticks{}; ///< 53's recorders, by present word 18
     u64 m_shown_layout{}; // image and crop size last logged
     u64 m_logged_hdr_output{~u64{}}; // HDR status last logged
     std::atomic<bool> m_told_hdr{};  // the last HDR status answer was HDR

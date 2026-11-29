@@ -68,6 +68,32 @@ and `=0` brings back the 2.0.0 code path.
   threads that run most the addresses they wait on, with the threads whose svcSignalToAddress
   ended the waits and the waits no signal ended.
   Per emulated core, the time it sat idle with no guest thread to run.
+- Orbitals audio: `auddmg:u`/`audsmx:u` are Orchid's implementation, which plays the game's output
+  on a host sink stream. With the previous (main's) services Orbitals listed the device again and
+  again and never created an audio stream, so the menu had no sound.
+- Native QMD releases with a four-word structure (payload and timestamp) are decoded instead of
+  failing the launch, and an undecodable release slot is skipped on its own rather than dropping
+  the others. Orbitals' first launch failed on one.
+- `nx2:vi2` command 53 (GetRecordedTimestamps) is implemented, with a tick recorded per present.
+  Without it Orbitals' frame history never saw a frame as shown, froze after the logo and
+  aborted on its render fence timeout (2162-0001) about 100 s later.
+- Native shader lowering (from Lichii): the bindless 2D gather (`0xf63`, TLD4.B), LEA with a
+  uniform operand (`0xc11`) and UPOPC (`0x2bf`). Orbitals' fragment shaders and compute dispatches
+  using them were rejected, so their draws were skipped.
+- Native shader lowering: the immediate funnel shift (`0x419`) also lowers without the wrap bit
+  (the shift clamps at 32), which 32 rejected Orbitals vertex shaders used.
+- `EDEN_NX2_AMPERE_REJECT=<hex opcodes>` (diagnostic, none): rejects native programs using those
+  opcodes as before, to find which lowering a rendering fault comes from.
+- Native program capture: a linked `CALL.REL.NOINC` is a call whose callee returns with RET.REL.NODEC
+  (as the lowering already treated it), so the program ends at that RET. Taken as a jump, the
+  capture never saw the end of such a program, read on into data and rejected it ("branch outside
+  capture bounds"); one of Orbitals' menu draws was skipped for it.
+- Native shader lowering: USHF on uniform registers above UR15 (`0x899`) and SUATOM (`0x593`).
+  Orbitals' menu background is drawn by the vertex shaders using `0x419`; with those rejected it is
+  black, and with its other rejected shaders and dispatches the picture was incomplete.
+- Native shader lowering, the rest of Orbitals' rejects: MATCH.ALL on one word (`0x3a1`), 1D and
+  buffer surface stores with a partial channel mask and strong stores (`0xb9b`), a shift by a
+  constant-buffer amount (`0xa19`) and the bindless gather with a texel offset (`0xf63`).
 - `nx2:gpu` 216 (`ExecuteSparseMapRequests`) maps and unmaps GPU ranges to the memory the game
   registered, as 211 and 213 do. It was auto-stubbed, so the one 942 MiB map the Duskbloods network
   test makes into its GPU-only regions never happened and its draws read nothing. Requests inside a

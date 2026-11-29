@@ -210,6 +210,10 @@
 # (default: taken as a plain branch). Bananza's fragment effect shaders have one; rejected, the
 # program's draws are skipped every time.
 #EDEN_NX2_BRA_FLAG=0
+# AMPERE_REJECT=<hex opcodes, comma separated> (diagnostic, none): native programs using one of
+# them are rejected as before, so their draws and dispatches are skipped. Finds which lowering a
+# rendering fault comes from, e.g. EDEN_NX2_AMPERE_REJECT=419 or =419,3a1,b9b,a19,f63,f60.
+#EDEN_NX2_AMPERE_REJECT=419
 
 # --- draws, buffers and descriptors: shortcuts on by default; =0 as before, and for most of
 #     them =2 keeps them on and logs what they would get wrong ---
