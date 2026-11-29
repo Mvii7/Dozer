@@ -87,3 +87,24 @@ TEST_CASE("Ampere: a clamping and a wrapping immediate funnel shift lower", "[vi
     REQUIRE(Lower({{0xff007419, 0x00000001, 0x00010603, 0x080fe200}}));
     REQUIRE(Lower({{0xff017419, 0x00000002, 0x00010e05, 0x080fe200}}));
 }
+
+TEST_CASE("Ampere: a bindless gather with a texel offset lowers to TLD4.B", "[video_core]") {
+    const auto lowered = Lower({{0x1e0e7f63, 0x3000040e, 0x0c1e1f10, 0x000f4200}});
+    REQUIRE(lowered);
+    REQUIRE(Contains(lowered.instructions, "TLD4_b"));
+}
+
+TEST_CASE("Ampere: a 1D formatted surface store lowers to SUST", "[video_core]") {
+    for (const Instruction& store : {
+             Instruction{{0x00007b9b, 0x20c00004, 0x00100f00, 0x000fe200}},
+             Instruction{{0x03007b9b, 0x20c00008, 0x00100f00, 0x020fe200}}}) {
+        const auto lowered = Lower(store);
+        REQUIRE(lowered);
+        REQUIRE(Contains(lowered.instructions, "SUST"));
+    }
+}
+
+TEST_CASE("Ampere: a warp match and a constant-amount shift lower", "[video_core]") {
+    REQUIRE(Lower({{0x08ff73a1, 0x00000000, 0x00000000, 0x000e2400}}));
+    REQUIRE(Lower({{0xff007a19, 0x01000000, 0x00011e04, 0x000fe400}}));
+}
