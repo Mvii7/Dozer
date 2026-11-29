@@ -13,7 +13,8 @@ and `=0` brings back the 2.0.0 code path.
   state and read back, and taking element 0 of a scalar is the scalar itself. Scalar float code
   then stays in host vector registers instead of going through memory and a GPR for every
   instruction. On the 40 hottest blocks of Donkey Kong Bananza's first boss fight the x64 code is
-  12.5% smaller, and up to 36% for float-heavy ones (built on Linux; Windows code is larger).
+  11.4% smaller with CPU accuracy Auto (12.5% with Unsafe), and up to 36% for float-heavy
+  ones (built on Linux; Windows code is larger).
   The results are identical: the off and on code were run from the same random states and
   compared (x64 only).
 - `EDEN_NX2_GUEST_PROFILE=1` (diagnostics, off): a guest CPU profiler. Each emulated core is
