@@ -36,11 +36,11 @@ u64 AlignUp(u64 value, u64 alignment) {
 } // namespace
 
 struct SysmixOutput::Impl {
-    Impl(Core::System& system_, Kernel::KProcess& process_, AudioCore::Sink::Sink& sink_, u32 id_,
-         u64 buffer_, u64 size_, u32 creation_flags_, bool input_)
-        : system{system_}, process{system.Kernel(), &process_}, sink{sink_},
-          context{system, "sysmix"}, id{id_}, buffer{buffer_}, size{size_},
-          creation_flags{creation_flags_}, input_stream{input_} {
+    Impl(Core::System& system_, Kernel::KProcess& process_, u32 id_, u64 buffer_, u64 size_,
+         u32 creation_flags_, bool input_)
+        : system{system_}, process{system.Kernel(), &process_}, context{system, "sysmix"},
+          id{id_}, buffer{buffer_}, size{size_}, creation_flags{creation_flags_},
+          input_stream{input_} {
         state_event = context.CreateEvent("sysmix state");
         data_event = context.CreateEvent("sysmix data");
     }
@@ -95,7 +95,6 @@ struct SysmixOutput::Impl {
 
     Core::System& system;
     Kernel::KScopedAutoObject<Kernel::KProcess> process;
-    AudioCore::Sink::Sink& sink;
     KernelHelpers::ServiceContext context;
     Kernel::KEvent* state_event{};
     Kernel::KEvent* data_event{};
@@ -120,9 +119,9 @@ struct SysmixOutput::Impl {
 };
 
 SysmixOutput::SysmixOutput(Core::System& system, Kernel::KProcess& process,
-                           AudioCore::Sink::Sink& sink, u32 id, u64 buffer, u64 size,
+                           AudioCore::Sink::Sink& /*sink*/, u32 id, u64 buffer, u64 size,
                            u32 creation_flags, bool input)
-    : impl{std::make_unique<Impl>(system, process, sink, id, buffer, size, creation_flags, input)} {
+    : impl{std::make_unique<Impl>(system, process, id, buffer, size, creation_flags, input)} {
 }
 
 SysmixOutput::~SysmixOutput() = default;
@@ -138,7 +137,7 @@ Result SysmixOutput::ValidateRegion(Kernel::KProcess& process, u64 buffer, u64 s
     R_SUCCEED();
 }
 
-/// Accept 48 kHz S16 or F32 output in stereo or 5.1; the host sink mixes 5.1 to its channels.
+/// Accept 48 kHz S16 or F32 output in stereo or 5.1. There is no host sink yet: Pump discards it.
 bool SysmixOutput::IsFormatSupported(u32 sample_type, u32 channels, u32 rate) {
     return (sample_type == static_cast<u32>(AudioCore::SampleFormat::PcmInt16) ||
             sample_type == static_cast<u32>(AudioCore::SampleFormat::PcmFloat)) &&

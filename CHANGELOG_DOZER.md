@@ -12,24 +12,20 @@ and `=0` brings back the 2.0.0 code path.
   registered, as 211 and 213 do. It was auto-stubbed, so the one 942 MiB map the Duskbloods network
   test makes into its GPU-only regions never happened and its draws read nothing. Requests inside a
   lazily backed sparse region are left to that region, and an unmap inside a GPU-only region shows
-  its own memory again. A smaller version of Lichii's tile handling.
-- Native shaders: the TEX forms whose texture handle sits in a uniform register (`0xf60`) or
-  right after the coordinates (`0x361`) lower to Maxwell TEX.B. The Duskbloods network test's first pixel shader was rejected with "unsupported
-  native opcode", so every draw was skipped and the screen stayed black. Ported from Lichii.
+  its own memory again; a request that crosses a region's edge is applied piece by piece. A
+  smaller version of Lichii's tile handling.
 - Switch 2 `auddmg:u` (virtual audio output devices) and `audsmx:u` (the sound mixer) are served:
-  device list, properties, format support, stream creation, engage, gain, events and ring
-  cursors. Without them the Duskbloods network test called `GetDefaultVirtualOutputDevice` through a
-  null pointer, then, once the device manager existed, retried creating its audio streams every
-  second behind a black screen. There is no host sink behind the streams yet: output is consumed at
-  real time and dropped, and input captures silence, so the game has no sound. Ported from Lichii
-  without its sink changes.
+  device list, default device, properties, format support (48 kHz PCM16 or float), stream creation,
+  attach, engage, gain, events and ring cursors. Without them the Duskbloods network test called
+  `GetDefaultVirtualOutputDevice` through a null pointer, then, once the device manager existed,
+  retried creating its audio streams every second behind a black screen. There is no host sink
+  behind the streams yet: output is consumed at real time and dropped, and input captures
+  silence, so the game has no sound. The 5 ms pump runs only while a stream exists. Ported from
+  Lichii without its sink changes.
 - Native shaders: the TEX forms whose texture handle sits in a uniform register (`0xf60`) or
-  right after the coordinates (`0x361`) lower to Maxwell TEX.B. The Duskbloods network test's first pixel shader was rejected with "unsupported
-  native opcode", so every draw was skipped and the screen stayed black. Ported from Lichii.
-- Switch 2 `auddmg:u` (virtual audio output devices) is served: device list, default device,
-  format support (48 kHz PCM16 or float), properties and state event. Without it the Duskbloods network test jumped to a
-  null pointer in `nn::audio::detail::GetDefaultVirtualOutputDevice` once its audio codec opened.
-  Attaching a stream just succeeds, as there is no host mixer behind it yet. Ported from Lichii.
+  right after the coordinates (`0x361`) lower to Maxwell TEX.B. The Duskbloods network test's
+  first pixel shader was rejected with "unsupported native opcode", so every draw was skipped and
+  the screen stayed black. Ported from Lichii.
 - `hwopus` 100 (`GetClientSession`) hands out a Switch 2 hardware audio codec session: its manager
   and instance work buffer sizes, and decoding Opus and multistream Opus on the host. Auto-stubbed
   with zeros, the Duskbloods network test called a null function pointer in
@@ -39,10 +35,9 @@ and `=0` brings back the 2.0.0 code path.
   (`EDEN_NX2_SPARSE_REMAP=1` for any title). In a Dozer and a Lichii log of the same title, every
   memory registration (`nx2:gpu` 101) had a different flag word, and the game destroyed its
   GPU-only region and context right after creating it; with the bit it should map memory through
-  `nx2:gpu` 216 as it does in Lichii. Dozer has no 216 handler yet, so the game may get further and
-  stop on that next. Ported from Lichii.
-- `nx2:gsv` 115 grants the features a title asks for instead of replying 0. The Duskbloods network
-  test asks for feature 0x2; denied, it created its 942 MiB GPU-only region, destroyed it and
+  `nx2:gpu` 216 as it does in Lichii (216 is handled now, see above). Ported from Lichii.
+- `nx2:gsv` 115 grants the features the Duskbloods network test asks for instead of replying 0;
+  other titles keep the 0 reply. The test asks for feature 0x2; denied, it created its 942 MiB GPU-only region, destroyed it and
   every GPU memory object at once, and aborted with 2162-0001. A request of 0 still gets 0.
   Found by comparing a Dozer log with a Lichii log of the same title. Ported from Lichii.
 - Switch 2 GPU characteristics report the 2D, 3D, compute, inline-to-memory and ZBC engine bits,
@@ -54,8 +49,8 @@ and `=0` brings back the 2.0.0 code path.
   object and aborted with 2162-0001. Switch 1 callers still get the refusal. Ported from Lichii.
 - The Duskbloods network test boots: its remote memory (`svcGetInfo` type 31) was 0 and the game
   wrote to a null pointer about 2 s in and exited. Now the game gets 512 MiB, the application pool
-  grows by 1152 MiB plus that (dropped with a log line if the pools do not fit), and the memory
-  totals it reads leave the remote memory out. Only for this title. Ported from Lichii.
+  grows by 1152 MiB plus that (dropped with a log line, remote memory included, if the pools do not
+  fit), and the memory totals it reads leave the remote memory out. Only for this title. Ported from Lichii.
 - `EDEN_NX2_HLE_DIRECT=1` (test switch, off): NVN's direct draw macros run in C++ instead of the
   macro JIT: the index buffer and draw macro and the vertex attribute format and vertex stream
   macros, which Donkey Kong Bananza calls ~1,000,000 times a second in its first boss fight. A

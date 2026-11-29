@@ -43,6 +43,8 @@ public:
         static std::size_t GetApplicationPoolSize();
         /// The part of GetApplicationPoolSize the application needs beyond the arrangement.
         static std::size_t GetApplicationPoolGrowth();
+        /// The grown pool did not fit: the growth and the remote memory it backed are gone.
+        static void DropApplicationPoolGrowth();
         static std::size_t GetAppletPoolSize();
         static std::size_t GetMinimumNonSecureSystemPoolSize();
     };

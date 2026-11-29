@@ -167,11 +167,12 @@ void SetupPoolPartitionMemoryRegions(KMemoryLayout& memory_layout) {
         overhead += KMemoryManager::CalculateManagementOverheadSize(below_unsafe_system - overhead);
         return overhead < below_unsafe_system;
     };
-    if (!pools_fit(application_pool_size)) {
-        const size_t base_size = application_pool_size - KSystemControl::Init::GetApplicationPoolGrowth();
+    if (const size_t growth = KSystemControl::Init::GetApplicationPoolGrowth();
+        growth != 0 && !pools_fit(application_pool_size)) {
         LOG_WARNING(Kernel, "Application pool of {} MiB does not fit, using the base size",
                     application_pool_size / 1_MiB);
-        application_pool_size = base_size;
+        application_pool_size -= growth;
+        KSystemControl::Init::DropApplicationPoolGrowth();
     }
 
     // Decide on starting addresses for our pools.

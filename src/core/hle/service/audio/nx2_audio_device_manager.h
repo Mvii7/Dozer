@@ -46,12 +46,36 @@ struct Nx2SysmixStreams {
             const auto missed = std::max(late, std::chrono::nanoseconds::zero()) / interval;
             return std::optional<std::chrono::nanoseconds>{interval * (missed + 1)};
         });
-        system.CoreTiming().ScheduleLoopingEvent(std::chrono::milliseconds{5},
-                                                 std::chrono::milliseconds{5}, timer);
     }
 
     ~Nx2SysmixStreams() {
         system.CoreTiming().UnscheduleEvent(timer);
+    }
+
+    /// The pump runs only while a stream exists: Switch 1 titles never open one.
+    void AddStream(u32 id, std::shared_ptr<SysmixOutput> stream) {
+        bool first;
+        {
+            std::scoped_lock lock{mutex};
+            first = streams.empty();
+            streams.emplace(id, std::move(stream));
+        }
+        if (first) {
+            system.CoreTiming().ScheduleLoopingEvent(std::chrono::milliseconds{5},
+                                                     std::chrono::milliseconds{5}, timer);
+        }
+    }
+
+    void RemoveStream(u32 id) {
+        bool last;
+        {
+            std::scoped_lock lock{mutex};
+            streams.erase(id);
+            last = streams.empty();
+        }
+        if (last) {
+            system.CoreTiming().UnscheduleEvent(timer);
+        }
     }
 
     Result SetEngaged(u32 id, bool engaged, const Kernel::KProcess* process) {
@@ -92,7 +116,8 @@ struct Nx2SysmixStreams {
 // there is one virtual device. The nx2: name keeps the other commands auto-stubbed and logged.
 // - 0(u32): u32 count, the device names in the out buffer (0x100 bytes each).
 // - 100(u32): the default device's name in the out buffer.
-// - 300(16-byte stream format, name buffer): whether the format is supported (result only).
+// - 300(u32 sample type, u32 channels, u32 rate, u32 device functionality, name buffer): whether the
+//   format is supported (result only). Titles send 1 (playback) in the fourth word.
 // - 401(u32, name buffer): the device's 0x228-byte property block in the out buffer. The sdk hands
 //   the game the name, the channel count (0x108) and the u64 at 0x218; with the zeroed placeholder
 //   reply it saw 0 channels and Switch Sports failed to set up audio (2153-1604).
@@ -311,10 +336,7 @@ public:
     }
 
     ~INx2SysmixStreamSession() override {
-        {
-            std::scoped_lock lock{streams->mutex};
-            streams->streams.erase(id);
-        }
+        streams->RemoveStream(id);
         stream->Close();
     }
 
@@ -456,10 +478,7 @@ private:
         auto stream = std::make_shared<SysmixOutput>(system, *process,
             device == 2 ? system.AudioCore().GetInputSink() : system.AudioCore().GetOutputSink(),
             id, buffer, size, flags, device == 2);
-        {
-            std::scoped_lock lock{streams->mutex};
-            streams->streams.emplace(id, stream);
-        }
+        streams->AddStream(id, stream);
         LOG_INFO(Service_Audio, "stream {} '{}': flags {:#x}, buffer {:#x} size {:#x}", id,
                  Common::StringFromBuffer(ctx.ReadBuffer(0)), flags, buffer, size);
         IPC::ResponseBuilder rb{ctx, 3, 0, 1};

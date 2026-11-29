@@ -669,7 +669,8 @@ private:
     // remap): an A buffer of SparseMapRequests and a B buffer that gets the kind applied to each;
     // word 14 is the job slot. The reply is the number of requests done. A map points the range at
     // the memory 101 registered, as 211 does. Ranges inside a lazily backed sparse region keep the
-    // blocks that region backs as the GPU writes them.
+    // blocks that region backs as the GPU writes them, and a request that crosses a region's edge
+    // is applied piece by piece.
     void SubSparseMap(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
         const u32 slot = w[14];
@@ -704,39 +705,71 @@ private:
             return;
         }
         auto& registry = Nvidia::Devices::Nx2GpuMemoryRegistry::Get();
-        auto sparse = m_sparse_regions.upper_bound(gpu_address);
-        if (sparse != m_sparse_regions.begin()) {
-            --sparse;
-            if (size <= sparse->second.size && gpu_address - sparse->first <= sparse->second.size - size) {
+        const bool unmap = request.memory_handle == 0;
+        u64 memory_address = 0;
+        if (unmap) {
+            LOG_DEBUG(Service, "nx2:gpu 216 unmap [{:#x}, +{:#x}]", gpu_address, size);
+        } else {
+            const auto memory = m_memory.find(request.memory_handle);
+            if (memory == m_memory.end() || request.offset > memory->second.size ||
+                size > memory->second.size - request.offset) {
+                LOG_WARNING(Service,
+                            "nx2:gpu 216 map [{:#x}, +{:#x}] of unknown memory {} offset {:#x}",
+                            gpu_address, size, request.memory_handle, request.offset);
                 return;
             }
+            memory_address = memory->second.address + request.offset;
+            LOG_DEBUG(Service, "nx2:gpu 216 map [{:#x}, +{:#x}] -> memory {} offset {:#x} kind {:#x}",
+                      gpu_address, size, request.memory_handle, request.offset, request.kind);
         }
-        if (request.memory_handle == 0) {
-            LOG_DEBUG(Service, "nx2:gpu 216 unmap [{:#x}, +{:#x}]", gpu_address, size);
-            // A GPU-only region shows its own memory again, anything else nothing.
-            auto region = m_gpu_only_regions.upper_bound(gpu_address);
-            if (region != m_gpu_only_regions.begin()) {
-                --region;
-                if (size <= region->second.size &&
-                    gpu_address - region->first <= region->second.size - size) {
-                    registry.MapAt(gpu_address,
-                                   region->second.cpu_address + (gpu_address - region->first), size);
-                    return;
+        // Walk the range in pieces that each lie in one kind of region: a lazily backed sparse
+        // region keeps its own blocks, a GPU-only region shows its own memory again on an unmap,
+        // and anything else maps or unmaps as asked.
+        const u64 end = gpu_address + size;
+        for (u64 cursor = gpu_address; cursor < end;) {
+            u64 piece_end = end;
+            bool in_sparse = false;
+            auto sparse = m_sparse_regions.upper_bound(cursor);
+            if (sparse != m_sparse_regions.end()) {
+                piece_end = (std::min)(piece_end, sparse->first);
+            }
+            if (sparse != m_sparse_regions.begin()) {
+                const auto previous = std::prev(sparse);
+                const u64 previous_end = previous->first + previous->second.size;
+                if (cursor < previous_end) {
+                    in_sparse = true;
+                    piece_end = (std::min)(end, previous_end);
                 }
             }
-            registry.Unmap(gpu_address, size);
-            return;
+            const GpuOnlyRegion* own = nullptr;
+            u64 own_start = 0;
+            if (!in_sparse) {
+                const auto gpu_only = m_gpu_only_regions.upper_bound(cursor);
+                if (gpu_only != m_gpu_only_regions.end()) {
+                    piece_end = (std::min)(piece_end, gpu_only->first);
+                }
+                if (gpu_only != m_gpu_only_regions.begin()) {
+                    const auto previous = std::prev(gpu_only);
+                    const u64 previous_end = previous->first + previous->second.size;
+                    if (cursor < previous_end) {
+                        own = &previous->second;
+                        own_start = previous->first;
+                        piece_end = (std::min)(piece_end, previous_end);
+                    }
+                }
+            }
+            const u64 length = piece_end - cursor;
+            if (in_sparse) {
+                // Left to the region's own backing.
+            } else if (!unmap) {
+                registry.MapAt(cursor, memory_address + (cursor - gpu_address), length);
+            } else if (own != nullptr) {
+                registry.MapAt(cursor, own->cpu_address + (cursor - own_start), length);
+            } else {
+                registry.Unmap(cursor, length);
+            }
+            cursor = piece_end;
         }
-        const auto memory = m_memory.find(request.memory_handle);
-        if (memory == m_memory.end() || request.offset > memory->second.size ||
-            size > memory->second.size - request.offset) {
-            LOG_WARNING(Service, "nx2:gpu 216 map [{:#x}, +{:#x}] of unknown memory {} offset {:#x}",
-                        gpu_address, size, request.memory_handle, request.offset);
-            return;
-        }
-        LOG_DEBUG(Service, "nx2:gpu 216 map [{:#x}, +{:#x}] -> memory {} offset {:#x} kind {:#x}",
-                  gpu_address, size, request.memory_handle, request.offset, request.kind);
-        registry.MapAt(gpu_address, memory->second.address + request.offset, size);
     }
 
     // Returns the pages of destroyed regions the GPU thread is done with to the kernel.
@@ -4041,13 +4074,19 @@ private:
         TipcReplyWords(ctx, {});
     }
 
-    // 115(u64 requested feature flags): the subset that is granted, which is all of them here. A
-    // zeroed reply denies every feature (the Duskbloods network test asks for 0x2 and tears its
-    // GPU context down without it); a request of 0 still gets 0, the nvdrv-compatible path.
+    // 115(u64 requested feature flags): the subset that is granted. A zeroed reply denies every
+    // feature (the Duskbloods network test asks for 0x2 and tears its GPU context down without
+    // it), so that title gets all it asks for. Other titles keep the zeroed reply, the
+    // nvdrv-compatible path, until their features are implemented.
     void QueryGrantedFeatures(HLERequestContext& ctx) {
+        constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
         const auto* w = ctx.CommandBuffer();
         LOG_INFO(Service, "nx2:gsv TIPC 115 features {:#x}", u64{w[2]} | (u64{w[3]} << 32));
-        TipcReplyWords(ctx, {w[2], w[3]});
+        if (Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == DuskbloodsNetworkTestProgramId) {
+            TipcReplyWords(ctx, {w[2], w[3]});
+        } else {
+            TipcReplyWords(ctx, {0, 0});
+        }
     }
 
     // 114(u32 id, u64 address, u64 size, u64 flags, u64 offset): back native memory with process
