@@ -68,7 +68,7 @@ inline bool OpcodeRejected(u32 opcode) {
         // SULD (0xb97) and ATOMS (0x38c) are rejected by default: with both lowered, Orbitals'
         // gameplay lost the Vulkan device or froze within about two minutes. An empty value
         // lowers them again.
-        std::vector<u32> list{0xb97, 0x38c};
+        std::vector<u32> list{0xb97, 0x38c, 0x59f};
         if (const char* text = std::getenv("EDEN_NX2_AMPERE_REJECT")) {
             list.clear();
             while (*text) {
