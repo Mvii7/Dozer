@@ -20,6 +20,7 @@
 
 #include "common/common_types.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_sync_diag.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "video_core/delayed_destruction_ring.h"
@@ -163,6 +164,11 @@ public:
     }
 
     void SignalSyncPoint(u32 value) {
+        if (Common::Nx2SyncDiag::On()) {
+            Common::Nx2SyncDiag::Syncpoints::Get().NoteIncrement(
+                value, syncpoint_manager.GetGuestSyncpointValue(value) + 1,
+                Common::Nx2SyncDiag::NowNs());
+        }
         syncpoint_manager.IncrementGuest(value);
         std::function<void()> func([this, value] { syncpoint_manager.IncrementHost(value); });
         SignalFence(std::move(func));

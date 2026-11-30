@@ -10,6 +10,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -23,6 +24,7 @@
 #endif
 #include "common/fs/path_util.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_slow_frame.h"
 #include "common/settings.h"
 #include "core/arm/dynarmic/arm_dynarmic.h"
@@ -338,6 +340,185 @@ void Fit(const ReadyBlocks& ready, size_t fitted) {
 }
 
 } // namespace JitBlockList
+
+// EDEN_NX2_MEMSET_HLE / EDEN_NX2_MEMCPY_HLE (on with the x64 JIT; =0 off): the SDK's memset /
+// memcpy and memmove run as host code instead of JIT loops that move 32 bytes per pass and reload their registers each
+// time. They are found by their code: when the JIT reads a function's first instruction, it gets
+// a reserved SVC, handled in CallSVC without leaving the JIT. =2 only finds them and counts the
+// calls; the guest code still runs.
+namespace SdkHle {
+
+enum class Function : u32 { Memset = 0xFFFF, Memcpy = 0xFFFE, Memmove = 0xFFFD };
+constexpr std::array<const char*, 3> Names{"memset", "memcpy", "memmove"};
+
+constexpr size_t Index(Function function) {
+    return 0xFFFF - static_cast<size_t>(function);
+}
+
+constexpr u32 SvcWord(Function function) {
+    return 0xD4000001U | (static_cast<u32>(function) << 5);
+}
+
+int ReadMode(const char* name) {
+#if defined(_M_X64) || defined(__x86_64__)
+    constexpr int Default = 1;
+#else
+    constexpr int Default = 0;
+#endif
+    return Common::Nx2SwitchMode(name, Default);
+}
+
+int Mode(Function function) {
+    static const int memset_mode = ReadMode("EDEN_NX2_MEMSET_HLE");
+    static const int memcpy_mode = ReadMode("EDEN_NX2_MEMCPY_HLE");
+    return function == Function::Memset ? memset_mode : memcpy_mode;
+}
+
+// memset: its first 32 instructions and its 32-byte loop through the RET (+0xC0..+0xD8).
+constexpr std::array<u32, 32> MemsetHead{
+    0xb40006c2, 0x8b000048, 0x39000001, 0x381ff101, 0xf1000c5f, 0x54000623, 0x39000401, 0x39000801,
+    0x381fe101, 0x381fd101, 0xf1001c5f, 0x54000563, 0x8b000048, 0x39000c01, 0x381fc101, 0xf100245f,
+    0x540004c3, 0x4b0003e8, 0x3200c3eb, 0x92400509, 0x8b090008, 0xcb090049, 0x927ef52a, 0x12001c29,
+    0x1b0b7d29, 0x8b0a010b, 0xb9000109, 0xb81fc169, 0xf100255f, 0x54000323, 0x2900a509, 0x293ea569};
+constexpr u64 MemsetTailOffset = 0xC0;
+constexpr std::array<u32, 7> MemsetTail{0xa9002509, 0xd100814a, 0xa9012509, 0x91008108,
+                                        0xf1007d5f, 0x54ffff68, 0xd65f03c0};
+// memmove's first 24 instructions (the overlap checks, then the byte loop to align).
+constexpr std::array<u32, 24> MemmoveHead{
+    0xeb01001f, 0x54000ba0, 0x8b020028, 0xeb00011f, 0x540002e9, 0x8b020009, 0xeb01013f, 0x54000289,
+    0xeb01001f, 0x54000262, 0xf100805f, 0x54000743, 0xf2400828, 0x54000740, 0x52800109, 0xaa0103ea,
+    0xaa0003eb, 0xcb080129, 0xb27df108, 0x3840154c, 0xb1000508, 0x3800156c, 0x54ffffa3, 0xcb090042};
+// memcpy is a B to its implementation in the 32-byte slot right before memmove.
+constexpr u64 MemcpySlot = 0x20;
+
+bool IsBranch(u32 word) {
+    return (word & 0xFC000000U) == 0x14000000U;
+}
+
+u64 BranchTarget(u64 pc, u32 word) {
+    const s64 imm26 = static_cast<s64>(static_cast<s32>(word << 6) >> 6);
+    return pc + static_cast<u64>(imm26 * 4);
+}
+
+template <size_t N>
+bool WordsAt(Core::Memory::Memory& memory, u64 pc, const std::array<u32, N>& words) {
+    if (!memory.IsValidVirtualAddressRange(pc, N * sizeof(u32))) {
+        return false;
+    }
+    for (size_t i = 0; i < N; ++i) {
+        if (memory.Read32(pc + i * sizeof(u32)) != words[i]) {
+            return false;
+        }
+    }
+    return true;
+}
+
+void LogFound(Core::Memory::Memory& memory, Function function, u64 pc, u64 code_pc, u64 bytes) {
+    static std::mutex mutex;
+    static std::unordered_set<u64> logged;
+    std::scoped_lock lock{mutex};
+    if (!logged.insert(pc).second) {
+        return;
+    }
+    std::string words;
+    for (u64 offset = 0; offset < bytes; offset += sizeof(u32)) {
+        words += fmt::format("{:08x}", memory.Read32(code_pc + offset));
+    }
+    LOG_INFO(Core_ARM, "{} found at {:#x} (mode {}), code at {:#x}: {}", Names[Index(function)], pc,
+             Mode(function), code_pc, words);
+}
+
+std::optional<Function> Identify(Core::Memory::Memory& memory, u64 pc, u32 word) {
+    if (word == MemsetHead[0] && Mode(Function::Memset) != 0 && WordsAt(memory, pc, MemsetHead) &&
+        WordsAt(memory, pc + MemsetTailOffset, MemsetTail)) {
+        LogFound(memory, Function::Memset, pc, pc, MemsetTailOffset + MemsetTail.size() * 4);
+        return Function::Memset;
+    }
+    if (Mode(Function::Memcpy) == 0) {
+        return std::nullopt;
+    }
+    if (word == MemmoveHead[0] && WordsAt(memory, pc, MemmoveHead)) {
+        LogFound(memory, Function::Memmove, pc, pc, 0x180);
+        return Function::Memmove;
+    }
+    if (IsBranch(word) && memory.IsValidVirtualAddressRange(pc, MemcpySlot) &&
+        memory.Read32(pc + 4) == 0 && WordsAt(memory, pc + MemcpySlot, MemmoveHead)) {
+        for (u64 offset = 4; offset < MemcpySlot; offset += sizeof(u32)) {
+            if (memory.Read32(pc + offset) != 0) {
+                return std::nullopt;
+            }
+        }
+        const u64 target = BranchTarget(pc, word);
+        if (!memory.IsValidVirtualAddressRange(target, 0x100)) {
+            return std::nullopt;
+        }
+        LogFound(memory, Function::Memcpy, pc, target, 0x100);
+        return Function::Memcpy;
+    }
+    return std::nullopt;
+}
+
+struct Stats {
+    std::atomic<u64> calls{};
+    std::atomic<u64> bytes{};
+    std::atomic<u64> guest{};   ///< Left to the guest code (=2, debugger, unmapped, overlap)
+    std::atomic<u64> overlap{}; ///< memcpy with overlapping ranges
+    std::array<std::atomic<u64>, 4> sizes{}; ///< Under 64 B, 1 KiB, 64 KiB, and more
+};
+std::array<Stats, 3> stats;
+std::atomic<u64> total_calls{};
+std::atomic<s64> window_start{};
+
+void Note(Function function, u64 size, bool ran_guest, bool overlap) {
+    Stats& s = stats[Index(function)];
+    s.calls.fetch_add(1, std::memory_order_relaxed);
+    s.bytes.fetch_add(size, std::memory_order_relaxed);
+    if (ran_guest) {
+        s.guest.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (overlap) {
+        s.overlap.fetch_add(1, std::memory_order_relaxed);
+    }
+    const size_t bucket = size < 64 ? 0 : size < 1024 ? 1 : size < 65536 ? 2 : 3;
+    s.sizes[bucket].fetch_add(1, std::memory_order_relaxed);
+    if ((total_calls.fetch_add(1, std::memory_order_relaxed) + 1) % 256 != 0) {
+        return;
+    }
+    const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch()).count();
+    s64 start = window_start.load(std::memory_order_relaxed);
+    if (start == 0) {
+        window_start.compare_exchange_strong(start, now, std::memory_order_relaxed);
+        return;
+    }
+    if (now - start < 10'000'000'000 ||
+        !window_start.compare_exchange_strong(start, now, std::memory_order_relaxed)) {
+        return;
+    }
+    const double seconds = static_cast<double>(now - start) / 1e9;
+    std::string line;
+    for (size_t i = 0; i < stats.size(); ++i) {
+        Stats& f = stats[i];
+        const u64 n = f.calls.exchange(0, std::memory_order_relaxed);
+        const u64 b = f.bytes.exchange(0, std::memory_order_relaxed);
+        line += fmt::format(
+            "{}{}: {:.0f} calls/s, {:.1f} MB/s, avg {} B (under 64 B {}, 1 KiB {}, 64 KiB {}, "
+            "larger {}), ran as guest code {}, overlapping {}",
+            i == 0 ? "" : " | ", Names[i], static_cast<double>(n) / seconds,
+            static_cast<double>(b) / seconds / 1e6, n != 0 ? b / n : 0,
+            f.sizes[0].exchange(0, std::memory_order_relaxed),
+            f.sizes[1].exchange(0, std::memory_order_relaxed),
+            f.sizes[2].exchange(0, std::memory_order_relaxed),
+            f.sizes[3].exchange(0, std::memory_order_relaxed),
+            f.guest.exchange(0, std::memory_order_relaxed),
+            f.overlap.exchange(0, std::memory_order_relaxed));
+    }
+    LOG_INFO(Core_ARM, "SDK functions as host code in {:.1f} s (EDEN_NX2_MEMSET_HLE={} "
+             "EDEN_NX2_MEMCPY_HLE={}): {}", seconds, Mode(Function::Memset),
+             Mode(Function::Memcpy), line);
+}
+
+} // namespace SdkHle
 } // namespace
 
 using namespace Common::Literals;
@@ -414,7 +595,15 @@ std::optional<u32> DynarmicCallbacks64::MemoryReadCode(u64 vaddr) {
         m_memory.ReadBlock(aligned_vaddr, &cached_code_page, sizeof(cached_code_page));
         last_code_addr = aligned_vaddr;
     }
-    return cached_code_page.inst[(vaddr & Core::Memory::YUZU_PAGEMASK) / sizeof(u32)];
+    const u32 word = cached_code_page.inst[(vaddr & Core::Memory::YUZU_PAGEMASK) / sizeof(u32)];
+    // Not with cycle counting (single core): the host code would be charged no guest ticks.
+    if (!m_parent.m_uses_wall_clock) {
+        return word;
+    }
+    if (const auto function = SdkHle::Identify(m_memory, vaddr, word)) {
+        return SdkHle::SvcWord(*function);
+    }
+    return word;
 }
 
 void DynarmicCallbacks64::MemoryWrite(Dynarmic::A64::VAddr vaddr, u64 value, std::size_t size) {
@@ -500,8 +689,87 @@ void DynarmicCallbacks64::ExceptionRaised(u64 pc, Dynarmic::A64::Exception excep
 }
 
 void DynarmicCallbacks64::CallSVC(u32 svc) {
+    if (svc >= static_cast<u32>(SdkHle::Function::Memmove) && svc <= static_cast<u32>(SdkHle::Function::Memset) &&
+        SdkHle::Mode(static_cast<SdkHle::Function>(svc)) != 0) {
+        RunSdkFunction(svc);
+        return;
+    }
     m_parent.m_svc = svc;
     m_parent.m_jit->HaltExecution(SupervisorCall);
+}
+
+// The SDK function whose first instruction was replaced by the SVC (SdkHle). The SVC already set
+// the PC past it; when the guest code runs instead, that instruction is done here.
+void DynarmicCallbacks64::RunSdkFunction(u32 svc) {
+    const auto function = static_cast<SdkHle::Function>(svc);
+    auto& jit = *m_parent.m_jit;
+    const u64 entry = jit.GetPC() - 4;
+    const u64 dst = jit.GetRegister(0);
+    const u64 src = jit.GetRegister(1);
+    const u64 size = jit.GetRegister(2);
+    const auto do_return = [&] { jit.SetPC(jit.GetRegister(30)); };
+    const auto run_guest = [&] {
+        if (function == SdkHle::Function::Memcpy) {
+            jit.SetPC(SdkHle::BranchTarget(entry, m_memory.Read32(entry)));
+        } else if (function == SdkHle::Function::Memmove) {
+            // cmp x0, x1
+            const u64 result = dst - src;
+            const bool n = (result >> 63) != 0;
+            const bool z = result == 0;
+            const bool c = dst >= src;
+            const bool v = (((dst ^ src) & (dst ^ result)) >> 63) != 0;
+            const u32 nzcv = (u32{n} << 31) | (u32{z} << 30) | (u32{c} << 29) | (u32{v} << 28);
+            jit.SetPstate((jit.GetPstate() & 0x0FFFFFFFU) | nzcv);
+        }
+        // memset's first instruction is `cbz x2` to its RET; size is not 0 here.
+    };
+    if (size == 0) {
+        do_return();
+        return;
+    }
+    const bool can_host = SdkHle::Mode(function) == 1 && !m_debugger_enabled && size <= (u64{1} << 32);
+    if (function == SdkHle::Function::Memset) {
+        if (!can_host || !m_memory.IsValidVirtualAddressRange(dst, size)) {
+            SdkHle::Note(function, size, true, false);
+            run_guest();
+            return;
+        }
+        const u8 value = static_cast<u8>(src);
+        if (value == 0) {
+            m_memory.ZeroBlock(dst, size);
+        } else {
+            std::array<u8, 4096> buffer;
+            std::memset(buffer.data(), value, static_cast<size_t>(std::min<u64>(size, buffer.size())));
+            for (u64 offset = 0; offset < size; offset += buffer.size()) {
+                m_memory.WriteBlock(dst + offset, buffer.data(),
+                                    static_cast<size_t>(std::min<u64>(size - offset, buffer.size())));
+            }
+        }
+        SdkHle::Note(function, size, false, false);
+        do_return();
+        return;
+    }
+    const bool overlap = dst < src + size && src < dst + size;
+    if (!can_host || (function == SdkHle::Function::Memcpy && overlap) ||
+        !m_memory.IsValidVirtualAddressRange(dst, size) || !m_memory.IsValidVirtualAddressRange(src, size)) {
+        SdkHle::Note(function, size, true, overlap && function == SdkHle::Function::Memcpy);
+        run_guest();
+        return;
+    }
+    if (dst != src) {
+        // Chunks through a buffer, from the end when the destination overlaps the source after it.
+        std::array<u8, 4096> buffer;
+        const u64 chunks = (size + buffer.size() - 1) / buffer.size();
+        const bool backward = overlap && dst > src;
+        for (u64 i = 0; i < chunks; ++i) {
+            const u64 offset = (backward ? chunks - 1 - i : i) * buffer.size();
+            const size_t length = static_cast<size_t>(std::min<u64>(size - offset, buffer.size()));
+            m_memory.ReadBlock(src + offset, buffer.data(), length);
+            m_memory.WriteBlock(dst + offset, buffer.data(), length);
+        }
+    }
+    SdkHle::Note(function, size, false, false);
+    do_return();
 }
 
 void DynarmicCallbacks64::AddTicks(u64 ticks) {
@@ -780,6 +1048,23 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // address: the CPU's return predictor predicts guest returns instead of one shared
         // indirect jump through the return stack buffer (multicore only, no cycle counter).
         config.host_call_return = !config.enable_cycle_counting;
+        // EDEN_NX2_JIT_SCALAR_FWD (on; =0 off): scalar FP results stay in host vector registers
+        // between instructions instead of round-tripping through the guest state and a GPR.
+        config.scalar_vector_forwarding = Common::Nx2SwitchMode("EDEN_NX2_JIT_SCALAR_FWD", 1) != 0;
+        // EDEN_NX2_JIT_FCMP_FLAGS=1: FCMP also leaves its result in the host flags for an FCSEL,
+        // CSEL or B.cond right after it, which then skip reloading NZCV from the guest state.
+        config.fp_compare_host_flags = Common::Nx2SwitchMode("EDEN_NX2_JIT_FCMP_FLAGS", 0) == 1;
+        static std::once_flag jit_switches_logged;
+        std::call_once(jit_switches_logged, [&] {
+            LOG_INFO(Core_ARM,
+                     "JIT switches: EDEN_NX2_JIT_SCALAR_FWD={} EDEN_NX2_JIT_FCMP_FLAGS={} "
+                     "EDEN_NX2_MEMSET_HLE={} EDEN_NX2_MEMCPY_HLE={} (host flag reuse {}, SDK "
+                     "functions as host code {})",
+                     config.scalar_vector_forwarding ? 1 : 0, config.fp_compare_host_flags ? 1 : 0,
+                     SdkHle::Mode(SdkHle::Function::Memset), SdkHle::Mode(SdkHle::Function::Memcpy),
+                     config.reuse_host_flags ? "on" : "off",
+                     m_uses_wall_clock ? "on" : "off with cycle counting");
+        });
     }
 #endif
     m_jit.emplace(config);
@@ -953,6 +1238,14 @@ void ArmDynarmic64::SetContext(const Kernel::Svc::ThreadContext& ctx) {
 
 void ArmDynarmic64::SignalInterrupt(Kernel::KThread* thread) {
     m_jit->HaltExecution(BreakLoop);
+}
+
+void ArmDynarmic64::SignalProfileSample() {
+    m_jit->HaltExecution(ProfileSample);
+}
+
+std::vector<u8> ArmDynarmic64::GetBlockHostCode(u64 pc) const {
+    return m_jit->GetBlockHostCode(pc);
 }
 
 void ArmDynarmic64::ClearInstructionCache() {

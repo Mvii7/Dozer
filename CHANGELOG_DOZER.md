@@ -21,6 +21,71 @@ and `=0` brings back the 2.0.0 code path.
   the operations Orchid lowers, not INC or DEC (`0x38c`) and a constant-buffer LEA without a carry (`0xa11`). A lowered compute
   program that uses any of these is logged with its address, so a log that ends in a lost device
   shows the programs built last (`EDEN_NX2_REJECT=<address>` drops one).
+- Native QMD: a four-word release with bit 19 is a query again, as before #143's review fix;
+  with it taken as a max release, Orbitals' gameplay hung the GPU (on main too).
+
+## Dozer 0.2.2 (`v0.2.2`)
+
+- On by default (`=0` turns each off): `EDEN_NX2_LOCK_BOOST`, `EDEN_NX2_JIT_SCALAR_FWD`,
+  `EDEN_NX2_MEMSET_HLE` and `EDEN_NX2_MEMCPY_HLE` (the last two with the x64 JIT and multicore;
+  `LOCK_BOOST` for Switch 2 titles, `=1` for others, boosting to one level below the game's
+  highest-priority thread). They also take `off`/`on`, and startup logs what was read. In Donkey
+  Kong Bananza's first boss fight (Windows, CPU accuracy Auto) the late part went from 29.4 ms
+  per frame (p95 53.3) without the JIT switch to 25.5 ms (p95 33.9) with it, and the end from
+  37.0 ms to 33.5 ms with the memset/memcpy switches; Mario Kart World runs with them too.
+- `EDEN_NX2_MEMSET_HLE` (CPU): the SDK's `memset` runs as host code. In Donkey Kong
+  Bananza it is the hottest guest code at the end of the first boss fight (about 6% of the main
+  thread), and the JIT ran it 32 bytes per loop pass, reloading its registers each time. It is
+  found by its instructions; writes go through the emulator's memory functions, so GPU memory
+  tracking sees them. `=2` only finds it and logs the calls and sizes every 10 s.
+- `EDEN_NX2_MEMCPY_HLE` (CPU): the same for the SDK's `memcpy` and `memmove`, which the
+  main thread and the GameUpdater threads call through the fight. A `memcpy` with overlapping
+  ranges still runs the guest code. The 10 s line ("SDK functions as host code") covers all three.
+- `EDEN_NX2_JIT_FCMP_FLAGS=1` (CPU JIT, off): a float compare (FCMP) that is followed right away
+  by an FCSEL, CSEL or conditional branch also loads its result into the host flags, so the
+  reader uses them instead of reloading NZCV from the guest state. Startup now logs which JIT
+  switches are on ("JIT switches: ...").
+- `EDEN_NX2_JIT_SCALAR_FWD` (CPU JIT): a scalar float written to a vector register is
+  handed straight to the next instruction that reads it, instead of being stored to the guest
+  state and read back, and taking element 0 of a scalar is the scalar itself. Scalar float code
+  then stays in host vector registers instead of going through memory and a GPR for every
+  instruction. On the 40 hottest blocks of Donkey Kong Bananza's first boss fight the x64 code is
+  11.4% smaller with CPU accuracy Auto (12.5% with Unsafe), and up to 36% for float-heavy
+  ones (built on Linux; Windows code is larger).
+  The results are identical: the off and on code were run from the same random states and
+  compared (x64 only).
+- `EDEN_NX2_GUEST_PROFILE=1` (diagnostics, off): a guest CPU profiler. Each emulated core is
+  stopped at a JIT block boundary about once per `EDEN_NX2_GUEST_PROFILE_US` (default 1000) while
+  it runs guest code, and the guest PC and frame-pointer chain are recorded. Every 10 s: the
+  threads sampled most, each one's hottest code and the functions it spends most time under (as
+  module+offset), and the instruction words of the hottest code with the size of the host code
+  compiled for it. Once per run, the host code of up to 40 of the hottest blocks is logged too,
+  to see how the JIT translated them. x64 JIT only.
+- `EDEN_NX2_LOCK_BOOST`: while a game thread owns a mutex other threads wait on, it
+  runs at the game's highest allowed priority (or `EDEN_NX2_LOCK_BOOST_PRIO`) until it unlocks.
+  Aimed at the first boss fight's slow part, where `SYNC_DIAG` showed the six pinned
+  `VoxelDisplayMeshUpdater` threads holding a shared lock while higher-priority game threads ran
+  on their core. This differs from the console's scheduler. `=2` changes nothing and logs every
+  10 s how many owners it would have raised, and from which priority.
+- `EDEN_NX2_SYNC_DIAG=1` (diagnostics, off): every 10 s, what the game and the GPU threads wait
+  on each other for. GPU side: the split front's semaphore acquires (how many went on at once, the
+  waits by what met them with their times and the back work queued, the semaphores waited on
+  most), the drains acquires made by why, with how much queued work they waited for and how much
+  of it came after the release the acquire needed, the front's OS sleeps on suspended channels,
+  how long the releases the front sends take to run on the back, and QMD releases until their
+  fence lands. Guest side: per game thread its time in SVCs by kind (sleep, yield, wait
+  synchronization, locks, condition variables, address waits, IPC) against its run time, the
+  lock, condition variable and address waits another thread's signal ended (how long they waited
+  for the signal, and from the signal to their return; for lock owners woken over 0.5 ms after
+  the unlock and unlocks over 0.1 ms, which other threads used their core meanwhile and at what
+  priority against theirs), the other SVCs called most, and nvhost
+  event waits. The game's GPU syncpoint waits (`nx2:syncpt` slot events): their times, and for
+  the increment that ended each, whether the front had parsed it before the wait began, when its
+  command list arrived and how long the back took to run it. For telling a guest CPU limit apart from GPU round-trip latency.
+  Address waits: the six addresses waited on longest through svcWaitForAddress, and for the four
+  threads that run most the addresses they wait on, with the threads whose svcSignalToAddress
+  ended the waits and the waits no signal ended.
+  Per emulated core, the time it sat idle with no guest thread to run.
 - Orbitals audio: `auddmg:u`/`audsmx:u` are Orchid's implementation, which plays the game's output
   on a host sink stream. With the previous (main's) services Orbitals listed the device again and
   again and never created an audio stream, so the menu had no sound.
