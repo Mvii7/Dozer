@@ -829,6 +829,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             break;
         }
         case 0x899: { // USHF.L.U32; accept a zero word outside the selected half.
+            // A UPn guard is swapped in by uniform_predication; !UPT never runs.
+            if (native_predicate == 15) return fail(index, "native uniform shift mode");
             const u32 dst = insn.Bits(16, 8), low = insn.Bits(24, 8), high = insn.Bits(64, 8);
             const u32 dst_reg = uniform_register(dst), low_reg = uniform_register(low);
             const u32 high_reg = uniform_register(high);
