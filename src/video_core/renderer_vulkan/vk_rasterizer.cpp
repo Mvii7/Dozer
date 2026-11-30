@@ -3210,14 +3210,16 @@ void RasterizerVulkan::FlushWork(bool ends_pass) {
 #endif // __ANDROID__
     static_assert(DRAWS_TO_DISPATCH % (CHECK_MASK + 1) == 0);
 
-    // Switch 2 submits every 512 draws, and from 256 at a pass boundary. 4096 left the host GPU
+    // Switch 2 submits every 1024 draws, and from 512 at a pass boundary. 4096 left the host GPU
     // idle through a heavy Mario Kart course. 128 submitted often enough to cost Donkey Kong
     // Bananza 10-15% in a draw-heavy area: each submit ends the pass and the next draw binds
-    // again. =0 keeps 4096 (512 on Android). A number in between is that budget.
+    // again; 1024 ran both faster than 512. =0 keeps 4096 (512 on Android). A number in between
+    // is that budget.
+    static constexpr u32 DEFAULT_BUDGET = (std::min)(1024u, DRAWS_TO_DISPATCH);
     static const u32 native_budget = [] {
         const char* const value = std::getenv("EDEN_NX2_SUBMIT_DRAWS");
         if (value == nullptr || value[0] == '\0') {
-            return 512u;
+            return DEFAULT_BUDGET;
         }
         if (value[0] == '0' && value[1] == '\0') {
             return 0u;
@@ -3225,7 +3227,7 @@ void RasterizerVulkan::FlushWork(bool ends_pass) {
         char* end = nullptr;
         const unsigned long parsed = std::strtoul(value, &end, 10);
         if (end == value || *end != '\0' || parsed < 32 || parsed > DRAWS_TO_DISPATCH) {
-            return 512u;
+            return DEFAULT_BUDGET;
         }
         return static_cast<u32>(parsed);
     }();
