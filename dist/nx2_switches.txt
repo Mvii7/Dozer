@@ -630,3 +630,7 @@
 # Write every lowered native program to this folder as lowered-<address>.bin (native words), to
 # read the programs a "Tick N recorded" stall report names. Off when unset.
 #EDEN_NX2_SHADER_DUMP_ALL=C:\nx2dump
+
+# The GPU SM mapping (nvhost_ctrl_gpu 0x13) and engine support bits for every title, not only the
+# Duskbloods network test that needs them. Orbitals' gameplay hangs the GPU with them. Off unset.
+#EDEN_NX2_DUSKBLOODS_GPU_INFO=1
