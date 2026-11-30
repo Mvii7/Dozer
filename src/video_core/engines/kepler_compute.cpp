@@ -539,6 +539,19 @@ void KeplerCompute::CallMultiMethod(Core::System& system, u32 method, const u32*
 bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& qmd) {
     // A native launch consumes the uploads made for it (the register launch does the same).
     uploads.clear();
+    // A grid the GPU writes into the descriptor (indirect) reads stale or unrelated words here
+    // until the write lands in guest memory: billions of workgroups hang the host GPU. Lichii
+    // tracks those words (Nx2ListIndirect); until then, drop such a dispatch.
+    if (const u64 groups = u64{qmd[12]} * (qmd[13] & 0xffff) * (qmd[14] & 0xffff);
+        groups > (u64{1} << 26)) {
+        static std::atomic<u32> dropped{};
+        if (dropped.fetch_add(1, std::memory_order_relaxed) < 16) {
+            LOG_WARNING(HW_GPU, "Native dispatch with grid {}x{}x{} dropped (program {:#x})",
+                        qmd[12], qmd[13] & 0xffff, qmd[14] & 0xffff,
+                        (u64{qmd[49] & 0x1ffff} << 32) | qmd[48]);
+        }
+        return true;
+    }
     launch_description = {};
     launch_description.grid_dim_x.Assign(qmd[12]);
     launch_description.grid_dim_y.Assign(qmd[13] & 0xffff);
