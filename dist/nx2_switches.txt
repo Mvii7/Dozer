@@ -592,3 +592,7 @@
 #EDEN_NX2_PROBE_FRONT_US=100
 # AUTO_INPUT_FILE=<file>: timed presses on a virtual pad. AUTO_EXIT=<s>[@boot|@present|@album]:
 # close the window that many seconds later (dozer-cli, for unattended measuring).
+
+# Write every lowered native program to this folder as lowered-<address>.bin (native words), to
+# read the programs a "Tick N recorded" stall report names. Off when unset.
+#EDEN_NX2_SHADER_DUMP_ALL=C:\nx2dump

@@ -458,6 +458,13 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
         if (status == Shader::Ampere::ProgramCaptureState::Result::Complete) break;
     }
     auto lowered = Shader::Ampere::LowerToMaxwell(native);
+    if (static const char* all_dir = std::getenv("EDEN_NX2_SHADER_DUMP_ALL"); all_dir && lowered) {
+        const auto path = fmt::format("{}/lowered-{:x}.bin", all_dir, program_base);
+        if (std::FILE* file = std::fopen(path.c_str(), "wb")) {
+            std::fwrite(native.data(), sizeof(Instruction), native.size(), file);
+            std::fclose(file);
+        }
+    }
     if (lowered) {
         // Name the opcodes of the less proven lowerings a compute program uses, so a log that ends
         // in a lost device points at the programs built last (EDEN_NX2_REJECT=<address> drops one).
