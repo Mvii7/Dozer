@@ -140,7 +140,13 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
         result.source_instruction_offsets.push_back(static_cast<u32>(result.instructions.size()));
         u32 opcode = insn.Bits(0, 12);
         if (insn.Bits(12, 4) == 15) continue; // @!PT: never executes (compiler padding)
-        if (OpcodeRejected(opcode)) return fail(index, "native opcode rejected by EDEN_NX2_AMPERE_REJECT");
+        // ATOMS.ADD.U32 and SULD.P.2D/2D_ARRAY were lowered before the wider forms; a rejected
+        // opcode still lowers them as it did.
+        const bool earlier_atomic = opcode == 0x38c && !insn.words[2] && !(insn.Bits(40, 24) & 3);
+        const bool earlier_surface_load = opcode == 0xb97 && (insn.words[2] & ~0xf00U) == 0x001e0000 &&
+                                          (insn.Bits(61, 3) == 3 || insn.Bits(61, 3) == 4);
+        if (OpcodeRejected(opcode) && !earlier_atomic && !earlier_surface_load)
+            return fail(index, "native opcode rejected by EDEN_NX2_AMPERE_REJECT");
         std::optional<u32> active_link;
         u32 active_entry = 0;
         if (main_exited) {
@@ -1108,6 +1114,11 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
         }
         case 0x38c: { // ATOMS.ADD, MIN, MAX, AND, OR, XOR, EXCH.U32 (the operation at 87-90,
                       // numbered as Maxwell's; INC and DEC are not lowered), aligned shared offset.
+            if (earlier_atomic) { // ATOMS.ADD.U32, exactly as lowered before the other operations
+                emit(0xec00000000000000ULL | predicate | dest | (u64{insn.Bits(24, 8)} << 8) |
+                     (u64{insn.Bits(32, 8)} << 20) | (u64{insn.Bits(40, 24) >> 2} << 30));
+                break;
+            }
             const u32 offset = insn.Bits(40, 24);
             const u32 operation = insn.Bits(87, 4);
             if ((insn.words[2] & ~0x07800000U) || (offset & 3) || operation > 8 ||
@@ -1142,6 +1153,20 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             break;
         }
         case 0xb97: { // SULD.P.1D/buffer/2D/2D_ARRAY/3D.IGN, direct descriptor, channel mask at 72-75.
+            if (earlier_surface_load) { // SULD.P.2D/2D_ARRAY, exactly as lowered before the other forms
+                const u32 binding = insn.Bits(54, 5), offset = insn.Bits(40, 14);
+                const u32 coordinate = insn.Bits(24, 8), channels = insn.Bits(72, 4);
+                const u32 dimension = insn.Bits(61, 3);
+                if (channels == 0 || binding >= 18 || offset > 0x1fff || insn.Bits(59, 2) || dest == 255 ||
+                    coordinate > (dimension == 4 ? 252U : 253U))
+                    return fail(index, "native formatted surface load mode");
+                if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
+                    return fail(index, "native surface descriptor buffer conflict");
+                result.required_texture_buffer = binding;
+                emit(base(0xeb00000000000000ULL) | (u64{coordinate} << 8) | (u64{channels} << 20) |
+                     (u64{dimension} << 33) | (u64{offset} << 36) | (u64{1} << 51));
+                break;
+            }
             const u32 binding = insn.Bits(54, 5), offset = insn.Bits(40, 14);
             const u32 coordinate = insn.Bits(24, 8);
             const u32 channels = insn.Bits(72, 4);
