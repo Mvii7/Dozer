@@ -8,6 +8,7 @@
 
 #include <ranges>
 #include "common/settings.h"
+#include "video_core/renderer_vulkan/vk_gpu_ring.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -114,6 +115,10 @@ void MasterSemaphore::Wait(u64 tick) {
                             "submitting {}, submitted {})",
                             tick, stalls * 5, semaphore.GetCounter(), CurrentTick(),
                             submitting_tick.load(), submitted_tick.load());
+                if (stalls == 1) {
+                    LOG_WARNING(Render_Vulkan, "Last recorded work (D draw vs ps w h fmt, C dispatch key grid):{}",
+                                GpuWorkRing::Get().Dump(48));
+                }
             }
         }
     } catch (const vk::Exception& exception) {
