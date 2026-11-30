@@ -813,7 +813,7 @@ bool DmaPusher::IsGpuWrittenRange(GPUVAddr address, size_t size) const {
         if (!device) {
             continue;
         }
-        if (Tegra::Nx2RecentlyGpuWritten(*device)) {
+        if (Tegra::Nx2IsGpuWritten(*device)) {
             return true;
         }
         if (Common::Nx2Reactive::StatsEnabled()) {
