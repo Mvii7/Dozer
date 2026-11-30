@@ -105,7 +105,13 @@ void MasterSemaphore::Wait(u64 tick) {
 
     // If none of the above is hit, fallback to a regular wait
     try {
-        while (!semaphore.Wait(tick)) {
+        constexpr u64 StallTimeoutNs = 5'000'000'000ULL;
+        for (u32 stalls = 0; !semaphore.Wait(tick, StallTimeoutNs);) {
+            // A tick the host never submitted waits forever: name it.
+            if (++stalls <= 4) {
+                LOG_WARNING(Render_Vulkan, "GPU tick {} not reached after {} s (counter {})",
+                            tick, stalls * 5, semaphore.GetCounter());
+            }
         }
     } catch (const vk::Exception& exception) {
         // The throw ends the process; say why first (a device loss reached nothing else here).

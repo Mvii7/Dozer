@@ -231,9 +231,16 @@ struct GPU::Impl {
     /// (NotifyShutdown): then it never runs.
     void WaitForSyncOperation(const u64 fence) {
         std::unique_lock lck{sync_request_mutex};
-        sync_request_cv.wait(lck, [this, fence] {
+        const auto done = [this, fence] {
             return CurrentSyncRequestFence() >= fence || sync_requests_dropped;
-        });
+        };
+        // A wait stuck for seconds names itself: the GPU thread never ran this request.
+        for (u32 stalls = 0; !sync_request_cv.wait_for(lck, std::chrono::seconds{5}, done);) {
+            if (++stalls <= 4) {
+                LOG_WARNING(HW_GPU, "sync operation {} not run after {} s (current {})", fence,
+                            stalls * 5, CurrentSyncRequestFence());
+            }
+        }
     }
 
     void WaitForIdle() {
@@ -447,7 +454,12 @@ struct GPU::Impl {
         WaitForSyncOperation(fence);
         if (read_point) {
             const s64 wait_ns = Common::Nx2Reactive::NowNs();
+            LOG_DEBUG(HW_GPU, "CPU read waits for host GPU tick {:#x}", read_point->tick);
             renderer->ReadRasterizer()->WaitForRead(read_point->tick);
+            if (const u64 us = Common::Nx2Reactive::MicrosecondsSince(wait_ns); us > 1'000'000) {
+                LOG_WARNING(HW_GPU, "CPU read waited {} ms for host GPU tick {:#x}", us / 1000,
+                            read_point->tick);
+            }
             if (const u64 waited = Common::Nx2Reactive::MicrosecondsSince(wait_ns); waited != 0) {
                 AsyncReadback::NoteWait(waited);
             }
