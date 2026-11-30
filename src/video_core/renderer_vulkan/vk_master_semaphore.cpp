@@ -151,7 +151,9 @@ void MasterSemaphore::Wait(u64 tick) {
             LOG_ERROR(Render_Vulkan, "GPU has not reached tick {} for {} s (counter {}, host tick {})",
                       tick, 2 * ++waited, counter, CurrentTick());
             static std::atomic<u64> reported{0};
-            if (reported.exchange(counter + 1) != counter + 1) ReportTickWork(counter + 1);
+            if (reported.exchange(counter + 1) != counter + 1) {
+                for (u64 next = counter + 1; next <= counter + 3; ++next) ReportTickWork(next);
+            }
         }
     } catch (const vk::Exception& exception) {
         // The throw ends the process; say why first (a device loss reached nothing else here).

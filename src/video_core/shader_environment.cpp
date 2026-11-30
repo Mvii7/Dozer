@@ -459,6 +459,13 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
     }
     auto lowered = Shader::Ampere::LowerToMaxwell(native);
     if (static const char* all_dir = std::getenv("EDEN_NX2_SHADER_DUMP_ALL"); all_dir && lowered) {
+        static const bool made = [] {
+            std::error_code error;
+            std::filesystem::create_directories(all_dir, error);
+            LOG_INFO(HW_GPU, "Writing lowered native programs to {} ({})", all_dir,
+                     error ? error.message() : "ok");
+            return true;
+        }();
         const auto path = fmt::format("{}/lowered-{:x}.bin", all_dir, program_base);
         if (std::FILE* file = std::fopen(path.c_str(), "wb")) {
             std::fwrite(native.data(), sizeof(Instruction), native.size(), file);
