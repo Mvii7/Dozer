@@ -349,6 +349,17 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
             [&](u64 address, NativeQmdScheduler::Descriptor& descriptor) {
                 if (!memory_manager.IsFullyMappedRange(address, sizeof(descriptor))) return false;
                 memory_manager.ReadBlockUnsafe(address, descriptor.data(), sizeof(descriptor));
+                // A grid the GPU wrote into the descriptor (indirect) is still only in host GPU
+                // memory: guest memory holds stale words. Bring the GPU's copy back and reread.
+                if (u64{descriptor[12]} * (descriptor[13] & 0xffff) * (descriptor[14] & 0xffff) >
+                    (u64{1} << 26)) {
+                    if (const auto device = memory_manager.GpuToCpuAddress(address)) {
+                        rasterizer->FlushRegion(*device, sizeof(descriptor),
+                                                VideoCommon::CacheType::All);
+                        memory_manager.ReadBlockUnsafe(address, descriptor.data(),
+                                                       sizeof(descriptor));
+                    }
+                }
                 if (static u32 logged{}; (descriptor[53] & (1U << 23)) && logged < 8) {
                     ++logged;
                     LOG_INFO(HW_GPU, "Native QMD {:#x} releases: {:08x} | {:08x} | {:08x}", address,
