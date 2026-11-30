@@ -164,6 +164,12 @@ public:
         return record_count;
     }
 
+    /// State invalidations so far (a new command buffer): bound pipelines, descriptors and
+    /// dynamic state are gone when this changes.
+    [[nodiscard]] u64 StateInvalidations() const noexcept {
+        return state_invalidations;
+    }
+
     /// Render passes begun so far (EDEN_NX2_LIGHT_UNIFORM=2 checks a full setup began none).
     [[nodiscard]] u64 RenderPassBegins() const noexcept {
         return render_pass_begins;
@@ -401,6 +407,7 @@ private:
 
     std::unique_ptr<CommandChunk> chunk;
     u64 record_count{}; ///< See RecordCount
+    u64 state_invalidations{}; ///< See StateInvalidations
     u64 render_pass_begins{}; ///< See RenderPassBegins
     std::function<void()> on_submit;
 

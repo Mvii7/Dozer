@@ -27,7 +27,6 @@ namespace VideoCommon::Nx2Stages {
 enum class DrawKind : u8 {
     Full,         ///< B: GraphicsPipeline::ConfigureBuffers; C: ConfigureTextures
     LightPlain,   ///< B took the light way (geometry only); C checks it and repairs (§3.7)
-    LightPlainUpload, ///< LightPlain whose upload barrier ended the pass: C begins it again
     LightUniform, ///< The light way with uniform buffers: B ConfigureUniformsBuffers, C
                   ///< RecordUniformsFrom (or, repairing, ConfigureTextures with LastHandles)
     Joined,       ///< Set up by B with C parked (ConfigureBuffers said Join: texture/image

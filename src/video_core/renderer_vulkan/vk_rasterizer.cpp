@@ -1323,6 +1323,11 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     }
     Profile::Scope scope{Profile::Zone::LightDraw};
     std::scoped_lock lock{buffer_cache.mutex};
+    // The record count check above leaves the command buffer as the anchor left it; only this
+    // draw's binds can end the pass. Pipeline, descriptors and dynamic state stay bound across
+    // a pass boundary, so the draw is recorded in the pass begun again below. A new command
+    // buffer on the way (a flush) has lost them: that falls back.
+    const u64 invalidations = scheduler.StateInvalidations();
     // What ConfigureImpl does for these buffers (UpdateGraphicsBuffers, BindHostGeometryBuffers).
     bool updated;
     {
@@ -1339,11 +1344,7 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     buffer_cache.plain_light_draw = VideoCommon::Nx2LightSyncSkip() != 0;
     buffer_cache.BindHostGeometryBuffers(is_indexed);
     buffer_cache.plain_light_draw = false;
-    // An upload's barrier ends the render pass (ConfigureDelta does this and keeps the draw).
-    // The pipeline, descriptors and dynamic state stay bound across that boundary, so the draw
-    // is recorded in the pass begun again here. A pass that had already ended (a flush, another
-    // command buffer) may have lost them: that falls back.
-    if (!scheduler.IsRenderPassActive()) {
+    if (scheduler.StateInvalidations() != invalidations) {
         Profile::Add(Profile::Counter::LightFellBack, 1);
         return false;
     }
@@ -5144,7 +5145,6 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
     if (try_plain || try_uniform) {
         GraphicsPipeline& pipeline = *last.pipeline;
         bool light_ok = false;
-        bool uploaded = false;
         u64 seq;
         RecordList* records;
         out.Begin();
@@ -5174,14 +5174,12 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
                     if (buffer_cache.any_buffer_uploaded) {
                         buffer_cache.runtime.PostCopyBarrier();
                         buffer_cache.any_buffer_uploaded = false;
-                        uploaded = true;
                     }
                     light_ok = true;
                 }
                 if (light_ok) {
                     Stages::DrawToC& head = out.Head();
-                    head.kind = uploaded ? Stages::DrawKind::LightPlainUpload
-                                         : Stages::DrawKind::LightPlain;
+                    head.kind = Stages::DrawKind::LightPlain;
                     head.pipeline = &pipeline;
                     head.is_indexed = is_indexed;
                 } else {
@@ -5826,9 +5824,7 @@ void RasterizerVulkan::PrepareDrawC(const StageDrawReader& in, const StageDrawPa
         NoteStageSeq(head.seq);
         return;
     }
-    const bool light = head.kind == DrawKind::LightPlain ||
-                       head.kind == DrawKind::LightPlainUpload ||
-                       head.kind == DrawKind::LightUniform;
+    const bool light = head.kind == DrawKind::LightPlain || head.kind == DrawKind::LightUniform;
     // (a) the command state the anchor left and (b) its images, before B's list adds to them.
     const u64 image_hits = texture_cache.WriteHits();
     const bool state_ok = !light || (anchor.followable && anchor.pipeline == head.pipeline &&
@@ -5838,6 +5834,7 @@ void RasterizerVulkan::PrepareDrawC(const StageDrawReader& in, const StageDrawPa
         static_cast<Maxwell::PrimitiveTopology>(params.topology);
     std::unique_lock lock{texture_cache.mutex};
     const u64 replay_tick = scheduler.CurrentTick();
+    const u64 invalidations = scheduler.StateInvalidations();
     if (head.records != nullptr) {
         scheduler.Replay(*head.records, head.seq);
     }
@@ -5879,12 +5876,11 @@ void RasterizerVulkan::PrepareDrawC(const StageDrawReader& in, const StageDrawPa
         break;
     }
     case DrawKind::LightPlain:
-    case DrawKind::LightPlainUpload:
-        if (head.kind == DrawKind::LightPlainUpload && state_ok && textures_ok &&
-            !scheduler.IsRenderPassActive()) {
-            // B's upload barrier ended the pass. Begin it again and keep the draw: the pipeline,
-            // descriptors and dynamic state are still bound in this command buffer. A pass that
-            // ended for another reason is repaired below.
+        if (state_ok && textures_ok && !scheduler.IsRenderPassActive() &&
+            scheduler.StateInvalidations() == invalidations) {
+            // B's list (an upload barrier) ended the pass. Begin it again and keep the draw: the
+            // pipeline, descriptors and dynamic state are still bound in this command buffer.
+            // After a new command buffer the draw is repaired below.
             if (const Framebuffer* framebuffer = texture_cache.GetFramebuffer()) {
                 scheduler.RequestRenderpass(framebuffer);
             }
