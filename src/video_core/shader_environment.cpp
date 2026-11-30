@@ -472,6 +472,15 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
         if (!used.empty()) {
             LOG_INFO(HW_GPU, "Native compute shader at {:#x} lowered, uses{}", program_base, used);
         }
+        // The raw words of the memory-touching ones (SULD, ATOMS, SURED, TXD, TXQ), at most eight.
+        u32 listed = 0;
+        for (const auto& insn : native) {
+            const u32 op = insn.Bits(0, 12);
+            if ((op == 0xb97 || op == 0x38c || op == 0x59f || op == 0xf6c || op == 0xb6f) && listed++ < 8) {
+                LOG_INFO(HW_GPU, "  {:#x}: {:08x} {:08x} {:08x} {:08x}", program_base, insn.words[0],
+                         insn.words[1], insn.words[2], insn.words[3]);
+            }
+        }
     }
     // EDEN_NX2_REJECT=<hex address>,...: treat these programs as rejected (to find which newly
     // lowered program changes a game's behaviour without rebuilding).
