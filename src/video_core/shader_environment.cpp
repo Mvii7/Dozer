@@ -458,19 +458,21 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
         if (status == Shader::Ampere::ProgramCaptureState::Result::Complete) break;
     }
     auto lowered = Shader::Ampere::LowerToMaxwell(native);
-    if (lowered && source_header_size == 0) {
+    if (lowered) {
         // Name the opcodes of the less proven lowerings a compute program uses, so a log that ends
         // in a lost device points at the programs built last (EDEN_NX2_REJECT=<address> drops one).
         std::string used;
         for (const u32 op : {0xb97U, 0xf6cU, 0x59fU, 0x3a0U, 0x3c4U, 0xb6fU, 0x370U, 0xf6fU, 0x387U,
-                             0x983U, 0x987U, 0x305U, 0xb05U, 0xd05U, 0x306U, 0xd06U, 0x899U, 0x38cU, 0xa11U}) {
+                             0x983U, 0x987U, 0x305U, 0xb05U, 0xd05U, 0x306U, 0xd06U, 0x899U, 0x38cU, 0xa11U,
+                             0xf60U, 0xb60U, 0xb6cU, 0xb66U, 0x947U}) {
             if (std::any_of(native.begin(), native.end(),
                             [op](const auto& insn) { return insn.Bits(0, 12) == op; })) {
                 used += fmt::format(" {:x}", op);
             }
         }
         if (!used.empty()) {
-            LOG_INFO(HW_GPU, "Native compute shader at {:#x} lowered, uses{}", program_base, used);
+            LOG_INFO(HW_GPU, "Native {} shader at {:#x} lowered, uses{}",
+                     source_header_size == 0 ? "compute" : "graphics", program_base, used);
         }
         // The raw words of the memory-touching ones (SULD, ATOMS, SURED, TXD, TXQ), at most eight.
         u32 listed = 0;
