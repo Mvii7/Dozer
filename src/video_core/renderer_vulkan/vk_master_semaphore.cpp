@@ -105,7 +105,11 @@ void MasterSemaphore::Wait(u64 tick) {
 
     // If none of the above is hit, fallback to a regular wait
     try {
-        while (!semaphore.Wait(tick)) {
+        // An unbounded wait hides a hung GPU: report the stall every two seconds.
+        constexpr u64 report_ns = 2'000'000'000;
+        for (u32 waited = 0; !semaphore.Wait(tick, report_ns);) {
+            LOG_ERROR(Render_Vulkan, "GPU has not reached tick {} for {} s (counter {}, host tick {})",
+                      tick, 2 * ++waited, semaphore.GetCounter(), CurrentTick());
         }
     } catch (const vk::Exception& exception) {
         // The throw ends the process; say why first (a device loss reached nothing else here).
