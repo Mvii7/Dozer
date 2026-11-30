@@ -450,3 +450,40 @@ TEST_CASE("Nx2GpuPages: B and C race, B never sees a hole", "[video_core]") {
                 static_cast<unsigned long long>(Packets),
                 static_cast<unsigned long long>(free_seen));
 }
+
+TEST_CASE("Sparse writes skip backing once a block is settled", "[video_core][nx2]") {
+    struct Reset {
+        ~Reset() {
+            Tegra::Nx2SetSparseBacking({});
+            Tegra::Nx2ClearSparseRegions();
+        }
+    } reset;
+    Tegra::Nx2ClearSparseRegions();
+    int calls = 0;
+    Tegra::Nx2SetSparseBacking([&](u64, u64) { ++calls; });
+    constexpr u64 Block = 4ULL << 20;
+    constexpr u64 Base = 0x180'0000'0000ULL;
+    Tegra::Nx2AddSparseSpan(Base, Block * 2);
+    Tegra::Nx2SparseRegionCreated(Base, Block * 2, Block);
+
+    Tegra::Nx2BackSparseWrite(Base + 100, 64);
+    REQUIRE(calls == 1);
+    Tegra::Nx2SparseMarkSettled(Base, 0);
+    Tegra::Nx2BackSparseWrite(Base + 200, 64);
+    REQUIRE(calls == 1);
+    Tegra::Nx2BackSparseWrite(Base + Block - 32, 64);
+    REQUIRE(calls == 2);
+    Tegra::Nx2BackSparseWrite(Base + Block, 32);
+    REQUIRE(calls == 3);
+    Tegra::Nx2SparseMarkSettled(Base, 1);
+    Tegra::Nx2BackSparseWrite(Base + Block + 8, 16);
+    REQUIRE(calls == 3);
+
+    Tegra::Nx2AddSparseSpan(Base - (16ULL << 20), (16ULL << 20) + Block * 2);
+    Tegra::Nx2BackSparseWrite(Base - 0x1000, 64);
+    REQUIRE(calls == 4);
+
+    Tegra::Nx2SparseRegionDestroyed(Base);
+    Tegra::Nx2BackSparseWrite(Base + 100, 64);
+    REQUIRE(calls == 5);
+}
