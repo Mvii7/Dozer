@@ -1603,6 +1603,9 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
         case 0x381: case 0x981: { // LDG.E of 8 to 128 bits, register or uniform 64-bit address.
             // Sizes as Maxwell's: U8, S8, U16, S16, 32, 64, 128.
             const u32 size = insn.Bits(73, 3);
+            // Memory order 7 in bits 77-80 is .STRONG.GPU: a coherent load (LDG.CG), so a loop
+            // polling a flag another workgroup sets sees the store instead of a cached value.
+            const bool strong_gpu = opcode == 0x981 && insn.Bits(77, 4) == 7;
             u32 address = insn.Bits(24, 8);
             if (size > 6 || (opcode == 0x381 && insn.Bits(32, 8)) ||
                 (size == 5 && (dest & 1)) || (size == 6 && (dest & 3)))
@@ -1654,7 +1657,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 break;
             }
             emit(base(0xeed0000000000000ULL) | (u64{address} << 8) |
-                 (u64{insn.Bits(40, 24)} << 20) | (u64{1} << 45) | (u64{size} << 48));
+                 (u64{insn.Bits(40, 24)} << 20) | (u64{1} << 45) | (u64{strong_gpu} << 46) |
+                 (u64{size} << 48));
             break;
         }
         case 0x386: case 0x986: { // Global store of 32/64/128 bits, 64-bit address.

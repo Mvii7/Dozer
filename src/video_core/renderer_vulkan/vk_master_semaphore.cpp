@@ -109,8 +109,11 @@ void MasterSemaphore::Wait(u64 tick) {
         for (u32 stalls = 0; !semaphore.Wait(tick, StallTimeoutNs);) {
             // A tick the host never submitted waits forever: name it.
             if (++stalls <= 4) {
-                LOG_WARNING(Render_Vulkan, "GPU tick {} not reached after {} s (counter {})",
-                            tick, stalls * 5, semaphore.GetCounter());
+                LOG_WARNING(Render_Vulkan,
+                            "GPU tick {} not reached after {} s (counter {}, current {}, "
+                            "submitting {}, submitted {})",
+                            tick, stalls * 5, semaphore.GetCounter(), CurrentTick(),
+                            submitting_tick.load(), submitted_tick.load());
             }
         }
     } catch (const vk::Exception& exception) {
@@ -125,12 +128,14 @@ void MasterSemaphore::Wait(u64 tick) {
 VkResult MasterSemaphore::SubmitQueue(vk::CommandBuffer& cmdbuf, vk::CommandBuffer& upload_cmdbuf,
                                       VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
                                       u64 host_tick) {
-    if (semaphore) {
-        return SubmitQueueTimeline(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
-                                   host_tick);
-    } else {
-        return SubmitQueueFence(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore, host_tick);
-    }
+    submitting_tick.store(host_tick, std::memory_order_relaxed);
+    const VkResult result =
+        semaphore ? SubmitQueueTimeline(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
+                                        host_tick)
+                  : SubmitQueueFence(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
+                                     host_tick);
+    submitted_tick.store(host_tick, std::memory_order_relaxed);
+    return result;
 }
 
 static constexpr VkPipelineStageFlags wait_stage_mask = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
