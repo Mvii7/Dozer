@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <cstdlib>
 #include <string_view>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
@@ -14,6 +15,16 @@ using Shader::Ampere::Instruction;
 using Shader::Ampere::LowerToMaxwell;
 
 constexpr Instruction EXIT{{0x0000794d, 0, 0x03800000, 0}};
+
+// SULD and ATOMS are rejected by default; the tests lower them.
+[[maybe_unused]] const bool lowers_all = [] {
+#ifdef _WIN32
+    _putenv_s("EDEN_NX2_AMPERE_REJECT", "");
+#else
+    setenv("EDEN_NX2_AMPERE_REJECT", "", 1);
+#endif
+    return true;
+}();
 
 // The first entry of the Maxwell decoder's table that matches, as Shader::Maxwell::Decode picks it.
 std::string_view MaxwellOpcode(u64 word) {

@@ -8,6 +8,10 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Native shader lowering: SULD (`0xb97`) and ATOMS (`0x38c`) are rejected unless
+  `EDEN_NX2_AMPERE_REJECT=` is set to an empty value. With both lowered, Orbitals' gameplay lost
+  the Vulkan device or froze within about two minutes; the cause is not found. Programs using
+  them are skipped, so some of its compute passes do not run.
 - Native shader lowering, from Lichii, for the compute dispatches Orbitals makes in gameplay (about
   40 distinct shaders were rejected and their dispatches skipped): surface loads on buffer and 3D
   surfaces (`0xb97`), TXD with a uniform handle (`0xf6c`), SURED (`0x59f`/`0x3a0`), REDUX with MIN,
