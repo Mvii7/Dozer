@@ -200,7 +200,7 @@
 # AMPERE_REJECT=<hex opcodes, comma separated> (diagnostic, none): native programs using one of
 # them are rejected as before, so their draws and dispatches are skipped. Finds which lowering a
 # rendering fault comes from, e.g. EDEN_NX2_AMPERE_REJECT=419 or =419,3a1,b9b,a19,f63,f60.
-# Unset it rejects b97 (SULD), 59f (SURED) and 38c (ATOMS), which hang the GPU in Orbitals; an empty value
+# Unset it rejects b97 (SULD), 59f (SURED), 38c (ATOMS), f6c (TXD) and b6f (TXQ), which hang the GPU in Orbitals; an empty value
 # (EDEN_NX2_AMPERE_REJECT=) lowers them again.
 #EDEN_NX2_AMPERE_REJECT=419
 
