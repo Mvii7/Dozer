@@ -6,6 +6,15 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Unreleased
+
+- Mario Kart World's heavy stretch: about 13% faster (21.4 to 18.6 ms per frame on one lap),
+  with Donkey Kong Bananza unchanged. Fewer draws leave the light path, as in Lichii's fast draw:
+  `EDEN_NX2_LIGHT_INDEX` (an index format change, `render_enable.mode` and `clear_report_value`
+  no longer end it; most of the gain) and `EDEN_NX2_LIGHT_LOOP` (`index_buffer8/16/32` and
+  one-instance `vertex_array_instance_*` draws stay light, and an upload's barrier begins the
+  render pass again instead of a full setup). `=0` turns each off.
+
 ## Dozer 0.2.2 (`v0.2.2`)
 
 - On by default (`=0` turns each off): `EDEN_NX2_LOCK_BOOST`, `EDEN_NX2_JIT_SCALAR_FWD`,
