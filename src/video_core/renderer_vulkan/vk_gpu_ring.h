@@ -27,17 +27,37 @@ public:
         entry = {kind, tick, a, b, c, d, e};
     }
 
-    /// The newest `count` entries, oldest first (racy: a diagnostic).
-    std::string Dump(size_t count) const {
+    /// The distinct work recorded on `tick` (a stuck submission), with repeat counts (racy: a
+    /// diagnostic).
+    std::string DumpTick(u64 tick) const {
         std::string text;
         const u64 end = next.load(std::memory_order_relaxed);
-        const u64 first = end > count ? end - count : 0;
+        const u64 first = end > entries.size() ? end - entries.size() : 0;
+        const Entry* last = nullptr;
+        u32 repeats = 0;
+        size_t lines = 0;
+        const auto flush = [&] {
+            if (last != nullptr && lines++ < 200) {
+                text += fmt::format("\n  {} {:#x} {:#x} {} {} {} x{}", last->kind, last->a, last->b,
+                                    last->c, last->d, last->e, repeats);
+            }
+        };
         for (u64 i = first; i < end; ++i) {
             const Entry& e = entries[i % entries.size()];
-            text += fmt::format("\n  {} tick {} {:#x} {:#x} {} {} {}", e.kind, e.tick, e.a, e.b,
-                                e.c, e.d, e.e);
+            if (e.tick != tick) {
+                continue;
+            }
+            if (last != nullptr && last->kind == e.kind && last->a == e.a && last->b == e.b &&
+                last->c == e.c && last->d == e.d && last->e == e.e) {
+                ++repeats;
+                continue;
+            }
+            flush();
+            last = &e;
+            repeats = 1;
         }
-        return text;
+        flush();
+        return text.empty() ? std::string{" (none left in the ring)"} : text;
     }
 
 private:
@@ -50,7 +70,7 @@ private:
         u32 d{};
         u32 e{};
     };
-    std::array<Entry, 256> entries{};
+    std::array<Entry, 16384> entries{};
     std::atomic<u64> next{};
 };
 

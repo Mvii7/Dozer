@@ -116,8 +116,11 @@ void MasterSemaphore::Wait(u64 tick) {
                             tick, stalls * 5, semaphore.GetCounter(), CurrentTick(),
                             submitting_tick.load(), submitted_tick.load());
                 if (stalls == 1) {
-                    LOG_WARNING(Render_Vulkan, "Last recorded work (D draw vs ps w h fmt, C dispatch key grid):{}",
-                                GpuWorkRing::Get().Dump(48));
+                    const u64 stuck = semaphore.GetCounter() + 1;
+                    LOG_WARNING(Render_Vulkan,
+                                "Work recorded on stuck tick {} (D draw vs ps w h fmt, C dispatch "
+                                "key 0 grid):{}",
+                                stuck, GpuWorkRing::Get().DumpTick(stuck));
                 }
             }
         }
