@@ -275,15 +275,6 @@ bool LightDrawShape(const Tegra::Engines::Maxwell3D::DrawManager::State& draw_st
            (!is_indexed || draw_state.index_buffer.format != Maxwell::IndexFormat::UnsignedByte);
 }
 
-// EDEN_NX2_LIGHT_LOOP (on): one instance of vertex_array_instance_* may take the light path.
-bool LightLoopEnabled() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_LIGHT_LOOP");
-        return value == nullptr || value[0] != '0';
-    }();
-    return enabled;
-}
-
 // A light draw records the current draw parameters. A general draw qualifies, and so does one
 // instance of vertex_array_instance_* (EDEN_NX2_LIGHT_LOOP): that call draws a single instance
 // at base_instance. Inline indexes do not, because they are not the bound index buffer.
@@ -297,7 +288,16 @@ bool LightShapeOk(const Tegra::Engines::Maxwell3D::DrawManager::State& draw_stat
     if (draw_state.draw_mode == DrawMode::General) {
         return true;
     }
-    return LightLoopEnabled() && draw_state.draw_mode == DrawMode::Instance;
+    return Tegra::Engines::Maxwell3D::LightChange::LoopEnabled() &&
+           draw_state.draw_mode == DrawMode::Instance;
+}
+
+// EDEN_NX2_LIGHT_INDEX=0: an index format other than the anchor's takes the full setup. The
+// small index draws set the format without a register write, so the class alone misses them.
+bool IndexFormatChanged(const Tegra::Engines::Maxwell3D::DrawManager::State& draw_state,
+                        bool is_indexed, Tegra::Engines::Maxwell3D::Regs::IndexFormat anchor) {
+    return !Tegra::Engines::Maxwell3D::LightChange::IndexEnabled() && is_indexed &&
+           draw_state.index_buffer.format != anchor;
 }
 
 // Back stages, cut c: the fence calls B runs in a join (nx2_stage_split.h), with this fence
@@ -1140,7 +1140,8 @@ void RasterizerVulkan::NoteLightPipeline(const GraphicsPipeline& pipeline, bool 
     }
     const auto& draw_state = maxwell3d->draw_manager.draw_state;
     if (!light_entry.shape_ok || indirect != last.indirect || is_indexed != last.is_indexed ||
-        draw_state.topology != last.topology || !LightFeedbackOff()) {
+        draw_state.topology != last.topology ||
+        IndexFormatChanged(draw_state, is_indexed, last.index_format) || !LightFeedbackOff()) {
         return;
     }
     const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
@@ -1254,7 +1255,8 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     }
     const auto& draw_state = maxwell3d->draw_manager.draw_state;
     if (!light_entry.shape_ok || indirect != last.indirect || is_indexed != last.is_indexed ||
-        draw_state.topology != last.topology || !LightFeedbackOff()) {
+        draw_state.topology != last.topology ||
+        IndexFormatChanged(draw_state, is_indexed, last.index_format) || !LightFeedbackOff()) {
         Profile::Add(Profile::Counter::LightShape, 1);
         return false;
     }
@@ -1339,7 +1341,12 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     buffer_cache.plain_light_draw = false;
     // An upload's barrier ends the render pass (ConfigureDelta does this and keeps the draw).
     // The pipeline, descriptors and dynamic state stay bound across that boundary, so the draw
-    // is recorded in the pass begun again here. Giving up would set the draw up in full as well.
+    // is recorded in the pass begun again here. A pass that had already ended (a flush, another
+    // command buffer) may have lost them: that falls back.
+    if (!scheduler.IsRenderPassActive()) {
+        Profile::Add(Profile::Counter::LightFellBack, 1);
+        return false;
+    }
     if (buffer_cache.any_buffer_uploaded) {
         buffer_cache.runtime.PostCopyBarrier();
         buffer_cache.any_buffer_uploaded = false;
@@ -5116,6 +5123,7 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
             Profile::Add(Profile::Counter::LightOtherWork, 1);
         } else if (!shape_ok || indirect != last.indirect || is_indexed != last.is_indexed ||
                    draw_state.topology != last.topology ||
+                   IndexFormatChanged(draw_state, is_indexed, last.index_format) ||
                    mb.regs.transform_feedback_enabled != 0) {
             Profile::Add(Profile::Counter::LightShape, 1);
         } else {
@@ -5136,6 +5144,7 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
     if (try_plain || try_uniform) {
         GraphicsPipeline& pipeline = *last.pipeline;
         bool light_ok = false;
+        bool uploaded = false;
         u64 seq;
         RecordList* records;
         out.Begin();
@@ -5165,12 +5174,14 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
                     if (buffer_cache.any_buffer_uploaded) {
                         buffer_cache.runtime.PostCopyBarrier();
                         buffer_cache.any_buffer_uploaded = false;
+                        uploaded = true;
                     }
                     light_ok = true;
                 }
                 if (light_ok) {
                     Stages::DrawToC& head = out.Head();
-                    head.kind = Stages::DrawKind::LightPlain;
+                    head.kind = uploaded ? Stages::DrawKind::LightPlainUpload
+                                         : Stages::DrawKind::LightPlain;
                     head.pipeline = &pipeline;
                     head.is_indexed = is_indexed;
                 } else {
@@ -5815,7 +5826,9 @@ void RasterizerVulkan::PrepareDrawC(const StageDrawReader& in, const StageDrawPa
         NoteStageSeq(head.seq);
         return;
     }
-    const bool light = head.kind == DrawKind::LightPlain || head.kind == DrawKind::LightUniform;
+    const bool light = head.kind == DrawKind::LightPlain ||
+                       head.kind == DrawKind::LightPlainUpload ||
+                       head.kind == DrawKind::LightUniform;
     // (a) the command state the anchor left and (b) its images, before B's list adds to them.
     const u64 image_hits = texture_cache.WriteHits();
     const bool state_ok = !light || (anchor.followable && anchor.pipeline == head.pipeline &&
@@ -5866,9 +5879,12 @@ void RasterizerVulkan::PrepareDrawC(const StageDrawReader& in, const StageDrawPa
         break;
     }
     case DrawKind::LightPlain:
-        if (state_ok && textures_ok && !scheduler.IsRenderPassActive()) {
+    case DrawKind::LightPlainUpload:
+        if (head.kind == DrawKind::LightPlainUpload && state_ok && textures_ok &&
+            !scheduler.IsRenderPassActive()) {
             // B's upload barrier ended the pass. Begin it again and keep the draw: the pipeline,
-            // descriptors and dynamic state are still bound in this command buffer.
+            // descriptors and dynamic state are still bound in this command buffer. A pass that
+            // ended for another reason is repaired below.
             if (const Framebuffer* framebuffer = texture_cache.GetFramebuffer()) {
                 scheduler.RequestRenderpass(framebuffer);
             }

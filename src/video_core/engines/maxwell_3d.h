@@ -3265,6 +3265,24 @@ public:
             /// What a light draw with uniform buffers (EDEN_NX2_LIGHT_UNIFORM) sets up again.
             Uniform = Light | UniformData | UniformBind,
         };
+        /// EDEN_NX2_LIGHT_INDEX (on): an index format change, render_enable.mode and
+        /// clear_report_value do not end a light chain.
+        static bool IndexEnabled() {
+            static const bool enabled = [] {
+                const char* value = std::getenv("EDEN_NX2_LIGHT_INDEX");
+                return value == nullptr || value[0] != '0';
+            }();
+            return enabled;
+        }
+        /// EDEN_NX2_LIGHT_LOOP (on): index_buffer8/16/32 and one instance of
+        /// vertex_array_instance_* stay on the light path.
+        static bool LoopEnabled() {
+            static const bool enabled = [] {
+                const char* value = std::getenv("EDEN_NX2_LIGHT_LOOP");
+                return value == nullptr || value[0] != '0';
+            }();
+            return enabled;
+        }
     };
     struct LightTracking {
         u32 changes{};        ///< LightChange bits since the last draw

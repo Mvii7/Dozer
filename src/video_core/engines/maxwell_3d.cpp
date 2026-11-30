@@ -60,16 +60,6 @@ constexpr u32 MacroRegistersStart = 0xE00;
 
 namespace {
 
-// EDEN_NX2_LIGHT_LOOP (on): index_buffer8/16/32 and one instance of vertex_array_instance_* stay
-// on the light path, and that path finishes the draw. =0 keeps those methods as a full setup.
-bool LightLoopEnabled() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_LIGHT_LOOP");
-        return value == nullptr || value[0] != '0';
-    }();
-    return enabled;
-}
-
 // EDEN_NX2_LIGHT_DRAW=0: every draw is set up in full (vk_rasterizer.cpp). Its changes are still
 // tracked while profiling (EDEN_NX2_GPU_PROFILE), for the "draw changes" counts.
 bool LightTrackingEnabled() {
@@ -110,10 +100,7 @@ const std::array<u16, Maxwell3D::Regs::NUM_REGS>& LightClasses() {
         // Start and limit. EDEN_NX2_LIGHT_INDEX (on): the format too. The index bind reads the
         // current format, and it is not in the pipeline key. =0 leaves the format as State.
         fill(MAXWELL3D_REG_INDEX(index_buffer), 4, LightChange::IndexBuffer);
-        const bool light_index = [] {
-            const char* value = std::getenv("EDEN_NX2_LIGHT_INDEX");
-            return value == nullptr || value[0] != '0';
-        }();
+        const bool light_index = Maxwell3D::LightChange::IndexEnabled();
         if (light_index) {
             classes[MAXWELL3D_REG_INDEX(index_buffer.format)] = LightChange::IndexBuffer;
         }
@@ -155,7 +142,7 @@ const std::array<u16, Maxwell3D::Regs::NUM_REGS>& LightClasses() {
         // keeps them Command. Inline index words are DrawParams too; those draws still take the
         // full setup, because the indexes are not the bound index buffer. Their count words stay
         // State when the switch is off.
-        const bool light_loop = LightLoopEnabled();
+        const bool light_loop = Maxwell3D::LightChange::LoopEnabled();
         for (const size_t method :
              {MAXWELL3D_REG_INDEX(draw_inline_index), MAXWELL3D_REG_INDEX(inline_index_2x16.even),
               MAXWELL3D_REG_INDEX(inline_index_4x8.index0),
