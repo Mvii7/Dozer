@@ -5,6 +5,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <thread>
+#include <array>
+#include <map>
+#include <mutex>
+#include <tuple>
+#include <atomic>
 
 #include <ranges>
 #include "common/settings.h"
@@ -76,6 +81,40 @@ void MasterSemaphore::Refresh() {
                                              std::memory_order_relaxed));
 }
 
+namespace {
+struct TickWork {
+    u64 tick, compute, vertex, pixel;
+};
+std::mutex tick_work_mutex;
+std::array<TickWork, 8192> tick_work{};
+size_t tick_work_next = 0;
+
+void ReportTickWork(u64 tick) {
+    std::scoped_lock lock{tick_work_mutex};
+    std::map<std::tuple<u64, u64, u64>, u32> seen;
+    for (const TickWork& work : tick_work) {
+        if (work.tick == tick) ++seen[{work.compute, work.vertex, work.pixel}];
+    }
+    LOG_ERROR(Render_Vulkan, "Tick {} recorded {} distinct programs:", tick, seen.size());
+    u32 listed = 0;
+    for (const auto& [programs, count] : seen) {
+        if (listed++ == 96) break;
+        const auto [compute, vertex, pixel] = programs;
+        if (compute) {
+            LOG_ERROR(Render_Vulkan, "  compute {:#x} x{}", compute, count);
+        } else {
+            LOG_ERROR(Render_Vulkan, "  draw vs={:#x} ps={:#x} x{}", vertex, pixel, count);
+        }
+    }
+}
+} // Anonymous namespace
+
+void NoteTickWork(u64 tick, u64 compute, u64 vertex, u64 pixel) {
+    std::scoped_lock lock{tick_work_mutex};
+    tick_work[tick_work_next] = {tick, compute, vertex, pixel};
+    tick_work_next = (tick_work_next + 1) % tick_work.size();
+}
+
 void MasterSemaphore::Wait(u64 tick) {
     if (!semaphore) {
         // Fast check: already reached the requested tick?
@@ -108,8 +147,11 @@ void MasterSemaphore::Wait(u64 tick) {
         // An unbounded wait hides a hung GPU: report the stall every two seconds.
         constexpr u64 report_ns = 2'000'000'000;
         for (u32 waited = 0; !semaphore.Wait(tick, report_ns);) {
+            const u64 counter = semaphore.GetCounter();
             LOG_ERROR(Render_Vulkan, "GPU has not reached tick {} for {} s (counter {}, host tick {})",
-                      tick, 2 * ++waited, semaphore.GetCounter(), CurrentTick());
+                      tick, 2 * ++waited, counter, CurrentTick());
+            static std::atomic<u64> reported{0};
+            if (reported.exchange(counter + 1) != counter + 1) ReportTickWork(counter + 1);
         }
     } catch (const vk::Exception& exception) {
         // The throw ends the process; say why first (a device loss reached nothing else here).

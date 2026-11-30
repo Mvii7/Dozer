@@ -504,6 +504,12 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         Profile::Scope scope{Profile::Zone::PipelineLookup};
         return pipeline_cache.CurrentGraphicsPipeline();
     }()};
+    if (pipeline) {
+        const auto& stage_regs = maxwell3d->regs;
+        NoteTickWork(scheduler.CurrentTick(), 0,
+                     (u64{stage_regs.pipelines[1].reserved[0] & 0xff} << 32) | stage_regs.pipelines[1].reserved[1],
+                     (u64{stage_regs.pipelines[5].reserved[0] & 0xff} << 32) | stage_regs.pipelines[5].reserved[1]);
+    }
     if (!pipeline) {
         report_failure("no pipeline");
         return;
@@ -1941,7 +1947,8 @@ void RasterizerVulkan::DispatchCompute() {
     gpu_memory->FlushCaching();
 
     u64 native_key = 0;
-    ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key)};
+    u64 program_address = 0;
+    ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key, &program_address)};
     if (!pipeline) {
         if (kepler_compute->IsNativeMode()) throw Shader::RuntimeError("Native compute pipeline unavailable");
         return;
@@ -1958,6 +1965,7 @@ void RasterizerVulkan::DispatchCompute() {
         if (kepler_compute->IsNativeMode()) throw Shader::RuntimeError("Native compute resources unavailable");
         return;
     }
+    NoteTickWork(scheduler.CurrentTick(), program_address ? program_address : native_key, 0, 0);
     // EDEN_NX2_EARLY_DOWNLOADS: downloads of the pages it writes go right behind it.
     SCOPE_EXIT {
         if (VideoCommon::Nx2AsyncReadback::EarlyDownloads()) {
@@ -5206,6 +5214,12 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
         Profile::Scope scope{Profile::Zone::PipelineLookup};
         return pipeline_cache.CurrentGraphicsPipeline();
     }()};
+    if (pipeline) {
+        const auto& stage_regs = maxwell3d->regs;
+        NoteTickWork(scheduler.CurrentTick(), 0,
+                     (u64{stage_regs.pipelines[1].reserved[0] & 0xff} << 32) | stage_regs.pipelines[1].reserved[1],
+                     (u64{stage_regs.pipelines[5].reserved[0] & 0xff} << 32) | stage_regs.pipelines[5].reserved[1]);
+    }
     if (!pipeline) {
         thread_local u32 logged{};
         if (logged < 16) {

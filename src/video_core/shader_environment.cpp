@@ -569,6 +569,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
     VideoCommon::ApplyMkwZeroDepthFallback(native, lowered);
     auto result = std::make_shared<LoweredNativeCode>();
     result->native_program_key = Shader::Ampere::NativeProgramKey(native);
+    result->program_address = program_base;
     result->texture_bound = lowered.required_texture_buffer;
     result->matrix_multiply = lowered.matrix_multiply;
     result->source_size = native_header_size + lowered.source_size;

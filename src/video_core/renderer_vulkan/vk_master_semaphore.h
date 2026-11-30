@@ -21,6 +21,9 @@ namespace Vulkan {
 
 class Device;
 
+/// Remembers the native programs recorded for a tick, so a stalled wait can name them.
+void NoteTickWork(u64 tick, u64 compute, u64 vertex, u64 pixel);
+
 class MasterSemaphore {
     using Waitable = std::pair<u64, vk::Fence>;
 

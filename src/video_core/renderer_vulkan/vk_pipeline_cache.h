@@ -121,7 +121,8 @@ public:
     /// texture_cache_locked: the caller holds texture_cache.mutex.
     [[nodiscard]] GraphicsPipeline* CurrentGraphicsPipeline(bool texture_cache_locked = false);
 
-    [[nodiscard]] ComputePipeline* CurrentComputePipeline(u64* native_key = nullptr);
+    [[nodiscard]] ComputePipeline* CurrentComputePipeline(u64* native_key = nullptr,
+                                                          u64* program_address = nullptr);
 
     /// Gives native draws their per-frame wait budget again.
     void TickFrame() noexcept;

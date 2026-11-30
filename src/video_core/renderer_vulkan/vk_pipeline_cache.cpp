@@ -824,11 +824,15 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool texture_cache_lock
     return CurrentGraphicsPipelineSlowPath();
 }
 
-ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key) {
+ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key, u64* program_address) {
     const ShaderInfo* const shader{ComputeShader()};
     if (native_key) {
         *native_key = shader && shader->lowered_native ? shader->lowered_native->native_program_key
                                                        : 0;
+    }
+    if (program_address) {
+        *program_address = shader && shader->lowered_native ? shader->lowered_native->program_address
+                                                            : 0;
     }
     if (!shader) {
         return nullptr;
