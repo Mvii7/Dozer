@@ -428,17 +428,61 @@ void LogFound(Core::Memory::Memory& memory, Function function, u64 pc, u64 code_
              Mode(function), code_pc, words);
 }
 
+// Logging only, for titles whose memset differs: the code around memmove once, and functions that
+// start like a memset (cbz x2, then strb w1, [x0] within the next two words), at most 16.
+void LogCodeAround(Core::Memory::Memory& memory, u64 pc) {
+    static std::atomic_flag done;
+    if (done.test_and_set()) {
+        return;
+    }
+    for (u64 line = pc - 0x400; line < pc + 0x800; line += 0x100) {
+        if (!memory.IsValidVirtualAddressRange(line, 0x100)) {
+            continue;
+        }
+        std::string words;
+        for (u64 offset = 0; offset < 0x100; offset += sizeof(u32)) {
+            words += fmt::format("{:08x}", memory.Read32(line + offset));
+        }
+        LOG_INFO(Core_ARM, "SDK code near memmove at {:#x} ({:+#x}): {}", line,
+                 static_cast<s64>(line - pc), words);
+    }
+}
+
+void LogMemsetCandidate(Core::Memory::Memory& memory, u64 pc, u32 word) {
+    static std::atomic<u32> count{};
+    if ((word & 0xFF00001FU) != 0xB4000002U || count.load(std::memory_order_relaxed) >= 16 ||
+        !memory.IsValidVirtualAddressRange(pc, 0x100) ||
+        (memory.Read32(pc + 4) != 0x39000001U && memory.Read32(pc + 8) != 0x39000001U)) {
+        return;
+    }
+    static std::mutex mutex;
+    static std::unordered_set<u64> logged;
+    std::scoped_lock lock{mutex};
+    if (!logged.insert(pc).second || count.fetch_add(1, std::memory_order_relaxed) >= 16) {
+        return;
+    }
+    std::string words;
+    for (u64 offset = 0; offset < 0x100; offset += sizeof(u32)) {
+        words += fmt::format("{:08x}", memory.Read32(pc + offset));
+    }
+    LOG_INFO(Core_ARM, "memset candidate at {:#x}: {}", pc, words);
+}
+
 std::optional<Function> Identify(Core::Memory::Memory& memory, u64 pc, u32 word) {
     if (word == MemsetHead[0] && Mode(Function::Memset) != 0 && WordsAt(memory, pc, MemsetHead) &&
         WordsAt(memory, pc + MemsetTailOffset, MemsetTail)) {
         LogFound(memory, Function::Memset, pc, pc, MemsetTailOffset + MemsetTail.size() * 4);
         return Function::Memset;
     }
+    if (Mode(Function::Memset) != 0) {
+        LogMemsetCandidate(memory, pc, word);
+    }
     if (Mode(Function::Memcpy) == 0) {
         return std::nullopt;
     }
     if (word == MemmoveHead[0] && WordsAt(memory, pc, MemmoveHead)) {
         LogFound(memory, Function::Memmove, pc, pc, 0x180);
+        LogCodeAround(memory, pc);
         return Function::Memmove;
     }
     if (IsBranch(word) && memory.IsValidVirtualAddressRange(pc, MemcpySlot) &&
