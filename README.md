@@ -8,7 +8,7 @@ for other games.**
 Not affiliated with Nintendo or the Eglantine project; please report problems in this
 repository's Issues, not to them. https://github.com/Mvii7/Dozer/issues
 
-## Supported games
+## Supported Switch 2 Games
 
 <table align="center">
 <thead>
