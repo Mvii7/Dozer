@@ -3459,10 +3459,16 @@ private:
                 const char* env_value = std::getenv("EDEN_NX2_VDEC_EOS_RELEASE_NOW");
                 return env_value != nullptr && env_value[0] != '0';
             }();
-            if (release_now && release_fence && m_stream_ended && m_inputs.Empty() &&
-                m_decoded.empty()) {
-                const u32 reached = static_cast<u32>(
-                    system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(m_syncpoint));
+            // Mario Kart World also acquires a frame for each completed fence, so its images
+            // released after the end come back as end-of-stream frames (after Lichii): an empty
+            // ring there aborted the game (2162-0001) on an endless loading screen.
+            const bool drain_eos = IsMarioKartWorld();
+            if ((drain_eos || release_now) && release_fence && m_stream_ended &&
+                m_inputs.Empty() && m_decoded.empty()) {
+                const u32 reached =
+                    drain_eos ? DrainFreeAsEndOfStream()
+                              : static_cast<u32>(system.Host1x().GetSyncpointManager()
+                                                     .GetGuestSyncpointValue(m_syncpoint));
                 m_sync_base = reached;
                 m_handed = 0;
                 value = reached;
@@ -3642,6 +3648,10 @@ private:
                     m_stream_ended = true;
                 }
                 system.Host1x().GetSyncpointManager().IncrementGuest(m_syncpoint);
+                m_last_output = m_outputs.back();
+                if (frame.end && m_inputs.Empty() && m_decoded.empty() && IsMarioKartWorld()) {
+                    DrainFreeAsEndOfStream();
+                }
                 ++m_frames_out;
                 if (m_frames_out == 1 || (m_frames_out % 600) == 0 || frame.end) {
                     LOG_INFO(Service, "{} frame {} ({}x{}, pts {} us{}) in image {}",
@@ -3683,6 +3693,24 @@ private:
                 }
             }
         }
+    }
+
+    bool IsMarioKartWorld() const {
+        return system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL;
+    }
+
+    // Hands every free image out as an end-of-stream frame (m_mutex held); returns the syncpoint.
+    u32 DrainFreeAsEndOfStream() {
+        auto& syncpoints = system.Host1x().GetSyncpointManager();
+        while (!m_free.empty()) {
+            const u32 image = m_free.front();
+            m_free.pop_front();
+            m_release_fences.erase(image);
+            m_outputs.push_back(
+                {image, m_last_output.width, m_last_output.height, m_last_output.pts, true});
+            syncpoints.IncrementGuest(m_syncpoint);
+        }
+        return static_cast<u32>(syncpoints.GetGuestSyncpointValue(m_syncpoint));
     }
 
     // Waits (bounded) until the client's reads of an image it gave back have passed.
@@ -3816,6 +3844,7 @@ private:
     std::deque<u32> m_free;            ///< Output images, in the order the client acquires them
     std::map<u32, Fence> m_release_fences;
     std::deque<Output> m_outputs;      ///< Finished, for 213
+    Output m_last_output{};            ///< Size and pts for synthetic end-of-stream frames
     bool m_stream_ended{};             ///< End-of-stream frame handed out, nothing submitted since
     bool m_flush{};
     bool m_quit{};
