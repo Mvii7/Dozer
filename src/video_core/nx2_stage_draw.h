@@ -146,7 +146,7 @@ inline constexpr u32 MaxDrawArgWords = 6;
 ///   None:          word 0 alone
 [[nodiscard]] inline u32 PackDrawArgs(const DrawArgs& args, u64* out) noexcept {
     const u64 flags = u64{static_cast<u8>(args.command)} | (u64{args.is_indexed ? 1u : 0u} << 8) |
-                      (u64{args.topology} << 16) | (u64{args.reserved & 1} << 24);
+                      (u64{args.topology} << 16) | (u64{args.reserved & 1u} << 24);
     switch (args.command) {
     case DrawCommand::Direct:
         out[0] = flags | (u64{args.first_index} << 32);

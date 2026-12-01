@@ -4939,7 +4939,7 @@ void RasterizerVulkan::DrawB(bool is_indexed, u32 instance_count) {
     const DrawParams draw_params{MakeDrawParams(draw_state, instance_count, is_indexed)};
     StageDrawParams params{};
     params.command = StageCommand::Direct;
-    params.reserved = mesh ? 1 : 0;
+    params.reserved = mesh ? u8{1} : u8{0};
     params.base_instance = draw_params.base_instance;
     params.num_instances = draw_params.num_instances;
     params.base_vertex = draw_params.base_vertex;
