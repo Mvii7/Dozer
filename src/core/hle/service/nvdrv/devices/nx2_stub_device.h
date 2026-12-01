@@ -46,6 +46,8 @@ public:
     using SparseListener = std::function<void(u64 gpu_address, u64 size, bool create)>;
     /// A block of a sparse region gets memory [cpu_address, +size).
     using BackListener = std::function<void(u64 gpu_address, u64 cpu_address, u64 size)>;
+    /// The game maps its own memory over a tile of a sparse region (cpu_address 0 unmaps it).
+    using TileListener = std::function<void(u64 gpu_address, u64 cpu_address, u64 size)>;
 
     static Nx2GpuMemoryRegistry& Get() {
         static Nx2GpuMemoryRegistry registry;
@@ -122,9 +124,20 @@ public:
         }
     }
 
+    // Points a tile of a sparse region at the game's memory. The GPU address stays mapped; only
+    // the device pages behind it change, and command lists already queued still see the old tile.
+    void MapSparseTile(u64 gpu_address, u64 cpu_address, u64 size) {
+        std::scoped_lock lk{mutex};
+        for (auto& [owner, listener] : listeners) {
+            if (listener.tile) {
+                listener.tile(gpu_address, cpu_address, size);
+            }
+        }
+    }
+
     void AddListener(const void* owner, Listener listener, UnmapListener unmap_listener,
                      ReleaseListener release_listener = {}, SparseListener sparse_listener = {},
-                     BackListener back_listener = {}) {
+                     BackListener back_listener = {}, TileListener tile_listener = {}) {
         std::scoped_lock lk{mutex};
         for (const auto& m : mappings) {
             listener(m.gpu_address, m.cpu_address, m.size);
@@ -137,7 +150,8 @@ public:
         listeners.insert_or_assign(owner, Listeners{std::move(listener), std::move(unmap_listener),
                                                     std::move(release_listener),
                                                     std::move(sparse_listener),
-                                                    std::move(back_listener)});
+                                                    std::move(back_listener),
+                                                    std::move(tile_listener)});
     }
 
     void RemoveListener(const void* owner) {
@@ -194,6 +208,7 @@ private:
         ReleaseListener release;
         SparseListener sparse;
         BackListener back;
+        TileListener tile;
     };
 
     // Drops [gpu_address, +size) from the recorded mappings, keeping the parts outside it.

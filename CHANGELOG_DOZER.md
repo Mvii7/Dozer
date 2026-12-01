@@ -13,6 +13,10 @@ and `=0` brings back the 2.0.0 code path.
   inside the span but outside every sparse region skips them too. Mario Kart World's last
   stretch, once about 3 GiB of terrain is backed, went from 19.4 to 18.9 ms per frame; Donkey
   Kong Bananza has no sparse regions.
+- `EDEN_NX2_SPARSE_TILES` (on; `=0` off): a sparse-map request inside a sparse region points that
+  tile at the game's own memory, and the region then takes no 4 MiB block of its own. Mario Kart
+  World commits its terrain this way. The log line `nx2:gpu 216` reports the tile bytes and how
+  much block memory was released.
 
 ## Dozer 0.2.3 (`v0.2.3`)
 
