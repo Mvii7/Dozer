@@ -315,9 +315,11 @@ enum class Counter : u32 {
     // EDEN_NX2_LIGHT_UNIFORM: draws set up the light way with their uniform buffers and descriptors
     LightUniformDraws,
     LightUniformIndirectDraws, ///< Of LightUniformDraws: indirect draws
-    // Draws that could only go the uniform way but were set up in full, why:
-    LightUniformMemory,      ///< Cached writes other than constant buffer data, or too many ranges
-    LightUniformCaches,      ///< A write reached an image or a shader
+    // Draws that could only go the uniform way but were set up in full, why (the first that applies):
+    LightUniformMemory, ///< Cached writes other than constant buffer data, or a flush with none
+    LightUniformRanges, ///< More written ranges than the light state keeps
+    LightUniformSparse, ///< A write may have backed a sparse block that had no memory yet
+    LightUniformCaches, ///< A write reached an image or a shader
     LightUniformBinds,       ///< A descriptor word changed in a slot bound elsewhere
     LightUniformHandles,     ///< A texture handle written with another value
     LightUniformStorage,     ///< A storage buffer descriptor (address, size) written with another value
@@ -705,15 +707,18 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::LightRefusedFeedback),
                             counter(Counter::LightRefusedTargets),
                             counter(Counter::LightRefusedCutShort));
-        line += fmt::format(" | light uniform draws {:.0f} ({:.0f} indirect); full: {:.0f} memory, "
-                            "{:.0f} caches, {:.0f} binds, {:.0f} handles, {:.0f} storage "
-                            "descriptors, {:.0f} TIC, {:.0f} TSC, {:.0f} fell back; rewritten with "
-                            "the same value: {:.0f} handles, {:.0f} storage descriptors; verified "
-                            "{:.0f} ({:.0f} mismatches; {:.0f} uniform slices moved, same bytes) "
-                            "(first register outside: {})",
+        line += fmt::format(" | light uniform draws {:.0f} ({:.0f} indirect); full: {:.0f} other "
+                            "writes, {:.0f} ranges, {:.0f} sparse, {:.0f} caches, {:.0f} binds, "
+                            "{:.0f} handles, {:.0f} storage descriptors, {:.0f} TIC, {:.0f} TSC, "
+                            "{:.0f} fell back; rewritten with the same value: {:.0f} handles, "
+                            "{:.0f} storage descriptors; verified {:.0f} ({:.0f} mismatches; "
+                            "{:.0f} uniform slices moved, same bytes) (first register outside: {})",
                             counter(Counter::LightUniformDraws),
                             counter(Counter::LightUniformIndirectDraws),
-                            counter(Counter::LightUniformMemory), counter(Counter::LightUniformCaches),
+                            counter(Counter::LightUniformMemory),
+                            counter(Counter::LightUniformRanges),
+                            counter(Counter::LightUniformSparse),
+                            counter(Counter::LightUniformCaches),
                             counter(Counter::LightUniformBinds),
                             counter(Counter::LightUniformHandles),
                             counter(Counter::LightUniformStorage), counter(Counter::LightUniformTic),

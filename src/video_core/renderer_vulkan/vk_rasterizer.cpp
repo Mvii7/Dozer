@@ -395,6 +395,23 @@ void NoteDmaWrite(GPUVAddr address, u64 size) {
     }
 }
 } // namespace Diagnostics
+
+// A constant-buffer write keeps a following uniform light draw off that path only when the write
+// may have backed a sparse block that had no memory yet. One outside the sparse span, in a gap
+// between regions, or in a block that already has memory does not: the GPU mapping stays, and
+// BackSparseWrite has already run for this write (Nx2SparseWriteSettled).
+bool SparseWriteUnsettled(GPUVAddr address, u64 size) {
+    if (size == 0 || address + size < address) {
+        return false;
+    }
+    const u64 low = Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed);
+    const u64 high = Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed);
+    if (address + size <= low || address >= high) {
+        return false;
+    }
+    return !Tegra::Nx2SparseWriteSettled(address, size);
+}
+
 } // Anonymous namespace
 
 RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra::GPU& gpu_,
@@ -914,19 +931,19 @@ bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidat
     const auto& light = maxwell3d->light;
     const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
     const u32 ranges = light.written_count;
-    if (cached_writes != light.cb_writes - last.cb_writes || ranges > light.written.size() ||
-        (invalidated && cached_writes == 0)) {
-        // Other writes (inline, DMA, query reports) or too many ranges to check.
+    if (cached_writes != light.cb_writes - last.cb_writes || (invalidated && cached_writes == 0)) {
+        // Inline, DMA, query reports, or a flush with no constant-buffer write to check.
         Profile::Add(Profile::Counter::LightUniformMemory, 1);
         return false;
     }
+    if (ranges > light.written.size()) {
+        Profile::Add(Profile::Counter::LightUniformRanges, 1);
+        return false;
+    }
     const std::span<const std::pair<GPUVAddr, u32>> written{light.written.data(), ranges};
-    const u64 sparse_low = Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed);
-    const u64 sparse_high = Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed);
     for (const auto& [address, size] : written) {
-        // A sparse region's first write gives it memory (Nx2BackSparseWrite): mappings change.
-        if (address + size > sparse_low && address < sparse_high) {
-            Profile::Add(Profile::Counter::LightUniformMemory, 1);
+        if (SparseWriteUnsettled(address, size)) {
+            Profile::Add(Profile::Counter::LightUniformSparse, 1);
             return false;
         }
     }
@@ -4985,17 +5002,18 @@ bool RasterizerVulkan::LightUniformOkB(GraphicsPipeline& pipeline, Tegra::Engine
     const auto& light = mb.light;
     const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
     const u32 ranges = light.written_count;
-    if (cached_writes != light.cb_writes - last.cb_writes || ranges > light.written.size() ||
-        (invalidated && cached_writes == 0)) {
+    if (cached_writes != light.cb_writes - last.cb_writes || (invalidated && cached_writes == 0)) {
         Profile::Add(Profile::Counter::LightUniformMemory, 1);
         return false;
     }
+    if (ranges > light.written.size()) {
+        Profile::Add(Profile::Counter::LightUniformRanges, 1);
+        return false;
+    }
     const std::span<const std::pair<GPUVAddr, u32>> written{light.written.data(), ranges};
-    const u64 sparse_low = Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed);
-    const u64 sparse_high = Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed);
     for (const auto& [address, size] : written) {
-        if (address + size > sparse_low && address < sparse_high) {
-            Profile::Add(Profile::Counter::LightUniformMemory, 1);
+        if (SparseWriteUnsettled(address, size)) {
+            Profile::Add(Profile::Counter::LightUniformSparse, 1);
             return false;
         }
     }
