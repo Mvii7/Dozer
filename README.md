@@ -8,17 +8,17 @@ for other games.**
 Not affiliated with Nintendo or the Eglantine project; please report problems in this
 repository's Issues, not to them. https://github.com/Mvii7/Dozer/issues
 
-**Support is limited.** Dozer is tuned for Donkey Kong Bananza and supports other Nintendo
-Switch 2 games - the list is below. More games may be added later.
+## Supported games
 
-| Game | FPS |
-|---|---|
-| Donkey Kong Bananza | 60 with dips to 40 and 30 |
-| Mario Kart World | 60 with dips to 50 |
-| Splatoon Raiders | 60 |
-| Super Mario Bros. Wonder | 60 |
+| Game | Target FPS | Notes |
+|---|---|---|
+| Donkey Kong Bananza | 60 | May dip to 40, or even 30 in heavier scenes such as the Void Kong battle |
+| Mario Kart World | 60 | May dip to 50 |
+| Splatoon Raiders | 60 | |
+| Super Mario Bros. Wonder | 60 | |
 
-Game FPS is based on a Ryzen 7 5700X3D, 32 GB RAM, and an RTX 5070 Ti.
+Target FPS is based on a Ryzen 7 5700X3D, 32 GB RAM, and an RTX 5070 Ti. More games may be
+added later.
 
 ## At a glance
 
@@ -46,7 +46,7 @@ Dozer runs on its own: unzip it into a new, empty folder (see "Install"). It shi
 - A GPU with a current **Vulkan** driver. Only NVIDIA GPUs were tried (an RTX 4060 Ti and an
   RTX 5070 Ti).
 - An x86-64 CPU. The build asks for no AVX2 (the only AVX2 code is in the Opus audio codec,
-  which checks the CPU at run time), but only a Ryzen 7 5700X was tried. Many changes speed up
+  which checks the CPU at run time), but only a Ryzen 7 5700X3D was tried. Many changes speed up
   the GPU thread on a fast desktop CPU; on a slow CPU expect less.
 - Multicore CPU emulation on (the default). The frame pacing switches need it.
 - Optional: RivaTuner Statistics Server (RTSS) for the on-screen FPS / speed display.
