@@ -468,7 +468,7 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
 }
 
 bool Scheduler::IdleGpuAwaitsWork() {
-    // A finished GPU should not sit through the rest of a 128-draw batch. 100 us is long enough
+    // A finished GPU should not sit through the rest of a submit batch. 100 us is long enough
     // that this is not a submit on every draw.
     if (state.renderpass != VK_NULL_HANDLE || deferred_clear.framebuffer != nullptr ||
         commands_recorded == commands_submitted) {
