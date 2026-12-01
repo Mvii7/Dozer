@@ -634,3 +634,6 @@
 # The GPU SM mapping (nvhost_ctrl_gpu 0x13) and engine support bits for every title, not only the
 # Duskbloods network test that needs them. Orbitals' gameplay hangs the GPU with them. Off unset.
 #EDEN_NX2_DUSKBLOODS_GPU_INFO=1
+
+# Orbitals freeze bisect: 1 drain and play sysmix audio (default), 2 drain silently, 0 never drain.
+# EDEN_NX2_SYSMIX_MODE=1
