@@ -32,6 +32,7 @@ using WatchpointArray = std::array<Kernel::DebugWatchpoint, Core::Hardware::NUM_
 enum class HaltReason : u64 {
     StepThread = 0x00000001,
     DataAbort = 0x00000004,
+    ProfileSample = 0x01000000,
     BreakLoop = 0x02000000,
     SupervisorCall = 0x04000000,
     InstructionBreakpoint = 0x08000000,
@@ -93,6 +94,13 @@ public:
     // Signal an interrupt for execution to halt as soon as possible.
     // It is safe to call this if the CPU is not running.
     virtual void SignalInterrupt(Kernel::KThread* thread) = 0;
+
+    // EDEN_NX2_GUEST_PROFILE: stop at the next block boundary with HaltReason::ProfileSample.
+    virtual void SignalProfileSample() {}
+    // The host code compiled for the block at this guest PC, if any (EDEN_NX2_GUEST_PROFILE).
+    virtual std::vector<u8> GetBlockHostCode(u64 pc) const {
+        return {};
+    }
 
     // Stack trace generation.
     void LogBacktrace(Kernel::KProcess* process) const;

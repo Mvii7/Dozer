@@ -66,6 +66,7 @@ A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64::Jit* jit_in
         fast_dispatch_table_mask = u32(((size_t(1) << bits) - 1) * sizeof(FastDispatchEntry)) & ~u32(fast_dispatch_set_size * sizeof(FastDispatchEntry) - 1);
     }
     code.elide_redundant_zext = conf.elide_redundant_zext;
+    code.fp_compare_host_flags = conf.reuse_host_flags && conf.fp_compare_host_flags && !conf.enable_cycle_counting;
     if (conf.far_code) {
         code.EnableFarCode(conf.code_cache_size / 4);
     }

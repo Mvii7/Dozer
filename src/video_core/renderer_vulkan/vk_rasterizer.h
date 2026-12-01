@@ -157,6 +157,7 @@ public:
     void FlushCommands() override;
     void TickFrame() override;
     bool AccelerateConditionalRendering() override;
+    void EndConditionalRendering() override;
     bool HasDrawTransformFeedback() override;
     bool AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface& src,
                                const Tegra::Engines::Fermi2D::Surface& dst,
@@ -206,6 +207,8 @@ private:
     // and draw parameters since the last one binds those buffers and draws; the rest of the last
     // draw's setup is still in the command buffer. EDEN_NX2_LIGHT_UNIFORM: one that also changed
     // constant buffer data or binds sets up its buffers and descriptors again, nothing else.
+    // EDEN_NX2_LIGHT_INDEX: the index format may change (the bind reads it), and
+    // render_enable.mode and clear_report_value do not end the chain.
     /// What may follow a draw (LightFollowable).
     enum class LightLevel : u8 {
         None,    ///< A full setup only
@@ -450,7 +453,8 @@ private:
     void CheckSplitSetup(GraphicsPipeline& pipeline, std::span<const u32> handles, bool is_indexed,
                          bool light, bool followed, const SplitCheckBase& base);
 
-    void FlushWork();
+    /// `ends_pass`: this call is a compute dispatch, which closes the graphics pass.
+    void FlushWork(bool ends_pass = false);
 
     /// EDEN_NX2_RESET_BATCH: AccelerateInlineToMemory for each run (address, size), in order,
     /// a run's bytes being the first `size` of `data`. Called with the buffer and texture

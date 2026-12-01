@@ -3250,8 +3250,9 @@ public:
     struct LightChange {
         enum : u32 {
             VertexStreams = 1 << 0, ///< Vertex stream addresses and limits
-            IndexBuffer = 1 << 1,   ///< Index buffer start and limit addresses
-            DrawParams = 1 << 2,    ///< First/count, base vertex/instance, draw begin/end
+            IndexBuffer = 1 << 1,   ///< Index buffer start, limit, and (EDEN_NX2_LIGHT_INDEX) format
+            DrawParams = 1 << 2,    ///< First/count, base vertex/instance, draw begin/end,
+                                    ///< and (EDEN_NX2_LIGHT_LOOP) the small index and instance draws
             UniformSelect = 1 << 3, ///< Constant buffer address, size, offset (no draw reads them)
             UniformSame = 1 << 4,   ///< Constant buffer data rewritten with the bytes it held
             UniformData = 1 << 5,   ///< Constant buffer data changed (or not compared)
@@ -3264,6 +3265,24 @@ public:
             /// What a light draw with uniform buffers (EDEN_NX2_LIGHT_UNIFORM) sets up again.
             Uniform = Light | UniformData | UniformBind,
         };
+        /// EDEN_NX2_LIGHT_INDEX (on): an index format change, render_enable.mode and
+        /// clear_report_value do not end a light chain.
+        static bool IndexEnabled() {
+            static const bool enabled = [] {
+                const char* value = std::getenv("EDEN_NX2_LIGHT_INDEX");
+                return value == nullptr || value[0] != '0';
+            }();
+            return enabled;
+        }
+        /// EDEN_NX2_LIGHT_LOOP (on): index_buffer8/16/32 and one instance of
+        /// vertex_array_instance_* stay on the light path.
+        static bool LoopEnabled() {
+            static const bool enabled = [] {
+                const char* value = std::getenv("EDEN_NX2_LIGHT_LOOP");
+                return value == nullptr || value[0] != '0';
+            }();
+            return enabled;
+        }
     };
     struct LightTracking {
         u32 changes{};        ///< LightChange bits since the last draw
@@ -3530,6 +3549,9 @@ private:
     void FrontDmaRead(VideoCommon::GpuSplit& split, FrontState& state, u32 method, u32 count);
     void FrontVerify(VideoCommon::GpuSplit& split, FrontState& state);
     void FinishFrontMacro(Core::System& system);
+    /// NVN's render enable macro's read and mode (EDEN_NX2_HLE_RENDER_ENABLE); `expected` the
+    /// macro's mode to compare with (=2), ~0 to set it.
+    void BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr address, u32 expected);
     void FrontIndirectDraw(Core::System& system, VideoCommon::GpuSplit& split, FrontState& state,
                            GPUVAddr record);
     /// `count` records `stride` bytes apart from `record` (FrontIndirectDraw merges calls).
