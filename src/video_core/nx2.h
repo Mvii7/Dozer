@@ -398,8 +398,6 @@ struct Nx2SparsePubRegion {
 struct Nx2SparsePubTable {
     std::vector<Nx2SparsePubRegion> regions;
 };
-inline std::atomic<u64> g_nx2_sparse_fast_checks{0};
-inline std::atomic<u64> g_nx2_sparse_fast_skips{0};
 
 inline bool Nx2SparseFastEnabled() {
     static const bool enabled = [] {
@@ -521,20 +519,7 @@ inline void Nx2BackSparseWrite(u64 gpu_address, u64 size) {
     }
     // Inside the span, but the block already has memory: nothing to allocate.
     if (Nx2SparseFastEnabled() && Nx2SparseWriteSettled(gpu_address, size)) {
-        const u64 checks = g_nx2_sparse_fast_checks.fetch_add(1, std::memory_order_relaxed) + 1;
-        const u64 skips = g_nx2_sparse_fast_skips.fetch_add(1, std::memory_order_relaxed) + 1;
-        if ((checks & ((u64{1} << 20) - 1)) == 0) {
-            LOG_INFO(HW_GPU, "Sparse backing checks: {} writes inside the span, {} already backed",
-                     checks, skips);
-        }
         return;
-    }
-    if (Nx2SparseFastEnabled()) {
-        const u64 checks = g_nx2_sparse_fast_checks.fetch_add(1, std::memory_order_relaxed) + 1;
-        if ((checks & ((u64{1} << 20) - 1)) == 0) {
-            LOG_INFO(HW_GPU, "Sparse backing checks: {} writes inside the span, {} already backed",
-                     checks, g_nx2_sparse_fast_skips.load(std::memory_order_relaxed));
-        }
     }
     std::scoped_lock lk{g_nx2_sparse_backing_mutex};
     if (g_nx2_sparse_backing) {
