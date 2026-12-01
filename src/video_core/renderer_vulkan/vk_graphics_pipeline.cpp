@@ -2460,7 +2460,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
                                   : mesh_emulation->primitive_vertices == 2
                                       ? VK_PRIMITIVE_TOPOLOGY_LINE_LIST
                                       : VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        dynamic.primitive_restart_enable = 0;
+        dynamic.primitive_restart_enable.Assign(0);
     }
     const VkPipelineInputAssemblyStateCreateInfo input_assembly_ci{
         .sType = VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO,
