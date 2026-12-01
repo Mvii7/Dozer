@@ -804,6 +804,15 @@ private:
         }
     }
 
+    // Declared here: MSVC rejects a nested type in a member signature that appears above it.
+    struct SparseRegion {
+        u64 size;
+        std::vector<u8> blocks; ///< BlockEmpty / BlockBacked / BlockFailed / BlockWritten
+        bool warned{};          ///< Logged that the pool ran out for its blocks
+        bool tiles{};           ///< The game maps its own memory here (216)
+        std::vector<bool> tile_pages;
+    };
+
     // One piece of a 216 that lies inside the sparse region at start. A map points the device
     // pages at the game's memory; an unmap makes them read zero. The first map releases the 4 MiB
     // blocks the region already took (writes from before any tile, which the console drops).
@@ -1053,13 +1062,6 @@ private:
     static constexpr u8 BlockBacked = 1;
     static constexpr u8 BlockFailed = 2;
     static constexpr u8 BlockWritten = 3; ///< Tile-mapped: has data, no block of our own
-    struct SparseRegion {
-        u64 size;
-        std::vector<u8> blocks; ///< BlockEmpty / BlockBacked / BlockFailed / BlockWritten
-        bool warned{};          ///< Logged that the pool ran out for its blocks
-        bool tiles{};           ///< The game maps its own memory here (216)
-        std::vector<bool> tile_pages;
-    };
     std::map<u64, SparseRegion> m_sparse_regions; ///< By GPU address
     u64 m_sparse_blocks{};       ///< Sparse blocks backed so far
     u64 m_sparse_backed_bytes{}; ///< Sparse region memory given out so far
