@@ -9,7 +9,7 @@ Not affiliated with Nintendo or the Eglantine project; please report problems in
 repository's Issues, not to them. https://github.com/Mvii7/Dozer/issues
 
 **Support is limited.** Dozer is tuned for Donkey Kong Bananza and supports other Nintendo
-Switch 2 games. Other games do work and supported game list is below. More may be added later.
+Switch 2 games - the list is below. More games may be added later.
 
 | Game | FPS |
 |---|---|
