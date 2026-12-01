@@ -203,7 +203,6 @@ namespace {
 // Switch 2 Ampere chip. Fields past the Switch 1 layout are left zero. Values are best guesses.
 constexpr u64 Nx2CharacteristicsSize = 0xD0;
 
-template <typename GC>
 // The SM mapping (ioctl 0x13) and the engine support bits the Duskbloods network test needs.
 // Orbitals' gameplay hangs the GPU with them, so they are for that title only, or with
 // EDEN_NX2_DUSKBLOODS_GPU_INFO=1.
@@ -217,6 +216,7 @@ bool DuskbloodsDeviceInfo() {
            Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == DuskbloodsNetworkTestProgramId;
 }
 
+template <typename GC>
 void ApplyNx2Characteristics(GC& gc) {
     gc.arch = 0x170;               // Ampere
     gc.impl = 0xE;                 // chip id 0x17E as listed in the Switch 2 NvRm chip table
