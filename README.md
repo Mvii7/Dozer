@@ -1,12 +1,16 @@
-<p align="center"><img src="dist/qt_themes/default/icons/256x256/dozer.png" width="128" alt="Dozer"></p>
+<h1 align="center">
+  <br>
+  <img src="dist/qt_themes/default/icons/256x256/dozer.png" width="150" alt="Dozer">
+  <br>
+  <b>Dozer</b>
+  <br>
+</h1>
 
-# Dozer
+<h4 align="center">Nintendo Switch 2 emulator for Windows, tuned for Donkey Kong Bananza with support
+for other games.</h4>
 
-**Dozer — a Nintendo Switch 2 emulator for Windows, tuned for Donkey Kong Bananza with support
-for other games.**
-
-Not affiliated with Nintendo or the Eglantine project; please report problems in this
-repository's Issues, not to them. https://github.com/Mvii7/Dozer/issues
+<p align="center">Not affiliated with Nintendo or the Eglantine project; please report problems in this
+repository's Issues, not to them.</p>
 
 ## Supported games
 
