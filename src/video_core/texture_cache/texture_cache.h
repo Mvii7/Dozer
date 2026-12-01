@@ -470,6 +470,12 @@ void TextureCache<P>::TickFrame() {
                     // images leave steadily first. A gigabyte past it their grace is 90 frames.
                     // EDEN_NX2_TC_EXPECTED_MIB still overrides.
                     expected_memory = (std::min)(expected_memory, budget / 8 * 5);
+                    // Under a 14 GiB budget that line sat near 7 GB on a 12 GB card (11.3 GB
+                    // budget), and Mario Kart World evicted and rebuilt 500-1500 costly images
+                    // per 600 frames with 4 GB unused: start a margin under critical there.
+                    if (budget < 14_GiB) {
+                        expected_memory = (std::max)(expected_memory, critical_memory - margin);
+                    }
                     // Recently used images stay while the heap itself (usage plus the block slack
                     // measured now, uncapped) is a margin under the budget: the heavy part of a
                     // Mario Kart World race sits at the critical line, where the collector deleted
