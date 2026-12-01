@@ -13,7 +13,7 @@ repository's Issues, not to them. https://github.com/Mvii7/Dozer/issues
 <table align="center">
 <thead>
 <tr>
-<th align="left">Game</th>
+<th align="left" width="260">Game</th>
 <th align="left">Target FPS</th>
 <th align="left">Notes</th>
 </tr>
