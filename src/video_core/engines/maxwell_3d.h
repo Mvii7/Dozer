@@ -3260,11 +3260,18 @@ public:
             Textures = 1 << 7,      ///< Texture header and sampler pools
             State = 1 << 8,         ///< Any other register: pipeline, fixed function state
             Command = 1 << 9,       ///< Memory writes (inline, DMA, semaphores), clears, barriers
+            /// A vertex attribute format whose type class (the part of the pipeline key) is
+            /// unchanged. The light draw records the vertex input. Set only while dynamic vertex
+            /// input is on (NoteDynamicVertexInput).
+            VertexFormats = 1 << 10,
             /// What a light draw sets up again or no draw reads.
-            Light = VertexStreams | IndexBuffer | DrawParams | UniformSelect | UniformSame,
+            Light = VertexStreams | IndexBuffer | DrawParams | UniformSelect | UniformSame |
+                    VertexFormats,
             /// What a light draw with uniform buffers (EDEN_NX2_LIGHT_UNIFORM) sets up again.
             Uniform = Light | UniformData | UniformBind,
         };
+        /// The pipeline cache calls this once it knows VK_EXT_vertex_input_dynamic_state is in use.
+        static void NoteDynamicVertexInput(bool enabled);
         /// EDEN_NX2_LIGHT_INDEX (on): an index format change, render_enable.mode and
         /// clear_report_value do not end a light chain.
         static bool IndexEnabled() {

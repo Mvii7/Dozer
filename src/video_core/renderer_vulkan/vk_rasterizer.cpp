@@ -300,6 +300,18 @@ bool IndexFormatChanged(const Tegra::Engines::Maxwell3D::DrawManager::State& dra
            draw_state.index_buffer.format != anchor;
 }
 
+// VertexFormats is part of Light and Uniform. A pipeline built without dynamic vertex input has
+// the formats in its key, so that bit takes the full setup.
+u32 LightAllowed(u32 uniform_mode, u32 changes, const GraphicsPipeline* pipeline) {
+    using LightChange = Tegra::Engines::Maxwell3D::LightChange;
+    u32 allowed = uniform_mode != 0 ? LightChange::Uniform : LightChange::Light;
+    if ((changes & LightChange::VertexFormats) != 0 &&
+        (pipeline == nullptr || !pipeline->HasDynamicVertexInput())) {
+        allowed &= ~LightChange::VertexFormats;
+    }
+    return allowed;
+}
+
 // Back stages, cut c: the fence calls B runs in a join (nx2_stage_split.h), with this fence
 // manager's async check.
 using VideoCommon::Nx2Stages::FenceCall;
@@ -882,7 +894,7 @@ void RasterizerVulkan::BeginLightDraw(bool indirect, bool shape_ok) {
         change = Profile::DrawChange::Uniforms;
     } else if ((changes & LightChange::IndexBuffer) != 0) {
         change = Profile::DrawChange::IndexBuffer;
-    } else if ((changes & LightChange::VertexStreams) != 0) {
+    } else if ((changes & (LightChange::VertexStreams | LightChange::VertexFormats)) != 0) {
         change = Profile::DrawChange::VertexStreams;
     }
     const u32 base = static_cast<u32>(indirect ? Profile::Counter::DrawChangeIndirect
@@ -1223,7 +1235,10 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     // reads did not change:
     // - registers: only vertex stream addresses/limits/sizes, the index buffer start/limit and
     //   draw parameters changed value (Maxwell3D::LightChange; a state register written with
-    //   its value changes nothing). The pipeline key, the shaders, the texture and sampler
+    //   its value changes nothing). A vertex attribute format whose type class is unchanged
+    //   may change too, while dynamic vertex input is on: the light draw records it
+    //   (UpdateVertexInput) and the pipeline key does not read the rest of the format. The
+    //   pipeline key, the shaders, the texture and sampler
     //   pools, the render targets and the dynamic state do not read those (their dirty flags are
     //   the buffer cache's own: VertexBuffer*, IndexBuffer). Topology (the effect of
     //   topology_override) and draw kind are the anchor's. EDEN_NX2_LIGHT_INDEX: the index
@@ -1265,7 +1280,7 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
         return false;
     }
     const u32 uniform_mode = LightUniformMode();
-    const u32 allowed = uniform_mode != 0 ? LightChange::Uniform : LightChange::Light;
+    const u32 allowed = LightAllowed(uniform_mode, light.changes, last.pipeline);
     if ((light.changes & ~allowed) != 0) {
         Profile::Add((light.changes & LightChange::Command) != 0 ? Profile::Counter::LightOtherWork
                                                                  : Profile::Counter::LightStateChanged,
@@ -1338,6 +1353,10 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
             // images and render targets).
             RecordInPassFeedbackBarrier(scheduler, true);
         }
+        if ((light.changes & LightChange::VertexFormats) != 0) {
+            maxwell3d->dirty.flags[Dirty::VertexInput] = true;
+            UpdateVertexInput(maxwell3d->regs);
+        }
         {
             Profile::Scope draw_scope{Profile::Zone::DrawRecord};
             draw_func();
@@ -1402,6 +1421,10 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     if (texture_cache.Nx2InPassFeedback()) [[unlikely]] {
         // EDEN_NX2_RX_RT_FIT=3: as the uniform way above.
         RecordInPassFeedbackBarrier(scheduler, true);
+    }
+    if ((light.changes & LightChange::VertexFormats) != 0) {
+        maxwell3d->dirty.flags[Dirty::VertexInput] = true;
+        UpdateVertexInput(maxwell3d->regs);
     }
     {
         Profile::Scope draw_scope{Profile::Zone::DrawRecord};
@@ -5190,7 +5213,7 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
         const auto& light = mb.light;
         const auto& draw_state = mb.draw_manager.draw_state;
         const u32 uniform_mode = LightUniformMode();
-        const u32 allowed = uniform_mode != 0 ? LightChange::Uniform : LightChange::Light;
+        const u32 allowed = LightAllowed(uniform_mode, light.changes, last.pipeline);
         if (last.level == LightLevel::None) {
             Profile::Add(Profile::Counter::LightNotArmed, 1);
         } else if ((light.changes & ~allowed) != 0) {
@@ -6002,6 +6025,10 @@ void RasterizerVulkan::PrepareDrawC(const StageDrawReader& in, const StageDrawPa
         stage_dynamic = {.active = true, .pipeline = &pipeline};
         UpdateDynamicStates();
         stage_dynamic = {};
+    } else if ((mc.light.changes & Tegra::Engines::Maxwell3D::LightChange::VertexFormats) != 0 &&
+               pipeline.HasDynamicVertexInput()) {
+        mc.dirty.flags[Dirty::VertexInput] = true;
+        UpdateVertexInput(mc.regs);
     }
     if (Stages::Get().mode == 2) [[unlikely]] {
         // The double setup parks B: not with the texture cache held (B's joins take it). Before

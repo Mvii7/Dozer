@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -182,6 +183,39 @@ const std::array<u16, Maxwell3D::Regs::NUM_REGS>& LightClasses() {
 // (LightClasses' function-local static is checked for its initialization on each call).
 const std::array<u16, Maxwell3D::Regs::NUM_REGS>& g_light_classes = LightClasses();
 
+std::atomic<u8>& DynamicVertexInputFlag() {
+    static std::atomic<u8> flag{0};
+    return flag;
+}
+
+/// The type class FixedPipelineState::Refresh stores in the pipeline key while dynamic vertex
+/// input is on. A constant attribute is absent from the key.
+u32 AttributeTypeClass(u32 raw) {
+    using Attribute = Maxwell3D::Regs::VertexAttribute;
+    Attribute attribute{};
+    attribute.hex = raw;
+    if (attribute.constant != 0) {
+        return 0;
+    }
+    static constexpr std::array<u32, 8> classes{0u, 1u, 1u, 2u, 3u, 1u, 1u, 1u};
+    return classes[static_cast<u32>(attribute.type.Value())];
+}
+
+/// State, or VertexFormats when this write is an attribute format whose type class is unchanged.
+u32 LightKind(u32 method, u32 previous, u32 value) {
+    const u32 kind = g_light_classes[method];
+    if (kind != Maxwell3D::LightChange::State || DynamicVertexInputFlag().load(
+                                                     std::memory_order_relaxed) == 0) {
+        return kind;
+    }
+    constexpr u32 begin = MAXWELL3D_REG_INDEX(vertex_attrib_format);
+    if (method - begin >= Maxwell3D::Regs::NumVertexAttributes ||
+        AttributeTypeClass(previous) != AttributeTypeClass(value)) {
+        return kind;
+    }
+    return Maxwell3D::LightChange::VertexFormats;
+}
+
 // EDEN_NX2_SAME_SKIP=0: a constant buffer write of the bytes guest memory already holds that
 // IsLightSameWrite counted is still made, and its range invalidated at the next FlushCaching.
 const bool g_same_skip = [] {
@@ -200,6 +234,10 @@ MAXWELL3D_FORCE_INLINE void NoteSameWriteSkipped() {
 }
 
 } // Anonymous namespace
+
+void Maxwell3D::LightChange::NoteDynamicVertexInput(bool enabled) {
+    DynamicVertexInputFlag().store(enabled ? 1 : 0, std::memory_order_relaxed);
+}
 
 // Back stages (nx2_stage_api.h): the side state of a primary as A last sent it (StageWriteSide),
 // and what StageSideWords found changed since.
@@ -696,12 +734,13 @@ void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
             NoteRootWrite(method, argument);
         }
     }
-    const bool changed = regs.reg_array[method] != argument;
+    const u32 previous = regs.reg_array[method];
+    const bool changed = previous != argument;
     regs.reg_array[method] = argument;
     for (auto const& table : dirty.tables)
         dirty.flags[table[method]] = true;
     if (LightTrackingEnabled() && (changed || execution_mask[method])) {
-        NoteLightChange(g_light_classes[method], method);
+        NoteLightChange(LightKind(method, previous, argument), method);
     }
 }
 
@@ -2989,13 +3028,13 @@ void Maxwell3D::StageCbWrite(GPUVAddr address, const u32* start_base, u32 amount
 
 void Maxwell3D::StageApplyDelta(const u64* words, u32 count) {
     const bool light_tracking = LightTrackingEnabled();
-    VideoCommon::Nx2RegReplica::ApplyDelta(regs.reg_array.data(), dirty.flags, dirty.tables, words,
-                                           count, [this, light_tracking](u32 method) {
-                                               if (light_tracking) {
-                                                   NoteLightChange(g_light_classes[method],
-                                                                   method);
-                                               }
-                                           });
+    VideoCommon::Nx2RegReplica::ApplyDelta(
+        regs.reg_array.data(), dirty.flags, dirty.tables, words, count,
+        [this, light_tracking](u32 method, u32 previous) {
+            if (light_tracking) {
+                NoteLightChange(LightKind(method, previous, regs.reg_array[method]), method);
+            }
+        });
 }
 
 void Maxwell3D::StageCopyFrom(Maxwell3D& primary, VideoCore::RasterizerInterface* rasterizer_) {
