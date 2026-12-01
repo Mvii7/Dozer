@@ -1891,12 +1891,14 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 insn.Bits(81, 3) != 7 || insn.Bits(87, 3) != 1 ||
                 insn.Bits(59, 1) ||
                 insn.Bits(40, 14) > 0x1fff || insn.Bits(54, 5) >= 18 ||
-                dest == 255 || (mask & (mask - 1) && ((dest & 1) || dest >= 254)) ||
+                dest == 255 || (mask & (mask - 1) && dest >= 245) ||
                 (split && mask == 15 && ((second_dest & 1) || second_dest >= 254)) ||
                 (array && ((source_a & 1) || source_a >= 249)) ||
                 (volume && ((source_a & 1) || source_a >= 254))) {
                 return fail(index, "native texel fetch mode or descriptor binding");
             }
+            // A pair written from an odd register goes through R246/R247 (Maxwell pairs are even).
+            const bool odd_pair = (mask & (mask - 1)) != 0 && (dest & 1) != 0;
             const u32 binding = insn.Bits(54, 5);
             if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
                 return fail(index, "native texture descriptor buffer conflict");
@@ -1907,10 +1909,15 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 source_b = 250;
             }
             // Native bit 79 (.F16) packs results as half2 pairs; TLDS encodes F32 as bit 59 = 1.
-            emit((0xda00000000000000ULL ^ (u64{insn.Bits(79, 1)} << 59)) | predicate | dest | (u64{source_a} << 8) |
+            emit((0xda00000000000000ULL ^ (u64{insn.Bits(79, 1)} << 59)) | predicate |
+                 (odd_pair ? 246U : dest) | (u64{source_a} << 8) |
                  (u64{source_b} << 20) | (u64{insn.Bits(64, 8)} << 28) |
                  (u64{insn.Bits(40, 14)} << 36) | (u64{insn.Bits(90, 1)} << 49) |
                  (u64{swizzle} << 50) | (u64{array ? 8U : volume ? 7U : dimension == 0 ? 0U : 2U} << 53));
+            if (odd_pair) {
+                emit(0x5c98000000000000ULL | predicate | dest | (u64{15} << 39) | (u64{246} << 20));
+                emit(0x5c98000000000000ULL | predicate | (dest + 1) | (u64{15} << 39) | (u64{247} << 20));
+            }
             break;
         }
         case 0x91a: { // DEPBAR.LE SBn, count, {list}: scoreboard wait, represented by IR data dependencies.
