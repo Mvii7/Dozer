@@ -1013,6 +1013,28 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                  (u64{insn.Bits(40, 13)} << 34) | (u64{insn.Bits(81, 3)} << 48));
             break;
         }
+        case 0xb9d: { // SUST.D.B32.2D.STRONG.SM.IGN, direct descriptor.
+            const u32 binding = insn.Bits(54, 5), offset = insn.Bits(40, 14);
+            const u32 data = insn.Bits(32, 8), coordinate = insn.Bits(24, 8);
+            const u32 limit = uses_uniform_bank ? 216U : 246U;
+            if (insn.words[2] != 0x0010a900U || insn.Bits(61, 3) != 3 ||
+                insn.Bits(59, 2) || binding >= 18 || offset > 0x1fff ||
+                data >= limit || coordinate + 2 > limit || (insn.words[3] & 0xc00001ffU))
+                return fail(index, "native binary surface store mode");
+            if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
+                return fail(index, "native surface descriptor buffer conflict");
+            result.required_texture_buffer = binding;
+            // Binary surface X is a byte offset; the storage-image IR uses R32 texel coordinates.
+            // Preserve Y and the guest registers while converting this captured B32 access.
+            emit(0x3828000000000000ULL | predicate | 250 | (u64{coordinate} << 8) |
+                 (u64{2} << 20) | (u64{1} << 48));
+            emit(0x5c98000000000000ULL | predicate | 251 | (u64{coordinate + 1} << 20) |
+                 (u64{15} << 39));
+            emit(0xeb20000000000000ULL | predicate | data | (u64{250} << 8) |
+                 (u64{4} << 20) | (u64{3} << 33) | (u64{offset} << 36) |
+                 (u64{1} << 51) | (u64{1} << 52));
+            break;
+        }
         case 0x98e: { // RED.E.{ADD..XOR}.STRONG.GPU U32 (op in bits 87-89), register address.
             if ((insn.words[2] & ~0x0380003fU) == 0x0c10e100 && insn.Bits(24, 8) == 255) {
                 // [URa + offset]: a uniform 64-bit address with a signed byte offset.
