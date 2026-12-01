@@ -170,6 +170,7 @@ TEST_CASE("Nx2StageDraw: draw arguments round-trip packed by their command", "[v
     direct.command = DrawCommand::Direct;
     direct.is_indexed = true;
     direct.topology = 0x0d;
+    direct.reserved = 1;
     direct.base_instance = 0xfffffffe;
     direct.num_instances = 1;
     direct.base_vertex = 0x80000001; // a negative base vertex, as the u32 it is
@@ -205,6 +206,7 @@ TEST_CASE("Nx2StageDraw: draw arguments round-trip packed by their command", "[v
         REQUIRE(back.command == args.command);
         REQUIRE(back.is_indexed == args.is_indexed);
         REQUIRE(back.topology == args.topology);
+        REQUIRE(back.reserved == args.reserved);
         if (args.command == DrawCommand::Direct) {
             REQUIRE(back.base_instance == args.base_instance);
             REQUIRE(back.num_instances == args.num_instances);
