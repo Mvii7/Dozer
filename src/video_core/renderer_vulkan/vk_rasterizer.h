@@ -602,6 +602,16 @@ private:
         GraphicsPipeline* pipeline{};
     };
     alignas(64) StageDynamicPipeline stage_dynamic; ///< C (B in its joins)
+    /// Last vkCmdSetVertexInputEXT recorded into this command buffer. A light draw used to record
+    /// all 32 bindings on every format write (~2 KiB, a chunk and a worker wake every few draws).
+    struct VertexInputStamp {
+        u64 invalidations{~u64{0}};
+        std::array<u32, 32> formats{};
+        std::array<u32, 32> stream_word{};
+        std::array<u32, 32> frequency{};
+        std::array<u32, 32> instanced{};
+    };
+    VertexInputStamp vertex_input_stamp;
     /// B: the device ranges of the bound render targets and depth (T8's PreSet for each packet),
     /// found again when the registers, the memory manager (GetID) or its page table
     /// (MappingEpoch) change; TickFrame and Start drop them too.

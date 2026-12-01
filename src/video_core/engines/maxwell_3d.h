@@ -3260,9 +3260,10 @@ public:
             Textures = 1 << 7,      ///< Texture header and sampler pools
             State = 1 << 8,         ///< Any other register: pipeline, fixed function state
             Command = 1 << 9,       ///< Memory writes (inline, DMA, semaphores), clears, barriers
-            /// A vertex attribute format whose type class (the part of the pipeline key) is
-            /// unchanged. The light draw records the vertex input. Set only while dynamic vertex
-            /// input is on (NoteDynamicVertexInput).
+            /// Not part of the pipeline key while dynamic vertex input is on: an attribute format
+            /// whose type class is unchanged, or a stream stride whose enable bit is unchanged.
+            /// The light draw records the vertex input. Set only while dynamic vertex input is on
+            /// (NoteDynamicVertexInput).
             VertexFormats = 1 << 10,
             /// What a light draw sets up again or no draw reads.
             Light = VertexStreams | IndexBuffer | DrawParams | UniformSelect | UniformSame |

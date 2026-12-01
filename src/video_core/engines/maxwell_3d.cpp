@@ -201,19 +201,32 @@ u32 AttributeTypeClass(u32 raw) {
     return classes[static_cast<u32>(attribute.type.Value())];
 }
 
-/// State, or VertexFormats when this write is an attribute format whose type class is unchanged.
+/// State, or VertexFormats when this write does not belong in the pipeline key: an attribute
+/// format whose type class is unchanged, or a vertex-stream stride whose enable bit is unchanged.
+/// The light draw records both (UpdateVertexInput). An enable change still takes the full setup:
+/// it selects which buffers the draw reads.
 u32 LightKind(u32 method, u32 previous, u32 value) {
     const u32 kind = g_light_classes[method];
     if (kind != Maxwell3D::LightChange::State || DynamicVertexInputFlag().load(
                                                      std::memory_order_relaxed) == 0) {
         return kind;
     }
-    constexpr u32 begin = MAXWELL3D_REG_INDEX(vertex_attrib_format);
-    if (method - begin >= Maxwell3D::Regs::NumVertexAttributes ||
-        AttributeTypeClass(previous) != AttributeTypeClass(value)) {
-        return kind;
+    constexpr u32 format_begin = MAXWELL3D_REG_INDEX(vertex_attrib_format);
+    const u32 format_index = method - format_begin;
+    if (format_index < Maxwell3D::Regs::NumVertexAttributes) {
+        if (AttributeTypeClass(previous) != AttributeTypeClass(value)) {
+            return kind;
+        }
+        return Maxwell3D::LightChange::VertexFormats;
     }
-    return Maxwell3D::LightChange::VertexFormats;
+    // Word 0 of each stream: stride in bits 0-11, enable in bit 12.
+    constexpr u32 stream_begin = MAXWELL3D_REG_INDEX(vertex_streams);
+    const u32 stream_index = method - stream_begin;
+    if (stream_index < Maxwell3D::Regs::NumVertexArrays * 4 && (stream_index % 4) == 0 &&
+        ((previous ^ value) >> 12) == 0) {
+        return Maxwell3D::LightChange::VertexFormats;
+    }
+    return kind;
 }
 
 // EDEN_NX2_SAME_SKIP=0: a constant buffer write of the bytes guest memory already holds that

@@ -1235,9 +1235,10 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     // reads did not change:
     // - registers: only vertex stream addresses/limits/sizes, the index buffer start/limit and
     //   draw parameters changed value (Maxwell3D::LightChange; a state register written with
-    //   its value changes nothing). A vertex attribute format whose type class is unchanged
-    //   may change too, while dynamic vertex input is on: the light draw records it
-    //   (UpdateVertexInput) and the pipeline key does not read the rest of the format. The
+    //   its value changes nothing). A vertex attribute format whose type class is unchanged,
+    //   and a stream stride whose enable bit is unchanged, may change too while dynamic vertex
+    //   input is on: the light draw records it (UpdateVertexInput) and the pipeline key does not
+    //   read the rest of the format or the stride. The
     //   pipeline key, the shaders, the texture and sampler
     //   pools, the render targets and the dynamic state do not read those (their dirty flags are
     //   the buffer cache's own: VertexBuffer*, IndexBuffer). Topology (the effect of
@@ -4236,44 +4237,91 @@ void RasterizerVulkan::UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs) 
     }
     dirty[Dirty::VertexInput] = false;
 
-    boost::container::static_vector<VkVertexInputBindingDescription2EXT, 32> bindings;
-    boost::container::static_vector<VkVertexInputAttributeDescription2EXT, 32> attributes;
+    // What vkCmdSetVertexInputEXT reads. Compared against the last record so a format or stride
+    // write that leaves this the same, and a vertex-buffer rebind, does not record again.
+    // Recording every 32 bindings is ~2 KiB: the command chunk is 32 KiB, so that woke the
+    // submit worker every few draws (the same cost BindHostVertexBuffers used to pay).
+    VertexInputStamp stamp{
+        .invalidations = scheduler.StateInvalidations(),
+    };
+    for (size_t index = 0; index < Maxwell::NumVertexAttributes; ++index) {
+        stamp.formats[index] = regs.vertex_attrib_format[index].hex;
+    }
+    for (size_t index = 0; index < Maxwell::NumVertexArrays; ++index) {
+        const auto& stream = regs.vertex_streams[index];
+        stamp.stream_word[index] = stream.stride | (stream.enable << 12);
+        stamp.frequency[index] = stream.frequency;
+        stamp.instanced[index] = regs.vertex_stream_instances.IsInstancingEnabled(index) ? 1u : 0u;
+    }
+    if (stamp.invalidations == vertex_input_stamp.invalidations &&
+        stamp.formats == vertex_input_stamp.formats &&
+        stamp.stream_word == vertex_input_stamp.stream_word &&
+        stamp.frequency == vertex_input_stamp.frequency &&
+        stamp.instanced == vertex_input_stamp.instanced) {
+        for (size_t index = 0; index < Maxwell::NumVertexAttributes; ++index) {
+            dirty[Dirty::VertexAttribute0 + index] = false;
+        }
+        for (size_t index = 0; index < Maxwell::NumVertexArrays; ++index) {
+            dirty[Dirty::VertexBinding0 + index] = false;
+        }
+        return;
+    }
+    vertex_input_stamp = stamp;
 
+    // Only bindings an attribute uses. SetVertexInputEXT replaces the whole state, so an
+    // attribute left out is disabled.
+    struct Binding {
+        u8 binding;
+        u8 instance;
+        u16 stride;
+        u32 divisor;
+    };
+    struct Attribute {
+        u8 location;
+        u8 binding;
+        u16 offset;
+        u32 format;
+    };
+    struct Packed {
+        u8 binding_count;
+        u8 attribute_count;
+        std::array<Binding, 32> bindings;
+        std::array<Attribute, 32> attributes;
+    };
+    Packed packed{};
+    u32 binding_mask = 0;
     const u32 max_attributes =
         static_cast<u32>(std::min<size_t>(Maxwell::NumVertexAttributes,
                                           device.GetMaxVertexInputAttributes()));
     const u32 max_bindings =
         static_cast<u32>(std::min<size_t>(Maxwell::NumVertexArrays,
                                           device.GetMaxVertexInputBindings()));
-
-
     for (u32 index = 0; index < max_attributes; ++index) {
         const Maxwell::VertexAttribute attribute{regs.vertex_attrib_format[index]};
         const u32 binding{attribute.buffer};
         if (attribute.constant || binding >= max_bindings) {
             continue;
         }
-        attributes.push_back({
-            .sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT,
-            .pNext = nullptr,
-            .location = index,
-            .binding = binding,
-            .format = MaxwellToVK::VertexFormat(device, attribute.type, attribute.size),
-            .offset = attribute.offset,
-        });
+        packed.attributes[packed.attribute_count++] = {
+            .location = static_cast<u8>(index),
+            .binding = static_cast<u8>(binding),
+            .offset = static_cast<u16>(attribute.offset),
+            .format = static_cast<u32>(MaxwellToVK::VertexFormat(device, attribute.type, attribute.size)),
+        };
+        binding_mask |= 1u << binding;
     }
-
     for (u32 binding = 0; binding < max_bindings; ++binding) {
+        if ((binding_mask & (1u << binding)) == 0) {
+            continue;
+        }
         const auto& input_binding{regs.vertex_streams[binding]};
         const bool is_instanced{regs.vertex_stream_instances.IsInstancingEnabled(binding)};
-        bindings.push_back({
-            .sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT,
-            .pNext = nullptr,
-            .binding = binding,
-            .stride = input_binding.stride,
-            .inputRate = is_instanced ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX,
-            .divisor = is_instanced ? input_binding.frequency : 1,
-        });
+        packed.bindings[packed.binding_count++] = {
+            .binding = static_cast<u8>(binding),
+            .instance = static_cast<u8>(is_instanced ? 1 : 0),
+            .stride = static_cast<u16>(input_binding.stride),
+            .divisor = is_instanced ? input_binding.frequency : 1u,
+        };
     }
 
     for (size_t index = 0; index < Maxwell::NumVertexAttributes; ++index) {
@@ -4283,7 +4331,32 @@ void RasterizerVulkan::UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs) 
         dirty[Dirty::VertexBinding0 + index] = false;
     }
 
-    scheduler.Record([bindings, attributes](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([packed](vk::CommandBuffer cmdbuf) {
+        boost::container::static_vector<VkVertexInputBindingDescription2EXT, 32> bindings;
+        boost::container::static_vector<VkVertexInputAttributeDescription2EXT, 32> attributes;
+        for (u8 index = 0; index < packed.binding_count; ++index) {
+            const Binding& binding = packed.bindings[index];
+            bindings.push_back({
+                .sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT,
+                .pNext = nullptr,
+                .binding = binding.binding,
+                .stride = binding.stride,
+                .inputRate = binding.instance != 0 ? VK_VERTEX_INPUT_RATE_INSTANCE
+                                                   : VK_VERTEX_INPUT_RATE_VERTEX,
+                .divisor = binding.divisor,
+            });
+        }
+        for (u8 index = 0; index < packed.attribute_count; ++index) {
+            const Attribute& attribute = packed.attributes[index];
+            attributes.push_back({
+                .sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT,
+                .pNext = nullptr,
+                .location = attribute.location,
+                .binding = attribute.binding,
+                .format = static_cast<VkFormat>(attribute.format),
+                .offset = attribute.offset,
+            });
+        }
         cmdbuf.SetVertexInputEXT(bindings, attributes);
     });
 }
