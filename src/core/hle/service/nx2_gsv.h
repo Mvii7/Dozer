@@ -3287,7 +3287,7 @@ public:
         RegisterHandlersTipc({
             {1, &INx2VideoSession::CreateDecoderService, "CreateVideoDecoderService"},
             {3, &INx2VideoSession::GetEvent, "GetEvent"},
-            {6, &INx2VideoSession::Succeed, "Start"},
+            {6, &INx2VideoSession::Start, "Start"},
             {8, &INx2VideoSession::Flush, "Flush"},
             {101, &INx2VideoSession::Configure, "Configure"},
             {109, &INx2VideoSession::SubmitInput, "SubmitInputBuffer"},
@@ -3302,6 +3302,7 @@ public:
     }
 
     ~INx2VideoSession() override {
+        SetRunning(false);
         if (m_worker.joinable()) {
             {
                 std::scoped_lock lk{m_mutex};
@@ -3421,7 +3422,8 @@ private:
                 [ready = m_ready, &kernel = system.Kernel()](
                     s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
                     std::scoped_lock lk{ready->mutex};
-                    if (ready->event != nullptr && ready->room.load(std::memory_order_relaxed)) {
+                    if (ready->event != nullptr && ready->running &&
+                        ready->room.load(std::memory_order_relaxed)) {
                         ready->event->Signal(kernel);
                     }
                     return std::nullopt;
@@ -3429,7 +3431,12 @@ private:
             constexpr std::chrono::nanoseconds ReadyInterval{std::chrono::milliseconds{4}};
             system.CoreTiming().ScheduleLoopingEvent(ReadyInterval, ReadyInterval, m_ready_timer);
         }
-        m_event->Signal(system.Kernel());
+        {
+            std::scoped_lock lk{m_ready->mutex};
+            if (m_ready->running && m_ready->room.load(std::memory_order_relaxed)) {
+                m_event->Signal(system.Kernel());
+            }
+        }
         IPC::ResponseBuilder rb{ctx, 2, 1, 0};
         rb.Push(ResultSuccess);
         rb.PushCopyObjects(ctx, m_event->GetReadableEvent());
@@ -3527,7 +3534,8 @@ private:
                 return;
             }
             m_stream_ended = false;
-            m_ready->room.store(m_inputs.HasRoom(), std::memory_order_relaxed);
+            m_end_queued |= end;
+            m_ready->room.store(!m_end_queued && m_inputs.HasRoom(), std::memory_order_relaxed);
         }
         m_cv.notify_one();
         const u64 id = ++m_submitted;
@@ -3538,8 +3546,12 @@ private:
     // handed out keep their place, so the sync values stay in step with the client's ring.
     void Flush(HLERequestContext& ctx) {
         Log(ctx, ctx.GetCommand() == 8 ? "flush" : "stop");
+        if (ctx.GetCommand() == 207) {
+            SetRunning(false);
+        }
         {
             std::scoped_lock lk{m_mutex};
+            m_end_queued = false;
             m_inputs.Clear();
             m_flush = true;
             m_stream_ended = false;
@@ -3556,6 +3568,7 @@ private:
 
     void Finalize(HLERequestContext& ctx) {
         Log(ctx, "finalize");
+        SetRunning(false);
         {
             std::scoped_lock lk{m_mutex};
             CompleteHandedFences();
@@ -3646,6 +3659,8 @@ private:
                 m_outputs.push_back({image, width, height, frame.pts, frame.end});
                 if (frame.end) {
                     m_stream_ended = true;
+                    m_end_queued = false;
+                    m_ready->room.store(false, std::memory_order_relaxed);
                 }
                 system.Host1x().GetSyncpointManager().IncrementGuest(m_syncpoint);
                 m_last_output = m_outputs.back();
@@ -3661,7 +3676,9 @@ private:
                 continue;
             }
             Nx2VideoInputQueue::Input input = m_inputs.Pop();
-            m_ready->room.store(m_inputs.HasRoom(), std::memory_order_relaxed);
+            if (!m_stream_ended && !m_end_queued) {
+                m_ready->room.store(m_inputs.HasRoom(), std::memory_order_relaxed);
+            }
             const std::string codec = m_codec;
             lk.unlock();
             if (!decoder || decoder->Name() != codec) {
@@ -3829,7 +3846,29 @@ private:
         std::mutex mutex;
         Kernel::KEvent* event{};
         std::atomic<bool> room{true}; ///< The input queue takes more frames
+        bool running{true};           ///< Between Start and Stop/Finalize
     };
+
+    // While stopped the ready event stays clear (after Lichii's Nx2VideoReadyState).
+    void SetRunning(bool value) {
+        std::scoped_lock lk{m_ready->mutex};
+        m_ready->running = value;
+        if (m_ready->event != nullptr && !value) {
+            m_ready->event->Clear(system.Kernel());
+        }
+    }
+
+    void Start(HLERequestContext& ctx) {
+        Log(ctx, "start");
+        {
+            std::scoped_lock lk{m_ready->mutex};
+            m_ready->running = true;
+            if (m_ready->event != nullptr && m_ready->room.load(std::memory_order_relaxed)) {
+                m_ready->event->Signal(system.Kernel());
+            }
+        }
+        TipcReplyWords(ctx, {});
+    }
 
     KernelHelpers::ServiceContext m_context;
     std::shared_ptr<Nx2NativeObjects> m_objects;
@@ -3855,6 +3894,7 @@ private:
     std::deque<Output> m_outputs;      ///< Finished, for 213
     Output m_last_output{};            ///< Size and pts for synthetic end-of-stream frames
     bool m_stream_ended{};             ///< End-of-stream frame handed out, nothing submitted since
+    bool m_end_queued{};               ///< End of stream submitted, not yet handed out
     bool m_flush{};
     bool m_quit{};
     std::thread m_worker;
