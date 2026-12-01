@@ -314,13 +314,16 @@ bool DmaPusher::Step() {
         // (the split only starts with unsafe reads; the settings can change mid-game).
         const bool use_safe = !VideoCommon::GpuSplit::Get().Active() &&
                               (Settings::IsDMALevelDefault() ? Settings::IsGPULevelHigh() : Settings::IsDMALevelSafe());
-        // The words as submitted, unless this is a resumed entry or the GPU has newer ones the
+        // The words as submitted, unless this is a resumed entry, the GPU wrote the entry's pages
+        // (culling fills in dispatch grids after the submit), or the GPU has newer ones the
         // safe read below would flush (with the split, the front can't tell: it reads memory
         // unflushed anyway).
         const bool submitted = command_resume_offset == 0 &&
                                dma_pushbuffer_subindex < command_list.submitted_offsets.size() &&
                                !(use_safe && memory_manager.IsMemoryDirty(dma_state.dma_get,
-                                                                          header.size * sizeof(u32)));
+                                                                          header.size * sizeof(u32))) &&
+                               !(g_nx2_ampere && IsGpuWrittenRange(dma_state.dma_get,
+                                                                   header.size * sizeof(u32)));
         if (submitted) {
             const std::span<const CommandHeader> commands{
                 command_list.submitted_words.data() +
