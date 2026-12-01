@@ -14,7 +14,7 @@ repository's Issues, not to them. https://github.com/Mvii7/Dozer/issues
 <thead>
 <tr>
 <th align="left" width="260">Game</th>
-<th align="left" width="140" nowrap>Target FPS</th>
+<th align="left" width="80" nowrap>FPS</th>
 <th align="left">Notes</th>
 </tr>
 </thead>
@@ -42,7 +42,7 @@ repository's Issues, not to them. https://github.com/Mvii7/Dozer/issues
 </tbody>
 </table>
 
-Target FPS is based on a Ryzen 7 5700X3D, 32 GB RAM, and an RTX 5070 Ti. More games may be
+FPS is based on a Ryzen 7 5700X3D, 32 GB RAM, and an RTX 5070 Ti. More games may be
 added later.
 
 ## At a glance
