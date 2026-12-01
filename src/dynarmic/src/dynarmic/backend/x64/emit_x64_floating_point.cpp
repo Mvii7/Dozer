@@ -1390,9 +1390,23 @@ void EmitX64::EmitFPSub64(EmitContext& ctx, IR::Inst* inst) {
     FPThreeOp<64>(code, ctx, inst, &Xbyak::CodeGenerator::subsd);
 }
 
-static Xbyak::Reg64 SetFpscrNzcvFromFlags(BlockOfCode& code, EmitContext& ctx) {
+// Whether inst is followed by its SetNZCV and then a CSEL/FCSEL or the block's conditional branch.
+static bool FpCompareFlagsHaveReader(EmitContext& ctx, IR::Inst* inst) {
+    auto it = IR::Block::iterator(inst);
+    const auto end = ctx.block.Instructions().end();
+    if (++it == end || it->GetOpcode() != IR::Opcode::A64SetNZCV || it->GetArg(0).IsImmediate() || it->GetArg(0).GetInst() != inst) {
+        return false;
+    }
+    if (++it == end) {
+        return std::holds_alternative<IR::Term::If>(ctx.block.GetTerminal());
+    }
+    return it->GetOpcode() == IR::Opcode::ConditionalSelect32 || it->GetOpcode() == IR::Opcode::ConditionalSelect64;
+}
+
+static Xbyak::Reg64 SetFpscrNzcvFromFlags(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst) {
     ctx.reg_alloc.ScratchGpr(code, HostLoc::RCX);  // shifting requires use of cl
-    const Xbyak::Reg64 nzcv = ctx.reg_alloc.ScratchGpr(code);
+    const bool host_flags = code.fp_compare_host_flags && FpCompareFlagsHaveReader(ctx, inst);
+    const Xbyak::Reg64 nzcv = host_flags ? ctx.reg_alloc.ScratchGpr(code, HostLoc::RAX) : ctx.reg_alloc.ScratchGpr(code);
 
     //               x64 flags    ARM flags
     //               ZF  PF  CF     NZCV
@@ -1414,6 +1428,13 @@ static Xbyak::Reg64 SetFpscrNzcvFromFlags(BlockOfCode& code, EmitContext& ctx) {
     code.rcl(cl, 5);  // cl = ZF:CF:0000
     code.shr(nzcv, cl);
 
+    if (host_flags) {
+        // The NZCV also goes into the host flags (as after sahf) for the SetNZCV and reader that follow.
+        code.cmp(code.al, 0x81);
+        code.sahf();
+        code.nzcv_flags_pos = code.getCurr();
+        code.nzcv_flags_inst = inst;
+    }
     return nzcv;
 }
 
@@ -1429,7 +1450,7 @@ void EmitX64::EmitFPCompare32(EmitContext& ctx, IR::Inst* inst) {
         code.ucomiss(reg_a, reg_b);
     }
 
-    const Xbyak::Reg64 nzcv = SetFpscrNzcvFromFlags(code, ctx);
+    const Xbyak::Reg64 nzcv = SetFpscrNzcvFromFlags(code, ctx, inst);
     ctx.reg_alloc.DefineValue(code, inst, nzcv);
 }
 
@@ -1445,7 +1466,7 @@ void EmitX64::EmitFPCompare64(EmitContext& ctx, IR::Inst* inst) {
         code.ucomisd(reg_a, reg_b);
     }
 
-    const Xbyak::Reg64 nzcv = SetFpscrNzcvFromFlags(code, ctx);
+    const Xbyak::Reg64 nzcv = SetFpscrNzcvFromFlags(code, ctx, inst);
     ctx.reg_alloc.DefineValue(code, inst, nzcv);
 }
 

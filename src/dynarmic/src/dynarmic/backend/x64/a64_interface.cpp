@@ -277,6 +277,17 @@ public:
         return is_executing;
     }
 
+    std::vector<u8> GetBlockHostCode(u64 pc) const {
+        const IR::LocationDescriptor location =
+            A64::LocationDescriptor{pc, FP::FPCR{jit_state.GetFpcr()}, false};
+        const auto block = emitter.GetBasicBlock(location);
+        if (!block) {
+            return {};
+        }
+        const auto* begin = reinterpret_cast<const u8*>(block->entrypoint);
+        return std::vector<u8>(begin, begin + block->size);
+    }
+
     std::string Disassemble() const {
         const size_t size = reinterpret_cast<const char*>(block_of_code.getCurr()) - reinterpret_cast<const char*>(block_of_code.GetCodeBegin());
         auto const* p = reinterpret_cast<const char*>(block_of_code.GetCodeBegin());
@@ -513,6 +524,10 @@ bool Jit::IsExecuting() const {
 
 std::string Jit::Disassemble() const {
     return impl->Disassemble();
+}
+
+std::vector<std::uint8_t> Jit::GetBlockHostCode(std::uint64_t pc) const {
+    return impl->GetBlockHostCode(pc);
 }
 
 }  // namespace Dynarmic::A64

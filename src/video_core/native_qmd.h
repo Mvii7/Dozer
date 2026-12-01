@@ -4,6 +4,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string_view>
 #include <type_traits>
 #include <unordered_map>
@@ -19,6 +20,16 @@ public:
     using Address = std::uint64_t;
     using Descriptor = std::array<Word, 64>;
     struct RejectShaderDispatch { bool operator()(const Descriptor&) const { return false; } };
+    // Optional diagnostics: called with the QMD, slot and raw words of a release it skips.
+    std::function<void(Address, std::size_t, std::span<const Word, 4>)> skipped_release;
+    // QMD V03_00 release flags: 7:0 address high, 19 membar, 22:20 reduction op, 23 enable,
+    // 26 reduction enable, 31:30 structure size (0 four words with timestamp, 1 one word).
+    static bool IsDecodableRelease(Word flags) {
+        const Word size = flags >> 30;
+        if (flags & (0x3bU << 24)) return false;
+        if (flags & (1U << 26)) return size == 1 && !(flags & (7U << 20));
+        return size <= 1;
+    }
     // Optional diagnostics: called with "load"/"count"/"defer"/"run" events.
     std::function<void(std::string_view, Address, std::int32_t)> trace;
     template <typename Read, typename Release>
@@ -102,27 +113,26 @@ public:
             if (!read_valid(request.address, state.descriptor)) return "unmapped QMD";
             const auto qmd = state.descriptor;
             if ((qmd[18] & 0xff) != 0x30 || (qmd[4] & 0x100)) return "unsupported QMD version or queue";
-            // Validate the release slots before making any visible.
-            for (const Word base : ReleaseSlots) {
-                const Word flags = qmd[base + 1];
-                if (!(flags & (1U << 23))) continue;
-                const bool add = (flags & (1U << 26)) != 0;
-                if ((flags & (0x3bU << 24)) || (flags >> 30) != 1 ||
-                    (add && (flags & (7U << 20)))) return "unsupported QMD release format";
-                if (add) {
-                    if constexpr (!std::is_invocable_r_v<bool, Release, Address, Word, Word>)
-                        return "unsupported QMD reduction callback";
-                }
-            }
             // A program Eden can't run is skipped, but the QMD still completes: its releases
             // are what other queues and the CPU wait on (the console never fails a launch).
             const bool dispatched = !(qmd[12] && (qmd[13] & 0xffff) && (qmd[14] & 0xffff)) || dispatch(qmd);
             if (!dispatched) error = "native shader dispatch required";
             if (trace) trace("run", request.address, dispatched ? 1 : 0);
             state.completed = true;
-            for (const Word base : ReleaseSlots) {
+            for (std::size_t slot = 0; slot < ReleaseSlots.size(); ++slot) {
+                const Word base = ReleaseSlots[slot];
                 const Word flags = qmd[base + 1];
                 if (!(flags & (1U << 23))) continue;
+                // Skip only this slot: the others are what other queues and the CPU wait on.
+                bool decodable = IsDecodableRelease(flags);
+                if constexpr (!std::is_invocable_r_v<bool, Release, Address, Word, Word>) {
+                    decodable = decodable && !(flags & (1U << 26));
+                }
+                if (!decodable) {
+                    if (skipped_release) skipped_release(request.address, slot, std::span<const Word, 4>{&qmd[base], 4});
+                    if (error.empty()) error = "unsupported QMD release format";
+                    continue;
+                }
                 const Address destination = (Address{flags & 0xff} << 32) | qmd[base];
                 bool released{};
                 if constexpr (std::is_invocable_r_v<bool, Release, Address, Word, Word>) {

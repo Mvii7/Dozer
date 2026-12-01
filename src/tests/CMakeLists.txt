@@ -50,11 +50,13 @@ add_executable(tests
     video_core/nx2_present.cpp
     video_core/ampere_branch_flag.cpp
     video_core/ampere_hsetp2.cpp
+    video_core/ampere_bindless_texture.cpp
     video_core/ampere_hmma.cpp
     video_core/nx2_mode_gov.cpp
     video_core/nx2_mode_pace.cpp
     video_core/nx2_mode_pace21.cpp
     video_core/nx2_front_same.cpp
+    video_core/nx2_hle_direct.cpp
     video_core/nx2_macro_jit.cpp
     video_core/nx2_reactive.cpp
     video_core/nx2_record_list.cpp
