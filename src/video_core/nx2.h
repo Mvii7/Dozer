@@ -11,6 +11,7 @@
 #include <functional>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -397,7 +398,15 @@ struct Nx2SparsePubRegion {
 };
 struct Nx2SparsePubTable {
     std::vector<Nx2SparsePubRegion> regions;
+    ~Nx2SparsePubTable() {
+        for (const Nx2SparsePubRegion& region : regions) {
+            delete[] region.settled;
+        }
+    }
 };
+/// Tables replaced while a write may still read them (g_nx2_sparse_state_mutex). Freed by
+/// Nx2ClearSparseRegions, when no GPU thread of the previous session is left.
+inline std::vector<std::unique_ptr<const Nx2SparsePubTable>> g_nx2_sparse_retired;
 
 inline bool Nx2SparseFastEnabled() {
     static const bool enabled = [] {
@@ -407,8 +416,8 @@ inline bool Nx2SparseFastEnabled() {
     return enabled;
 }
 
-/// Caller holds g_nx2_sparse_state_mutex. Old tables are left in place: a write may still be
-/// reading one, and a session creates a handful of regions.
+/// Caller holds g_nx2_sparse_state_mutex. The old table is retired, not freed: a write may still
+/// be reading it.
 inline void Nx2PublishSparseRegions() {
     const Nx2SparsePubTable* const old = g_nx2_sparse_pub.load(std::memory_order_acquire);
     auto* fresh = new Nx2SparsePubTable;
@@ -438,6 +447,9 @@ inline void Nx2PublishSparseRegions() {
         fresh->regions.push_back(pub);
     }
     g_nx2_sparse_pub.store(fresh, std::memory_order_release);
+    if (old != nullptr) {
+        g_nx2_sparse_retired.emplace_back(old);
+    }
 }
 
 inline void Nx2SparseRegionCreated(u64 gpu_address, u64 size, u64 block_size) {
@@ -457,7 +469,13 @@ inline void Nx2SparseRegionDestroyed(u64 gpu_address) {
 inline void Nx2ClearSparseRegions() {
     std::scoped_lock lk{g_nx2_sparse_state_mutex};
     g_nx2_sparse_state.clear();
-    g_nx2_sparse_pub.store(nullptr, std::memory_order_release);
+    // Called between sessions (nvdrv's Module), with no GPU thread reading a table.
+    const Nx2SparsePubTable* const current =
+        g_nx2_sparse_pub.exchange(nullptr, std::memory_order_acq_rel);
+    if (current != nullptr) {
+        g_nx2_sparse_retired.emplace_back(current);
+    }
+    g_nx2_sparse_retired.clear();
 }
 
 /// Block `block` of the region at `region_address` has memory, or gave up getting any.
