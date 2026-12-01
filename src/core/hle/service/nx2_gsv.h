@@ -3462,7 +3462,7 @@ private:
             // Mario Kart World also acquires a frame for each completed fence, so its images
             // released after the end come back as end-of-stream frames (after Lichii): an empty
             // ring there aborted the game (2162-0001) on an endless loading screen.
-            const bool drain_eos = IsMarioKartWorld();
+            const bool drain_eos = DrainsEndOfStream();
             if ((drain_eos || release_now) && release_fence && m_stream_ended &&
                 m_inputs.Empty() && m_decoded.empty()) {
                 const u32 reached =
@@ -3649,7 +3649,7 @@ private:
                 }
                 system.Host1x().GetSyncpointManager().IncrementGuest(m_syncpoint);
                 m_last_output = m_outputs.back();
-                if (frame.end && m_inputs.Empty() && m_decoded.empty() && IsMarioKartWorld()) {
+                if (frame.end && m_inputs.Empty() && m_decoded.empty() && DrainsEndOfStream()) {
                     DrainFreeAsEndOfStream();
                 }
                 ++m_frames_out;
@@ -3695,13 +3695,22 @@ private:
         }
     }
 
-    bool IsMarioKartWorld() const {
-        return system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL;
+    // EDEN_NX2_VDEC_EOS_DRAIN=0 turns the end-of-stream drain off.
+    bool DrainsEndOfStream() const {
+        static const bool enabled = [] {
+            const char* value = std::getenv("EDEN_NX2_VDEC_EOS_DRAIN");
+            return value == nullptr || value[0] != '0';
+        }();
+        return enabled && system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL;
     }
 
     // Hands every free image out as an end-of-stream frame (m_mutex held); returns the syncpoint.
     u32 DrainFreeAsEndOfStream() {
         auto& syncpoints = system.Host1x().GetSyncpointManager();
+        if (!m_free.empty()) {
+            LOG_INFO(Service, "{} end of stream: {} released images handed out as final frames",
+                     GetServiceName(), m_free.size());
+        }
         while (!m_free.empty()) {
             const u32 image = m_free.front();
             m_free.pop_front();
