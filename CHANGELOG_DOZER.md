@@ -6,8 +6,200 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
-## Unreleased (Dozer)
+## Dozer 0.2.3 (`v0.2.3`)
 
+- Mario Kart World's heavy stretch: about 12% faster (21.4 to 18.9 ms per frame on one lap),
+  and Donkey Kong Bananza no slower. `=0` turns each off:
+  - `EDEN_NX2_LIGHT_INDEX`: an index format change, `render_enable.mode` and
+    `clear_report_value` no longer end the light chain, as in Lichii's fast draw.
+  - `EDEN_NX2_LIGHT_LOOP`: `index_buffer8/16/32` and one-instance `vertex_array_instance_*`
+    draws stay light; when their own binds end the render pass, it is begun again.
+  - `EDEN_NX2_SUBMIT_DRAWS`: Switch 2 titles submit every 1024 draws instead of 4096 (from 512
+    at a render pass boundary, or when the GPU has finished the previous submission). 1024 ran
+    both games faster than 512.
+
+## Dozer 0.2.2 (`v0.2.2`)
+
+- On by default (`=0` turns each off): `EDEN_NX2_LOCK_BOOST`, `EDEN_NX2_JIT_SCALAR_FWD`,
+  `EDEN_NX2_MEMSET_HLE` and `EDEN_NX2_MEMCPY_HLE` (the last two with the x64 JIT and multicore;
+  `LOCK_BOOST` for Switch 2 titles, `=1` for others, boosting to one level below the game's
+  highest-priority thread). They also take `off`/`on`, and startup logs what was read. In Donkey
+  Kong Bananza's first boss fight (Windows, CPU accuracy Auto) the late part went from 29.4 ms
+  per frame (p95 53.3) without the JIT switch to 25.5 ms (p95 33.9) with it, and the end from
+  37.0 ms to 33.5 ms with the memset/memcpy switches; Mario Kart World runs with them too.
+- `EDEN_NX2_MEMSET_HLE` (CPU): the SDK's `memset` runs as host code. In Donkey Kong
+  Bananza it is the hottest guest code at the end of the first boss fight (about 6% of the main
+  thread), and the JIT ran it 32 bytes per loop pass, reloading its registers each time. It is
+  found by its instructions; writes go through the emulator's memory functions, so GPU memory
+  tracking sees them. `=2` only finds it and logs the calls and sizes every 10 s.
+- `EDEN_NX2_MEMCPY_HLE` (CPU): the same for the SDK's `memcpy` and `memmove`, which the
+  main thread and the GameUpdater threads call through the fight. A `memcpy` with overlapping
+  ranges still runs the guest code. The 10 s line ("SDK functions as host code") covers all three.
+- `EDEN_NX2_JIT_FCMP_FLAGS=1` (CPU JIT, off): a float compare (FCMP) that is followed right away
+  by an FCSEL, CSEL or conditional branch also loads its result into the host flags, so the
+  reader uses them instead of reloading NZCV from the guest state. Startup now logs which JIT
+  switches are on ("JIT switches: ...").
+- `EDEN_NX2_JIT_SCALAR_FWD` (CPU JIT): a scalar float written to a vector register is
+  handed straight to the next instruction that reads it, instead of being stored to the guest
+  state and read back, and taking element 0 of a scalar is the scalar itself. Scalar float code
+  then stays in host vector registers instead of going through memory and a GPR for every
+  instruction. On the 40 hottest blocks of Donkey Kong Bananza's first boss fight the x64 code is
+  11.4% smaller with CPU accuracy Auto (12.5% with Unsafe), and up to 36% for float-heavy
+  ones (built on Linux; Windows code is larger).
+  The results are identical: the off and on code were run from the same random states and
+  compared (x64 only).
+- `EDEN_NX2_GUEST_PROFILE=1` (diagnostics, off): a guest CPU profiler. Each emulated core is
+  stopped at a JIT block boundary about once per `EDEN_NX2_GUEST_PROFILE_US` (default 1000) while
+  it runs guest code, and the guest PC and frame-pointer chain are recorded. Every 10 s: the
+  threads sampled most, each one's hottest code and the functions it spends most time under (as
+  module+offset), and the instruction words of the hottest code with the size of the host code
+  compiled for it. Once per run, the host code of up to 40 of the hottest blocks is logged too,
+  to see how the JIT translated them. x64 JIT only.
+- `EDEN_NX2_LOCK_BOOST`: while a game thread owns a mutex other threads wait on, it
+  runs at the game's highest allowed priority (or `EDEN_NX2_LOCK_BOOST_PRIO`) until it unlocks.
+  Aimed at the first boss fight's slow part, where `SYNC_DIAG` showed the six pinned
+  `VoxelDisplayMeshUpdater` threads holding a shared lock while higher-priority game threads ran
+  on their core. This differs from the console's scheduler. `=2` changes nothing and logs every
+  10 s how many owners it would have raised, and from which priority.
+- `EDEN_NX2_SYNC_DIAG=1` (diagnostics, off): every 10 s, what the game and the GPU threads wait
+  on each other for. GPU side: the split front's semaphore acquires (how many went on at once, the
+  waits by what met them with their times and the back work queued, the semaphores waited on
+  most), the drains acquires made by why, with how much queued work they waited for and how much
+  of it came after the release the acquire needed, the front's OS sleeps on suspended channels,
+  how long the releases the front sends take to run on the back, and QMD releases until their
+  fence lands. Guest side: per game thread its time in SVCs by kind (sleep, yield, wait
+  synchronization, locks, condition variables, address waits, IPC) against its run time, the
+  lock, condition variable and address waits another thread's signal ended (how long they waited
+  for the signal, and from the signal to their return; for lock owners woken over 0.5 ms after
+  the unlock and unlocks over 0.1 ms, which other threads used their core meanwhile and at what
+  priority against theirs), the other SVCs called most, and nvhost
+  event waits. The game's GPU syncpoint waits (`nx2:syncpt` slot events): their times, and for
+  the increment that ended each, whether the front had parsed it before the wait began, when its
+  command list arrived and how long the back took to run it. For telling a guest CPU limit apart from GPU round-trip latency.
+  Address waits: the six addresses waited on longest through svcWaitForAddress, and for the four
+  threads that run most the addresses they wait on, with the threads whose svcSignalToAddress
+  ended the waits and the waits no signal ended.
+  Per emulated core, the time it sat idle with no guest thread to run.
+- Orbitals audio: `auddmg:u`/`audsmx:u` are Orchid's implementation, which plays the game's output
+  on a host sink stream. With the previous (main's) services Orbitals listed the device again and
+  again and never created an audio stream, so the menu had no sound.
+- Native QMD releases with a four-word structure (payload and timestamp) are decoded instead of
+  failing the launch, and an undecodable release slot is skipped on its own rather than dropping
+  the others. Orbitals' first launch failed on one.
+- `nx2:vi2` command 53 (GetRecordedTimestamps) is implemented, with a tick recorded per present.
+  Without it Orbitals' frame history never saw a frame as shown, froze after the logo and
+  aborted on its render fence timeout (2162-0001) about 100 s later.
+- Native shader lowering (from Lichii): the bindless 2D gather (`0xf63`, TLD4.B), LEA with a
+  uniform operand (`0xc11`) and UPOPC (`0x2bf`). Orbitals' fragment shaders and compute dispatches
+  using them were rejected, so their draws were skipped.
+- Native shader lowering: the immediate funnel shift (`0x419`) also lowers without the wrap bit
+  (the shift clamps at 32), which 32 rejected Orbitals vertex shaders used.
+- `EDEN_NX2_AMPERE_REJECT=<hex opcodes>` (diagnostic, none): rejects native programs using those
+  opcodes as before, to find which lowering a rendering fault comes from.
+- Native program capture: a linked `CALL.REL.NOINC` is a call whose callee returns with RET.REL.NODEC
+  (as the lowering already treated it), so the program ends at that RET. Taken as a jump, the
+  capture never saw the end of such a program, read on into data and rejected it ("branch outside
+  capture bounds"); one of Orbitals' menu draws was skipped for it.
+- Native shader lowering: USHF on uniform registers above UR15 (`0x899`) and SUATOM (`0x593`).
+  Orbitals' menu background is drawn by the vertex shaders using `0x419`; with those rejected it is
+  black, and with its other rejected shaders and dispatches the picture was incomplete.
+- Native shader lowering, the rest of Orbitals' rejects: MATCH.ALL on one word (`0x3a1`), 1D and
+  buffer surface stores with a partial channel mask and strong stores (`0xb9b`), a shift by a
+  constant-buffer amount (`0xa19`) and the bindless gather with a texel offset (`0xf63`).
+- `nx2:gpu` 216 (`ExecuteSparseMapRequests`) maps and unmaps GPU ranges to the memory the game
+  registered, as 211 and 213 do. It was auto-stubbed, so the one 942 MiB map the Duskbloods network
+  test makes into its GPU-only regions never happened and its draws read nothing. Requests inside a
+  lazily backed sparse region are left to that region, and an unmap inside a GPU-only region shows
+  its own memory again; a request that crosses a region's edge is applied piece by piece. A
+  smaller version of Lichii's tile handling.
+- Switch 2 `auddmg:u` (virtual audio output devices) and `audsmx:u` (the sound mixer) are served:
+  device list, default device, properties, format support (48 kHz PCM16 or float), stream creation,
+  attach, engage, gain, events and ring cursors. Without them the Duskbloods network test called
+  `GetDefaultVirtualOutputDevice` through a null pointer, then, once the device manager existed,
+  retried creating its audio streams every second behind a black screen. There is no host sink
+  behind the streams yet: output is consumed at real time and dropped, and input captures
+  silence, so the game has no sound. The 5 ms pump runs only while a stream exists. Ported from
+  Lichii without its sink changes.
+- Native shaders: the TEX forms whose texture handle sits in a uniform register (`0xf60`) or
+  right after the coordinates (`0x361`) lower to Maxwell TEX.B. The Duskbloods network test's
+  first pixel shader was rejected with "unsupported native opcode", so every draw was skipped and
+  the screen stayed black. Ported from Lichii.
+- `hwopus` 100 (`GetClientSession`) hands out a Switch 2 hardware audio codec session: its manager
+  and instance work buffer sizes, and decoding Opus and multistream Opus on the host. Auto-stubbed
+  with zeros, the Duskbloods network test called a null function pointer in
+  `nn::codec::hwacod::shim::WorkBufferSizeCalculator` right after its first frame. The shared
+  Opus decode objects are left as they were. Ported from Lichii.
+- Switch 2 GPU characteristics report `SUPPORT_REMAP` (bit 35) for the Duskbloods network test
+  (`EDEN_NX2_SPARSE_REMAP=1` for any title). In a Dozer and a Lichii log of the same title, every
+  memory registration (`nx2:gpu` 101) had a different flag word, and the game destroyed its
+  GPU-only region and context right after creating it; with the bit it should map memory through
+  `nx2:gpu` 216 as it does in Lichii (216 is handled now, see above). Ported from Lichii.
+- `nx2:gsv` 115 grants the features the Duskbloods network test asks for instead of replying 0;
+  other titles keep the 0 reply. The test asks for feature 0x2; denied, it created its 942 MiB GPU-only region, destroyed it and
+  every GPU memory object at once, and aborted with 2162-0001. A request of 0 still gets 0.
+  Found by comparing a Dozer log with a Lichii log of the same title. Ported from Lichii.
+- Switch 2 GPU characteristics report the 2D, 3D, compute, inline-to-memory and ZBC engine bits,
+  and `NVGPU_GPU_IOCTL_VSMS_MAPPING` is answered. Without them the Duskbloods network test's CUDA
+  driver found no device, read a null object, closed its GPU address space and aborted with
+  2162-0001. Ported from Lichii.
+- `/dev/nvhost-prof-gpu` opens as a stub device for Switch 2 callers instead of failing. The
+  Duskbloods network test's CUDA driver opens it, and with the open refused the game read a null
+  object and aborted with 2162-0001. Switch 1 callers still get the refusal. Ported from Lichii.
+- The Duskbloods network test boots: its remote memory (`svcGetInfo` type 31) was 0 and the game
+  wrote to a null pointer about 2 s in and exited. Now the game gets 512 MiB, the application pool
+  grows by 1152 MiB plus that (dropped with a log line, remote memory included, if the pools do not
+  fit), and the memory totals it reads leave the remote memory out. Only for this title. Ported from Lichii.
+- Profile: the memory stage's light draws in parts on cut a (`light geometry`, `index bind`,
+  `vertex bind`, `light queries`, `light uniform`, `uniform storage/update/binds/record`).
+- `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
+  the stage that owns the caches, in the stream's order, instead of on A with the stages parked.
+  Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a second for its culling
+  dispatches; each park waits for everything queued to finish and leaves the memory stage idle.
+- `EDEN_NX2_COND_POST=1` (back stages, off): a render enable write whose override or mode reads
+  no memory (always/never render, or mode True/False: every call of NVN's render enable macro in
+  Donkey Kong Bananza's first boss fight, ~1500 a second) no longer parks the stages: A sets the
+  result itself and sends the rest (ending host conditional rendering) to the stages in order.
+  The other modes still read their counters in a join.
+- `EDEN_NX2_HLE_RENDER_ENABLE` (split front, off): NVN's render enable macro without the front
+  waiting for the back. `=1` sends the macro's writes and has the back read the two counters and
+  set `render_enable.mode` at the same point of the stream (stages parked, as for a conditional
+  render), so the result is the one the macro gets today; `=2` runs the macro as before and logs
+  where the back's mode would differ. With `=1` the front's copy of the mode is not kept: a macro
+  that reads it waits for the back first, and `EDEN_NX2_COND_DIAG` counts the calls on the back
+  (no read times).
+- `EDEN_NX2_COND_DIAG=1` (diagnostics, off): every 10 s, NVN's render enable macro on the split
+  front, which reads two counters the GPU writes and sets `render_enable.mode` by whether they
+  differ (Donkey Kong Bananza: 670-820 calls a second in its first boss fight, each draining the
+  back first): its calls, the modes it set, how often its read waited or downloaded and the time,
+  and the draws and clears the back skipped for a False mode.
+- `EDEN_NX2_HLE_DIRECT=1` (test switch, off): NVN's direct draw macros run in C++ instead of the
+  macro JIT: the index buffer and draw macro and the vertex attribute format and vertex stream
+  macros, which Donkey Kong Bananza calls ~1,000,000 times a second in its first boss fight. A
+  macro is taken when its code hashes to the version written here, at any position; they skip the
+  JIT's per-call setup, and a write that changes nothing is dropped by the rule `FrontWrite` drops
+  it by. Front diagnostics count them as HLE calls. `=2` checks the C++ against the
+  macro on one call in 8 and logs differences. The profile counts the calls.
+- `EDEN_NX2_MACRO_DUMP=<n>` (diagnostics, off): logs the code of the macros the split front calls
+  most and `<n>` of their calls (parameters, data RAM reads and writes, every register write,
+  marked where it changes the register), and per macro how many of its writes change a register.
+  Each logged call runs again on a copy of the data RAM; the real call is unchanged.
+- Tuning: the global tab has no preset any more. It is the boxes and a **Preset**
+  box (Default, Experimental, Safe) that only ticks the boxes. Every game follows the
+  boxes unless its Properties changes one, which gets a cross to reset it. Before, a game whose
+  preset differed from the global one (Donkey Kong Bananza always did) ran that preset's boxes and
+  ignored yours, so turning the RTSS overlay off for all games left it on there. Safe's shortcuts and
+  Experimental's `RX_RT_FIT=3` are boxes now. Bananza has a **Graphics preset** (Performance,
+  Quality) for its foliage, reflection and shadow levels. An older `qt-config.ini` is carried over:
+  a global Safe or Experimental becomes its boxes, and a game's own preset becomes the boxes and
+  levels it changed.
+- Launchers: `start-performance.bat` is now `start-default.bat`, and `start-quality.bat` is gone (it
+  only cleared Bananza's three level lines; set Foliage, Reflection updates and Shadow quality to
+  High in Bananza's Properties instead).
+- Tuning: the Frame generation box is gone; frame generation is only in the Graphics tab, where
+  *Enable Frame Generation* is the only checkbox of its rows now. Safe no longer turns it off.
+- Tuning: the FPS overlay in RivaTuner is off until ticked (the Default and the first start no
+  longer tick it, and neither do `start-default.bat` and `start-reactive-experimental.bat`). It is
+  off after an upgrade too (it was on by default before): tick it again if you want it. The per-game tab no longer labels each box; only the cross shows a change.
 - GPU threads, Windows (`EDEN_NX2_BACK_CPU=0` leaves them where Windows puts them): with at least 8
   cores, the split back, and with the back stages the front, each take a physical core, and the
   other threads stay off those cores. They were sharing a core with the game. The Safe launcher

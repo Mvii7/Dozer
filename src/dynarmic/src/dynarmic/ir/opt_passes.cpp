@@ -495,7 +495,39 @@ static void ReplaceUsesWith(IR::Inst& inst, bool is_32_bit, u64 value) {
     }
 }
 
-static void A64GetSetElimination(IR::Block& block) {
+static bool IsZeroExtendedFrom(const IR::Value& value, size_t bits) {
+    if (value.IsImmediate() || value.GetInstRecursive()->GetOpcode() != IR::Opcode::ZeroExtendLongToQuad) {
+        return false;
+    }
+    if (bits == 64) {
+        return true;
+    }
+    const IR::Value inner = value.GetInstRecursive()->GetArg(0);
+    return !inner.IsImmediate() && inner.GetInstRecursive()->GetOpcode() == IR::Opcode::ZeroExtendWordToLong;
+}
+
+/// UserConfig::scalar_vector_forwarding: VectorGetElement32/64 of element 0 of a scalar that was
+/// zero-extended to a quad is that scalar.
+static void A64ScalarElementForwarding(IR::Block& block) {
+    for (auto& inst : block.instructions) {
+        const IR::Opcode opcode = inst.GetOpcode();
+        if (opcode != IR::Opcode::VectorGetElement32 && opcode != IR::Opcode::VectorGetElement64) {
+            continue;
+        }
+        if (!inst.GetArg(1).IsImmediate() || inst.GetArg(1).GetU8() != 0) {
+            continue;
+        }
+        const IR::Value source = inst.GetArg(0);
+        const size_t bits = opcode == IR::Opcode::VectorGetElement32 ? 32 : 64;
+        if (!IsZeroExtendedFrom(source, bits)) {
+            continue;
+        }
+        const IR::Value long_value = source.GetInstRecursive()->GetArg(0);
+        inst.ReplaceUsesWith(bits == 64 ? long_value : long_value.GetInstRecursive()->GetArg(0));
+    }
+}
+
+static void A64GetSetElimination(IR::Block& block, bool scalar_forwarding) {
     using Iterator = IR::Block::iterator;
 
     enum class TrackingType {
@@ -529,8 +561,13 @@ static void A64GetSetElimination(IR::Block& block) {
         info.set_instruction_present = true;
         info.last_set_instruction = set_inst;
     };
-    const auto do_get = [&block](RegisterInfo& info, Iterator get_inst, TrackingType tracking_type) {
+    const auto do_get = [&block, scalar_forwarding](RegisterInfo& info, Iterator get_inst, TrackingType tracking_type) {
         if (!info.register_value.IsEmpty() && info.tracking_type == tracking_type) {
+            get_inst->ReplaceUsesWith(info.register_value);
+        } else if (scalar_forwarding && !info.register_value.IsEmpty() && tracking_type == TrackingType::Q
+                   && ((info.tracking_type == TrackingType::S && IsZeroExtendedFrom(info.register_value, 32))
+                       || (info.tracking_type == TrackingType::D && IsZeroExtendedFrom(info.register_value, 64)))) {
+            // SetS/SetD store the scalar zero-extended to 128 bits, which this value already is.
             get_inst->ReplaceUsesWith(info.register_value);
         } else if (!info.register_value.IsEmpty()
             && tracking_type == TrackingType::W
@@ -1466,7 +1503,10 @@ void Optimize(IR::Block& block, const A64::UserConfig& conf, const Optimization:
     Optimization::A64CallbackConfigPass(block, conf);
     Optimization::NamingPass(block);
     if (conf.HasOptimization(OptimizationFlag::GetSetElimination) && !conf.check_halt_on_memory_access) {
-        Optimization::A64GetSetElimination(block);
+        Optimization::A64GetSetElimination(block, conf.scalar_vector_forwarding);
+        if (conf.scalar_vector_forwarding) {
+            Optimization::A64ScalarElementForwarding(block);
+        }
         Optimization::DeadCodeElimination(block);
     }
     if (conf.HasOptimization(OptimizationFlag::ConstProp)) {

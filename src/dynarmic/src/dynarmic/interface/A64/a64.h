@@ -154,6 +154,10 @@ public:
     /// the resulting instructions as a vector of their string representations.
     std::string Disassemble() const;
 
+    /// The host code compiled for the block at this guest PC (with the current FPCR), without
+    /// its far code; empty if there is none. Call it while the JIT is not running.
+    std::vector<std::uint8_t> GetBlockHostCode(std::uint64_t pc) const;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl;

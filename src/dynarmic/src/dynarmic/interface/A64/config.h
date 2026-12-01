@@ -297,6 +297,12 @@ struct UserConfig {
     /// GPR when there is one, instead of spilling it to the stack.
     bool spill_to_free_gpr = false;
 
+    /// A scalar FP/SIMD value written to a vector register (SetS/SetD) is forwarded to a
+    /// following whole-register read (GetQ) in the block, and element 0 of a zero-extended scalar
+    /// is the scalar itself: scalar FP code then stays in host vector registers instead of going
+    /// through the guest state and a GPR for every instruction.
+    bool scalar_vector_forwarding = false;
+
     /// x64 only. When an instruction overwrites an operand that is still needed later, the
     /// register allocator writes into a copy in a free register instead of evicting the original.
     bool scratch_copy_to_free_reg = false;
@@ -338,6 +344,10 @@ struct UserConfig {
     /// flags directly when the flag-setting instruction was emitted right before them, instead
     /// of reloading NZCV from the guest state (the state is still written).
     bool reuse_host_flags = false;
+
+    /// x64 only, with reuse_host_flags. FCMP also leaves its NZCV in the host flags, so a
+    /// following FCSEL, CSEL or B.cond reads them instead of reloading NZCV from the guest state.
+    bool fp_compare_host_flags = false;
 
     /// x64 only, without cycle counting and with omit_block_frame. BL and BLR become a host
     /// `call` and RET a host `ret` once the guest return address matches the one the call
