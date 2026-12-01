@@ -26,12 +26,12 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Donkey Kong Bananza</td>
 <td>60</td>
-<td>May dip to 40, or even 30 in heavier scenes such as the Void Kong battle in The Junction</td>
+<td>Performance preset. May dip to 40, or even 30 in heavier scenes such as the Void Kong battle in The Junction.</td>
 </tr>
 <tr>
 <td>Mario Kart World</td>
 <td>60</td>
-<td>May dip to 50 in heavier scenes</td>
+<td>May dip to 50 in heavier scenes.</td>
 </tr>
 <tr>
 <td>Splatoon Raiders</td>
