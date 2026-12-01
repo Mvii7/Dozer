@@ -637,3 +637,6 @@
 
 # Orbitals freeze bisect: 1 drain and play sysmix audio (default), 2 drain silently, 0 never drain.
 # EDEN_NX2_SYSMIX_MODE=1
+
+# Reject only compute programs that use these opcodes (comma separated hex, no spaces).
+# EDEN_NX2_AMPERE_REJECT_COMPUTE=305

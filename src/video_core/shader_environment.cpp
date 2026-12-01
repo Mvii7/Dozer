@@ -508,6 +508,22 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
         reject_list.find(fmt::format(",{:x},", program_base)) != std::string::npos) {
         throw Shader::RuntimeError("Native shader at {:#x} rejected by EDEN_NX2_REJECT", program_base);
     }
+    // EDEN_NX2_AMPERE_REJECT_COMPUTE=<hex opcodes>: reject only compute programs using them, so a
+    // lowering can be ruled out for compute without losing the menu's graphics shaders.
+    if (source_header_size == 0) {
+        static const std::string compute_reject = [] {
+            const char* text = std::getenv("EDEN_NX2_AMPERE_REJECT_COMPUTE");
+            return text ? "," + std::string{text} + "," : std::string{};
+        }();
+        for (const auto& insn : native) {
+            if (!compute_reject.empty() && insn.Bits(12, 4) != 15 &&
+                compute_reject.find(fmt::format(",{:x},", insn.Bits(0, 12))) != std::string::npos) {
+                throw Shader::RuntimeError("Native compute shader at {:#x} rejected by "
+                                           "EDEN_NX2_AMPERE_REJECT_COMPUTE [op {:x}]",
+                                           program_base, insn.Bits(0, 12));
+            }
+        }
+    }
     // EDEN_NX2_SHADER_DUMP=<dir>: keep every captured native program (named by its key) so the
     // lowering can be tested offline against all of a game's shaders.
     if (static const char* const dump_directory = std::getenv("EDEN_NX2_SHADER_DUMP");
