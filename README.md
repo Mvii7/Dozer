@@ -2,15 +2,23 @@
 
 # Dozer
 
-**Dozer — a Nintendo Switch 2 emulator for Windows, tuned for Donkey Kong Bananza and Mario Kart
-World (more games may follow).**
+**Dozer — a Nintendo Switch 2 emulator for Windows, tuned for Donkey Kong Bananza with support
+for other games.**
 
 Not affiliated with Nintendo or the Eglantine project; please report problems in this
 repository's Issues, not to them. https://github.com/Mvii7/Dozer/issues
 
-**Support is limited.** Dozer is tuned for two games, Donkey Kong Bananza and Mario Kart World.
-Other games may work but are not supported yet. More may be added later, and any game Dozer is
-tuned for will be listed here.
+**Support is limited.** Dozer is tuned for Donkey Kong Bananza and supports other Nintendo
+Switch 2 games. Other games do work and supported game list is below. More may be added later.
+
+| Game | FPS |
+|---|---|
+| Donkey Kong Bananza | 60 with dips to 40 and 30 |
+| Mario Kart World | 60 with dips to 50 |
+| Splatoon Raiders | 60 |
+| Super Mario Bros. Wonder | 60 |
+
+Game FPS is based on a Ryzen 7 5700X3D, 32 GB RAM, and an RTX 5070 Ti.
 
 ## At a glance
 
