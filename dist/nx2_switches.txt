@@ -85,6 +85,14 @@
 # past the critical line. A gigabyte past the expected line that grace is 90 frames. The
 # collector's time limit always applies (four times it a gigabyte past the critical line), so a
 # backlog cannot land in one frame.
+# SUBMIT_DRAWS (Switch 2, 1024): how many draws are recorded before the host GPU is given them.
+# Also submits at a render-pass boundary from half that, and, once that many draws are waiting,
+# when the GPU has already finished the previous submission (100 us). 4096 left Mario Kart's
+# heavy courses recording while the GPU sat idle. 128 cost Donkey Kong Bananza 10-15% in a
+# draw-heavy area (each submit ends the pass and the next draw binds again); 1024 ran both
+# faster than 512. =0 is the old cadence (4096 draws, 512 on Android). A number from 32 to that
+# cadence is used instead of 1024.
+#EDEN_NX2_SUBMIT_DRAWS=0
 #EDEN_NX2_TC_EXPECTED_MIB=21322
 #EDEN_NX2_TC_CRITICAL_MIB=22346
 #EDEN_NX2_TC_STALE_COSTLY=150
@@ -218,6 +226,16 @@
 # --- draws, buffers and descriptors: shortcuts on by default; =0 as before, and for most of
 #     them =2 keeps them on and logs what they would get wrong ---
 #EDEN_NX2_LIGHT_DRAW=0
+# LIGHT_INDEX (on): an index format change stays on the light path (the bind reads the current
+# format), and render_enable.mode and clear_report_value do not end it. They are applied when
+# written. =0 makes an index format change, or either of those writes, take the full setup.
+#EDEN_NX2_LIGHT_INDEX=0
+# LIGHT_LOOP (on): index_buffer8/16/32 first and subsequent, and one instance of
+# vertex_array_instance_first/subsequent, stay on the light path. The draw binds the index
+# buffer, barriers an upload, begins the render pass again and records the current first,
+# count and base instance. It does not take the full setup as well. Inline index draws still
+# do. =0 makes those methods take the full setup.
+#EDEN_NX2_LIGHT_LOOP=0
 #EDEN_NX2_LIGHT_UNIFORM=0
 #EDEN_NX2_LIGHT_UNIFORM_VALUES=0
 #EDEN_NX2_LIGHT_STORAGE=0

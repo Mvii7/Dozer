@@ -97,8 +97,13 @@ const std::array<u16, Maxwell3D::Regs::NUM_REGS>& LightClasses() {
             // vertex buffer ranges and vertex count estimates, as the limits.
             fill(0x600 / sizeof(u32) + i * 2, 2, LightChange::VertexStreams);
         }
-        // Start and limit; the format stays State.
+        // Start and limit. EDEN_NX2_LIGHT_INDEX (on): the format too. The index bind reads the
+        // current format, and it is not in the pipeline key. =0 leaves the format as State.
         fill(MAXWELL3D_REG_INDEX(index_buffer), 4, LightChange::IndexBuffer);
+        const bool light_index = Maxwell3D::LightChange::IndexEnabled();
+        if (light_index) {
+            classes[MAXWELL3D_REG_INDEX(index_buffer.format)] = LightChange::IndexBuffer;
+        }
         for (const size_t method :
              {MAXWELL3D_REG_INDEX(index_buffer.first), MAXWELL3D_REG_INDEX(index_buffer.count),
               MAXWELL3D_REG_INDEX(vertex_buffer.first), MAXWELL3D_REG_INDEX(vertex_buffer.count),
@@ -123,14 +128,23 @@ const std::array<u16, Maxwell3D::Regs::NUM_REGS>& LightClasses() {
         for (const size_t method :
              {MAXWELL3D_REG_INDEX(inline_data), MAXWELL3D_REG_INDEX(launch_dma),
               MAXWELL3D_REG_INDEX(report_semaphore.query), MAXWELL3D_REG_INDEX(sync_info),
-              MAXWELL3D_REG_INDEX(clear_report_value), MAXWELL3D_REG_INDEX(render_enable.mode),
               MAXWELL3D_REG_INDEX(wait_for_idle), MAXWELL3D_REG_INDEX(fragment_barrier),
               MAXWELL3D_REG_INDEX(invalidate_texture_data_cache),
               MAXWELL3D_REG_INDEX(tiled_cache_barrier), MAXWELL3D_REG_INDEX(clear_surface),
               MAXWELL3D_REG_INDEX(draw_texture.src_y0), MAXWELL3D_REG_INDEX(falcon[4]),
               MAXWELL3D_REG_INDEX(load_mme.instruction_ptr), MAXWELL3D_REG_INDEX(load_mme.instruction),
-              MAXWELL3D_REG_INDEX(load_mme.start_address), MAXWELL3D_REG_INDEX(shadow_ram_control),
-              MAXWELL3D_REG_INDEX(draw_inline_index), MAXWELL3D_REG_INDEX(inline_index_2x16.even),
+              MAXWELL3D_REG_INDEX(load_mme.start_address), MAXWELL3D_REG_INDEX(shadow_ram_control)}) {
+            classes[method] = LightChange::Command;
+        }
+        // The small indexed draws and the one-instance vertex array draws. EDEN_NX2_LIGHT_LOOP
+        // (on): DrawParams, so the draw they issue stays on the light path and that path records
+        // it (the current first, count and base instance) after binding the index buffer. =0
+        // keeps them Command. Inline index words are DrawParams too; those draws still take the
+        // full setup, because the indexes are not the bound index buffer. Their count words stay
+        // State when the switch is off.
+        const bool light_loop = Maxwell3D::LightChange::LoopEnabled();
+        for (const size_t method :
+             {MAXWELL3D_REG_INDEX(draw_inline_index), MAXWELL3D_REG_INDEX(inline_index_2x16.even),
               MAXWELL3D_REG_INDEX(inline_index_4x8.index0),
               MAXWELL3D_REG_INDEX(vertex_array_instance_first),
               MAXWELL3D_REG_INDEX(vertex_array_instance_subsequent),
@@ -139,7 +153,25 @@ const std::array<u16, Maxwell3D::Regs::NUM_REGS>& LightClasses() {
               MAXWELL3D_REG_INDEX(index_buffer32_subsequent),
               MAXWELL3D_REG_INDEX(index_buffer16_subsequent),
               MAXWELL3D_REG_INDEX(index_buffer8_subsequent)}) {
-            classes[method] = LightChange::Command;
+            if (light_loop) {
+                classes[method] = LightChange::DrawParams;
+            } else {
+                classes[method] = LightChange::Command;
+            }
+        }
+        if (light_loop) {
+            classes[MAXWELL3D_REG_INDEX(inline_index_2x16.count)] = LightChange::DrawParams;
+            classes[MAXWELL3D_REG_INDEX(inline_index_4x8.count)] = LightChange::DrawParams;
+        }
+        // EDEN_NX2_LIGHT_INDEX: render_enable.mode and clear_report_value are applied when they
+        // are written (ProcessQueryCondition, ProcessCounterReset). A light draw already runs
+        // NotifySegment and CounterEnable, so the write does not end the chain. =0 keeps them
+        // Command, as before.
+        classes[MAXWELL3D_REG_INDEX(clear_report_value)] = LightChange::Command;
+        classes[MAXWELL3D_REG_INDEX(render_enable.mode)] = LightChange::Command;
+        if (light_index) {
+            classes[MAXWELL3D_REG_INDEX(clear_report_value)] = 0;
+            classes[MAXWELL3D_REG_INDEX(render_enable.mode)] = 0;
         }
         return classes;
     }();
