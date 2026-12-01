@@ -164,7 +164,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
         // need not be aligned, which these lowerings accept: texture and surface ops (TEX, TLD,
         // TLD4 including its .PTP source pairs, TMML, TXD, SULD, SUST), LDSM and ALD / AST. 64- and
         // 128-bit memory and arithmetic operands are aligned to their size and stop at R239.
-        const bool unaligned_list = opcode == 0xb60 || opcode == 0xf60 || opcode == 0xb66 || opcode == 0xb63 ||
+        const bool unaligned_list = opcode == 0xb60 || opcode == 0xb66 || opcode == 0xb63 ||
                                     opcode == 0xb69 || opcode == 0xb6c || opcode == 0xb97 ||
                                     opcode == 0xb9b || opcode == 0x83b || opcode == 0x321 ||
                                     opcode == 0x322;
