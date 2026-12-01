@@ -10,12 +10,37 @@ repository's Issues, not to them. https://github.com/Mvii7/Dozer/issues
 
 ## Supported games
 
-| Game | Target FPS | Notes |
-|---|---|---|
-| Donkey Kong Bananza | 60 | May dip to 40, or even 30 in heavier scenes such as the Void Kong battle |
-| Mario Kart World | 60 | May dip to 50 |
-| Splatoon Raiders | 60 | |
-| Super Mario Bros. Wonder | 60 | |
+<table align="center">
+<thead>
+<tr>
+<th align="left">Game</th>
+<th align="left">Target FPS</th>
+<th align="left">Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Donkey Kong Bananza</td>
+<td>60</td>
+<td>May dip to 40, or even 30 in heavier scenes such as the Void Kong battle</td>
+</tr>
+<tr>
+<td>Mario Kart World</td>
+<td>60</td>
+<td>May dip to 50 in heavier scenes</td>
+</tr>
+<tr>
+<td>Splatoon Raiders</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Super Mario Bros. Wonder</td>
+<td>60</td>
+<td></td>
+</tr>
+</tbody>
+</table>
 
 Target FPS is based on a Ryzen 7 5700X3D, 32 GB RAM, and an RTX 5070 Ti. More games may be
 added later.
