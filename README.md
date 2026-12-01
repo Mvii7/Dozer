@@ -22,7 +22,7 @@ repository's Issues, not to them. https://github.com/Mvii7/Dozer/issues
 <tr>
 <td>Donkey Kong Bananza</td>
 <td>60</td>
-<td>May dip to 40, or even 30 in heavier scenes such as the Void Kong battle</td>
+<td>May dip to 40, or even 30 in heavier scenes such as the Void Kong battle in The Junction</td>
 </tr>
 <tr>
 <td>Mario Kart World</td>
