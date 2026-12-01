@@ -35,9 +35,10 @@
 # dark): those images are backed normally. =1 allows unbound images on every GPU, =0 on none.
 #EDEN_NX2_SPARSE_UNBACKED=0
 # SPARSE_FAST (on): a GPU write into a Switch 2 sparse block that already has memory does not take
-# the backing locks. After Mario Kart World backs a course's terrain (about 3 GiB of blocks), the
-# writes that keep landing there were taking those locks to find the block already backed. =0
-# takes the locks on every write inside the sparse span.
+# the backing locks, and neither does a write that lands in the span but outside every sparse
+# region (Mario Kart World keeps fully backed GPU-only regions in those holes). After a course's
+# terrain is backed, the writes that keep landing in the span were taking those locks to find
+# nothing to allocate. =0 takes the locks on every write inside the sparse span.
 #EDEN_NX2_SPARSE_FAST=0
 # JIT_BLOCK_LIST (on; =0 off): the CPU JIT's compiled blocks are saved per game
 # (<cache>/nx2_jit/<title id>.bin, every 30 s and when emulation stops, as offsets from where the

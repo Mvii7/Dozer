@@ -9,9 +9,10 @@ and `=0` brings back the 2.0.0 code path.
 ## Unreleased
 
 - `EDEN_NX2_SPARSE_FAST` (on; `=0` off): a GPU write into a Switch 2 sparse block that already
-  has memory skips the backing locks, which the game's sparse map calls also take. Mario Kart
-  World's last stretch, once about 3 GiB of terrain is backed, went from 19.4 to 18.9 ms per
-  frame; Donkey Kong Bananza has no sparse regions.
+  has memory skips the backing locks, which the game's sparse map calls also take. A write
+  inside the span but outside every sparse region skips them too. Mario Kart World's last
+  stretch, once about 3 GiB of terrain is backed, went from 19.4 to 18.9 ms per frame; Donkey
+  Kong Bananza has no sparse regions.
 
 ## Dozer 0.2.3 (`v0.2.3`)
 

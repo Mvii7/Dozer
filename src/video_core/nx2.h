@@ -9,7 +9,6 @@
 #include <chrono>
 #include <cstdlib>
 #include <functional>
-#include <iterator>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -496,38 +495,44 @@ inline void Nx2SparseMarkSettled(u64 region_address, u64 block) noexcept {
     }
 }
 
-/// True when [gpu_address, +size) lies in one published region and every block it touches is settled.
+/// True when the write needs no backing. That is every sparse block it touches already having
+/// memory, or it touching none: fully backed GPU-only regions sit in the holes of the span, and
+/// a write there used to take both locks to find no region. A table published during the check
+/// still needs the locks, so a region created in a hole is not skipped from the table it replaced.
 inline bool Nx2SparseWriteSettled(u64 gpu_address, u64 size) noexcept {
     if (size == 0 || gpu_address + size < gpu_address) {
         return false;
     }
     const Nx2SparsePubTable* const table = g_nx2_sparse_pub.load(std::memory_order_acquire);
-    if (table == nullptr || table->regions.empty()) {
+    if (table == nullptr) {
         return false;
     }
-    const auto it = std::upper_bound(
-        table->regions.begin(), table->regions.end(), gpu_address,
-        [](u64 address, const Nx2SparsePubRegion& region) { return address < region.start; });
-    if (it == table->regions.begin()) {
-        return false;
-    }
-    const Nx2SparsePubRegion& region = *std::prev(it);
-    if (region.block_size == 0 || region.settled == nullptr || gpu_address < region.start ||
-        gpu_address + size > region.start + region.size) {
-        return false;
-    }
-    const u64 first = (gpu_address - region.start) / region.block_size;
-    const u64 last = (gpu_address + size - 1 - region.start) / region.block_size;
-    if (last >= region.block_count) {
-        return false;
-    }
-    for (u64 block = first; block <= last; ++block) {
-        const u64 word = region.settled[block >> 6].load(std::memory_order_acquire);
-        if (((word >> (block & 63)) & 1) == 0) {
+    const u64 end = gpu_address + size;
+    for (const Nx2SparsePubRegion& region : table->regions) {
+        if (region.start >= end) {
+            break;
+        }
+        if (region.start + region.size <= gpu_address) {
+            continue;
+        }
+        if (region.block_size == 0 || region.settled == nullptr) {
             return false;
         }
+        const u64 from = (std::max)(gpu_address, region.start);
+        const u64 to = (std::min)(end, region.start + region.size);
+        const u64 first = (from - region.start) / region.block_size;
+        const u64 last = (to - 1 - region.start) / region.block_size;
+        if (last >= region.block_count) {
+            return false;
+        }
+        for (u64 block = first; block <= last; ++block) {
+            const u64 word = region.settled[block >> 6].load(std::memory_order_acquire);
+            if (((word >> (block & 63)) & 1) == 0) {
+                return false;
+            }
+        }
     }
-    return true;
+    return g_nx2_sparse_pub.load(std::memory_order_acquire) == table;
 }
 
 inline void Nx2BackSparseWrite(u64 gpu_address, u64 size) {
@@ -535,7 +540,8 @@ inline void Nx2BackSparseWrite(u64 gpu_address, u64 size) {
         gpu_address >= g_nx2_sparse_high.load(std::memory_order_relaxed)) [[likely]] {
         return;
     }
-    // Inside the span, but the block already has memory: nothing to allocate.
+    // Inside the span, but nothing to allocate: the blocks already have memory, or no sparse
+    // region covers the write.
     if (Nx2SparseFastEnabled() && Nx2SparseWriteSettled(gpu_address, size)) {
         return;
     }

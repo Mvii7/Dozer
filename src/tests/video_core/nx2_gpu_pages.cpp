@@ -479,11 +479,24 @@ TEST_CASE("Sparse writes skip backing once a block is settled", "[video_core][nx
     Tegra::Nx2BackSparseWrite(Base + Block + 8, 16);
     REQUIRE(calls == 3);
 
+    // A hole in the span has no block to back, including a write that only clips a block that
+    // already has memory. One that clips a block with no memory still backs it.
     Tegra::Nx2AddSparseSpan(Base - (16ULL << 20), (16ULL << 20) + Block * 2);
     Tegra::Nx2BackSparseWrite(Base - 0x1000, 64);
+    REQUIRE(calls == 3);
+    Tegra::Nx2BackSparseWrite(Base - 32, 64);
+    REQUIRE(calls == 3);
+    Tegra::Nx2SparseRegionCreated(Base + Block * 4, Block, Block);
+    Tegra::Nx2AddSparseSpan(Base + Block * 4, Block);
+    Tegra::Nx2BackSparseWrite(Base + Block * 3, 64);
+    REQUIRE(calls == 3);
+    Tegra::Nx2BackSparseWrite(Base + Block * 4 - 32, 64);
     REQUIRE(calls == 4);
 
     Tegra::Nx2SparseRegionDestroyed(Base);
+    Tegra::Nx2BackSparseWrite(Base + 100, 64);
+    REQUIRE(calls == 4);
+    Tegra::Nx2SparseRegionCreated(Base, Block * 2, Block);
     Tegra::Nx2BackSparseWrite(Base + 100, 64);
     REQUIRE(calls == 5);
 }
