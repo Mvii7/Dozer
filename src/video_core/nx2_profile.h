@@ -317,7 +317,11 @@ enum class Counter : u32 {
     LightUniformIndirectDraws, ///< Of LightUniformDraws: indirect draws
     // Draws that could only go the uniform way but were set up in full, why (the first that applies):
     LightUniformMemory, ///< Cached writes other than constant buffer data, or a flush with none
-    LightUniformRanges, ///< More written ranges than the light state keeps
+    LightUniformRanges, ///< More written ranges than a uniform draw accepts
+    LightWriteRanges8,  ///< Draws that reached that check with 1-8 ranges
+    LightWriteRanges16, ///< ... 9-16
+    LightWriteRanges32, ///< ... 17-32
+    LightWriteRangesMore, ///< ... more than 32
     LightUniformSparse, ///< A write may have backed a sparse block that had no memory yet
     LightUniformCaches, ///< A write reached an image or a shader
     LightUniformBinds,       ///< A descriptor word changed in a slot bound elsewhere
@@ -712,7 +716,9 @@ inline void Report(const char* thread_name = "GPU thread") {
                             "{:.0f} handles, {:.0f} storage descriptors, {:.0f} TIC, {:.0f} TSC, "
                             "{:.0f} fell back; rewritten with the same value: {:.0f} handles, "
                             "{:.0f} storage descriptors; verified {:.0f} ({:.0f} mismatches; "
-                            "{:.0f} uniform slices moved, same bytes) (first register outside: {})",
+                            "{:.0f} uniform slices moved, same bytes) (first register outside: {}) | "
+                            "written ranges {:.0f} in 1-8, {:.0f} in 9-16, {:.0f} in 17-32, "
+                            "{:.0f} past 32",
                             counter(Counter::LightUniformDraws),
                             counter(Counter::LightUniformIndirectDraws),
                             counter(Counter::LightUniformMemory),
@@ -730,7 +736,11 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::LightUniformMismatches),
                             counter(Counter::LightUniformSlicesSame),
                             TopValues(histograms[static_cast<size_t>(Histogram::LightUniformBlocking)],
-                                      method, 6));
+                                      method, 6),
+                            counter(Counter::LightWriteRanges8),
+                            counter(Counter::LightWriteRanges16),
+                            counter(Counter::LightWriteRanges32),
+                            counter(Counter::LightWriteRangesMore));
         if (data.counters[static_cast<size_t>(Counter::LightStorageChanged)] != 0) {
             line += fmt::format(" | storage descriptors changed in {:.0f} draws ({:.0f} buffers; "
                                 "{:.0f} addresses, {:.0f} written, {:.0f} with handles too); "

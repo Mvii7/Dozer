@@ -1266,18 +1266,37 @@ void Maxwell3D::ProcessCBBind(size_t stage_index) {
 // two callers MSVC calls the helpers; T2, R1 sifir-1).
 MAXWELL3D_FORCE_INLINE void Maxwell3D::NoteLightWrite(GPUVAddr address, u32 size) {
     ++light.cb_writes;
+    if (size == 0 || light.written_count > light.written.size()) {
+        return;
+    }
     auto& written = light.written;
-    if (light.written_count != 0 && light.written_count <= written.size()) {
-        auto& [last_address, last_size] = written[light.written_count - 1];
-        if (last_address + last_size == address) {
-            last_size += size;
-            return;
+    const u32 stored = light.written_count;
+    // Every kept range: a write that continues the last one can still overlap an earlier one.
+    GPUVAddr begin = address;
+    GPUVAddr end = address + size;
+    u32 kept = 0;
+    for (u32 i = 0; i < stored; ++i) {
+        const GPUVAddr range_begin = written[i].first;
+        const GPUVAddr range_end = range_begin + written[i].second;
+        if (range_end < begin || end < range_begin) {
+            // kept stays at most i, so this does not overwrite a range not yet read.
+            written[kept++] = written[i];
+            continue;
+        }
+        if (range_begin < begin) {
+            begin = range_begin;
+        }
+        if (range_end > end) {
+            end = range_end;
         }
     }
-    if (light.written_count < written.size()) {
-        written[light.written_count] = {address, size};
+    const u64 span = end - begin;
+    if (kept >= written.size() || span > static_cast<u64>(~u32{0})) {
+        light.written_count = static_cast<u32>(written.size()) + 1;
+        return;
     }
-    light.written_count = (std::min)(light.written_count + 1, static_cast<u32>(written.size()) + 1);
+    written[kept] = {begin, static_cast<u32>(span)};
+    light.written_count = kept + 1;
 }
 
 MAXWELL3D_FORCE_INLINE void Maxwell3D::CbWriteImpl(GPUVAddr address, const u32* start_base,

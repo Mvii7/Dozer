@@ -400,6 +400,18 @@ void NoteDmaWrite(GPUVAddr address, u64 size) {
 // may have backed a sparse block that had no memory yet. One outside the sparse span, in a gap
 // between regions, or in a block that already has memory does not: the GPU mapping stays, and
 // BackSparseWrite has already run for this write (Nx2SparseWriteSettled).
+void NoteLightWriteRanges(u32 ranges) {
+    using Counter = VideoCommon::Nx2Profile::Counter;
+    if (!VideoCommon::Nx2Profile::Enabled() || ranges == 0) {
+        return;
+    }
+    const Counter counter = ranges <= 8    ? Counter::LightWriteRanges8
+                            : ranges <= 16 ? Counter::LightWriteRanges16
+                            : ranges <= 32 ? Counter::LightWriteRanges32
+                                           : Counter::LightWriteRangesMore;
+    VideoCommon::Nx2Profile::Add(counter, 1);
+}
+
 bool SparseWriteUnsettled(GPUVAddr address, u64 size) {
     if (size == 0 || address + size < address) {
         return false;
@@ -936,7 +948,8 @@ bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidat
         Profile::Add(Profile::Counter::LightUniformMemory, 1);
         return false;
     }
-    if (ranges > light.written.size()) {
+    NoteLightWriteRanges(ranges);
+    if (ranges > Tegra::Engines::Maxwell3D::LightTracking::WriteAccepted) {
         Profile::Add(Profile::Counter::LightUniformRanges, 1);
         return false;
     }
@@ -5006,7 +5019,8 @@ bool RasterizerVulkan::LightUniformOkB(GraphicsPipeline& pipeline, Tegra::Engine
         Profile::Add(Profile::Counter::LightUniformMemory, 1);
         return false;
     }
-    if (ranges > light.written.size()) {
+    NoteLightWriteRanges(ranges);
+    if (ranges > Tegra::Engines::Maxwell3D::LightTracking::WriteAccepted) {
         Profile::Add(Profile::Counter::LightUniformRanges, 1);
         return false;
     }

@@ -3293,9 +3293,15 @@ public:
         u64 same_writes{};
         u64 cb_writes{}; ///< Constant buffer data writes (ProcessCBMultiData), each one cached write
         u64 same_device{}; ///< Device address of the last same write counted (EDEN_NX2_SAME_SKIP)
-        /// The GPU ranges they wrote since the last draw, adjacent ones merged; written_count
-        /// past the array's size: more ranges than it keeps.
-        std::array<std::pair<GPUVAddr, u32>, 8> written{};
+        /// Slots kept so a profile can tell 17-32 ranges from more. The uniform path accepts
+        /// WriteAccepted of them (vk_rasterizer.cpp). The array is the engine's own light state:
+        /// StageCopyFrom copies it when a replica is made, not on a draw.
+        static constexpr u32 WriteSlots = 32;
+        static constexpr u32 WriteAccepted = 16;
+        /// The GPU ranges they wrote since the last draw. A write that overlaps or abuts one
+        /// already kept is merged into it, including one that is not the latest. written_count
+        /// past WriteSlots: more ranges than the array keeps.
+        std::array<std::pair<GPUVAddr, u32>, WriteSlots> written{};
         u32 written_count{};
         /// Constant buffer slots bound since the last draw, per stage (ProcessCBBind).
         std::array<u32, Regs::MaxShaderStage> rebound{};
