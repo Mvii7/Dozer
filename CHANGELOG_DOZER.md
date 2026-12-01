@@ -17,6 +17,14 @@ and `=0` brings back the 2.0.0 code path.
   - `EDEN_NX2_SUBMIT_DRAWS`: Switch 2 titles submit every 1024 draws instead of 4096 (from 512
     at a render pass boundary, or when the GPU has finished the previous submission). 1024 ran
     both games faster than 512.
+- Mario Kart World's texture cache on a 12 GB card (a video memory budget under 13 GiB): the
+  collector starts a margin under its critical line, instead of near 7 GB, so costly images are
+  no longer evicted and rebuilt with about 4 GB unused. The size is read from the first budget
+  check, as a 16 GB card's budget later shrinks to about 13.5 GB.
+- Mario Kart World's video decoder: after a movie ends the game acquires a frame for each
+  completed fence, so the images it releases are handed back as end-of-stream frames (ported from
+  Lichii). Before, an empty ring aborted the game (2162-0001) on an endless loading screen.
+  On for that title only; `EDEN_NX2_VDEC_EOS_DRAIN=0` turns it off.
 
 ## Dozer 0.2.2 (`v0.2.2`)
 
