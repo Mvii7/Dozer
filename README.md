@@ -6,7 +6,7 @@
   <br>
 </h1>
 
-<h4 align="center">Nintendo Switch 2 emulator for Windows, tuned for Donkey Kong Bananza with support
+<h4 align="center">Nintendo Switch 2 emulator tuned for Donkey Kong Bananza with support
 for other games.</h4>
 
 <p align="center">Not affiliated with Nintendo or the Eglantine project; please report problems in this
