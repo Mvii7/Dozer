@@ -3190,18 +3190,32 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 emit(0xe24000000000000fULL | predicate);
                 break;
             }
+            // The return PC is moved into the link register before the call, not always right
+            // before it: find that MOV with no write to its register in between.
+            std::optional<u32> link_reg;
+            for (u32 prior = index; prior-- > 0;) {
+                const Instruction& candidate = code[prior];
+                if ((candidate.words[0] & ~0x00ff0000U) == 0x00007802 &&
+                    candidate.words[1] == (index + 1) * 16 && candidate.words[2] == 0xf00) {
+                    const u32 reg = candidate.Bits(16, 8);
+                    bool clobbered = false;
+                    for (u32 between = prior + 1; between < index; ++between) {
+                        const u32 op = code[between].Bits(0, 12);
+                        clobbered |= code[between].Bits(16, 8) == reg ||
+                                     op == 0x947 || op == 0x944 || op == 0x950;
+                    }
+                    if (!clobbered && reg < 250) link_reg = reg;
+                    break;
+                }
+            }
             if (main_exited || index == 0 || insn.words[0] != 0x7944 ||
-                (insn.words[2] & ~0x3ffffU) != 0x03c00000 ||
-                (code[index - 1].words[0] & ~0x00ff0000U) != 0x00007802 ||
-                code[index - 1].Bits(16, 8) >= 250 ||
-                code[index - 1].words[1] != (index + 1) * 16 ||
-                code[index - 1].words[2] != 0xf00)
+                (insn.words[2] & ~0x3ffffU) != 0x03c00000 || !link_reg)
                 return fail(index, "native call linkage mode");
             const u64 raw = insn.words[1] | (u64{insn.words[2] & 0x3ffff} << 32);
             const s64 relative = static_cast<s64>(raw << 14) >> 14;
             const s64 target = s64{index} * 16 + 16 + relative;
             if (target < 0 || target % 16) return fail(index, "native call destination alignment");
-            const u32 link = code[index - 1].Bits(16, 8);
+            const u32 link = *link_reg;
             for (size_t call = 0; call < call_targets.size(); ++call) {
                 if (call_targets[call] == target / 16 && call_links[call] != link)
                     return fail(index, "native inconsistent call linkage");
