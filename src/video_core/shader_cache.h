@@ -98,6 +98,10 @@ protected:
     /// @return True no success, false on error
     bool RefreshStages(std::array<u64, NUM_PROGRAMS>& unique_hashes);
 
+    /// Task and mesh programs are translated with the mesh registers and the pass-through
+    /// geometry header, so pipelines are keyed by them too.
+    [[nodiscard]] u64 MeshStateHash() const;
+
     /// @brief Returns information about the current compute shader
     /// @return Pointer to a valid shader, nullptr on error
     const ShaderInfo* ComputeShader();
