@@ -506,6 +506,10 @@ private:
 
     void UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs);
 
+    /// Buffers for a mesh program running as compute. False skips the draw.
+    [[nodiscard]] bool PrepareMeshEmulation(GraphicsPipeline& pipeline, u32 groups);
+    void ReleaseMeshEmulationBuffers();
+
     Tegra::GPU& gpu;
     Tegra::MaxwellDeviceMemoryManager& device_memory;
 
@@ -515,6 +519,18 @@ private:
     Scheduler& scheduler;
 
     StagingBufferPool staging_pool;
+    /// Output of the mesh fallback, freed at the next frame. The arena is shared by the task
+    /// draws of one frame; its counter starts at zero.
+    std::vector<StagingBufferRef> mesh_emulation_buffers;
+    StagingBufferRef mesh_arena{};
+    StagingBufferRef mesh_arena_counter{};
+    bool mesh_arena_ready{};
+    struct MeshEmulationDraw {
+        bool active{};
+        u32 vertices{};
+        VkBuffer indirect{};
+        VkDeviceSize indirect_offset{};
+    } mesh_emulation_draw{};
     DescriptorPool descriptor_pool;
     GuestDescriptorQueue guest_descriptor_queue;
     ComputePassDescriptorQueue compute_pass_descriptor_queue;

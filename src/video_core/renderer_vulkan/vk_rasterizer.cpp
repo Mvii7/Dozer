@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <limits>
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
@@ -26,6 +27,7 @@
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
 #include "common/assert.h"
+#include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/exception.h"
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
@@ -755,6 +757,23 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
     }
     // update engine as channel may be different.
     pipeline->SetEngine(maxwell3d, gpu_memory);
+    if (maxwell3d->GetNativeMacroEngine().native_turing && maxwell3d->regs.IsMeshEnabled() &&
+        pipeline->IsEmulatedMesh()) {
+        if (indirect) {
+            pipeline->ClearMeshEmulationDraw();
+            mesh_emulation_draw = {};
+            report_failure("indirect emulated mesh draw");
+            return;
+        }
+        const u32 groups{MakeDrawParams(maxwell3d->draw_manager.draw_state, 1, is_indexed).num_vertices};
+        if (!PrepareMeshEmulation(*pipeline, groups)) {
+            report_failure("mesh emulation");
+            return;
+        }
+    } else {
+        pipeline->ClearMeshEmulationDraw();
+        mesh_emulation_draw = {};
+    }
     const u64 render_pass_begins = scheduler.RenderPassBegins();
     if (Profile::Scope scope{Profile::Zone::Configure}; !pipeline->Configure(is_indexed)) {
         report_failure("configure failed");
@@ -1603,8 +1622,21 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const DrawParams draw_params{MakeDrawParams(draw_state, num_instances, is_indexed)};
         const bool mesh{maxwell3d->GetNativeMacroEngine().native_turing &&
                         maxwell3d->regs.IsMeshEnabled()};
+        const MeshEmulationDraw emulation{mesh_emulation_draw};
 
-        scheduler.Record([draw_params, mesh](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([draw_params, mesh, emulation](vk::CommandBuffer cmdbuf) {
+            if (mesh && emulation.active) {
+                if (emulation.indirect) {
+                    cmdbuf.DrawIndirect(
+                        emulation.indirect,
+                        emulation.indirect_offset +
+                            Shader::Backend::SPIRV::MESH_EMULATION_DRAW_ARGS_OFFSET,
+                        1, 0);
+                } else if (emulation.vertices != 0) {
+                    cmdbuf.Draw(emulation.vertices, 1, 0, 0);
+                }
+                return;
+            }
             if (mesh) {
                 // The draw count is the number of task workgroups (one mesh workgroup when there
                 // is no task). An empty launch is a no-op.
@@ -2894,6 +2926,89 @@ void RasterizerVulkan::FlushCommands() {
     scheduler.Flush();
 }
 
+bool RasterizerVulkan::PrepareMeshEmulation(GraphicsPipeline& pipeline, u32 groups) {
+    mesh_emulation_draw = {};
+    pipeline.ClearMeshEmulationDraw();
+    if (!pipeline.IsEmulatedMesh()) {
+        return true;
+    }
+    groups = (std::min)(groups, device.GetMaxComputeWorkGroupCount()[0]);
+    if (groups == 0) {
+        return false;
+    }
+    const auto request = [&](u64 size, MemoryUsage usage) {
+        size = (std::max)(size, u64{16});
+        const StagingBufferRef ref{staging_pool.Request(size, usage, true)};
+        mesh_emulation_buffers.push_back(ref);
+        return ref;
+    };
+    if (!pipeline.MeshEmulationHasTask()) {
+        const u64 bytes{(std::max)(u64{groups} * pipeline.MeshEmulationBlockBytes(), u64{4})};
+        const StagingBufferRef output{request(bytes, MemoryUsage::DeviceLocal)};
+        pipeline.SetMeshEmulationOutput(output.buffer, output.offset, bytes, groups);
+        mesh_emulation_draw.active = true;
+        mesh_emulation_draw.vertices = groups * pipeline.MeshEmulationVerticesPerGroup();
+        return output.buffer != VK_NULL_HANDLE;
+    }
+    const u64 arena_bytes{(std::min)(device.GetMaxStorageBufferRange(),
+                                     static_cast<VkDeviceSize>(32) * 1024 * 1024)};
+    if (!mesh_arena_ready) {
+        mesh_arena = staging_pool.Request(arena_bytes, MemoryUsage::DeviceLocal, true);
+        mesh_arena_counter = staging_pool.Request(16, MemoryUsage::Upload, true);
+        if (mesh_arena_counter.mapped_span.size() >= 4) {
+            std::fill_n(mesh_arena_counter.mapped_span.begin(), 4, u8{0});
+        } else if (mesh_arena_counter.buffer) {
+            scheduler.RequestOutsideRenderPassOperationContext();
+            scheduler.Record([counter = mesh_arena_counter](vk::CommandBuffer cmdbuf) {
+                cmdbuf.FillBuffer(counter.buffer, counter.offset, 4, 0);
+            });
+        }
+        mesh_arena_ready = mesh_arena.buffer != VK_NULL_HANDLE &&
+                           mesh_arena_counter.buffer != VK_NULL_HANDLE;
+        if (!mesh_arena_ready) {
+            if (mesh_arena.buffer) {
+                staging_pool.FreeDeferred(mesh_arena);
+            }
+            if (mesh_arena_counter.buffer) {
+                staging_pool.FreeDeferred(mesh_arena_counter);
+            }
+            mesh_arena = {};
+            mesh_arena_counter = {};
+            return false;
+        }
+    }
+    const StagingBufferRef payload{
+        request(u64{groups} * pipeline.MeshEmulationPayloadStride() * 4, MemoryUsage::DeviceLocal)};
+    const StagingBufferRef offsets{request(u64{groups} * 4, MemoryUsage::DeviceLocal)};
+    const StagingBufferRef args{request(
+        Shader::Backend::SPIRV::MESH_EMULATION_ARGS_WORDS * sizeof(u32), MemoryUsage::DeviceLocal)};
+    const u32 words{static_cast<u32>((std::min)(arena_bytes / 4, u64{(std::numeric_limits<u32>::max)()}))};
+    pipeline.SetMeshEmulationOutput(mesh_arena.buffer, 0, arena_bytes, groups);
+    pipeline.SetMeshEmulationTaskBuffers(
+        {payload.buffer, payload.offset, u64{groups} * pipeline.MeshEmulationPayloadStride() * 4},
+        {offsets.buffer, offsets.offset, u64{groups} * 4},
+        {args.buffer, args.offset, Shader::Backend::SPIRV::MESH_EMULATION_ARGS_WORDS * sizeof(u32)},
+        {mesh_arena_counter.buffer, mesh_arena_counter.offset, sizeof(u32)}, words);
+    mesh_emulation_draw.active = true;
+    mesh_emulation_draw.indirect = args.buffer;
+    mesh_emulation_draw.indirect_offset = args.offset;
+    return true;
+}
+
+void RasterizerVulkan::ReleaseMeshEmulationBuffers() {
+    for (StagingBufferRef& ref : mesh_emulation_buffers) {
+        staging_pool.FreeDeferred(ref);
+    }
+    mesh_emulation_buffers.clear();
+    if (mesh_arena_ready) {
+        staging_pool.FreeDeferred(mesh_arena);
+        staging_pool.FreeDeferred(mesh_arena_counter);
+        mesh_arena = {};
+        mesh_arena_counter = {};
+        mesh_arena_ready = false;
+    }
+}
+
 void RasterizerVulkan::TickFrame() {
     if (split_draws) [[unlikely]] {
         if (SplitOnB()) {
@@ -2910,6 +3025,7 @@ void RasterizerVulkan::TickFrame() {
         ReleaseAnchorC();
     }
     NoteLightWork();
+    ReleaseMeshEmulationBuffers();
     draw_counter = 0;
     pipeline_cache.TickFrame();
     guest_descriptor_queue.TickFrame();
@@ -4940,6 +5056,7 @@ void RasterizerVulkan::SaveAnchorC(const StageDrawReader& in, std::span<const u3
 }
 
 void RasterizerVulkan::DrawB(bool is_indexed, u32 instance_count) {
+    mesh_emulation_draw = {};
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
     Tegra::Engines::Maxwell3D& mb = EngineB();
     // B's replica holds the draw's side state (the proxy's event record).
@@ -5352,6 +5469,10 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
     }
     // Update the engine: B's replica (the channel may be different).
     pipeline->SetEngine(&mb, gpu_memory);
+    if (params.reserved != 0 && pipeline->IsEmulatedMesh() && indirect) {
+        LOG_WARNING(HW_GPU, "Indirect mesh draw skipped: the compute fallback has no indirect launch");
+        return;
+    }
     if (pipeline->SplitJoins()) {
         // Texture / image buffers or transform feedback: the old setup, C parked (DrawKind::
         // Joined, done here: no packet). Whatever B sent before C ran first.
@@ -5368,6 +5489,10 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
             // every vertex stream (geometri-3).
             ForceVertexBinds(mb);
             geometry_reset_b = true;
+            if (params.reserved != 0 && pipeline->IsEmulatedMesh() &&
+                !PrepareMeshEmulation(*pipeline, params.num_vertices)) {
+                return;
+            }
             if (Profile::Scope scope{Profile::Zone::Configure}; !pipeline->Configure(is_indexed)) {
                 return;
             }
@@ -5874,6 +5999,7 @@ void RasterizerVulkan::StageDrawThunk(const u64* payload, u32 words) {
 }
 
 void RasterizerVulkan::PrepareDrawC(const StageDrawReader& in, const StageDrawParams& params) {
+    mesh_emulation_draw = {};
     // PrepareDraw's recording half: B's list replayed, the texture half (ConfigureTextures), or
     // a light draw checked and, failing, repaired; dynamic state, queries and the draw.
     namespace Profile = VideoCommon::Nx2Profile;
@@ -5944,6 +6070,20 @@ void RasterizerVulkan::PrepareDrawC(const StageDrawReader& in, const StageDrawPa
         // B's light decision says the handles are the anchor's.
         return pipeline.ConfigureTextures(in.WithHandles(pipeline.LastHandles()), mc);
     };
+    if (params.reserved != 0 && pipeline.IsEmulatedMesh()) {
+        if (params.command != StageCommand::Direct ||
+            !PrepareMeshEmulation(pipeline, params.num_vertices)) {
+            thread_local u32 logged{};
+            if (logged < 8) {
+                ++logged;
+                LOG_WARNING(HW_GPU, "Mesh draw skipped on the recording stage");
+            }
+            light_epoch_b.fetch_add(1, std::memory_order_seq_cst);
+            ReleaseAnchorC();
+            NoteStageSeq(head.seq);
+            return;
+        }
+    }
     bool set_up = true;
     bool configured = false;
     switch (head.kind) {
@@ -6122,7 +6262,20 @@ void RasterizerVulkan::RecordStageDraw(const StageDrawParams& params) {
             .first_index = params.first_index,
             .is_indexed = params.is_indexed,
         };
-        scheduler.Record([draw_params, mesh = params.reserved != 0](vk::CommandBuffer cmdbuf) {
+        const MeshEmulationDraw emulation{mesh_emulation_draw};
+        scheduler.Record([draw_params, mesh = params.reserved != 0, emulation](vk::CommandBuffer cmdbuf) {
+            if (mesh && emulation.active) {
+                if (emulation.indirect) {
+                    cmdbuf.DrawIndirect(
+                        emulation.indirect,
+                        emulation.indirect_offset +
+                            Shader::Backend::SPIRV::MESH_EMULATION_DRAW_ARGS_OFFSET,
+                        1, 0);
+                } else if (emulation.vertices != 0) {
+                    cmdbuf.Draw(emulation.vertices, 1, 0, 0);
+                }
+                return;
+            }
             if (mesh) {
                 if (draw_params.num_vertices != 0) {
                     cmdbuf.DrawMeshTasksEXT(draw_params.num_vertices, 1, 1);

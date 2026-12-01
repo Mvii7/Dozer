@@ -14,6 +14,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <span>
 #include <string>
 #include <type_traits>
@@ -30,6 +31,7 @@
 #include "video_core/renderer_vulkan/vk_descriptor_buffer.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
+#include "video_core/renderer_vulkan/vk_mesh_emulation.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
@@ -102,7 +104,35 @@ public:
         PipelineStatistics* pipeline_statistics, RenderPassCache& render_pass_cache,
         const GraphicsPipelineCacheKey& key,
         std::shared_ptr<const GraphicsShaderModules> modules,
-        const std::array<const Shader::Info*, NUM_STAGES>& infos);
+        const std::array<const Shader::Info*, NUM_STAGES>& infos,
+        std::optional<MeshEmulationSetup> mesh_emulation);
+
+    [[nodiscard]] bool IsEmulatedMesh() const noexcept {
+        return mesh_emulation.has_value();
+    }
+
+    [[nodiscard]] bool MeshEmulationHasTask() const noexcept {
+        return mesh_emulation && mesh_emulation->has_task;
+    }
+
+    [[nodiscard]] u32 MeshEmulationVerticesPerGroup() const noexcept {
+        return mesh_emulation ? mesh_emulation->VerticesPerGroup() : 0;
+    }
+
+    [[nodiscard]] u64 MeshEmulationBlockBytes() const noexcept {
+        return mesh_emulation ? mesh_emulation->BlockBytes() : 0;
+    }
+
+    [[nodiscard]] u32 MeshEmulationPayloadStride() const noexcept {
+        return mesh_emulation ? mesh_emulation->payload_stride : 0;
+    }
+
+    /// Buffers for the draw Configure is about to record. groups is the task or mesh workgroups.
+    void SetMeshEmulationOutput(VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size, u32 groups);
+    void SetMeshEmulationTaskBuffers(MeshEmulationBuffer payload, MeshEmulationBuffer offsets,
+                                     MeshEmulationBuffer args, MeshEmulationBuffer counter,
+                                     u32 capacity_words);
+    void ClearMeshEmulationDraw() noexcept;
 
     bool HasDynamicVertexInput() const noexcept { return key.state.dynamic_vertex_input; }
     bool SupportsAlphaToCoverage() const noexcept {
@@ -533,6 +563,21 @@ private:
     VkShaderStageFlags push_constant_stages{VK_SHADER_STAGE_ALL_GRAPHICS};
     bool uses_push_descriptor{false};
     bool uses_descriptor_buffer{false};
+
+    std::optional<MeshEmulationSetup> mesh_emulation;
+    MeshEmulationBuffer mesh_output{};
+    std::array<MeshEmulationBuffer, 4> mesh_task_buffers{};
+    u32 mesh_groups{};
+    u32 mesh_capacity_words{};
+    VkDescriptorSet mesh_descriptor_set{VK_NULL_HANDLE};
+    vk::ShaderModule mesh_vertex_module;
+    vk::ShaderModule distribution_module;
+    vk::Pipeline mesh_compute_pipeline;
+    vk::Pipeline task_compute_pipeline;
+    vk::Pipeline distribution_pipeline;
+    vk::DescriptorSetLayout distribution_set_layout;
+    vk::PipelineLayout distribution_layout;
+    DescriptorAllocator distribution_allocator;
 };
 
 } // namespace Vulkan
