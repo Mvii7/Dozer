@@ -347,7 +347,6 @@ private:
 
     const Device* device{};
     bool is_compute{};
-    bool is_compute{};
     bool is_mesh{};
     bool mesh_emulation{};
     boost::container::small_vector<VkDescriptorSetLayoutBinding, 32> bindings;
