@@ -373,6 +373,15 @@ struct System::Impl {
         if (params.program_id != 0) {
             program_id = params.program_id;
         }
+        // Yoshi and the Mysterious Book (0400245021D2C000) triggers unmapped reads during save
+        // loading without reactive flushing; apply before Dynarmic and Vulkan initialize.
+        if (program_id == 0x0400245021D2C000ULL &&
+            Settings::values.use_reactive_flushing.UsingGlobal() &&
+            !Settings::values.use_reactive_flushing.GetValue()) {
+            LOG_INFO(Core, "Yoshi and the Mysterious Book: enabling reactive flushing");
+            Settings::values.use_reactive_flushing.SetGlobal(false);
+            Settings::values.use_reactive_flushing.SetValue(true);
+        }
 
         // The Switch 2 counter runs at 31.25 MHz and its SDK converts ticks with that constant
         // (nn::os::GetSystemTickFrequency, TickManager::ConvertToTimeSpan/ConvertToTick). At 19.2 MHz
