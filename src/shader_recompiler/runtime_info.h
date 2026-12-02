@@ -89,6 +89,8 @@ struct RuntimeInfo {
     /// Generics a mesh program wrote once per primitive. The fragment stage reads them with
     /// PerPrimitiveEXT.
     std::bitset<32> per_primitive_generics{};
+    /// Whether a mesh program is paired with a task program (provides a task payload).
+    bool mesh_has_task{};
     std::map<IR::Attribute, IR::Attribute> previous_stage_legacy_stores_mapping;
 
     bool convert_depth_mode{};
