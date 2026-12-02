@@ -117,11 +117,14 @@ void KeplerCompute::ProcessNativeReportSemaphore(u32 argument) {
                               : reduction == 6 ? (old_value | payload)
                                                : (old_value ^ payload);
             memory_manager.Write<u32>(address, value);
+            VideoCommon::Nx2AcquireWho::Note(address,
+                                             VideoCommon::Nx2AcquireWho::Kind::ComputeReport);
         });
         return;
     }
     VideoCommon::Nx2ModeDiag::SourceScope diag_source{
         VideoCommon::Nx2ModeDiag::Source::ComputeReport};
+    VideoCommon::Nx2AcquireWho::Note(address, VideoCommon::Nx2AcquireWho::Kind::ComputeReport);
     rasterizer->Query(address, VideoCommon::QueryType::Payload,
                       one_word ? VideoCommon::QueryPropertiesFlags::IsAFence
                                : VideoCommon::QueryPropertiesFlags::HasTimeout,
@@ -385,6 +388,8 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                         }
                         const u32 value = memory_manager.Read<u32>(address) + payload;
                         memory_manager.Write<u32>(address, value);
+                        VideoCommon::Nx2AcquireWho::Note(address,
+                                                         VideoCommon::Nx2AcquireWho::Kind::QmdAdd);
                         if (const auto device = memory_manager.GpuToCpuAddress(address)) {
                             Tegra::Nx2SemaphoreWaiters::Get().OnWrite(*device, value,
                                                                 Tegra::Nx2LatchSource::QmdAdd);
@@ -409,12 +414,16 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                         }
                         const u32 value = (std::max)(memory_manager.Read<u32>(address), payload);
                         memory_manager.Write<u32>(address, value);
+                        VideoCommon::Nx2AcquireWho::Note(address,
+                                                         VideoCommon::Nx2AcquireWho::Kind::QmdMax);
                         if (const auto device = memory_manager.GpuToCpuAddress(address)) {
                             Tegra::Nx2SemaphoreWaiters::Get().OnWrite(*device, value,
                                                                 Tegra::Nx2LatchSource::QmdMax);
                         }
                     });
                 } else if (four_words) {
+                    VideoCommon::Nx2AcquireWho::Note(address,
+                                                     VideoCommon::Nx2AcquireWho::Kind::QmdQuery);
                     rasterizer->Query(address, VideoCommon::QueryType::Payload,
                         VideoCommon::QueryPropertiesFlags::IsAFence | VideoCommon::QueryPropertiesFlags::HasTimeout,
                         payload, 0);
@@ -426,6 +435,8 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                     if (watch != 0 && (address & ~u64{0xf}) == (watch & ~u64{0xf})) {
                         LOG_INFO(HW_GPU, "Semaphore watch: QMD release {:#x} = {:#x} flags {:#x}", address, payload, flags);
                     }
+                    VideoCommon::Nx2AcquireWho::Note(address,
+                                                     VideoCommon::Nx2AcquireWho::Kind::QmdQuery);
                     rasterizer->Query(address, VideoCommon::QueryType::Payload,
                         VideoCommon::QueryPropertiesFlags::IsAFence, payload, 0);
                 }

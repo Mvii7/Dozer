@@ -575,14 +575,19 @@ void CountNoDrain(u64 NoDrainStats::*counter) {
 }
 
 /// EDEN_NX2_GPU_PROFILE: an acquire CheckWithoutDrain left not met, which then drained.
-/// `launch`: a compute launch was still queued (its QMD releases are not noted at the front).
-/// `met`: the word met the acquire once the back had run. The top channel and semaphore pairs
+/// `met_back`: the word met once the back had run the queued methods. `met_done`: the acquire
+/// went on, including when only the fence callbacks in ReleaseFences wrote it. `kind` is the
+/// release that wrote this semaphore during that window. The top channel and semaphore pairs
 /// are logged every 10 s.
-void NoteNotMetAcquire(s32 channel, GPUVAddr address, bool launch, bool met) {
+void NoteNotMetAcquire(s32 channel, GPUVAddr address, bool met_back, bool met_done,
+                       VideoCommon::Nx2AcquireWho::Kind kind) {
+    using Kind = VideoCommon::Nx2AcquireWho::Kind;
     struct Key {
         s32 channel;
         GPUVAddr address;
-        bool operator==(const Key&) const = default;
+        bool operator==(const Key& other) const {
+            return channel == other.channel && address == other.address;
+        }
     };
     struct Hash {
         size_t operator()(const Key& key) const noexcept {
@@ -592,8 +597,10 @@ void NoteNotMetAcquire(s32 channel, GPUVAddr address, bool launch, bool met) {
     };
     struct Agg {
         u64 count{};
-        u64 met_after{};
-        u64 launch{};
+        u64 back{};
+        u64 fence{};
+        u64 waiting{};
+        std::array<u64, static_cast<size_t>(Kind::Count)> kinds{};
     };
     thread_local std::unordered_map<Key, Agg, Hash> pairs;
     thread_local std::chrono::steady_clock::time_point next{};
@@ -602,8 +609,17 @@ void NoteNotMetAcquire(s32 channel, GPUVAddr address, bool launch, bool met) {
     if (pairs.size() < 64 || pairs.contains(key)) {
         Agg& agg = pairs[key];
         ++agg.count;
-        agg.met_after += met ? 1 : 0;
-        agg.launch += launch ? 1 : 0;
+        if (met_back) {
+            ++agg.back;
+        } else if (met_done) {
+            ++agg.fence;
+        } else {
+            ++agg.waiting;
+        }
+        const size_t index = static_cast<size_t>(kind);
+        if (index < agg.kinds.size()) {
+            ++agg.kinds[index];
+        }
     } else {
         ++dropped;
     }
@@ -619,24 +635,35 @@ void NoteNotMetAcquire(s32 channel, GPUVAddr address, bool launch, bool met) {
         return a.second.count > b.second.count;
     });
     u64 count = 0;
-    u64 met_after = 0;
-    u64 launch_queued = 0;
+    u64 back = 0;
+    u64 fence = 0;
+    u64 waiting = 0;
     std::string line;
     for (size_t i = 0; i < top.size(); ++i) {
         count += top[i].second.count;
-        met_after += top[i].second.met_after;
-        launch_queued += top[i].second.launch;
+        back += top[i].second.back;
+        fence += top[i].second.fence;
+        waiting += top[i].second.waiting;
         if (i >= 6) {
             continue;
         }
-        line += fmt::format("{}ch {} {:#x}: {} (met after drain {}, compute launch queued {})",
-                            i == 0 ? "" : "; ", top[i].first.channel, top[i].first.address,
-                            top[i].second.count, top[i].second.met_after, top[i].second.launch);
+        size_t most = 0;
+        for (size_t k = 1; k < top[i].second.kinds.size(); ++k) {
+            if (top[i].second.kinds[k] > top[i].second.kinds[most]) {
+                most = k;
+            }
+        }
+        line += fmt::format(
+            "{}ch {} {:#x}: {} (back {}, fence {}, waiting {}, {})", i == 0 ? "" : "; ",
+            top[i].first.channel, top[i].first.address, top[i].second.count, top[i].second.back,
+            top[i].second.fence, top[i].second.waiting,
+            VideoCommon::Nx2AcquireWho::KindNames[most]);
     }
     LOG_INFO(HW_GPU,
-             "Not-met acquires in 10 s: {} ({} met once the back ran, {} with a compute launch "
-             "still queued, {} past the 64 pairs kept); top channel/semaphore: {}",
-             count + dropped, met_after, launch_queued, dropped, line.empty() ? "none" : line);
+             "Not-met acquires in 10 s: {} classified ({} met when the back finished, {} met by "
+             "a fence after it, {} still waiting), {} past the 64 pairs kept; top "
+             "channel/semaphore: {}",
+             count, back, fence, waiting, dropped, line.empty() ? "none" : line);
     pairs.clear();
     dropped = 0;
     next = now + std::chrono::seconds{10};
@@ -1207,9 +1234,6 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
             CountNoDrain(&NoDrainStats::drain_not_met);
         }
         const bool not_met = check == AcquireCheck::NotMet;
-        const bool launch_queued =
-            not_met && VideoCommon::Nx2Profile::Enabled() &&
-            VideoCommon::GpuSplit::Get().ComputeLaunchQueued();
         if (sync_diag) {
             SyncDiag::GetFront().NoteAcquire(false);
         }
@@ -1232,19 +1256,25 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
                                                ? SyncDiag::DrainWhy::NotMet
                                                : t_drain_why);
         }
+        const bool note_who = not_met && VideoCommon::Nx2Profile::Enabled();
+        if (note_who) {
+            VideoCommon::Nx2AcquireWho::Arm(acquire.address);
+        }
         DrainBack(VideoCommon::Nx2Profile::DrainSite::PullerAcquire);
         const s64 drain_end = sync_drain ? SyncDiag::NowNs() : 0;
         const u32 current = ReadSemaphoreWord(dma_pusher, acquire.address);
+        const bool met_back = acquire.Matches(current);
         PeekAfter(dma_pusher, peek, acquire.address, acquire.operation, acquire.value, current);
-        CountUnmet(unmet, acquire.Matches(current));
-        if (not_met && VideoCommon::Nx2Profile::Enabled()) {
-            NoteNotMetAcquire(dma_pusher.channel_state.bind_id, acquire.address, launch_queued,
-                              acquire.Matches(current));
-        }
+        CountUnmet(unmet, met_back);
         if (sync_drain) {
-            EndAcquireDrain(*sync_drain, drain_end, acquire.Matches(current));
+            EndAcquireDrain(*sync_drain, drain_end, met_back);
         }
-        if (acquire.Matches(current)) {
+        if (met_back) {
+            if (note_who) {
+                VideoCommon::Nx2AcquireWho::Disarm();
+                NoteNotMetAcquire(dma_pusher.channel_state.bind_id, acquire.address, true, true,
+                                  VideoCommon::Nx2AcquireWho::Take());
+            }
             PeekMet(dma_pusher, peek, acquire.value);
             return;
         }
@@ -1260,7 +1290,14 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
             waiters.Add(this, *device, acquire.value, acquire.operation, word);
         }
         dma_pusher.rasterizer->ReleaseFences();
-        if (!waiters.Latched(this) && !acquire.Matches(ReadSemaphoreWord(dma_pusher, acquire.address))) {
+        const bool waiting = !waiters.Latched(this) &&
+                             !acquire.Matches(ReadSemaphoreWord(dma_pusher, acquire.address));
+        if (note_who) {
+            VideoCommon::Nx2AcquireWho::Disarm();
+            NoteNotMetAcquire(dma_pusher.channel_state.bind_id, acquire.address, false, !waiting,
+                              VideoCommon::Nx2AcquireWho::Take());
+        }
+        if (waiting) {
             pending_acquire = acquire;
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::AcquireWaits, 1);
             if (sync_diag) {
@@ -1323,6 +1360,7 @@ void Puller::ProcessSemaphoreRelease(DmaPusher& dma_pusher) {
     const GPUVAddr sequence_address{regs.semaphore_address.SemaphoreAddress()};
     const u32 payload = regs.semaphore_release;
     OnBack([rasterizer = dma_pusher.rasterizer, sequence_address, payload] {
+        VideoCommon::Nx2AcquireWho::Note(sequence_address, VideoCommon::Nx2AcquireWho::Kind::Puller);
         rasterizer->Query(sequence_address, VideoCommon::QueryType::Payload,
                           VideoCommon::QueryPropertiesFlags::IsAFence, payload, 0);
     });
@@ -1361,6 +1399,7 @@ void Puller::ProcessSemaphoreExecute(DmaPusher& dma_pusher, u32 argument) {
     }
     if (operation == 1) { // RELEASE
         OnBack([rasterizer = dma_pusher.rasterizer, address, payload] {
+            VideoCommon::Nx2AcquireWho::Note(address, VideoCommon::Nx2AcquireWho::Kind::Puller);
             rasterizer->Query(address, VideoCommon::QueryType::Payload,
                               VideoCommon::QueryPropertiesFlags::IsAFence, payload, 0);
         });
