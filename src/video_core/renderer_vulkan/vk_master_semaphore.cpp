@@ -126,7 +126,14 @@ void MasterSemaphore::Wait(u64 tick) {
         }
     } catch (const vk::Exception& exception) {
         // The throw ends the process; say why first (a device loss reached nothing else here).
-        LOG_CRITICAL(Render_Vulkan, "Waiting for GPU tick {} failed: {}", tick, exception.what());
+        const u64 stuck = gpu_tick.load(std::memory_order_relaxed) + 1;
+        LOG_CRITICAL(Render_Vulkan,
+                     "Waiting for GPU tick {} failed: {} (last completed {}, submitted {})", tick,
+                     exception.what(), stuck - 1, submitted_tick.load(std::memory_order_relaxed));
+        LOG_CRITICAL(Render_Vulkan,
+                     "Work recorded on stuck tick {} (D draw vs ps w h fmt, C dispatch "
+                     "key 0 grid):{}",
+                     stuck, GpuWorkRing::Get().DumpTick(stuck));
         throw;
     }
 
