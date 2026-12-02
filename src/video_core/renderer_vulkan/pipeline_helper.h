@@ -261,13 +261,15 @@ public:
     }
 
     /// Storage buffer appended after the program bindings. The guest descriptor queue writes it
-    /// last, and both the compute dispatch and the vertex shader see it.
-    void AddMeshEmulationOutput(u32 binding_index) {
+    /// last, and the given stages see it.
+    void AddMeshEmulationOutput(u32 binding_index,
+                                VkShaderStageFlags stage_flags = VK_SHADER_STAGE_VERTEX_BIT |
+                                                                 VK_SHADER_STAGE_COMPUTE_BIT) {
         bindings.push_back({
             .binding = binding_index,
             .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
             .descriptorCount = 1,
-            .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_COMPUTE_BIT,
+            .stageFlags = stage_flags,
             .pImmutableSamplers = nullptr,
         });
         entries.push_back({

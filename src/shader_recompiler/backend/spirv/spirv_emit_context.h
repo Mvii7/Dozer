@@ -415,6 +415,7 @@ public:
     Id mesh_task_offsets_buffer{};
     Id mesh_task_args_buffer{};
     Id mesh_group_index{}; ///< this workgroup's index within its task
+    Id mesh_search_remaining{};
 
     Id load_const_func_u8{};
     Id load_const_func_u16{};

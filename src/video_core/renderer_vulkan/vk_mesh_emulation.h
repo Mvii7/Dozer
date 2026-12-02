@@ -10,7 +10,7 @@
 
 namespace Vulkan {
 
-/// One storage buffer of a mesh-emulation draw (output, task payload, offsets, arguments, counter).
+/// One storage buffer of a mesh-emulation draw (output, task payload, offsets, arguments).
 struct MeshEmulationBuffer {
     VkBuffer buffer{};
     VkDeviceSize offset{};
