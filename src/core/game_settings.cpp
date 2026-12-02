@@ -126,13 +126,6 @@ void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& rend
         case TitleID::NinjaGaidenRagebound:
             Settings::values.use_squashed_iterated_blend = true;
             break;
-        case TitleID::YoshiMysteriousBook:
-            // Without reactive flushing, loading a save stalls or reads unmapped memory.
-            if (Settings::values.use_reactive_flushing.UsingGlobal()) {
-                Settings::values.use_reactive_flushing.SetGlobal(false);
-                Settings::values.use_reactive_flushing.SetValue(true);
-            }
-            break;
         default:
             break;
     }
