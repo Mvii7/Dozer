@@ -6,13 +6,17 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
-## Unreleased
+## Dozer 0.2.4 (`v0.2.4`)
 
 - `EDEN_NX2_SPARSE_FAST` (on; `=0` off): a GPU write into a Switch 2 sparse block that already
   has memory skips the backing locks, which the game's sparse map calls also take. A write
   inside the span but outside every sparse region skips them too. Mario Kart World's last
   stretch, once about 3 GiB of terrain is backed, went from 19.4 to 18.9 ms per frame; Donkey
   Kong Bananza has no sparse regions.
+- `EDEN_NX2_FRONT_QMD` (split front, on by default, `=0` off): mirrors native QMD semaphore
+  releases on the front thread so later greater-or-equal acquires can be satisfied without
+  draining the back thread.
+- `EDEN_NX2_STAGE_COMPUTE` and `EDEN_NX2_HLE_RENDER_ENABLE` are now on by default (`=0` off).
 
 ## Dozer 0.2.3 (`v0.2.3`)
 
@@ -167,9 +171,6 @@ and `=0` brings back the 2.0.0 code path.
   fit), and the memory totals it reads leave the remote memory out. Only for this title. Ported from Lichii.
 - Profile: the memory stage's light draws in parts on cut a (`light geometry`, `index bind`,
   `vertex bind`, `light queries`, `light uniform`, `uniform storage/update/binds/record`).
-- `EDEN_NX2_FRONT_QMD` (split front, on by default, `=0` off): mirrors native QMD semaphore
-  releases on the front thread so later greater-or-equal acquires can be satisfied without
-  draining the back thread.
 - `EDEN_NX2_STAGE_COMPUTE` (back stages, cut a, on by default, `=0` off): the compute engine's
   methods run on BC, the stage that owns the caches, in the stream's order, instead of on A with
   the stages parked. Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a
