@@ -23,7 +23,7 @@
 
 namespace Tegra {
 
-/// Front-thread mirror of NativeQmdScheduler (EDEN_NX2_FRONT_QMD=1). Reads QMD releases when
+/// Front-thread mirror of NativeQmdScheduler (EDEN_NX2_FRONT_QMD, on unless =0). Reads QMD releases when
 /// KeplerCompute queues a launch so GpuSplit can satisfy later greater-or-equal acquires without
 /// draining the back thread.
 class FrontQmd {
@@ -33,7 +33,7 @@ public:
     static bool Enabled() {
         static const bool enabled = [] {
             const char* value = std::getenv("EDEN_NX2_FRONT_QMD");
-            return value != nullptr && value[0] == '1';
+            return value == nullptr || value[0] != '0';
         }();
         return enabled;
     }

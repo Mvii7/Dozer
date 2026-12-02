@@ -899,7 +899,7 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
     const bool pass_through = Nx2Stages::Get().mode == 3;
     {
         const char* value = std::getenv("EDEN_NX2_STAGE_COMPUTE");
-        const bool wanted = value != nullptr && value[0] == '1';
+        const bool wanted = value == nullptr || value[0] != '0';
         stage_compute = wanted && Nx2Stages::Get().mode == 1 && !Nx2Stages::Get().cut_c;
         if (wanted) {
             LOG_INFO(HW_GPU, "GPU back stages: compute engine {} (EDEN_NX2_STAGE_COMPUTE=1)",
