@@ -70,9 +70,9 @@ DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader
             VK_SHADER_STAGE_GEOMETRY_BIT,
             VK_SHADER_STAGE_FRAGMENT_BIT,
         };
-        const VkShaderStageFlags stage{infos[index].is_task   ? VK_SHADER_STAGE_TASK_BIT_EXT
-                                       : infos[index].is_mesh ? VK_SHADER_STAGE_MESH_BIT_EXT
-                                                              : stages.at(index)};
+        const VkShaderStageFlagBits stage{infos[index].is_task   ? VK_SHADER_STAGE_TASK_BIT_EXT
+                                          : infos[index].is_mesh ? VK_SHADER_STAGE_MESH_BIT_EXT
+                                                                 : stages.at(index)};
         builder.Add(infos[index], stage);
     }
     return builder;
