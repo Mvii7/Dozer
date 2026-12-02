@@ -981,6 +981,17 @@ private:
     /// enable or frequency changed, or the state was invalidated) finds it here without hashing
     /// into vertex_memo.
     std::array<VertexBufferMemo, NUM_VERTEX_BUFFERS> vertex_stream_memo{};
+    /// EDEN_NX2_FIND_MEMO=1: recent FindBuffer results by caching page, valid while
+    /// buffer_layout_epoch holds (every page_table change bumps it).
+    struct FindMemo {
+        u64 page{~u64{0}};
+        u64 layout_epoch{~u64{0}};
+        DAddr begin{};
+        DAddr end{};
+        BufferId buffer_id{};
+        bool sparse_compatible{};
+    };
+    std::array<FindMemo, 256> find_memos{};
 
     boost::container::small_vector<BufferCopy, 4> upload_copies;
 

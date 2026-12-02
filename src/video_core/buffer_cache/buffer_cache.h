@@ -3199,7 +3199,25 @@ BufferId BufferCache<P>::FindBuffer(DAddr device_addr, u32 size, bool sparse_com
     if (device_addr == 0) {
         return NULL_BUFFER_ID;
     }
+    static const int find_memo_mode = [] {
+        const char* value = std::getenv("EDEN_NX2_FIND_MEMO");
+        return value == nullptr   ? 0
+               : value[0] == '2' ? 2
+               : value[0] == '1' ? 1
+                                 : 0;
+    }();
     const u64 page = device_addr >> CACHING_PAGEBITS;
+    FindMemo* memo = nullptr;
+    bool memo_hit = false;
+    if (find_memo_mode != 0 && !fence_accurate) {
+        memo = &find_memos[page & (find_memos.size() - 1)];
+        memo_hit = memo->page == page && memo->layout_epoch == buffer_layout_epoch &&
+                   device_addr >= memo->begin && device_addr + size <= memo->end &&
+                   (memo->sparse_compatible || !sparse_compatible);
+        if (memo_hit && find_memo_mode == 1) {
+            return memo->buffer_id;
+        }
+    }
     const BufferId buffer_id = page_table[page];
     if (buffer_id) {
         Buffer& buffer = slot_buffers[buffer_id];
@@ -3208,16 +3226,27 @@ BufferId BufferCache<P>::FindBuffer(DAddr device_addr, u32 size, bool sparse_com
             if (should_sync) {
                 SynchronizeBufferWrites(buffer);
             }
-            bool usable = true;
+            bool sparse = true;
             if constexpr (requires { buffer.IsSparseCompatible(); }) {
-                if (sparse_compatible && !buffer.IsSparseCompatible()) {
-                    usable = false;
-                }
+                sparse = buffer.IsSparseCompatible();
             }
-            if (usable) {
+            if (!sparse_compatible || sparse) {
+                if (memo != nullptr) {
+                    if (memo_hit && memo->buffer_id != buffer_id) {
+                        LOG_ERROR(HW_GPU,
+                                  "EDEN_NX2_FIND_MEMO: {:#x}+{:#x} remembered {}, found {}",
+                                  device_addr, size, memo->buffer_id.index, buffer_id.index);
+                    }
+                    *memo = {page, buffer_layout_epoch, buffer.CpuAddr(),
+                             buffer.CpuAddr() + buffer.SizeBytes(), buffer_id, sparse};
+                }
                 return buffer_id;
             }
         }
+    }
+    if (memo_hit) {
+        LOG_ERROR(HW_GPU, "EDEN_NX2_FIND_MEMO: {:#x}+{:#x} remembered {}, missed page_table",
+                  device_addr, size, memo->buffer_id.index);
     }
     return CreateBuffer(device_addr, size, sparse_compatible);
 }
