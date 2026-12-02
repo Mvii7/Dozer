@@ -302,11 +302,70 @@ void GpuSplit::NoteSemaphoreWrite(u64 device_address, u32 payload, bool known) {
     // After the macro writes held (EDEN_NX2_WRITE_BATCH): the release may be among them.
     const u64 position = WritePosition();
     semaphore_writes.insert_or_assign(device_address & ~u64{3},
-                                      SemaphoreWrite{position, payload, known});
+                                      SemaphoreWrite{position, payload, known, false});
     if (Nx2SyncDiag::On() && position != sync_diag_position) {
         // Once per release (a 16-byte one notes two words): when the back gets past it.
         sync_diag_position = position;
         const u64 words = position - consumed.load(std::memory_order_acquire);
+        Defer([sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
+        sync_diag_position = WritePosition();
+    }
+}
+
+void GpuSplit::NoteSemaphoreMax(u64 device_address, u32 payload) {
+    const u64 done = consumed.load(std::memory_order_acquire);
+    if (semaphore_writes.size() >= semaphore_writes_limit) {
+        std::erase_if(semaphore_writes,
+                      [done](const auto& entry) { return entry.second.position <= done; });
+        semaphore_writes_limit = (std::max)(size_t{1024}, semaphore_writes.size() * 2);
+    }
+    const u64 aligned = device_address & ~u64{3};
+    u32 bound = payload;
+    if (const auto it = semaphore_writes.find(aligned);
+        it != semaphore_writes.end() && it->second.position > done &&
+        (it->second.known || it->second.at_least)) {
+        bound = (std::max)(it->second.payload, payload);
+    }
+    const u64 position = WritePosition();
+    semaphore_writes.insert_or_assign(aligned, SemaphoreWrite{position, bound, false, true});
+    if (Nx2SyncDiag::On() && position != sync_diag_position) {
+        sync_diag_position = position;
+        const u64 words = position - done;
+        Defer([sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
+        sync_diag_position = WritePosition();
+    }
+}
+
+void GpuSplit::NoteSemaphoreAdd(u64 device_address, u32 delta, bool (*read_memory)(void*, u32&),
+                                void* context) {
+    const u64 done = consumed.load(std::memory_order_acquire);
+    if (semaphore_writes.size() >= semaphore_writes_limit) {
+        std::erase_if(semaphore_writes,
+                      [done](const auto& entry) { return entry.second.position <= done; });
+        semaphore_writes_limit = (std::max)(size_t{1024}, semaphore_writes.size() * 2);
+    }
+    const u64 aligned = device_address & ~u64{3};
+    u32 bound = 0;
+    bool at_least = false;
+    if (const auto it = semaphore_writes.find(aligned);
+        it != semaphore_writes.end() && it->second.position > done) {
+        if ((it->second.known || it->second.at_least) &&
+            delta <= ~u32{0} - it->second.payload) {
+            bound = it->second.payload + delta;
+            at_least = true;
+        }
+    } else if (unknown_write_position <= done && read_memory != nullptr) {
+        u32 current = 0;
+        if (read_memory(context, current) && delta <= ~u32{0} - current) {
+            bound = current + delta;
+            at_least = true;
+        }
+    }
+    const u64 position = WritePosition();
+    semaphore_writes.insert_or_assign(aligned, SemaphoreWrite{position, bound, false, at_least});
+    if (Nx2SyncDiag::On() && position != sync_diag_position) {
+        sync_diag_position = position;
+        const u64 words = position - done;
         Defer([sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
         sync_diag_position = WritePosition();
     }
@@ -328,7 +387,7 @@ std::optional<GpuSplit::QueuedSemaphoreWrite> GpuSplit::QueuedSemaphoreWriteAt(
         it->second.position <= consumed.load(std::memory_order_acquire)) {
         return std::nullopt;
     }
-    return QueuedSemaphoreWrite{it->second.payload, it->second.known,
+    return QueuedSemaphoreWrite{it->second.payload, it->second.known, it->second.at_least,
                                 compute_launch_position > it->second.position};
 }
 
@@ -840,10 +899,10 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
     const bool pass_through = Nx2Stages::Get().mode == 3;
     {
         const char* value = std::getenv("EDEN_NX2_STAGE_COMPUTE");
-        const bool wanted = value != nullptr && value[0] == '1';
+        const bool wanted = value == nullptr || value[0] != '0';
         stage_compute = wanted && Nx2Stages::Get().mode == 1 && !Nx2Stages::Get().cut_c;
         if (wanted) {
-            LOG_INFO(HW_GPU, "GPU back stages: compute engine {} (EDEN_NX2_STAGE_COMPUTE=1)",
+            LOG_INFO(HW_GPU, "GPU back stages: compute engine {} (EDEN_NX2_STAGE_COMPUTE=0: off)",
                      stage_compute ? "on BC, in order, without a join"
                                    : "in joins (needs EDEN_NX2_BACK_STAGES=1 and cut a alone)");
         }

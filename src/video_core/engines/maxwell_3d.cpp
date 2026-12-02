@@ -1068,6 +1068,7 @@ void Maxwell3D::StampQueryResult(Core::System& system, u64 payload, bool long_qu
     } else {
         memory_manager.Write<u32>(sequence_address, static_cast<u32>(payload));
     }
+    VideoCommon::Nx2AcquireWho::Note(sequence_address, VideoCommon::Nx2AcquireWho::Kind::Report3D);
 }
 
 void Maxwell3D::ProcessQueryGet() {
@@ -1089,6 +1090,8 @@ void Maxwell3D::ProcessQueryGet() {
         if (regs.report_semaphore.query.short_query != 0) {
             flags |= VideoCommon::QueryPropertiesFlags::IsAFence;
         }
+        VideoCommon::Nx2AcquireWho::Note(sequence_address,
+                                         VideoCommon::Nx2AcquireWho::Kind::Report3D);
         rasterizer->Query(sequence_address, query_type, flags, payload, subreport);
         break;
     case Regs::ReportSemaphore::Operation::Acquire:
@@ -1097,6 +1100,8 @@ void Maxwell3D::ProcessQueryGet() {
         UNIMPLEMENTED_MSG("Unimplemented query operation ACQUIRE");
         break;
     case Regs::ReportSemaphore::Operation::ReportOnly:
+        VideoCommon::Nx2AcquireWho::Note(sequence_address,
+                                         VideoCommon::Nx2AcquireWho::Kind::Report3D);
         rasterizer->Query(sequence_address, query_type, flags, payload, subreport);
         break;
     case Regs::ReportSemaphore::Operation::Trap:
