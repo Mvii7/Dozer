@@ -902,7 +902,7 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
         const bool wanted = value == nullptr || value[0] != '0';
         stage_compute = wanted && Nx2Stages::Get().mode == 1 && !Nx2Stages::Get().cut_c;
         if (wanted) {
-            LOG_INFO(HW_GPU, "GPU back stages: compute engine {} (EDEN_NX2_STAGE_COMPUTE=1)",
+            LOG_INFO(HW_GPU, "GPU back stages: compute engine {} (EDEN_NX2_STAGE_COMPUTE=0: off)",
                      stage_compute ? "on BC, in order, without a join"
                                    : "in joins (needs EDEN_NX2_BACK_STAGES=1 and cut a alone)");
         }
