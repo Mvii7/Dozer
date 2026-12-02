@@ -40,9 +40,9 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     fence_accurate = Settings::IsGPUFenceBehaviorAccurate();
     if (const char* value = std::getenv("EDEN_NX2_ON_DEMAND_DOWNLOADS");
         value != nullptr && value[0] == '1') {
-        LOG_INFO(HW_GPU, "Buffer downloads: on demand ({})",
-                 OnDemandDownloads() ? "read traps, no fence copy of CPU-read pages"
-                                     : "ignored, read traps are off");
+        // Read traps are decided once a guest memory manager exists, so this line cannot say
+        // whether they are on yet.
+        LOG_INFO(HW_GPU, "Buffer downloads: on demand when read traps are on");
     }
     // EDEN_NX2_GPU_WRITTEN_FILTER: read once, here (after the switches file is loaded).
     const int written_filter = Nx2GpuWrittenFilter();
@@ -362,9 +362,66 @@ void BufferCache<P>::NoteDeferredRead(DAddr addr, u64 size) {
 }
 
 template <class P>
+void BufferCache<P>::AppendOnDemandReadRanges(
+    boost::container::small_vector<std::pair<DAddr, u64>, 16>& ranges, DAddr device_addr,
+    u64 size) {
+    ranges.emplace_back(device_addr, size);
+    cpu_read_ranges.ForEach([&](DAddr lower, DAddr upper) {
+        gpu_modified_ranges.ForEachInRange(lower, upper - lower, [&](DAddr start, DAddr end) {
+            if (start == device_addr && end == device_addr + size) {
+                return;
+            }
+            ranges.emplace_back(start, end - start);
+        });
+    });
+}
+
+void BufferCache<P>::ReleaseOnDemandPages(DAddr device_addr, u64 size) {
+    if (!OnDemandDownloads() || size == 0) {
+        return;
+    }
+    const DAddr page_end = Common::AlignUp(device_addr + size, Core::DEVICE_PAGESIZE);
+    DAddr run = 0;
+    u64 run_size = 0;
+    const auto release_run = [&] {
+        if (run_size == 0) {
+            return;
+        }
+        // Gone from the armed set, so the next GPU write protects these pages again.
+        read_trapped_ranges.Subtract(run, run_size);
+        device_memory.DisarmReadTraps(run, run_size);
+        run_size = 0;
+    };
+    for (DAddr page = Common::AlignDown(device_addr, Core::DEVICE_PAGESIZE); page < page_end;
+         page += Core::DEVICE_PAGESIZE) {
+        if (gpu_modified_ranges.Intersects(page, Core::DEVICE_PAGESIZE)) {
+            release_run();
+            continue;
+        }
+        if (run_size == 0) {
+            run = page;
+        }
+        run_size += Core::DEVICE_PAGESIZE;
+    }
+    release_run();
+}
+
 void BufferCache<P>::DownloadMemory(DAddr device_addr, u64 size) {
     if (deferred_copy_back_sets != 0) [[unlikely]] {
         NoteDeferredRead(device_addr, size);
+    }
+    // Set by DownloadMemoryForRead for this call only. Any other flush keeps its own range:
+    // folding every CPU-read GPU write into it would wait out copies the caller did not ask for.
+    if (std::exchange(on_demand_read_flush, false)) {
+        boost::container::small_vector<std::pair<DAddr, u64>, 16> ranges;
+        AppendOnDemandReadRanges(ranges, device_addr, size);
+        for (const auto& [addr, range_size] : ranges) {
+            ForEachBufferInRange(addr, range_size, [&](BufferId, Buffer& buffer) {
+                DownloadBufferMemory(buffer, addr, range_size);
+            });
+            ReleaseOnDemandPages(addr, range_size);
+        }
+        return;
     }
     ForEachBufferInRange(device_addr, size, [&](BufferId, Buffer& buffer) {
         DownloadBufferMemory(buffer, device_addr, size);
@@ -376,11 +433,13 @@ std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(DAddr 
                                                                          u64 size) {
     namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
     if constexpr (IS_OPENGL || !USE_MEMORY_MAPS) {
+        on_demand_read_flush = OnDemandDownloads();
         DownloadMemory(device_addr, size);
         return std::nullopt;
     } else {
         if (!runtime.CanSubmitForRead()) {
             AsyncReadback::Add(AsyncReadback::g_stats.fallbacks, 1);
+            on_demand_read_flush = OnDemandDownloads();
             DownloadMemory(device_addr, size);
             return std::nullopt;
         }
@@ -390,8 +449,16 @@ std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(DAddr 
         WriteRunReadDownloads();
         // Early downloads still to record are of older writes: they go first.
         RecordEarlyDownloads();
-        const std::array own{std::pair<DAddr, u64>{device_addr, size}};
-        RecordReadDownload(own, false);
+        if (OnDemandDownloads()) {
+            // The guest walks the pages it reads. Copy every one still holding GPU writes in
+            // this download, or each page is its own sync with the GPU thread.
+            boost::container::small_vector<std::pair<DAddr, u64>, 16> ranges;
+            AppendOnDemandReadRanges(ranges, device_addr, size);
+            RecordReadDownload(ranges, false);
+        } else {
+            const std::array own{std::pair<DAddr, u64>{device_addr, size}};
+            RecordReadDownload(own, false);
+        }
         std::optional<VideoCore::ReadPoint> point;
         for (const ReadDownload& download : read_downloads) {
             if (download.write_ranges.Intersects(device_addr, size)) {
@@ -706,6 +773,13 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                         memory_tracker.ForEachDownloadRange(page, Core::DEVICE_PAGESIZE, true,
                                                             [](u64, u64) {});
                     }
+                }
+            }
+            if (OnDemandDownloads()) {
+                // The pages this read brought back. Left protected, the guest faults on each
+                // of them and syncs the GPU again.
+                for (const auto& [start, end] : landed) {
+                    ReleaseOnDemandPages(start, end - start);
                 }
             }
             // Only this download brought these (newer ones skip what it brings).

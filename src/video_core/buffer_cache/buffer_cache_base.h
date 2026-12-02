@@ -388,6 +388,15 @@ public:
 
     void DownloadMemory(DAddr device_addr, u64 size);
 
+    /// CPU-read ranges that still hold GPU writes, after `device_addr`. One read downloads them
+    /// together (EDEN_NX2_ON_DEMAND_DOWNLOADS).
+    void AppendOnDemandReadRanges(boost::container::small_vector<std::pair<DAddr, u64>, 16>& ranges,
+                                  DAddr device_addr, u64 size);
+
+    /// Pages in this range whose GPU writes were just copied out: the guest can read them, and
+    /// the next GPU write arms the trap again.
+    void ReleaseOnDemandPages(DAddr device_addr, u64 size);
+
     /// EDEN_NX2_ASYNC_READBACK: DownloadMemory for a guest CPU read, on the GPU thread, without
     /// waiting for the host GPU. Returns where the read's bytes are (the tick to wait for and the
     /// newest download the read lands), nothing once guest memory is up to date there. The bytes
@@ -583,10 +592,12 @@ public:
     }
 
     /// EDEN_NX2_ON_DEMAND_DOWNLOADS=1: a page the CPU has read is not copied back at later fences.
-    /// The next read of a GPU write there flushes it (read traps). Lichii does this for native
-    /// titles (QueueFenceDownload only queues preflushable marks; Ampere never sets them, and
-    /// GetFlushArea does not leave a mark that skips the next flush). Off unless set to 1, and
-    /// only while read traps are on: without them a skipped fence copy would be read stale.
+    /// The next read of a GPU write there flushes it (read traps). One such read copies every
+    /// CPU-read GPU write still outstanding and disarms those pages, so the reads that follow
+    /// it are not each a sync with the GPU. Lichii does this for native titles (QueueFenceDownload
+    /// only queues preflushable marks; Ampere never sets them, and one flush downloads every
+    /// CPU-read range). Off unless set to 1, and only while read traps are on: without them a
+    /// skipped fence copy would be read stale.
     [[nodiscard]] bool OnDemandDownloads() const {
         static const bool enabled = [] {
             const char* value = std::getenv("EDEN_NX2_ON_DEMAND_DOWNLOADS");
@@ -1059,6 +1070,8 @@ private:
     /// The first of them a fence held back (DeferCopyBacks), until the next commit
     size_t deferred_copy_back_sets{};
     u64 deferred_reads{};
+    /// DownloadMemoryForRead: this DownloadMemory copies every CPU-read GPU write, then clears.
+    bool on_demand_read_flush = false;
 
     /// A read fetches [addr, addr + size): counts it if a fence held its data back.
     void NoteDeferredRead(DAddr addr, u64 size);
