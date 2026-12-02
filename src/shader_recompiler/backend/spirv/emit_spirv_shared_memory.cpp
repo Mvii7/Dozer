@@ -28,12 +28,6 @@ std::pair<Id, Id> ExtractArgs(EmitContext& ctx, Id offset, u32 mask, u32 count) 
     const Id count_id{ctx.Const(count)};
     return {bit, count_id};
 }
-
-void OrderForWarp(EmitContext& ctx) {
-    ctx.OpMemoryBarrier(ctx.Const(static_cast<u32>(spv::Scope::Subgroup)),
-                        ctx.Const(static_cast<u32>(spv::MemorySemanticsMask::AcquireRelease |
-                                                   spv::MemorySemanticsMask::WorkgroupMemory)));
-}
 } // Anonymous namespace
 
 Id EmitLoadSharedU8(EmitContext& ctx, Id offset) {
@@ -126,7 +120,6 @@ void EmitWriteSharedU8(EmitContext& ctx, Id offset, Id value) {
     } else {
         ctx.OpFunctionCall(ctx.void_id, ctx.shared_store_u8_func, offset, value);
     }
-    OrderForWarp(ctx);
 }
 
 void EmitWriteSharedU16(EmitContext& ctx, Id offset, Id value) {
@@ -136,7 +129,6 @@ void EmitWriteSharedU16(EmitContext& ctx, Id offset, Id value) {
     } else {
         ctx.OpFunctionCall(ctx.void_id, ctx.shared_store_u16_func, offset, value);
     }
-    OrderForWarp(ctx);
 }
 
 void EmitWriteSharedU32(EmitContext& ctx, Id offset, Id value) {
@@ -149,14 +141,12 @@ void EmitWriteSharedU32(EmitContext& ctx, Id offset, Id value) {
         pointer = ctx.OpAccessChain(ctx.shared_u32, ctx.shared_memory_u32, word_offset);
     }
     ctx.OpStore(pointer, value);
-    OrderForWarp(ctx);
 }
 
 void EmitWriteSharedU64(EmitContext& ctx, Id offset, Id value) {
     if (ctx.uses_explicit_workgroup_layout) {
         const Id pointer{Pointer(ctx, ctx.shared_u32x2, ctx.shared_memory_u32x2, offset, 3)};
         ctx.OpStore(pointer, value);
-        OrderForWarp(ctx);
         return;
     }
     const Id shift{ctx.Const(2U)};
@@ -166,14 +156,12 @@ void EmitWriteSharedU64(EmitContext& ctx, Id offset, Id value) {
     const Id rhs_pointer{ctx.OpAccessChain(ctx.shared_u32, ctx.shared_memory_u32, next_offset)};
     ctx.OpStore(lhs_pointer, ctx.OpCompositeExtract(ctx.U32[1], value, 0U));
     ctx.OpStore(rhs_pointer, ctx.OpCompositeExtract(ctx.U32[1], value, 1U));
-    OrderForWarp(ctx);
 }
 
 void EmitWriteSharedU128(EmitContext& ctx, Id offset, Id value) {
     if (ctx.uses_explicit_workgroup_layout) {
         const Id pointer{Pointer(ctx, ctx.shared_u32x4, ctx.shared_memory_u32x4, offset, 4)};
         ctx.OpStore(pointer, value);
-        OrderForWarp(ctx);
         return;
     }
     const Id shift{ctx.Const(2U)};
@@ -183,7 +171,6 @@ void EmitWriteSharedU128(EmitContext& ctx, Id offset, Id value) {
         const Id pointer{ctx.OpAccessChain(ctx.shared_u32, ctx.shared_memory_u32, index)};
         ctx.OpStore(pointer, ctx.OpCompositeExtract(ctx.U32[1], value, i));
     }
-    OrderForWarp(ctx);
 }
 
 } // namespace Shader::Backend::SPIRV
