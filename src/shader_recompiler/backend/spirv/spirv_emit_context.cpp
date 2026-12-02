@@ -1865,7 +1865,6 @@ void EmitContext::DefineMeshEmulationOutput() {
             define(runtime_info.mesh_task_offsets_binding, "mesh_emulation_task_offsets");
         mesh_task_args_buffer =
             define(runtime_info.mesh_task_args_binding, "mesh_emulation_task_args");
-        const Id private_u32{TypePointer(spv::StorageClass::Private, U32[1])};
         mesh_group_index = AddGlobalVariable(private_u32, spv::StorageClass::Private);
         this->Name(mesh_group_index, "mesh_group_index");
         mesh_search_remaining = AddGlobalVariable(private_u32, spv::StorageClass::Private);
