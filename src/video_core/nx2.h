@@ -355,14 +355,6 @@ inline std::atomic<u64> g_nx2_sparse_high{0};
 struct Nx2SparsePubTable;
 inline std::atomic<const Nx2SparsePubTable*> g_nx2_sparse_pub{nullptr};
 
-inline void Nx2SetSparseBacking(Nx2SparseBackingHandler handler) {
-    std::scoped_lock lk{g_nx2_sparse_backing_mutex};
-    g_nx2_sparse_backing = std::move(handler);
-    g_nx2_sparse_low.store(~u64{0});
-    g_nx2_sparse_high.store(0);
-    g_nx2_sparse_pub.store(nullptr, std::memory_order_release);
-}
-
 /// Widens the span that writes are checked against (a new lazily backed region).
 inline void Nx2AddSparseSpan(u64 gpu_address, u64 size) {
     u64 low = g_nx2_sparse_low.load();
@@ -407,6 +399,21 @@ struct Nx2SparsePubTable {
 /// Tables replaced while a write may still read them (g_nx2_sparse_state_mutex). Freed by
 /// Nx2ClearSparseRegions, when no GPU thread of the previous session is left.
 inline std::vector<std::unique_ptr<const Nx2SparsePubTable>> g_nx2_sparse_retired;
+
+inline void Nx2SetSparseBacking(Nx2SparseBackingHandler handler) {
+    {
+        std::scoped_lock lk{g_nx2_sparse_backing_mutex};
+        g_nx2_sparse_backing = std::move(handler);
+        g_nx2_sparse_low.store(~u64{0});
+        g_nx2_sparse_high.store(0);
+    }
+    std::scoped_lock state_lk{g_nx2_sparse_state_mutex};
+    const Nx2SparsePubTable* const old =
+        g_nx2_sparse_pub.exchange(nullptr, std::memory_order_acq_rel);
+    if (old != nullptr) {
+        g_nx2_sparse_retired.emplace_back(old);
+    }
+}
 
 inline bool Nx2SparseFastEnabled() {
     static const bool enabled = [] {
