@@ -115,8 +115,11 @@ namespace Kernel {
                 const int prio = v != nullptr ? std::atoi(v) : -1;
                 return prio >= 0 && prio <= Svc::LowestThreadPriority ? prio : -1;
             }();
+            constexpr u64 OrbitalsProgramId = 0x040032B023CA4000ULL;
             const KProcess* process = thread->GetOwnerProcess();
-            if (process == nullptr || !process->IsApplication() || (Setting() == Default && !process->IsSwitch2())) {
+            if (process == nullptr || !process->IsApplication() ||
+                (Setting() == Default &&
+                 (!process->IsSwitch2() || process->GetProgramId() == OrbitalsProgramId))) {
                 return None;
             }
             if (forced >= 0) {
@@ -1206,9 +1209,11 @@ namespace Kernel {
             RestorePriority(kernel, this);
         }
         if (boost_note) {
-            LockBoost::Note(this, LockBoost::Priority(this));
-            if (LockBoost::Mode() == 1) {
-                RestorePriority(kernel, this);
+            if (const s32 boost = LockBoost::Priority(this); boost != LockBoost::None) {
+                LockBoost::Note(this, boost);
+                if (LockBoost::Mode() == 1) {
+                    RestorePriority(kernel, this);
+                }
             }
         }
     }
@@ -1280,9 +1285,11 @@ namespace Kernel {
             // highest priority waiter on the lock.
             }
         if (*out_has_waiters && LockBoost::Mode() != 0 && !is_kernel_address_key_) {
-            LockBoost::Note(next_lock_owner, LockBoost::Priority(next_lock_owner));
-            if (LockBoost::Mode() == 1) {
-                RestorePriority(kernel, next_lock_owner);
+            if (const s32 boost = LockBoost::Priority(next_lock_owner); boost != LockBoost::None) {
+                LockBoost::Note(next_lock_owner, boost);
+                if (LockBoost::Mode() == 1) {
+                    RestorePriority(kernel, next_lock_owner);
+                }
             }
         }
 
