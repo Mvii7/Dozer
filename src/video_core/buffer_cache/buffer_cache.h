@@ -376,6 +376,7 @@ void BufferCache<P>::AppendOnDemandReadRanges(
     });
 }
 
+template <class P>
 void BufferCache<P>::ReleaseOnDemandPages(DAddr device_addr, u64 size) {
     if (!OnDemandDownloads() || size == 0) {
         return;
@@ -406,6 +407,7 @@ void BufferCache<P>::ReleaseOnDemandPages(DAddr device_addr, u64 size) {
     release_run();
 }
 
+template <class P>
 void BufferCache<P>::DownloadMemory(DAddr device_addr, u64 size) {
     if (deferred_copy_back_sets != 0) [[unlikely]] {
         NoteDeferredRead(device_addr, size);
