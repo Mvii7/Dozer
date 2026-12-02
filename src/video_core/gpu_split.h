@@ -215,6 +215,11 @@ public:
     [[nodiscard]] bool UnknownSemaphoreWriteQueued() const {
         return unknown_write_position > consumed.load(std::memory_order_acquire);
     }
+    /// Whether a compute launch NoteComputeLaunch noted may not have run yet. Its QMD releases
+    /// are not in the semaphore notes; an acquire of one is not met until the back runs it.
+    [[nodiscard]] bool ComputeLaunchQueued() const {
+        return compute_launch_position > consumed.load(std::memory_order_acquire);
+    }
 
     /// Whether the back ran everything published (so while the split is off). Any thread.
     [[nodiscard]] bool BackCaughtUp() const {

@@ -4,11 +4,15 @@
 // SPDX-FileCopyrightText: 2022 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <cstdlib>
 #include <optional>
 #include <string>
+#include <unordered_map>
+#include <vector>
 
 #include "common/assert.h"
 #include "common/logging.h"
@@ -568,6 +572,74 @@ void CountNoDrain(u64 NoDrainStats::*counter) {
              stats.late);
     stats = NoDrainStats{};
     stats.next = now + std::chrono::seconds{10};
+}
+
+/// EDEN_NX2_GPU_PROFILE: an acquire CheckWithoutDrain left not met, which then drained.
+/// `launch`: a compute launch was still queued (its QMD releases are not noted at the front).
+/// `met`: the word met the acquire once the back had run. The top channel and semaphore pairs
+/// are logged every 10 s.
+void NoteNotMetAcquire(s32 channel, GPUVAddr address, bool launch, bool met) {
+    struct Key {
+        s32 channel;
+        GPUVAddr address;
+        bool operator==(const Key&) const = default;
+    };
+    struct Hash {
+        size_t operator()(const Key& key) const noexcept {
+            return static_cast<size_t>(static_cast<u64>(static_cast<u32>(key.channel)) ^
+                                       (key.address * 0x9e3779b97f4a7c15ULL));
+        }
+    };
+    struct Agg {
+        u64 count{};
+        u64 met_after{};
+        u64 launch{};
+    };
+    thread_local std::unordered_map<Key, Agg, Hash> pairs;
+    thread_local std::chrono::steady_clock::time_point next{};
+    thread_local u64 dropped = 0;
+    const Key key{channel, address};
+    if (pairs.size() < 64 || pairs.contains(key)) {
+        Agg& agg = pairs[key];
+        ++agg.count;
+        agg.met_after += met ? 1 : 0;
+        agg.launch += launch ? 1 : 0;
+    } else {
+        ++dropped;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (next == std::chrono::steady_clock::time_point{}) {
+        next = now + std::chrono::seconds{10};
+    }
+    if (now < next) {
+        return;
+    }
+    std::vector<std::pair<Key, Agg>> top(pairs.begin(), pairs.end());
+    std::ranges::sort(top, [](const auto& a, const auto& b) {
+        return a.second.count > b.second.count;
+    });
+    u64 count = 0;
+    u64 met_after = 0;
+    u64 launch_queued = 0;
+    std::string line;
+    for (size_t i = 0; i < top.size(); ++i) {
+        count += top[i].second.count;
+        met_after += top[i].second.met_after;
+        launch_queued += top[i].second.launch;
+        if (i >= 6) {
+            continue;
+        }
+        line += fmt::format("{}ch {} {:#x}: {} (met after drain {}, compute launch queued {})",
+                            i == 0 ? "" : "; ", top[i].first.channel, top[i].first.address,
+                            top[i].second.count, top[i].second.met_after, top[i].second.launch);
+    }
+    LOG_INFO(HW_GPU,
+             "Not-met acquires in 10 s: {} ({} met once the back ran, {} with a compute launch "
+             "still queued, {} past the 64 pairs kept); top channel/semaphore: {}",
+             count + dropped, met_after, launch_queued, dropped, line.empty() ? "none" : line);
+    pairs.clear();
+    dropped = 0;
+    next = now + std::chrono::seconds{10};
 }
 
 // Checks a greater-or-equal acquire (or an equal one, NoDrainEqual) without draining the split. The words Switch 2 syncs on only
@@ -1134,6 +1206,10 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
         } else if (check == AcquireCheck::NotMet) {
             CountNoDrain(&NoDrainStats::drain_not_met);
         }
+        const bool not_met = check == AcquireCheck::NotMet;
+        const bool launch_queued =
+            not_met && VideoCommon::Nx2Profile::Enabled() &&
+            VideoCommon::GpuSplit::Get().ComputeLaunchQueued();
         if (sync_diag) {
             SyncDiag::GetFront().NoteAcquire(false);
         }
@@ -1161,6 +1237,10 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
         const u32 current = ReadSemaphoreWord(dma_pusher, acquire.address);
         PeekAfter(dma_pusher, peek, acquire.address, acquire.operation, acquire.value, current);
         CountUnmet(unmet, acquire.Matches(current));
+        if (not_met && VideoCommon::Nx2Profile::Enabled()) {
+            NoteNotMetAcquire(dma_pusher.channel_state.bind_id, acquire.address, launch_queued,
+                              acquire.Matches(current));
+        }
         if (sync_drain) {
             EndAcquireDrain(*sync_drain, drain_end, acquire.Matches(current));
         }
