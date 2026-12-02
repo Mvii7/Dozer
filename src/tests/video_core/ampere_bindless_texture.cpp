@@ -178,3 +178,33 @@ TEST_CASE("Ampere: the surface, gradient, reduction and conversion forms of Orbi
         REQUIRE(lowered);
     }
 }
+
+TEST_CASE("Ampere: three-source immediate IADD3 preserves negative literals", "[video_core]") {
+    const auto lowered = Lower({{0x04047810, 0xffffffffU, 0x07ffe007, 0x000fc400}});
+    REQUIRE(lowered);
+    bool checked_add = false;
+    for (const u64 word : lowered.instructions) {
+        if ((word >> 52) == 0x5c1) {
+            REQUIRE(((word >> 48) & 1) == 0);
+            REQUIRE(((word >> 49) & 1) == 0);
+            checked_add = true;
+            break;
+        }
+    }
+    REQUIRE(checked_add);
+}
+
+TEST_CASE("Ampere: register IMAD with negated addend lowers", "[video_core]") {
+    const auto lowered = Lower({{0x02037224, 0x00000003, 0x078e0a05, 0x000fca00}});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+}
+
+TEST_CASE("Ampere: uniform-handle TEX rejects spans crossing into the uniform bank",
+          "[video_core]") {
+    // 2D 4-component sample (mask 0xf): dest=R215 would write R215..R216, touching UR0 (R216).
+    REQUIRE_FALSE(Lower({{0x03d77f60, 0x30000402, 0x0c1e0f06, 0x10014200}}));
+    // 3D source coordinate pair (in_a=2) starting at R215 reads R215..R216, touching UR0 (R216).
+    REQUIRE_FALSE(Lower({{0xd7047f60, 0x50000402, 0x0c1e0f06, 0x10014200}}));
+}
+

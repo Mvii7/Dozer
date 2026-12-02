@@ -573,9 +573,15 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 emit(base(0x5c10000000000000ULL) | (u64{insn.Bits(64, 8)} << 8) | (u64{250} << 20));
                 break;
             }
-            if ((insn.words[2] & ~0x2ffU) != 0x078e0000 || (insn.words[1] & ~0xffU))
+            if ((insn.words[2] & ~0xaffU) != 0x078e0000 || (insn.words[1] & ~0xffU))
                 return fail(index, "native integer register multiply mode");
-            multiply_low(insn.Bits(24, 8), insn.Bits(32, 8), insn.Bits(64, 8), false);
+            u32 c = insn.Bits(64, 8);
+            if (insn.Bits(75, 1) && c != 255) {
+                emit(0x5c10000000000000ULL | predicate | 252 | (u64{255} << 8) | (u64{c} << 20) |
+                     (u64{1} << 48));
+                c = 252;
+            }
+            multiply_low(insn.Bits(24, 8), insn.Bits(32, 8), c, false);
             break;
         }
         case 0x225: { // IMAD.WIDE.U32, register multiplier and 64-bit addend pair
@@ -2045,9 +2051,19 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                     if (i < in_a) return source_a == 255 ? 255U : source_a + i;
                     return source_b == 255 ? 255U : source_b + (i - in_a);
                 };
-                if ((source_a != 255 && source_a + in_a > 246) ||
-                    (count > in_a && source_b != 255 && source_b + (count - in_a) > 246))
+                const u32 register_limit = uses_uniform_bank ? 216U : 246U;
+                if ((source_a != 255 && source_a + in_a > register_limit) ||
+                    (count > in_a && source_b != 255 && source_b + (count - in_a) > register_limit))
                     return false;
+                const u32 components = static_cast<u32>(std::popcount(mask));
+                const u32 dest_span = insn.Bits(79, 1) ? (!split && components > 2 ? 2U : 1U)
+                                                       : (split ? (std::min)(components, 2U) : components);
+                if (dest != 255 && static_cast<u32>(dest) + dest_span > register_limit)
+                    return false;
+                if (split && components > 2) {
+                    const u32 second_span = insn.Bits(79, 1) ? 1U : components - 2U;
+                    if (second_dest + second_span > register_limit) return false;
+                }
                 const u32 texture_handle = opcode == 0x361 ? value(coordinates) : handle;
                 if (bindless && texture_handle >= 246) return false;
                 const u32 binding = insn.Bits(54, 5);
@@ -2080,7 +2096,6 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                      (u64{insn.Bits(90, 1)} << 49) | (u64{depth_compare} << 50) | (u64{7} << 51) |
                      (u64{offsets} << 54) | (u64{lod} << 55));
                 }
-                const u32 components = static_cast<u32>(std::popcount(mask));
                 if (insn.Bits(79, 1)) {
                     // FP16 results: (c0, c1) packed into the first destination, (c2, c3) into
                     // the second (F2F writes the half in the low 16 bits; ISCADD merges).
@@ -2760,8 +2775,10 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             // Third source, optionally negated (bit 75; 63 and 72 negate b and a).
             if (insn.Bits(64, 8) != 255 && (insn.Bits(73, 4) & ~4U) == 0 && insn.Bits(77, 7) == 0x7f && insn.Bits(84, 7) == 0x7f) {
                 const u32 b = operand(1, false);
+                // In the immediate form bit 63 is the literal's sign bit, not the negation of b.
                 emit(0x5c10000000000000ULL | predicate | 250 | (u64{insn.Bits(24, 8)} << 8) |
-                    (u64{b} << 20) | (u64{insn.Bits(63, 1)} << 48) | (u64{insn.Bits(72, 1)} << 49));
+                    (u64{b} << 20) | (u64{opcode != 0x810 && insn.Bits(63, 1)} << 48) |
+                    (u64{insn.Bits(72, 1)} << 49));
                 emit(base(0x5c10000000000000ULL) | (u64{250} << 8) | (u64{insn.Bits(64, 8)} << 20) |
                      (u64{insn.Bits(75, 1)} << 48));
                 break;

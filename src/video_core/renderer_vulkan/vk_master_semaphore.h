@@ -76,8 +76,9 @@ private:
 private:
     const Device& device;             ///< Device.
     vk::Semaphore semaphore;          ///< Timeline semaphore.
-    std::atomic<u64> gpu_tick{0};     ///< Current known GPU tick.
-    std::atomic<u64> current_tick{1}; ///< Current logical tick.
+    std::atomic<u64> gpu_tick{0};       ///< Current known GPU tick.
+    std::atomic<u64> submitted_tick{0}; ///< Last tick submitted to the Vulkan queue.
+    std::atomic<u64> current_tick{1};   ///< Current logical tick.
     std::mutex wait_mutex;
     std::mutex free_mutex;
     std::condition_variable_any wait_cv;

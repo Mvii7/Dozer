@@ -148,8 +148,10 @@ void MasterSemaphore::Wait(u64 tick) {
         constexpr u64 report_ns = 2'000'000'000;
         for (u32 waited = 0; !semaphore.Wait(tick, report_ns);) {
             const u64 counter = semaphore.GetCounter();
-            LOG_ERROR(Render_Vulkan, "GPU has not reached tick {} for {} s (counter {}, host tick {})",
-                      tick, 2 * ++waited, counter, CurrentTick());
+            LOG_ERROR(Render_Vulkan,
+                      "GPU has not reached tick {} for {} s (counter {}, submitted {}, host tick {})",
+                      tick, 2 * ++waited, counter, submitted_tick.load(std::memory_order_acquire),
+                      CurrentTick());
             static std::atomic<u64> reported{0};
             if (reported.exchange(counter + 1) != counter + 1) {
                 for (u64 next = counter + 1; next <= counter + 3; ++next) ReportTickWork(next);
@@ -167,12 +169,15 @@ void MasterSemaphore::Wait(u64 tick) {
 VkResult MasterSemaphore::SubmitQueue(vk::CommandBuffer& cmdbuf, vk::CommandBuffer& upload_cmdbuf,
                                       VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
                                       u64 host_tick) {
-    if (semaphore) {
-        return SubmitQueueTimeline(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
-                                   host_tick);
-    } else {
-        return SubmitQueueFence(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore, host_tick);
+    const VkResult result =
+        semaphore ? SubmitQueueTimeline(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
+                                        host_tick)
+                  : SubmitQueueFence(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
+                                     host_tick);
+    if (result == VK_SUCCESS) {
+        submitted_tick.store(host_tick, std::memory_order_release);
     }
+    return result;
 }
 
 static constexpr VkPipelineStageFlags wait_stage_mask = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |
