@@ -1689,11 +1689,13 @@ void EmitContext::DefineMesh(const IR::Program& program) {
     mesh_info = program.mesh;
     mesh_threads = program.workgroup_size[0];
     // The task's output region, which its mesh workgroups read as their input region.
-    const spv::StorageClass payload_class{spv::StorageClass::TaskPayloadWorkgroupEXT};
-    const Id payload_type{TypeArray(U32[1], Const((std::max)(mesh_info.payload_words, 1U)))};
-    mesh_payload = DefineVariable(*this, payload_type, std::nullopt, payload_class);
-    this->Name(mesh_payload, "task_payload");
-    mesh_payload_u32 = TypePointer(payload_class, U32[1]);
+    if (stage == Stage::Task || runtime_info.mesh_has_task) {
+        const spv::StorageClass payload_class{spv::StorageClass::TaskPayloadWorkgroupEXT};
+        const Id payload_type{TypeArray(U32[1], Const((std::max)(mesh_info.payload_words, 1U)))};
+        mesh_payload = DefineVariable(*this, payload_type, std::nullopt, payload_class);
+        this->Name(mesh_payload, "task_payload");
+        mesh_payload_u32 = TypePointer(payload_class, U32[1]);
+    }
     if (stage == Stage::Task) {
         return;
     }

@@ -530,6 +530,7 @@ private:
     std::condition_variable build_condvar;
     std::mutex build_mutex;
     std::atomic_bool is_built{false};
+    VkShaderStageFlags push_constant_stages{VK_SHADER_STAGE_ALL_GRAPHICS};
     bool uses_push_descriptor{false};
     bool uses_descriptor_buffer{false};
 };

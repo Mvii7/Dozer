@@ -737,10 +737,10 @@ FN_MAX_LIMIT_LIST
         return extensions.transform_feedback;
     }
 
-    /// Task and mesh shaders (VK_EXT_mesh_shader). Both features are required.
+    /// Task and mesh shaders (VK_EXT_mesh_shader). Both features and SPIR-V 1.4+ are required.
     bool IsExtMeshShaderSupported() const {
         return extensions.mesh_shader && features.mesh_shader.meshShader &&
-               features.mesh_shader.taskShader;
+               features.mesh_shader.taskShader && SupportedSpirvVersion() >= 0x00010400U;
     }
 
     /// Returns true if transform feedback draw commands are supported.

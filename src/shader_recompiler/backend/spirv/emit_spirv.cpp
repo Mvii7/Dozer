@@ -448,7 +448,8 @@ void SetupCapabilities(const Profile& profile, const Info& info, EmitContext& ct
         ctx.AddCapability(spv::Capability::ShaderViewportMaskNV);
     }
     if (info.stores[IR::Attribute::Layer] || info.stores[IR::Attribute::ViewportIndex]) {
-        if (profile.support_viewport_index_layer_non_geometry && ctx.stage != Stage::Geometry) {
+        if (profile.support_viewport_index_layer_non_geometry && ctx.stage != Stage::Geometry &&
+            ctx.stage != Stage::Mesh) {
             ctx.AddExtension("SPV_EXT_shader_viewport_index_layer");
             ctx.AddCapability(spv::Capability::ShaderViewportIndexLayerEXT);
         }
@@ -572,9 +573,9 @@ void RewriteOpcodes(std::vector<u32>& code, std::span<const std::pair<u32, spv::
 // primitives) becomes OpSetMeshOutputsEXT, and OpStore(x, y), OpStore(z, payload), OpReturn
 // becomes the OpEmitMeshTasksEXT terminator.
 void PatchMeshInstructions(std::vector<u32>& code, const EmitContext& ctx) {
-    const bool set_outputs{Sirit::ValidId(ctx.mesh_outputs_marker[0])};
-    const bool emit_tasks{Sirit::ValidId(ctx.mesh_tasks_marker[0])};
-    if (!set_outputs && !emit_tasks) {
+    const auto& outputs{ctx.mesh_outputs_markers};
+    const auto& tasks{ctx.mesh_tasks_markers};
+    if (outputs.empty() && tasks.empty()) {
         return;
     }
     const auto store_at = [&](size_t offset, Id pointer, Id object) {
@@ -582,33 +583,48 @@ void PatchMeshInstructions(std::vector<u32>& code, const EmitContext& ctx) {
                code[offset] == ((3U << 16) | static_cast<u32>(spv::Op::OpStore)) &&
                code[offset + 1] == pointer.value && code[offset + 2] == object.value;
     };
-    const auto& tasks{ctx.mesh_tasks_marker};
     size_t offset = 5;
-    bool patched{};
+    size_t patched_outputs{};
+    size_t patched_tasks{};
     while (offset < code.size()) {
         const u32 word_count{code[offset] >> 16};
         if (word_count == 0) {
             break;
         }
-        if (set_outputs &&
-            store_at(offset, ctx.mesh_outputs_marker[0], ctx.mesh_outputs_marker[1])) {
-            code[offset] = (3U << 16) | static_cast<u32>(spv::Op::OpSetMeshOutputsEXT);
-            patched = true;
-        } else if (emit_tasks && store_at(offset, tasks[0], tasks[1]) &&
-                   store_at(offset + 3, tasks[2], tasks[3]) && offset + 6 < code.size() &&
-                   code[offset + 6] == ((1U << 16) | static_cast<u32>(spv::Op::OpReturn))) {
-            const std::array<u32, 5> emit{(5U << 16) | static_cast<u32>(spv::Op::OpEmitMeshTasksEXT),
-                                          tasks[0].value, tasks[1].value, tasks[2].value,
-                                          tasks[3].value};
-            code.erase(code.begin() + offset, code.begin() + offset + 7);
-            code.insert(code.begin() + offset, emit.begin(), emit.end());
-            patched = true;
-            offset += emit.size();
+        bool matched{};
+        for (const auto& marker : outputs) {
+            if (store_at(offset, marker[0], marker[1])) {
+                code[offset] = (3U << 16) | static_cast<u32>(spv::Op::OpSetMeshOutputsEXT);
+                ++patched_outputs;
+                matched = true;
+                break;
+            }
+        }
+        if (matched) {
+            offset += word_count;
+            continue;
+        }
+        for (const auto& marker : tasks) {
+            if (store_at(offset, marker[0], marker[1]) &&
+                store_at(offset + 3, marker[2], marker[3]) && offset + 6 < code.size() &&
+                code[offset + 6] == ((1U << 16) | static_cast<u32>(spv::Op::OpReturn))) {
+                const std::array<u32, 5> emit{
+                    (5U << 16) | static_cast<u32>(spv::Op::OpEmitMeshTasksEXT), marker[0].value,
+                    marker[1].value, marker[2].value, marker[3].value};
+                code.erase(code.begin() + offset, code.begin() + offset + 7);
+                code.insert(code.begin() + offset, emit.begin(), emit.end());
+                ++patched_tasks;
+                offset += emit.size();
+                matched = true;
+                break;
+            }
+        }
+        if (matched) {
             continue;
         }
         offset += word_count;
     }
-    if (!patched) {
+    if (patched_outputs != outputs.size() || patched_tasks != tasks.size()) {
         throw LogicError("Mesh instruction markers not found");
     }
 }

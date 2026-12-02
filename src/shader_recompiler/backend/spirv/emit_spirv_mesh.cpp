@@ -111,7 +111,7 @@ void TaskEpilogue(EmitContext& ctx) {
     // Marker for OpEmitMeshTasksEXT count, 1, 1, payload (PatchMeshInstructions).
     ctx.OpStore(count, one);
     ctx.OpStore(one, ctx.mesh_payload);
-    ctx.mesh_tasks_marker = {count, one, one, ctx.mesh_payload};
+    ctx.mesh_tasks_markers.push_back({count, one, one, ctx.mesh_payload});
 }
 
 void MeshEpilogue(EmitContext& ctx) {
@@ -128,7 +128,7 @@ void MeshEpilogue(EmitContext& ctx) {
     const Id max_vertices{ctx.Const(mesh.max_vertices)};
     // Marker for OpSetMeshOutputsEXT max_vertices, count (PatchMeshInstructions).
     ctx.OpStore(max_vertices, count);
-    ctx.mesh_outputs_marker = {max_vertices, count};
+    ctx.mesh_outputs_markers.push_back({max_vertices, count});
 
     const Id invocation{LocalInvocation(ctx)};
     const u32 threads{ctx.mesh_threads};
@@ -186,7 +186,7 @@ void MeshEpilogue(EmitContext& ctx) {
 Id EmitIsbeRead(EmitContext& ctx, Id address) {
     const Id workgroup{
         ctx.OpCompositeExtract(ctx.U32[1], ctx.OpLoad(ctx.U32[3], ctx.workgroup_id), 0U)};
-    if (ctx.stage == Stage::Task) {
+    if (ctx.stage == Stage::Task || !Sirit::ValidId(ctx.mesh_payload)) {
         return workgroup;
     }
     const Id index{ctx.OpShiftRightLogical(ctx.U32[1], address, ctx.Const(2U))};
@@ -232,15 +232,17 @@ void EmitIsbeWriteMapU32(EmitContext& ctx, const IR::Value& address, Id value) {
 void EmitMeshPrologue(EmitContext& ctx) {
     if (ctx.stage == Stage::Task) {
         // A task that culls all its threads never writes the mesh workgroup count. Launching
-        // that many mesh workgroups hangs the GPU, so every invocation stores zero first.
-        ctx.OpStore(PayloadWord(ctx, ctx.Const(1U)), ctx.u32_zero_value);
+        // that many mesh workgroups hangs the GPU, so invocation 0 initializes it to zero first.
+        If(ctx, ctx.OpIEqual(ctx.U1, LocalInvocation(ctx), ctx.u32_zero_value),
+           [&] { ctx.OpStore(PayloadWord(ctx, ctx.Const(1U)), ctx.u32_zero_value); });
         Barrier(ctx);
         return;
     }
     if (ctx.stage != Stage::Mesh) {
         return;
     }
-    ctx.OpStore(ctx.mesh_primitive_count, ctx.u32_zero_value);
+    If(ctx, ctx.OpIEqual(ctx.U1, LocalInvocation(ctx), ctx.u32_zero_value),
+       [&] { ctx.OpStore(ctx.mesh_primitive_count, ctx.u32_zero_value); });
     Barrier(ctx);
 }
 

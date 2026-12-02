@@ -404,8 +404,8 @@ public:
     u32 mesh_primitive_base{}; ///< first word of the per-primitive groups
     std::vector<MeshLineTarget> mesh_vertex_targets;
     std::vector<MeshLineTarget> mesh_primitive_targets;
-    std::array<Id, 2> mesh_outputs_marker{};
-    std::array<Id, 4> mesh_tasks_marker{};
+    std::vector<std::array<Id, 2>> mesh_outputs_markers;
+    std::vector<std::array<Id, 4>> mesh_tasks_markers;
     /// NumWorkgroups of a native mesh program (Profile::has_broken_mesh_user_sgprs only).
     Id mesh_num_workgroups{};
 

@@ -95,6 +95,7 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
     const GPUVAddr base_addr{maxwell3d->regs.program_region.Address()};
     const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
     const bool mesh{native && maxwell3d->regs.IsMeshEnabled()};
+    const u64 mesh_hash{mesh ? MeshStateHash() : 0};
     for (size_t index = 0; index < Tegra::Engines::Maxwell3D::Regs::MaxShaderProgram; ++index) {
         if (!maxwell3d->regs.IsShaderConfigEnabled(index)) {
             unique_hashes[index] = 0;
@@ -157,7 +158,10 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
         unique_hashes[index] = shader_info->unique_hash;
         if (mesh && (program == Tegra::Engines::Maxwell3D::Regs::ShaderType::VertexB ||
                      program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Tessellation)) {
-            unique_hashes[index] ^= MeshStateHash();
+            unique_hashes[index] ^= mesh_hash;
+            if (unique_hashes[index] == 0) {
+                unique_hashes[index] = 1;
+            }
         }
     }
     last_shaders_valid = true;
