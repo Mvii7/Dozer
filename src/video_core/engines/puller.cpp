@@ -453,6 +453,17 @@ bool SuspendFirst() {
     return enabled;
 }
 
+// EDEN_NX2_ACQUIRE_SUSPEND_GEQ (off unless =1): a greater-or-equal acquire that CheckWithoutDrain
+// found NotMet suspends its channel without draining the split, publishing queued work so the back
+// can latch the waiter asynchronously while other channels keep feeding the back.
+bool SuspendFirstGequal() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_ACQUIRE_SUSPEND_GEQ");
+        return value != nullptr && value[0] == '1';
+    }();
+    return enabled;
+}
+
 // Whether the back writes a payload release to memory when it runs it: below High GPU accuracy,
 // with fences that run their operations at once (FenceManager::SignalFence).
 bool ReleasesLandAtOnce() {
@@ -1131,14 +1142,17 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
                 SyncDiag::GetFront().NoteAcquire(true);
             }
             return;
-        } else if (check == AcquireCheck::NotMet) {
-            CountNoDrain(&NoDrainStats::drain_not_met);
         }
         if (sync_diag) {
             SyncDiag::GetFront().NoteAcquire(false);
         }
-        if (SuspendFirst() && op == GpuSemaphoreOperation::AcquireEqual &&
+        const bool suspend_geq = op == GpuSemaphoreOperation::AcquireGequal &&
+                                 check == AcquireCheck::NotMet && SuspendFirstGequal();
+        if (((SuspendFirst() && op == GpuSemaphoreOperation::AcquireEqual) || suspend_geq) &&
             SuspendUndrainedFor(this, dma_pusher, acquire)) {
+            if (suspend_geq) {
+                VideoCommon::GpuSplit::Get().Publish();
+            }
             CountNoDrain(&NoDrainStats::suspended);
             pending_acquire = acquire;
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::AcquireWaits, 1);
@@ -1146,6 +1160,9 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
                 SyncDiag::GetFront().NoteWaitStart(this, QueuedWords());
             }
             return;
+        }
+        if (check == AcquireCheck::NotMet) {
+            CountNoDrain(&NoDrainStats::drain_not_met);
         }
         CountNoDrain(&NoDrainStats::drained);
         const UnmetClass unmet = ClassifyUnmet(peek, acquire.operation, acquire.value);
