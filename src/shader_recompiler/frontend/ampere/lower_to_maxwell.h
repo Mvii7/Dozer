@@ -152,6 +152,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             if (reg >= (uses_uniform_bank ? 216U : 246U) && reg < 255) requires_shadow = true;
             else if (reg >= 240 && reg < 246) touches_hmma_scratch = true;
         }
+        requires_shadow |= opcode == 0xf60;
         RegisterPressure pressure{insn, {}, {}};
         if (requires_shadow) {
             // Only with the uniform bank: R216 is quartet aligned, R246 is not.
@@ -3257,13 +3258,15 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             if (complete) return finish(index);
             break;
         }
-        case 0x945: case 0x941: case 0x942: case 0x948: // (+ WARPSYNC)
+        case 0x945: case 0x941: case 0x942: case 0x948: case 0x348: // (+ WARPSYNC, immediate or register mask)
             // BSSY / BSYNC / BREAK only manage warp reconvergence: BSYNC waits for the other
             // threads and falls through, BREAK drops the thread from that wait. Eden runs threads
             // independently, so all three are no-ops (a SYNC would wrongly jump, and a branch
             // out of a lowered SSY region would leave its token on Eden's flow stack).
             break;
         case 0x947: { // BRA
+            // .DIV (mode 2) branches when the warp has diverged; threads run converged here.
+            if (insn.Bits(32, 4) == 2) break;
             u64 branch_predicate = predicate;
             if (opcode == 0x947 && insn.Bits(87, 4) != 7) {
                 if (insn.Bits(12, 4) != 7) {

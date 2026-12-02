@@ -119,6 +119,7 @@ TEST_CASE("Yoshi logged forms that were rejected now lower", "[video_core][amper
              Instruction{{0x4e1a2c10, 0x00000006, 0x0ff1e0ff, 0x000fe200}}, // IADD3 uniform, carry out
              Instruction{{0x002a7307, 0x00000013, 0x00100800, 0x000e2200}}, // FRND.F16
              Instruction{{0x00077589, 0x08001f05, 0x000e0000, 0x000e2200}}, // SHFL, bfly mode
+             Instruction{{0x00007348, 0x00000007, 0x03800000, 0x000fe800}}, // WARPSYNC, reg mask
          }) {
         const auto lowered = LowerToMaxwell(std::array{capture, Exit});
         INFO(lowered.error);
