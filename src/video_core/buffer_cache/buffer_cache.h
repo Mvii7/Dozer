@@ -38,6 +38,12 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     void(slot_buffers.insert(runtime, NullBufferParams{}));
     gpu_modified_ranges.Clear();
     fence_accurate = Settings::IsGPUFenceBehaviorAccurate();
+    if (const char* value = std::getenv("EDEN_NX2_ON_DEMAND_DOWNLOADS");
+        value != nullptr && value[0] == '1') {
+        LOG_INFO(HW_GPU, "Buffer downloads: on demand ({})",
+                 OnDemandDownloads() ? "read traps, no fence copy of CPU-read pages"
+                                     : "ignored, read traps are off");
+    }
     // EDEN_NX2_GPU_WRITTEN_FILTER: read once, here (after the switches file is loaded).
     const int written_filter = Nx2GpuWrittenFilter();
     gpu_modified_ranges.SetMode(written_filter);
@@ -315,8 +321,11 @@ std::optional<VideoCore::RasterizerDownloadArea> BufferCache<P>::GetFlushArea(DA
     };
     area->preemtive = !IsRegionGpuModified(device_addr_start_aligned,
                                            device_addr_end_aligned - device_addr_start_aligned);
-    memory_tracker.MarkRegionAsPreflushable(device_addr_start_aligned,
-                                            device_addr_end_aligned - device_addr_start_aligned);
+    if (!OnDemandDownloads()) {
+        // A preflushable mark makes the next read skip the flush and trust the fence copy.
+        memory_tracker.MarkRegionAsPreflushable(device_addr_start_aligned,
+                                                device_addr_end_aligned - device_addr_start_aligned);
+    }
     return area;
 }
 

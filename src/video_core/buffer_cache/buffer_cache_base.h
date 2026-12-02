@@ -582,6 +582,19 @@ public:
                !AsyncBufferDownloads();
     }
 
+    /// EDEN_NX2_ON_DEMAND_DOWNLOADS=1: a page the CPU has read is not copied back at later fences.
+    /// The next read of a GPU write there flushes it (read traps). Lichii does this for native
+    /// titles (QueueFenceDownload only queues preflushable marks; Ampere never sets them, and
+    /// GetFlushArea does not leave a mark that skips the next flush). Off unless set to 1, and
+    /// only while read traps are on: without them a skipped fence copy would be read stale.
+    [[nodiscard]] bool OnDemandDownloads() const {
+        static const bool enabled = [] {
+            const char* value = std::getenv("EDEN_NX2_ON_DEMAND_DOWNLOADS");
+            return value != nullptr && value[0] == '1';
+        }();
+        return enabled && ReadTrapsActive();
+    }
+
     /// EDEN_NX2_RX_COALESCE: a fence leaves the copies back pending so far for a later one; they
     /// are kept apart, so reads that fetch them count (NoteDeferredRead).
     void DeferCopyBacks();
@@ -1069,6 +1082,12 @@ private:
     void QueueDownload(DAddr addr, u64 size, const char* from = "QueueDownload") {
         if (size == 0) {
             // A null written binding (MarkWrittenBuffer with 0+0, many per frame in Bananza).
+            return;
+        }
+        if (OnDemandDownloads()) {
+            // The write is not copied at the next fence. ArmReadTraps covers the pages the CPU
+            // has not faulted yet; pages already trapped stay armed.
+            ArmReadTraps(addr, size, from);
             return;
         }
         if (AsyncBufferDownloads()) {
