@@ -60,6 +60,40 @@ public:
         return text.empty() ? std::string{" (none left in the ring)"} : text;
     }
 
+    /// The most recent distinct work recorded across ticks, with repeat counts (racy: a
+    /// diagnostic for VK_ERROR_DEVICE_LOST).
+    std::string DumpRecent(size_t max_lines = 80) const {
+        const u64 end = next.load(std::memory_order_relaxed);
+        const u64 first = end > entries.size() ? end - entries.size() : 0;
+        std::array<Entry, 80> recent{};
+        std::array<u32, 80> counts{};
+        size_t count = 0;
+        const size_t limit = max_lines < recent.size() ? max_lines : recent.size();
+        for (u64 i = end; i-- > first && count < limit;) {
+            const Entry& e = entries[i % entries.size()];
+            if (count > 0 && recent[count - 1].tick == e.tick && recent[count - 1].kind == e.kind &&
+                recent[count - 1].a == e.a && recent[count - 1].b == e.b &&
+                recent[count - 1].c == e.c && recent[count - 1].d == e.d &&
+                recent[count - 1].e == e.e) {
+                ++counts[count - 1];
+                continue;
+            }
+            recent[count] = e;
+            counts[count] = 1;
+            ++count;
+        }
+        if (count == 0) {
+            return " (ring empty)";
+        }
+        std::string text;
+        for (size_t i = count; i-- > 0;) {
+            const Entry& e = recent[i];
+            text += fmt::format("\n  t={} {} {:#x} {:#x} {} {} {} x{}", e.tick, e.kind, e.a, e.b,
+                                e.c, e.d, e.e, counts[i]);
+        }
+        return text;
+    }
+
 private:
     struct Entry {
         char kind{};
