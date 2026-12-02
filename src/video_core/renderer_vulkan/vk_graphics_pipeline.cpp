@@ -96,9 +96,12 @@ DescriptorLayoutBuilder MakeBuilder(const Device& device, std::span<const Shader
     if (mesh_emulation) {
         builder.AddMeshEmulationOutput(mesh_emulation->output_binding);
         if (mesh_emulation->has_task) {
-            builder.AddMeshEmulationOutput(mesh_emulation->payload_binding);
-            builder.AddMeshEmulationOutput(mesh_emulation->offsets_binding);
-            builder.AddMeshEmulationOutput(mesh_emulation->args_binding);
+            builder.AddMeshEmulationOutput(mesh_emulation->payload_binding,
+                                           VK_SHADER_STAGE_COMPUTE_BIT);
+            builder.AddMeshEmulationOutput(mesh_emulation->offsets_binding,
+                                           VK_SHADER_STAGE_COMPUTE_BIT);
+            builder.AddMeshEmulationOutput(mesh_emulation->args_binding,
+                                           VK_SHADER_STAGE_COMPUTE_BIT);
         }
     }
     return builder;
@@ -492,7 +495,7 @@ GraphicsPipeline::GraphicsPipeline(
                 descriptor_allocator = descriptor_pool.Allocator(
                     device, scheduler, set_layout, std::span{bank_infos});
                 if (mesh_emulation->has_task) {
-                    std::array<VkDescriptorSetLayoutBinding, 4> bindings{};
+                    std::array<VkDescriptorSetLayoutBinding, 3> bindings{};
                     for (u32 binding = 0; binding < bindings.size(); ++binding) {
                         bindings[binding] = {
                             .binding = binding,
@@ -527,8 +530,8 @@ GraphicsPipeline::GraphicsPipeline(
                     distribution_allocator = descriptor_pool.Allocator(
                         device, scheduler, distribution_set,
                         DescriptorBankInfo{
-                            .storage_buffers = 4,
-                            .score = 4,
+                            .storage_buffers = 3,
+                            .score = 3,
                         });
                 }
             } else {
@@ -2013,10 +2016,8 @@ void GraphicsPipeline::SetMeshEmulationOutput(VkBuffer buffer, VkDeviceSize offs
 
 void GraphicsPipeline::SetMeshEmulationTaskBuffers(MeshEmulationBuffer payload,
                                                    MeshEmulationBuffer offsets,
-                                                   MeshEmulationBuffer args,
-                                                   MeshEmulationBuffer counter,
-                                                   u32 capacity_words) {
-    mesh_task_buffers = {payload, offsets, args, counter};
+                                                   MeshEmulationBuffer args, u32 capacity_words) {
+    mesh_task_buffers = {payload, offsets, args};
     mesh_capacity_words = capacity_words;
 }
 
@@ -2035,8 +2036,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         }
         guest_descriptor_queue.AddBuffer(mesh_output.buffer, mesh_output.offset, mesh_output.size);
         if (mesh_emulation->has_task) {
-            for (size_t index = 0; index < 3; ++index) {
-                const MeshEmulationBuffer& task_buffer{mesh_task_buffers[index]};
+            for (const MeshEmulationBuffer& task_buffer : mesh_task_buffers) {
                 if (!task_buffer.buffer) {
                     return false;
                 }
@@ -2059,11 +2059,11 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         // The mesh program runs as compute, outside the render pass, and the draw reads what it
         // wrote. Both use the descriptor set committed here.
         scheduler.RequestOutsideRenderPassOperationContext();
-        if (!is_built.load(std::memory_order::relaxed)) {
+        if (!is_built.load(std::memory_order::acquire)) {
             scheduler.Record([this](vk::CommandBuffer) {
                 std::unique_lock lock{build_mutex};
                 build_condvar.wait(lock, [this] {
-                    return is_built.load(std::memory_order::relaxed);
+                    return is_built.load(std::memory_order::acquire);
                 });
             });
         }
@@ -2131,9 +2131,9 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
             const VkDescriptorSet distribution_set{distribution_allocator.Commit()};
-            std::array<VkDescriptorBufferInfo, 4> buffer_infos{};
-            std::array<VkWriteDescriptorSet, 4> writes{};
-            for (u32 binding = 0; binding < 4; ++binding) {
+            std::array<VkDescriptorBufferInfo, 3> buffer_infos{};
+            std::array<VkWriteDescriptorSet, 3> writes{};
+            for (u32 binding = 0; binding < 3; ++binding) {
                 buffer_infos[binding] = {
                     .buffer = task_buffers[binding].buffer,
                     .offset = task_buffers[binding].offset,
@@ -2207,7 +2207,8 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
     }
 
     bool update_descriptors = true;
-    if (descriptor_set_layout && !uses_push_descriptor && !uses_descriptor_buffer) {
+    if (descriptor_set_layout && !mesh_emulation && !uses_push_descriptor &&
+        !uses_descriptor_buffer) {
         update_descriptors = UpdateDescriptorPayload(
             static_cast<const DescriptorUpdateEntry*>(descriptor_data), bind_pipeline);
     }

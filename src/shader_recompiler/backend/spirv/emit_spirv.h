@@ -48,11 +48,10 @@ constexpr u32 MESH_EMULATION_UNUSED_VERTEX = ~0U;
 }
 
 /// Vertex shader that draws the emulation's output as a point, line or triangle list.
-/// args_binding is ~0 when the mesh program has no task. primitive_id_location is the flat
-/// generic that carries PrimitiveId (~0 drops it).
+/// primitive_id_location is the flat generic that carries PrimitiveId (~0 drops it).
 [[nodiscard]] std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo& mesh,
-                                                       u32 binding, u32 args_binding,
-                                                       bool convert_depth, float point_size = 1.0f,
+                                                       u32 binding, bool convert_depth,
+                                                       float point_size = 1.0f,
                                                        u32 primitive_id_location = ~0U);
 
 /// Push constants of the distribution pass between a task program and its mesh program.
@@ -69,11 +68,10 @@ struct MeshEmulationDistributionConstants {
 /// vkCmdDrawIndirect reads four words at MESH_EMULATION_DRAW_ARGS_OFFSET.
 constexpr u32 MESH_EMULATION_ARGS_REQUESTED = 3;
 constexpr u32 MESH_EMULATION_DRAW_ARGS_OFFSET = 16;
-constexpr u32 MESH_EMULATION_ARGS_BASE = 8;
-constexpr u32 MESH_EMULATION_ARGS_TASKS = 9;
-constexpr u32 MESH_EMULATION_ARGS_WORDS = 10;
+constexpr u32 MESH_EMULATION_ARGS_TASKS = 8;
+constexpr u32 MESH_EMULATION_ARGS_WORDS = 9;
 
-/// One invocation. Bindings: payload 0, offsets 1, arguments 2, arena counter 3.
+/// One invocation. Bindings: payload 0, offsets 1, arguments 2.
 [[nodiscard]] std::vector<u32> EmitMeshEmulationDistribution(const Profile& profile);
 [[nodiscard]] inline std::vector<u32> EmitSPIRV(const Profile& profile, IR::Program& program) {
     Bindings binding;

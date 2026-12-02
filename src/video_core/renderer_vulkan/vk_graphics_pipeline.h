@@ -130,9 +130,13 @@ public:
     /// Buffers for the draw Configure is about to record. groups is the task or mesh workgroups.
     void SetMeshEmulationOutput(VkBuffer buffer, VkDeviceSize offset, VkDeviceSize size, u32 groups);
     void SetMeshEmulationTaskBuffers(MeshEmulationBuffer payload, MeshEmulationBuffer offsets,
-                                     MeshEmulationBuffer args, MeshEmulationBuffer counter,
-                                     u32 capacity_words);
+                                     MeshEmulationBuffer args, u32 capacity_words);
     void ClearMeshEmulationDraw() noexcept;
+
+    /// Valid only on the scheduler's recording thread after ConfigureDraw ran.
+    [[nodiscard]] bool HasMeshEmulationDescriptorSet() const noexcept {
+        return mesh_descriptor_set != VK_NULL_HANDLE;
+    }
 
     bool HasDynamicVertexInput() const noexcept { return key.state.dynamic_vertex_input; }
     bool SupportsAlphaToCoverage() const noexcept {
@@ -566,7 +570,7 @@ private:
 
     std::optional<MeshEmulationSetup> mesh_emulation;
     MeshEmulationBuffer mesh_output{};
-    std::array<MeshEmulationBuffer, 4> mesh_task_buffers{};
+    std::array<MeshEmulationBuffer, 3> mesh_task_buffers{};
     u32 mesh_groups{};
     u32 mesh_capacity_words{};
     VkDescriptorSet mesh_descriptor_set{VK_NULL_HANDLE};

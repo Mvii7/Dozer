@@ -17,7 +17,7 @@ namespace Shader::Backend::SPIRV {
 using Sirit::Id;
 
 std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo& mesh, u32 binding,
-                                         u32 args_binding, bool convert_depth, float point_size,
+                                         bool convert_depth, float point_size,
                                          u32 primitive_id_location) {
     Sirit::Module module{profile.supported_spirv};
     module.AddCapability(spv::Capability::Shader);
@@ -49,15 +49,6 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
     module.Decorate(buffer, spv::Decoration::DescriptorSet, 0U);
     module.Name(buffer, "mesh_emulation_output");
     const Id buffer_u32{module.TypePointer(spv::StorageClass::StorageBuffer, u32_type)};
-    Id args{};
-    if (args_binding != ~0U) {
-        args = module.AddGlobalVariable(
-            module.TypePointer(spv::StorageClass::StorageBuffer, struct_type),
-            spv::StorageClass::StorageBuffer);
-        module.Decorate(args, spv::Decoration::Binding, args_binding);
-        module.Decorate(args, spv::Decoration::DescriptorSet, 0U);
-        module.Name(args, "mesh_emulation_task_args");
-    }
 
     std::vector<Id> interfaces;
     const Id vertex_index{module.AddGlobalVariable(
@@ -77,7 +68,7 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
         interfaces.push_back(point_size_output);
     }
     Id clip_distance{};
-    if (corners != 3) {
+    if (corners != 3 && profile.max_user_clip_distances > 0) {
         module.AddCapability(spv::Capability::ClipDistance);
         const Id clip_array{module.TypeArray(f32_type, constant(1))};
         clip_distance = module.AddGlobalVariable(
@@ -116,10 +107,11 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
         Id target{};
         if (IR::IsGeneric(attribute)) {
             define_generic(attribute);
-        } else if (attribute == IR::Attribute::Layer || attribute == IR::Attribute::ViewportIndex) {
+        } else if (attribute == IR::Attribute::Layer ||
+                   (attribute == IR::Attribute::ViewportIndex && profile.support_multi_viewport)) {
             module.AddExtension("SPV_EXT_shader_viewport_index_layer");
             module.AddCapability(spv::Capability::ShaderViewportIndexLayerEXT);
-            if (attribute == IR::Attribute::ViewportIndex && profile.support_multi_viewport) {
+            if (attribute == IR::Attribute::ViewportIndex) {
                 module.AddCapability(spv::Capability::MultiViewport);
             }
             target = define_u32(attribute == IR::Attribute::Layer ? spv::BuiltIn::Layer
@@ -132,9 +124,6 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
     }
     if (profile.supported_spirv >= 0x00010400) {
         interfaces.push_back(buffer);
-        if (Sirit::ValidId(args)) {
-            interfaces.push_back(args);
-        }
     }
 
     const Id main{module.OpFunction(void_type, spv::FunctionControlMask::MaskNone,
@@ -151,13 +140,7 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
     const Id corner{module.OpUMod(u32_type, draw_vertex, constant(corners))};
     const Id workgroup{module.OpUDiv(u32_type, slot, constant(max_primitives))};
     const Id primitive{module.OpUMod(u32_type, slot, constant(max_primitives))};
-    Id block{module.OpIMul(u32_type, workgroup, constant(MeshEmulationBlockWords(mesh)))};
-    if (Sirit::ValidId(args)) {
-        block = module.OpIAdd(
-            u32_type, block,
-            module.OpLoad(u32_type, module.OpAccessChain(buffer_u32, args, constant(0),
-                                                         constant(MESH_EMULATION_ARGS_BASE))));
-    }
+    const Id block{module.OpIMul(u32_type, workgroup, constant(MeshEmulationBlockWords(mesh)))};
     const Id index_word{module.OpIAdd(
         u32_type, module.OpIAdd(u32_type, block, constant(mesh.max_vertices * vertex_lines)),
         module.OpIAdd(u32_type, module.OpIMul(u32_type, primitive, constant(corners)), corner))};
@@ -235,8 +218,11 @@ std::vector<u32> EmitMeshEmulationVertex(const Profile& profile, const MeshInfo&
                                                      unused, unused, unused)};
         module.OpStore(position, module.OpSelect(vec4_type, unused4, outside,
                                                  module.OpLoad(vec4_type, position)));
-        module.OpStore(module.OpAccessChain(output_f32, clip_distance, constant(0)),
-                       module.OpSelect(f32_type, unused, module.Constant(f32_type, -1.0f), one_f));
+        if (Sirit::ValidId(clip_distance)) {
+            module.OpStore(
+                module.OpAccessChain(output_f32, clip_distance, constant(0)),
+                module.OpSelect(f32_type, unused, module.Constant(f32_type, -1.0f), one_f));
+        }
     }
     module.OpReturn();
     module.OpFunctionEnd();
@@ -274,7 +260,6 @@ std::vector<u32> EmitMeshEmulationDistribution(const Profile& profile) {
     const Id payload{define_buffer(0, "payload")};
     const Id offsets{define_buffer(1, "offsets")};
     const Id args{define_buffer(2, "args")};
-    const Id counter{define_buffer(3, "arena_counter")};
 
     constexpr u32 num_constants{sizeof(MeshEmulationDistributionConstants) / sizeof(u32)};
     std::array<Id, num_constants> members;
@@ -348,20 +333,9 @@ std::vector<u32> EmitMeshEmulationDistribution(const Profile& profile) {
     module.AddLabel(merge);
 
     const Id total{module.OpLoad(u32_type, total_var)};
-    const Id base{module.OpLoad(u32_type, word(counter, constant(0)))};
-    const Id headroom{module.OpISub(u32_type, constant(~0U), base)};
-    module.OpStore(word(counter, constant(0)),
-                   module.OpSelect(u32_type,
-                                   module.OpUGreaterThan(bool_type, total,
-                                                         module.OpUDiv(u32_type, headroom,
-                                                                       block_words)),
-                                   constant(~0U),
-                                   module.OpIAdd(u32_type, base,
-                                                 module.OpIMul(u32_type, total, block_words))));
-    const Id room{module.OpSelect(u32_type, module.OpULessThan(bool_type, base, capacity_words),
-                                  module.OpISub(u32_type, capacity_words, base), constant(0))};
     const Id dispatched{module.OpUMin(
-        u32_type, module.OpUMin(u32_type, total, module.OpUDiv(u32_type, room, block_words)),
+        u32_type,
+        module.OpUMin(u32_type, total, module.OpUDiv(u32_type, capacity_words, block_words)),
         max_groups)};
     module.OpStore(word(args, constant(0)), dispatched);
     module.OpStore(word(args, constant(1)), constant(1));
@@ -373,7 +347,6 @@ std::vector<u32> EmitMeshEmulationDistribution(const Profile& profile) {
     module.OpStore(word(args, constant(draw + 1)), constant(1));
     module.OpStore(word(args, constant(draw + 2)), constant(0));
     module.OpStore(word(args, constant(draw + 3)), constant(0));
-    module.OpStore(word(args, constant(MESH_EMULATION_ARGS_BASE)), base);
     module.OpStore(word(args, constant(MESH_EMULATION_ARGS_TASKS)), tasks);
     module.OpReturn();
     module.OpFunctionEnd();

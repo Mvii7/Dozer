@@ -119,19 +119,28 @@ void ConvertDepth(EmitContext& ctx, Id vertex) {
 void ComputeTaskEpilogue(EmitContext& ctx) {
     Barrier(ctx);
     const u32 stride{ctx.runtime_info.mesh_task_payload_stride};
-    const u32 words{(std::min)(ctx.mesh_info.payload_words, stride)};
+    const u32 payload_words{ctx.mesh_info.payload_words};
     const Id block{ctx.OpIMul(ctx.U32[1], WorkgroupX(ctx), ctx.Const(stride))};
     const Id invocation{LocalInvocation(ctx)};
     const u32 threads{(std::max)(ctx.mesh_threads, 1U)};
-    for (u32 first = 0; first < words; first += threads) {
+    for (u32 first = 0; first < stride; first += threads) {
         const Id word{ctx.OpIAdd(ctx.U32[1], invocation, ctx.Const(first))};
         const auto copy = [&] {
+            Id value{ctx.u32_zero_value};
+            if (payload_words != 0) {
+                const Id loaded{ctx.OpLoad(ctx.U32[1], PayloadWord(ctx, word))};
+                value = payload_words < stride
+                            ? ctx.OpSelect(ctx.U32[1],
+                                           ctx.OpULessThan(ctx.U1, word, ctx.Const(payload_words)),
+                                           loaded, ctx.u32_zero_value)
+                            : loaded;
+            }
             ctx.OpStore(BufferWord(ctx, ctx.mesh_task_payload_buffer,
                                    ctx.OpIAdd(ctx.U32[1], block, word)),
-                        ctx.OpLoad(ctx.U32[1], PayloadWord(ctx, word)));
+                        value);
         };
-        if (first + threads > words) {
-            If(ctx, ctx.OpULessThan(ctx.U1, word, ctx.Const(words)), copy);
+        if (first + threads > stride) {
+            If(ctx, ctx.OpULessThan(ctx.U1, word, ctx.Const(stride)), copy);
         } else {
             copy();
         }
@@ -157,12 +166,7 @@ void ComputeMeshEpilogue(EmitContext& ctx) {
     Barrier(ctx);
     const u32 vertex_lines{static_cast<u32>(mesh.vertex_lines.size())};
     const u32 vertex_words{mesh.max_vertices * vertex_lines};
-    Id block{ctx.OpIMul(ctx.U32[1], WorkgroupX(ctx), ctx.Const(MeshEmulationBlockWords(mesh)))};
-    if (Sirit::ValidId(ctx.mesh_task_args_buffer)) {
-        block = ctx.OpIAdd(ctx.U32[1], block,
-                           ctx.OpLoad(ctx.U32[1], BufferWord(ctx, ctx.mesh_task_args_buffer,
-                                                             ctx.Const(MESH_EMULATION_ARGS_BASE))));
-    }
+    const Id block{ctx.OpIMul(ctx.U32[1], WorkgroupX(ctx), ctx.Const(MeshEmulationBlockWords(mesh)))};
     const Id count{ctx.OpUMin(ctx.U32[1], ctx.OpLoad(ctx.U32[1], ctx.mesh_primitive_count),
                               ctx.Const(mesh.max_primitives))};
     const Id invocation{LocalInvocation(ctx)};
@@ -392,17 +396,41 @@ void EmitMeshPrologue(EmitContext& ctx) {
                                                              ctx.Const(MESH_EMULATION_ARGS_TASKS)))};
             const Id last_task{ctx.OpISub(ctx.U32[1], ctx.OpUMax(ctx.U32[1], tasks, ctx.Const(1U)),
                                           ctx.Const(1U))};
-            Id task{ctx.u32_zero_value};
-            Id remaining{tasks};
-            for (u32 step_index = 0; step_index < 17; ++step_index) {
+            ctx.OpStore(ctx.mesh_group_index, ctx.u32_zero_value);
+            ctx.OpStore(ctx.mesh_search_remaining, tasks);
+
+            const Id header{ctx.OpLabel()};
+            const Id condition_label{ctx.OpLabel()};
+            const Id body_label{ctx.OpLabel()};
+            const Id continue_label{ctx.OpLabel()};
+            const Id merge_label{ctx.OpLabel()};
+            ctx.OpBranch(header);
+            ctx.AddLabel(header);
+            ctx.OpLoopMerge(merge_label, continue_label, spv::LoopControlMask::MaskNone);
+            ctx.OpBranch(condition_label);
+            ctx.AddLabel(condition_label);
+            const Id remaining{ctx.OpLoad(ctx.U32[1], ctx.mesh_search_remaining)};
+            ctx.OpBranchConditional(ctx.OpUGreaterThan(ctx.U1, remaining, ctx.Const(1U)),
+                                    body_label, merge_label);
+            ctx.AddLabel(body_label);
+            {
+                const Id current{ctx.OpLoad(ctx.U32[1], ctx.mesh_group_index)};
                 const Id half{ctx.OpShiftRightLogical(ctx.U32[1], remaining, ctx.Const(1U))};
-                const Id middle{ctx.OpUMin(ctx.U32[1], ctx.OpIAdd(ctx.U32[1], task, half), last_task)};
+                const Id middle{
+                    ctx.OpUMin(ctx.U32[1], ctx.OpIAdd(ctx.U32[1], current, half), last_task)};
                 const Id first{ctx.OpLoad(ctx.U32[1],
                                           BufferWord(ctx, ctx.mesh_task_offsets_buffer, middle))};
-                task = ctx.OpSelect(ctx.U32[1], ctx.OpULessThanEqual(ctx.U1, first, global), middle,
-                                    task);
-                remaining = ctx.OpISub(ctx.U32[1], remaining, half);
+                ctx.OpStore(ctx.mesh_group_index,
+                            ctx.OpSelect(ctx.U32[1], ctx.OpULessThanEqual(ctx.U1, first, global),
+                                         middle, current));
+                ctx.OpStore(ctx.mesh_search_remaining, ctx.OpISub(ctx.U32[1], remaining, half));
             }
+            ctx.OpBranch(continue_label);
+            ctx.AddLabel(continue_label);
+            ctx.OpBranch(header);
+            ctx.AddLabel(merge_label);
+
+            const Id task{ctx.OpLoad(ctx.U32[1], ctx.mesh_group_index)};
             const Id first_group{
                 ctx.OpLoad(ctx.U32[1], BufferWord(ctx, ctx.mesh_task_offsets_buffer, task))};
             ctx.OpStore(ctx.mesh_group_index, ctx.OpISub(ctx.U32[1], global, first_group));

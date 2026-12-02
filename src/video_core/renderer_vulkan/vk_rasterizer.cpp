@@ -1626,6 +1626,9 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
 
         scheduler.Record([draw_params, mesh, emulation](vk::CommandBuffer cmdbuf) {
             if (mesh && emulation.active) {
+                if (!emulation.pipeline || !emulation.pipeline->HasMeshEmulationDescriptorSet()) {
+                    return;
+                }
                 if (emulation.indirect) {
                     cmdbuf.DrawIndirect(
                         emulation.indirect,
@@ -2936,60 +2939,68 @@ bool RasterizerVulkan::PrepareMeshEmulation(GraphicsPipeline& pipeline, u32 grou
     if (groups == 0) {
         return false;
     }
+    const u64 max_storage_range{device.GetMaxStorageBufferRange()};
     const auto request = [&](u64 size, MemoryUsage usage) {
         size = (std::max)(size, u64{16});
         const StagingBufferRef ref{staging_pool.Request(size, usage, true)};
-        mesh_emulation_buffers.push_back(ref);
+        if (ref.buffer != VK_NULL_HANDLE) {
+            mesh_emulation_buffers.push_back(ref);
+        }
         return ref;
     };
     if (!pipeline.MeshEmulationHasTask()) {
+        const u64 vertices{u64{groups} * pipeline.MeshEmulationVerticesPerGroup()};
         const u64 bytes{(std::max)(u64{groups} * pipeline.MeshEmulationBlockBytes(), u64{4})};
+        if (vertices == 0 || vertices > (std::numeric_limits<u32>::max)() ||
+            bytes > max_storage_range) {
+            return false;
+        }
         const StagingBufferRef output{request(bytes, MemoryUsage::DeviceLocal)};
+        if (output.buffer == VK_NULL_HANDLE) {
+            return false;
+        }
         pipeline.SetMeshEmulationOutput(output.buffer, output.offset, bytes, groups);
         mesh_emulation_draw.active = true;
-        mesh_emulation_draw.vertices = groups * pipeline.MeshEmulationVerticesPerGroup();
-        return output.buffer != VK_NULL_HANDLE;
+        mesh_emulation_draw.pipeline = &pipeline;
+        mesh_emulation_draw.vertices = static_cast<u32>(vertices);
+        return true;
     }
-    const u64 arena_bytes{(std::min)(device.GetMaxStorageBufferRange(),
-                                     static_cast<VkDeviceSize>(32) * 1024 * 1024)};
+    const u64 arena_bytes{
+        (std::min)(max_storage_range, static_cast<u64>(32) * 1024 * 1024)};
+    if (arena_bytes < pipeline.MeshEmulationBlockBytes()) {
+        return false;
+    }
+    const u64 payload_bytes{u64{groups} * pipeline.MeshEmulationPayloadStride() * sizeof(u32)};
+    const u64 offsets_bytes{u64{groups} * sizeof(u32)};
+    constexpr u64 args_bytes{Shader::Backend::SPIRV::MESH_EMULATION_ARGS_WORDS * sizeof(u32)};
+    if (payload_bytes > max_storage_range || offsets_bytes > max_storage_range ||
+        args_bytes > max_storage_range) {
+        return false;
+    }
     if (!mesh_arena_ready) {
         mesh_arena = staging_pool.Request(arena_bytes, MemoryUsage::DeviceLocal, true);
-        mesh_arena_counter = staging_pool.Request(16, MemoryUsage::Upload, true);
-        if (mesh_arena_counter.mapped_span.size() >= 4) {
-            std::fill_n(mesh_arena_counter.mapped_span.begin(), 4, u8{0});
-        } else if (mesh_arena_counter.buffer) {
-            scheduler.RequestOutsideRenderPassOperationContext();
-            scheduler.Record([counter = mesh_arena_counter](vk::CommandBuffer cmdbuf) {
-                cmdbuf.FillBuffer(counter.buffer, counter.offset, 4, 0);
-            });
-        }
-        mesh_arena_ready = mesh_arena.buffer != VK_NULL_HANDLE &&
-                           mesh_arena_counter.buffer != VK_NULL_HANDLE;
+        mesh_arena_ready = mesh_arena.buffer != VK_NULL_HANDLE;
         if (!mesh_arena_ready) {
-            if (mesh_arena.buffer) {
-                staging_pool.FreeDeferred(mesh_arena);
-            }
-            if (mesh_arena_counter.buffer) {
-                staging_pool.FreeDeferred(mesh_arena_counter);
-            }
             mesh_arena = {};
-            mesh_arena_counter = {};
             return false;
         }
     }
-    const StagingBufferRef payload{
-        request(u64{groups} * pipeline.MeshEmulationPayloadStride() * 4, MemoryUsage::DeviceLocal)};
-    const StagingBufferRef offsets{request(u64{groups} * 4, MemoryUsage::DeviceLocal)};
-    const StagingBufferRef args{request(
-        Shader::Backend::SPIRV::MESH_EMULATION_ARGS_WORDS * sizeof(u32), MemoryUsage::DeviceLocal)};
-    const u32 words{static_cast<u32>((std::min)(arena_bytes / 4, u64{(std::numeric_limits<u32>::max)()}))};
-    pipeline.SetMeshEmulationOutput(mesh_arena.buffer, 0, arena_bytes, groups);
+    const StagingBufferRef payload{request(payload_bytes, MemoryUsage::DeviceLocal)};
+    const StagingBufferRef offsets{request(offsets_bytes, MemoryUsage::DeviceLocal)};
+    const StagingBufferRef args{request(args_bytes, MemoryUsage::DeviceLocal)};
+    if (payload.buffer == VK_NULL_HANDLE || offsets.buffer == VK_NULL_HANDLE ||
+        args.buffer == VK_NULL_HANDLE) {
+        return false;
+    }
+    const u32 words{
+        static_cast<u32>((std::min)(arena_bytes / sizeof(u32), u64{(std::numeric_limits<u32>::max)()}))};
+    pipeline.SetMeshEmulationOutput(mesh_arena.buffer, mesh_arena.offset, arena_bytes, groups);
     pipeline.SetMeshEmulationTaskBuffers(
-        {payload.buffer, payload.offset, u64{groups} * pipeline.MeshEmulationPayloadStride() * 4},
-        {offsets.buffer, offsets.offset, u64{groups} * 4},
-        {args.buffer, args.offset, Shader::Backend::SPIRV::MESH_EMULATION_ARGS_WORDS * sizeof(u32)},
-        {mesh_arena_counter.buffer, mesh_arena_counter.offset, sizeof(u32)}, words);
+        {payload.buffer, payload.offset, payload_bytes},
+        {offsets.buffer, offsets.offset, offsets_bytes},
+        {args.buffer, args.offset, args_bytes}, words);
     mesh_emulation_draw.active = true;
+    mesh_emulation_draw.pipeline = &pipeline;
     mesh_emulation_draw.indirect = args.buffer;
     mesh_emulation_draw.indirect_offset = args.offset;
     return true;
@@ -3002,9 +3013,7 @@ void RasterizerVulkan::ReleaseMeshEmulationBuffers() {
     mesh_emulation_buffers.clear();
     if (mesh_arena_ready) {
         staging_pool.FreeDeferred(mesh_arena);
-        staging_pool.FreeDeferred(mesh_arena_counter);
         mesh_arena = {};
-        mesh_arena_counter = {};
         mesh_arena_ready = false;
     }
 }
@@ -6265,6 +6274,9 @@ void RasterizerVulkan::RecordStageDraw(const StageDrawParams& params) {
         const MeshEmulationDraw emulation{mesh_emulation_draw};
         scheduler.Record([draw_params, mesh = params.reserved != 0, emulation](vk::CommandBuffer cmdbuf) {
             if (mesh && emulation.active) {
+                if (!emulation.pipeline || !emulation.pipeline->HasMeshEmulationDescriptorSet()) {
+                    return;
+                }
                 if (emulation.indirect) {
                     cmdbuf.DrawIndirect(
                         emulation.indirect,

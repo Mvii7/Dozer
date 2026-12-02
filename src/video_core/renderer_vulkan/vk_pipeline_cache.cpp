@@ -1466,6 +1466,9 @@ std::shared_ptr<ReusableShaders> PipelineCache::BuildGraphicsShaders(
                                 attribute == Shader::IR::Attribute::ViewportIndex) &&
                                !profile.support_viewport_index_layer_non_geometry) {
                         reason = "Layer or ViewportIndex without VK_EXT_shader_viewport_index_layer";
+                    } else if (attribute == Shader::IR::Attribute::ViewportIndex &&
+                               !profile.support_multi_viewport) {
+                        reason = "ViewportIndex without multiViewport";
                     }
                 }
                 if ((vertex_generics & primitive_generics).any()) {
@@ -1609,7 +1612,6 @@ std::shared_ptr<ReusableShaders> PipelineCache::BuildGraphicsShaders(
             if (program.stage == Shader::Stage::Mesh) {
                 mesh_emulation->vertex_spirv = Shader::Backend::SPIRV::EmitMeshEmulationVertex(
                     profile, program.mesh, mesh_emulation->output_binding,
-                    mesh_emulation->has_task ? mesh_emulation->args_binding : ~0U,
                     runtime_info.convert_depth_mode && !profile.support_native_ndc,
                     runtime_info.fixed_state_point_size.value_or(1.0f),
                     mesh_emulation->primitive_id_location);

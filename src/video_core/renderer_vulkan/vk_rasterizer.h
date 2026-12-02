@@ -519,14 +519,14 @@ private:
     Scheduler& scheduler;
 
     StagingBufferPool staging_pool;
-    /// Output of the mesh fallback, freed at the next frame. The arena is shared by the task
-    /// draws of one frame; its counter starts at zero.
+    /// Output of the mesh fallback, freed at the next frame. The arena is reused by each task
+    /// draw (each exits the render pass and barriers against the previous draw's vertex reads).
     std::vector<StagingBufferRef> mesh_emulation_buffers;
     StagingBufferRef mesh_arena{};
-    StagingBufferRef mesh_arena_counter{};
     bool mesh_arena_ready{};
     struct MeshEmulationDraw {
         bool active{};
+        const GraphicsPipeline* pipeline{};
         u32 vertices{};
         VkBuffer indirect{};
         VkDeviceSize indirect_offset{};
