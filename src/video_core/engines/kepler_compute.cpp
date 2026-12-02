@@ -19,6 +19,7 @@
 #include "common/logging.h"
 #include "shader_recompiler/exception.h"
 #include "core/core.h"
+#include "video_core/front_qmd.h"
 #include "video_core/gpu_split.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2.h"
@@ -1344,15 +1345,39 @@ void KeplerCompute::FrontCallMethod(Core::System& system, VideoCommon::GpuSplit&
     if (method == 0x6c3) {
         FrontNoteReport(split, fs, argument);
     }
-    FrontNoteLaunch(split, method);
+    FrontNoteLaunch(split, fs, method, argument);
 }
 
-void KeplerCompute::FrontNoteLaunch(VideoCommon::GpuSplit& split, u32 method) {
-    // The QMD control methods and the inline QMD (ProcessNativeMethod): the QMD's releases are
-    // read on the back.
-    if (method == 0xae || method == 0xaf || method == 0xb0 || method == 0x107) {
-        split.NoteComputeLaunch();
+void KeplerCompute::FrontNoteLaunch(VideoCommon::GpuSplit& split, const FrontState& fs, u32 method,
+                                    u32 argument) {
+    // The QMD control methods and the inline QMD (ProcessNativeMethod): without EDEN_NX2_FRONT_QMD
+    // the QMD's releases are read on the back.
+    if (method != 0xae && method != 0xaf && method != 0xb0 && method != 0x107) {
+        return;
     }
+    if (!Tegra::FrontQmd::Enabled()) {
+        split.NoteComputeLaunch();
+        return;
+    }
+    if (method == 0x107) {
+        const GPUVAddr address =
+            ((GPUVAddr{fs.registers[0xc6]} << 32) | fs.registers[0xc7]) << 8;
+        if (!memory_manager.IsFullyMappedRange(address, 256)) {
+            return;
+        }
+        const u32 control = fs.registers[0xa7];
+        const bool launch = (control & (1U << 24)) || !(fs.registers[0xcc] & (1U << 12));
+        Tegra::FrontQmd::Get().NoteInlineQmd(
+            split, memory_manager, address,
+            std::span<const u32, 64>{fs.registers.data() + 0xc8, 64}, launch);
+        return;
+    }
+    if (method == 0xae || (method == 0xaf && !(argument & 2U)) ||
+        (method == 0xb0 && ((argument & 15U) == 0 || (argument & 15U) == 1))) {
+        return;
+    }
+    const GPUVAddr qmd_address = GPUVAddr{fs.registers[0xad]} << 8;
+    Tegra::FrontQmd::Get().Signal(split, memory_manager, qmd_address, argument);
 }
 
 void KeplerCompute::FrontNoteReport(VideoCommon::GpuSplit& split, const FrontState& fs,
@@ -1398,8 +1423,8 @@ void KeplerCompute::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuS
             FrontNoteReport(split, fs, base_start[i]);
         }
     }
-    if (amount != 0) {
-        FrontNoteLaunch(split, method);
+    for (u32 i = 0; i < amount; ++i) {
+        FrontNoteLaunch(split, fs, method, base_start[i]);
     }
 }
 
@@ -1432,7 +1457,7 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
             if (address == 0x6c3) {
                 FrontNoteReport(split, fs, value);
             }
-            FrontNoteLaunch(split, address);
+            FrontNoteLaunch(split, fs, address, value);
             return true;
         });
     if (!result.success) {

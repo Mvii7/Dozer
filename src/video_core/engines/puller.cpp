@@ -711,7 +711,7 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
             note(&NoDrainStats::drain_compute, SyncDiag::DrainWhy::Compute);
             return AcquireCheck::Drain;
         }
-        if (queued->known && acquire.Matches(queued->payload)) {
+        if ((queued->known || (!equal && queued->at_least)) && acquire.Matches(queued->payload)) {
             return AcquireCheck::MetByQueued;
         }
         note(&NoDrainStats::drain_queued, SyncDiag::DrainWhy::Queued);
