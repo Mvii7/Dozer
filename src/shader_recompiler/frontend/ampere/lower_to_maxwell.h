@@ -62,15 +62,11 @@ inline u64 BranchOffsetField(const Instruction& insn) {
 
 /// EDEN_NX2_AMPERE_REJECT=<hex opcodes, comma separated> (diagnostic): programs using one of them
 /// are rejected as if the opcode were not lowered, to find which lowering a rendering fault comes
-/// from (e.g. EDEN_NX2_AMPERE_REJECT=419,f60). Unset: b97 and 38c. Empty: none.
+/// from (e.g. EDEN_NX2_AMPERE_REJECT=419,f60).
 inline bool OpcodeRejected(u32 opcode) {
     static const std::vector<u32> rejected = [] {
-        // SULD (0xb97) and ATOMS (0x38c) are rejected by default: with both lowered, Orbitals'
-        // gameplay lost the Vulkan device or froze within about two minutes. An empty value
-        // lowers them again.
-        std::vector<u32> list{0xb97, 0x38c, 0x59f};
+        std::vector<u32> list;
         if (const char* text = std::getenv("EDEN_NX2_AMPERE_REJECT")) {
-            list.clear();
             while (*text) {
                 char* end{};
                 const unsigned long value = std::strtoul(text, &end, 16);

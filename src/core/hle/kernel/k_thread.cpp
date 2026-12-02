@@ -115,11 +115,14 @@ namespace Kernel {
                 const int prio = v != nullptr ? std::atoi(v) : -1;
                 return prio >= 0 && prio <= Svc::LowestThreadPriority ? prio : -1;
             }();
-            constexpr u64 OrbitalsProgramId = 0x040032B023CA4000ULL;
+            constexpr u64 OrbitalsProgramId = 0x040004F027560000ULL;
+            constexpr u64 OrbitalsDeluxeProgramId = 0x040032B023CA4000ULL;
             const KProcess* process = thread->GetOwnerProcess();
+            const bool is_orbitals = process != nullptr &&
+                                     (process->GetProgramId() == OrbitalsProgramId ||
+                                      process->GetProgramId() == OrbitalsDeluxeProgramId);
             if (process == nullptr || !process->IsApplication() ||
-                (Setting() == Default &&
-                 (!process->IsSwitch2() || process->GetProgramId() == OrbitalsProgramId))) {
+                (Setting() == Default && (!process->IsSwitch2() || is_orbitals))) {
                 return None;
             }
             if (forced >= 0) {
