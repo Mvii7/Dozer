@@ -6,6 +6,14 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Unreleased
+
+- `EDEN_NX2_SPARSE_FAST` (on; `=0` off): a GPU write into a Switch 2 sparse block that already
+  has memory skips the backing locks, which the game's sparse map calls also take. A write
+  inside the span but outside every sparse region skips them too. Mario Kart World's last
+  stretch, once about 3 GiB of terrain is backed, went from 19.4 to 18.9 ms per frame; Donkey
+  Kong Bananza has no sparse regions.
+
 ## Dozer 0.2.3 (`v0.2.3`)
 
 - Mario Kart World's heavy stretch: about 12% faster (21.4 to 18.9 ms per frame on one lap),
@@ -159,22 +167,26 @@ and `=0` brings back the 2.0.0 code path.
   fit), and the memory totals it reads leave the remote memory out. Only for this title. Ported from Lichii.
 - Profile: the memory stage's light draws in parts on cut a (`light geometry`, `index bind`,
   `vertex bind`, `light queries`, `light uniform`, `uniform storage/update/binds/record`).
-- `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
-  the stage that owns the caches, in the stream's order, instead of on A with the stages parked.
-  Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a second for its culling
-  dispatches; each park waits for everything queued to finish and leaves the memory stage idle.
+- `EDEN_NX2_FRONT_QMD` (split front, on by default, `=0` off): mirrors native QMD semaphore
+  releases on the front thread so later greater-or-equal acquires can be satisfied without
+  draining the back thread.
+- `EDEN_NX2_STAGE_COMPUTE` (back stages, cut a, on by default, `=0` off): the compute engine's
+  methods run on BC, the stage that owns the caches, in the stream's order, instead of on A with
+  the stages parked. Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a
+  second for its culling dispatches; each park waits for everything queued to finish and leaves
+  the memory stage idle.
 - `EDEN_NX2_COND_POST=1` (back stages, off): a render enable write whose override or mode reads
   no memory (always/never render, or mode True/False: every call of NVN's render enable macro in
   Donkey Kong Bananza's first boss fight, ~1500 a second) no longer parks the stages: A sets the
   result itself and sends the rest (ending host conditional rendering) to the stages in order.
   The other modes still read their counters in a join.
-- `EDEN_NX2_HLE_RENDER_ENABLE` (split front, off): NVN's render enable macro without the front
-  waiting for the back. `=1` sends the macro's writes and has the back read the two counters and
-  set `render_enable.mode` at the same point of the stream (stages parked, as for a conditional
-  render), so the result is the one the macro gets today; `=2` runs the macro as before and logs
-  where the back's mode would differ. With `=1` the front's copy of the mode is not kept: a macro
-  that reads it waits for the back first, and `EDEN_NX2_COND_DIAG` counts the calls on the back
-  (no read times).
+- `EDEN_NX2_HLE_RENDER_ENABLE` (split front, default `=1`, `=0` off): NVN's render enable macro
+  without the front waiting for the back. `=1` sends the macro's writes and has the back read the
+  two counters and set `render_enable.mode` at the same point of the stream (stages parked, as for
+  a conditional render), so the result is the one the macro gets today; `=2` runs the macro as
+  before and logs where the back's mode would differ. With `=1` the front's copy of the mode is
+  not kept: a macro that reads it waits for the back first, and `EDEN_NX2_COND_DIAG` counts the
+  calls on the back (no read times).
 - `EDEN_NX2_COND_DIAG=1` (diagnostics, off): every 10 s, NVN's render enable macro on the split
   front, which reads two counters the GPU writes and sets `render_enable.mode` by whether they
   differ (Donkey Kong Bananza: 670-820 calls a second in its first boss fight, each draining the

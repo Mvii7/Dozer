@@ -17,13 +17,16 @@
 // parameter when its two counters are equal, to the parameter ^ 1 when they differ. =1 sends the
 // macro's other writes and leaves the read and the mode to the back, in the stream's order (with
 // the stages parked, as ProcessQueryCondition reads it), so the front does not wait; =2 runs the
-// macro as before and has the back compare its own result with the front's. 0 or unset: off.
+// macro as before and has the back compare its own result with the front's. Unset: 1; 0: off.
 namespace VideoCommon::Nx2HleRenderEnable {
 
 inline u32 Mode() {
     static const u32 mode = [] {
         const char* value = std::getenv("EDEN_NX2_HLE_RENDER_ENABLE");
-        if (value == nullptr || (value[0] != '1' && value[0] != '2')) {
+        if (value == nullptr) {
+            return 1U;
+        }
+        if (value[0] != '1' && value[0] != '2') {
             return 0U;
         }
         return static_cast<u32>(value[0] - '0');

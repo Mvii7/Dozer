@@ -109,6 +109,7 @@ add_library(video_core STATIC
     memory_manager.h
     mkw_wave_workaround.h
     page_filter.h
+    front_qmd.h
     native_qmd.h
     native_query_trace.h
     nx2.h
