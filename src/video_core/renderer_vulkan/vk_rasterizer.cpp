@@ -1994,9 +1994,10 @@ void RasterizerVulkan::DispatchCompute() {
     } else {
         buf_lock.lock();
     }
+    ComputePipeline::BindState bind_state{};
     const auto configured =
         pipeline->Configure(*kepler_compute, *gpu_memory, scheduler, buffer_cache, texture_cache,
-                            kepler_compute->IsNativeMode() ? &pipeline_cache : nullptr);
+                            bind_state, kepler_compute->IsNativeMode() ? &pipeline_cache : nullptr);
     if (configured == ComputePipeline::ConfigureResult::Skipped) {
         return;
     }
@@ -2052,13 +2053,17 @@ void RasterizerVulkan::DispatchCompute() {
         if (is_amd_dispatch) {
             scheduler.NoteComputeWrites();
         }
-        scheduler.Record([pipeline, dst_stages, indirect_buffer = buffer->Handle(),
+        const bool bind_descriptor_buffer =
+            pipeline->UsesDescriptorBuffer() &&
+            scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
+        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, dst_stages,
+                          indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
-            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                                   READ_BARRIER);
-            if (!pipeline->IsBound()) {
+            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
                 return;
             }
+            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                   READ_BARRIER);
             cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
         });
         publish_collision_map();
@@ -2073,14 +2078,18 @@ void RasterizerVulkan::DispatchCompute() {
     if (is_amd_dispatch) {
         scheduler.NoteComputeWrites();
     }
-    scheduler.Record([pipeline, dst_stages, dim](vk::CommandBuffer cmdbuf) {
-        cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                               READ_BARRIER);
-        if (!pipeline->IsBound()) {
-            return;
-        }
-        cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
-    });
+    const bool bind_descriptor_buffer =
+        pipeline->UsesDescriptorBuffer() &&
+        scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
+    scheduler.Record(
+        [pipeline, bind_state, bind_descriptor_buffer, dst_stages, dim](vk::CommandBuffer cmdbuf) {
+            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
+                return;
+            }
+            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                   READ_BARRIER);
+            cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
+        });
     publish_collision_map();
 
     // Log compute dispatch
