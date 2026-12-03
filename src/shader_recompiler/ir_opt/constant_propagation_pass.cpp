@@ -725,6 +725,9 @@ bool FindGradient3DDerivatives(std::array<IR::Value, 3>& results, IR::Value coor
     }
     const auto check_through_shuffle = [](IR::Value input, IR::Value& result) {
         const IR::Value value_1{GetThroughCast(input.Resolve(), IR::Opcode::BitCastF32U32)};
+        if (value_1.IsImmediate()) {
+            return false;
+        }
         IR::Inst* const inst2{value_1.InstRecursive()};
         if (inst2->GetOpcode() == IR::Opcode::QuadBroadcast) {
             if (!inst2->Arg(1).Resolve().IsImmediate()) {
@@ -1033,6 +1036,16 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
     case IR::Opcode::SelectF32:
     case IR::Opcode::SelectF64:
         return FoldSelect(inst);
+    case IR::Opcode::VoteAny:
+    case IR::Opcode::VoteAll:
+        // A lane running the vote is active, so a constant predicate is its own result. The
+        // lowered R2UR selects the broadcast with VoteAny(true); left unfolded, the texture pass
+        // tracked a bindless handle through the select's other value, the uniform register's
+        // stale content (Ocarina of Time took a buffer address in cbuf 0 as a texture handle).
+        if (inst.Arg(0).IsImmediate()) {
+            inst.ReplaceUsesWith(inst.Arg(0));
+        }
+        return;
     case IR::Opcode::FPNeg32:
         FoldWhenAllImmediates(inst, [](f32 a) { return -a; });
         return;
@@ -1092,7 +1105,13 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
                 throw LogicError("Undefined result in {}({}, {}, {})", IR::Opcode::BitFieldUExtract,
                                  base, shift, count);
             }
-            return (base >> shift) & ((1U << count) - 1);
+            // Shifting a 32-bit value by 32 is undefined: an empty field may start at bit 32,
+            // and a field of 32 bits needs the full mask.
+            if (count == 0) {
+                return 0U;
+            }
+            const u32 mask{count == 32 ? ~0U : (1U << count) - 1};
+            return (base >> shift) & mask;
         });
         return;
     case IR::Opcode::BitFieldSExtract:

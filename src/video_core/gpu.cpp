@@ -227,9 +227,20 @@ struct GPU::Impl {
         return current_sync_fence.load(std::memory_order_relaxed);
     }
 
+    /// Returns once the request of `fence` ran, or once the GPU threads stopped for good
+    /// (NotifyShutdown): then it never runs.
     void WaitForSyncOperation(const u64 fence) {
         std::unique_lock lck{sync_request_mutex};
-        sync_request_cv.wait(lck, [this, fence] { return CurrentSyncRequestFence() >= fence; });
+        const auto done = [this, fence] {
+            return CurrentSyncRequestFence() >= fence || sync_requests_dropped;
+        };
+        // A wait stuck for seconds names itself: the GPU thread never ran this request.
+        for (u32 stalls = 0; !sync_request_cv.wait_for(lck, std::chrono::seconds{5}, done);) {
+            if (++stalls <= 4) {
+                LOG_WARNING(HW_GPU, "sync operation {} not run after {} s (current {})", fence,
+                            stalls * 5, CurrentSyncRequestFence());
+            }
+        }
     }
 
     void WaitForIdle() {
@@ -347,6 +358,17 @@ struct GPU::Impl {
 
     void NotifyShutdown() {
         gpu_thread.NotifyShutdown();
+        {
+            // The GPU threads stopped: no sync operation runs anymore. Guest threads still run
+            // until the kernel suspends them, and one waiting for a read's flush (OnCPURead)
+            // would wait forever, in host code where the kernel cannot suspend it
+            // (KernelCore::SuspendEmulation then waits for it forever). Drop the requests, which
+            // may refer to their waiters' frames, and release the waiters.
+            std::scoped_lock requests_lock{sync_request_mutex};
+            sync_requests.clear();
+            sync_requests_dropped = true;
+        }
+        sync_request_cv.notify_all();
         std::unique_lock lk{sync_mutex};
         shutting_down.store(true, std::memory_order::relaxed);
         sync_cv.notify_all();
@@ -432,7 +454,12 @@ struct GPU::Impl {
         WaitForSyncOperation(fence);
         if (read_point) {
             const s64 wait_ns = Common::Nx2Reactive::NowNs();
+            LOG_DEBUG(HW_GPU, "CPU read waits for host GPU tick {:#x}", read_point->tick);
             renderer->ReadRasterizer()->WaitForRead(read_point->tick);
+            if (const u64 us = Common::Nx2Reactive::MicrosecondsSince(wait_ns); us > 1'000'000) {
+                LOG_WARNING(HW_GPU, "CPU read waited {} ms for host GPU tick {:#x}", us / 1000,
+                            read_point->tick);
+            }
             if (const u64 waited = Common::Nx2Reactive::MicrosecondsSince(wait_ns); waited != 0) {
                 AsyncReadback::NoteWait(waited);
             }
@@ -591,6 +618,8 @@ struct GPU::Impl {
     }();
     std::mutex sync_request_mutex;
     std::condition_variable sync_request_cv;
+    /// The GPU threads stopped and the requests were dropped (NotifyShutdown, under the mutex).
+    bool sync_requests_dropped{};
 
     const bool is_async;
 

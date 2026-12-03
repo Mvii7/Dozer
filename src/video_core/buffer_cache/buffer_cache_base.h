@@ -355,6 +355,8 @@ class BufferCache : public VideoCommon::ChannelSetupCaches<BufferCacheChannelInf
 
     struct OverlapResult {
         boost::container::small_vector<BufferId, 16> ids;
+        /// Large buffers that only touch the range: deleted, not joined
+        boost::container::small_vector<BufferId, 2> cut;
         DAddr begin;
         DAddr end;
         bool has_stream_leap = false;
@@ -744,6 +746,8 @@ private:
     void RunGarbageCollector(bool aggressive_gc);
 
     void BindHostIndexBuffer();
+
+    void MarkUploaded(Buffer& buffer, std::span<const BufferCopy> copies);
 
     void BindHostVertexBuffers();
 
@@ -1297,6 +1301,8 @@ private:
     std::vector<MultiRangeSegment> graphics_segments;
     std::vector<MultiRangeSegment> compute_segments;
     u64 frame_tick = 0;
+    /// Buffers created since the last TickFrame; ResolveOverlaps does not cut these
+    std::vector<BufferId> frame_created_buffers;
     /// Settings::IsGPUFenceBehaviorAccurate(), read once a frame for the per-draw paths.
     bool fence_accurate = false;
     u64 total_used_memory = 0;

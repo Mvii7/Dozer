@@ -75,6 +75,10 @@ private:
     vk::Semaphore semaphore;          ///< Timeline semaphore.
     std::atomic<u64> gpu_tick{0};     ///< Current known GPU tick.
     std::atomic<u64> current_tick{1}; ///< Current logical tick.
+public:
+    std::atomic<u64> submitting_tick{0}; ///< Tick of the submission in progress (diagnostics).
+    std::atomic<u64> submitted_tick{0};  ///< Tick of the last returned submission (diagnostics).
+private:
     std::mutex wait_mutex;
     std::mutex free_mutex;
     std::condition_variable_any wait_cv;

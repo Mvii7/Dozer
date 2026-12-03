@@ -845,7 +845,7 @@ boost::container::small_vector<ImageCopy, 16> MakeReinterpretImageCopies(const I
 
 bool IsValidEntry(const Tegra::MemoryManager& gpu_memory, const TICEntry& config) {
     const GPUVAddr address = config.Address();
-    if (address == 0) {
+    if (address == 0 || config.HasNoFormat()) {
         return false;
     }
     if (address >= (1ULL << 40)) {
@@ -932,10 +932,15 @@ boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(Tegra::Memory
         for (s32 layer = 0; layer < info.resources.layers; ++layer) {
             if (!layout_only) {
                 const std::span<u8> dst = output.subspan(host_offset);
-                const std::span<const u8> src = input.subspan(guest_offset + guest_layer_offset);
-                UnswizzleTexture(dst, src, 1U << bpp_log2, num_tiles.width, num_tiles.height,
-                                 num_tiles.depth, block.height, block.depth, stride_alignment,
-                                 gpu_memory.UsesNativeTiling());
+                const size_t src_offset = guest_offset + guest_layer_offset;
+                if (src_offset >= input.size()) {
+                    // No guest bytes behind this layer: reading would start past the end of `input`.
+                    std::fill_n(dst.begin(), (std::min<size_t>)(host_bytes_per_layer, dst.size()), u8{0});
+                } else {
+                    UnswizzleTexture(dst, input.subspan(src_offset), 1U << bpp_log2, num_tiles.width,
+                                     num_tiles.height, num_tiles.depth, block.height, block.depth,
+                                     stride_alignment, gpu_memory.UsesNativeTiling());
+                }
             }
             guest_layer_offset += layer_stride;
             host_offset += host_bytes_per_layer;
@@ -1286,6 +1291,15 @@ bool IsBlockLinearSizeCompatible(const ImageInfo& lhs, const ImageInfo& rhs, u32
         const Extent3D rhs_size = BlockLinearAlignedSize(rhs, rhs_level);
         return lhs_size.width == rhs_size.width && lhs_size.height == rhs_size.height;
     }
+}
+
+bool IsPaddedSquare(const ImageInfo& info) noexcept {
+    if (info.type != ImageType::e2D || info.num_samples != 1 || info.size.width <= info.size.height) {
+        return false;
+    }
+    ImageInfo square = info;
+    square.size.width = info.size.height;
+    return IsBlockLinearSizeCompatible(info, square, 0, 0, false);
 }
 
 bool IsBlockLinearSizeCompatibleBPPRelaxed(const ImageInfo& lhs, const ImageInfo& rhs,

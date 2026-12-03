@@ -45,8 +45,14 @@ TEST_CASE("Ampere BRA capture takes offset flag 1 as a plain branch", "[video_co
     REQUIRE(capture.Observe(Branch(0x31), 1) == ProgramCaptureState::Result::Continue);
 }
 
+TEST_CASE("Ampere BRA takes offset flag 3 (.DIV/.CONV) as a plain branch", "[video_core][ampere]") {
+    REQUIRE(static_cast<bool>(LowerToMaxwell(Program(0x33))));
+    ProgramCaptureState capture;
+    REQUIRE(capture.Observe(Branch(0x33), 1) == ProgramCaptureState::Result::Continue);
+}
+
 TEST_CASE("Ampere BRA with other offset flags is still rejected", "[video_core][ampere]") {
-    for (const u32 flag : {2U, 3U, 4U, 8U, 15U}) {
+    for (const u32 flag : {2U, 4U, 8U, 15U}) {
         const auto program = Program(0x30 | flag);
         REQUIRE(!static_cast<bool>(LowerToMaxwell(program)));
         ProgramCaptureState capture;

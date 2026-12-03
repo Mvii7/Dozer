@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -67,6 +68,8 @@ public:
     /// @param size Number of bytes of the invalidation
     void InvalidateRegion(VAddr addr, size_t size);
 
+    void InvalidateRegions(std::span<const std::pair<DAddr, size_t>> sequences);
+
     /// @brief Unmarks a memory region as cached and marks it for removal
     /// @param addr Start address of the CPU write operation
     /// @param size Number of bytes of the CPU write operation
@@ -112,6 +115,8 @@ protected:
     Tegra::MaxwellDeviceMemoryManager& device_memory;
 
 private:
+    friend struct ShaderCacheTestAccess;
+
     /// @brief Tries to obtain a cached shader starting in a given address
     /// @note Doesn't check for ranges, the given address has to be the start of the shader
     /// @param addr Start address of the shader, this doesn't cache for region
@@ -160,7 +165,9 @@ private:
     /// Whether a native program at this address was rejected.
     bool IsRejected(VAddr addr);
     /// Remembers the exception being handled as this address's rejection.
-    void RememberRejection(VAddr addr);
+    void RememberRejection(VAddr addr, GPUVAddr gpu_addr);
+    /// Drops a rejection whose program bytes changed since it was made (see the .cpp).
+    bool RecheckRejection(VAddr addr);
 
     mutable std::mutex lookup_mutex;
     std::mutex invalidation_mutex;
@@ -173,7 +180,14 @@ private:
     /// Native programs the lowering rejected, by address, so each draw or dispatch rethrows the
     /// first error instead of lowering again; dropped when guest memory there is written.
     std::mutex rejected_mutex;
-    ::Common::unordered_map<u64, std::exception_ptr> rejected_native;
+    struct Rejection {
+        std::exception_ptr error;
+        GPUVAddr gpu_addr{};
+        std::vector<u8> bytes;
+        std::chrono::steady_clock::time_point made;
+        std::chrono::steady_clock::time_point checked;
+    };
+    ::Common::unordered_map<u64, Rejection> rejected_native;
     /// Bounds of every address ever rejected (never shrinks): a quick test for invalidations.
     std::atomic<VAddr> rejected_lowest{~VAddr{}};
     std::atomic<VAddr> rejected_highest{};
