@@ -4,10 +4,17 @@
 // SPDX-FileCopyrightText: Copyright 2019 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
@@ -447,6 +454,32 @@ RasterizerVulkan::~RasterizerVulkan() {
     scheduler.Finish();
 }
 
+// EDEN_NX2_HANG_TRACE=<file>: finds the dispatch or draw that hangs the host GPU. Every compute
+// dispatch is written before it is recorded and then waited for ("done"); every draw is written
+// with the programs of its stages and the tick it is recorded under.
+static std::FILE* HangTraceFile() {
+    static const char* const path = std::getenv("EDEN_NX2_HANG_TRACE");
+    if (!path) return nullptr;
+    static std::FILE* file{};
+    static u64 lines{};
+    static bool second{};
+    if (!file || ++lines % 200000 == 0) {
+        if (file) {
+            std::fclose(file);
+            second = !second;
+        }
+        file = std::fopen(second ? (std::string{path} + ".1").c_str() : path, "w");
+    }
+    if (file && lines % 4096 == 0) {
+#ifdef _WIN32
+        _commit(_fileno(file));
+#else
+        fsync(fileno(file));
+#endif
+    }
+    return file;
+}
+
 template <typename Func>
 void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_func) {
 
@@ -467,6 +500,21 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         Profile::Scope scope{Profile::Zone::FlushWork};
         FlushWork();
         invalidated = gpu_memory->FlushCaching();
+    }
+    if (std::FILE* const hang_trace = HangTraceFile()) {
+        const auto& regs = maxwell3d->regs;
+        const auto program = [&](size_t stage) {
+            return static_cast<unsigned long long>(
+                (u64{regs.pipelines[stage].reserved[0] & 0xff} << 32) |
+                regs.pipelines[stage].reserved[1]);
+        };
+        static u64 draw_count{};
+        std::fprintf(hang_trace,
+                     "draw #%llu tick %llu programs %#llx %#llx %#llx %#llx %#llx %#llx\n",
+                     static_cast<unsigned long long>(++draw_count),
+                     static_cast<unsigned long long>(scheduler.CurrentTick()), program(0),
+                     program(1), program(2), program(3), program(4), program(5));
+        std::fflush(hang_trace);
     }
     // EDEN_NX2_LIGHT_DRAW: what the next draw compares with, taken before this one binds
     // anything; it becomes the anchor however this draw ends (armed only if it was recorded and
@@ -1982,6 +2030,34 @@ void RasterizerVulkan::DispatchCompute() {
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Compute};
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ComputeDispatches, 1);
     FlushWork(true);
+    std::FILE* const hang_trace = HangTraceFile();
+    static u64 hang_trace_count{};
+    const auto hang_trace_start = std::chrono::steady_clock::now();
+    if (hang_trace) {
+        const auto& launch = kepler_compute->launch_description;
+        std::fprintf(hang_trace,
+                     "compute #%llu tick %llu program %#llx grid %ux%ux%u block %ux%ux%u indirect %d\n",
+                     static_cast<unsigned long long>(++hang_trace_count),
+                     static_cast<unsigned long long>(scheduler.CurrentTick()),
+                     static_cast<unsigned long long>(kepler_compute->regs.code_loc.Address()),
+                     static_cast<u32>(launch.grid_dim_x), static_cast<u32>(launch.grid_dim_y),
+                     static_cast<u32>(launch.grid_dim_z), static_cast<u32>(launch.block_dim_x),
+                     static_cast<u32>(launch.block_dim_y), static_cast<u32>(launch.block_dim_z),
+                     kepler_compute->GetIndirectComputeAddress().has_value() ? 1 : 0);
+        std::fflush(hang_trace);
+    }
+    // Declared before the cache locks below, so the wait runs after they are released.
+    SCOPE_EXIT {
+        if (!hang_trace) return;
+        static const bool sync = std::getenv("EDEN_NX2_HANG_TRACE_SYNC") != nullptr;
+        if (sync) scheduler.Finish();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - hang_trace_start);
+        std::fprintf(hang_trace, "done #%llu %lld us\n",
+                     static_cast<unsigned long long>(hang_trace_count),
+                     static_cast<long long>(elapsed.count()));
+        std::fflush(hang_trace);
+    };
     gpu_memory->FlushCaching();
 
     u64 native_key = 0;
