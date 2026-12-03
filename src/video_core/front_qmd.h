@@ -58,7 +58,7 @@ public:
     }
 
     void NoteUploadMethod(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
-                          const void* engine, u32 method, u32 argument) {
+                          const void* engine, u32 method, u32 argument, bool is_last_call = true) {
         if (method < 0x60 || method > 0x6d || !UploadOverlayEnabled()) {
             return;
         }
@@ -81,9 +81,12 @@ public:
             cursor.linear = (argument & 1U) != 0 && cursor.line_count == 1;
             cursor.copy_size = cursor.line_length_in * cursor.line_count;
             cursor.write_offset = 0;
+            cursor.staging_offset = 0;
+            cursor.staging.clear();
+            cursor.staging_overflow = false;
             return;
         case 0x6d:
-            RecordUpload(split, memory_manager, cursor, &argument, 1);
+            StageSingleUploadWord(split, memory_manager, cursor, argument, is_last_call);
             return;
         default:
             return;
@@ -96,7 +99,10 @@ public:
             return;
         }
         SyncSession(split);
-        RecordUpload(split, memory_manager, upload_cursors[engine], words, count);
+        auto& cursor = upload_cursors[engine];
+        cursor.staging.clear();
+        cursor.staging_overflow = false;
+        RecordUpload(split, memory_manager, cursor, words, count);
     }
 
     void NoteInlineQmd(VideoCommon::GpuSplit& split, MemoryManager& memory_manager,
@@ -308,8 +314,14 @@ private:
         u32 dest_low{};
         u32 copy_size{};
         u32 write_offset{};
+        u32 staging_offset{};
         bool linear{};
+        bool staging_overflow{};
+        std::vector<u8> staging;
     };
+
+    static constexpr u32 InlineUploadBytes = 256;
+    static constexpr u32 MaxBufferedUploadBytes = 4096;
 
     struct PendingUpload {
         u64 position{};
@@ -317,7 +329,12 @@ private:
         GPUVAddr address{};
         u32 size{};
         bool unknown{};
-        std::vector<u8> bytes;
+        std::array<u8, InlineUploadBytes> inline_bytes{};
+        std::vector<u8> overflow_bytes;
+
+        const u8* Data() const noexcept {
+            return size <= InlineUploadBytes ? inline_bytes.data() : overflow_bytes.data();
+        }
     };
 
     struct Stats {
@@ -333,12 +350,65 @@ private:
         std::chrono::steady_clock::time_point next{};
     };
 
-    static constexpr u32 MaxBufferedUploadBytes = 4096;
-
     void PrunePendingUploads(u64 done) {
         while (!pending_uploads.empty() && pending_uploads.front().position <= done) {
             pending_uploads.pop_front();
         }
+    }
+
+    void PushPendingUpload(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                           GPUVAddr dest, const u8* src, u32 bytes, bool unknown) {
+        if (bytes == 0 || dest + bytes < dest) {
+            return;
+        }
+        PrunePendingUploads(split.DiagConsumed());
+        PendingUpload entry{};
+        entry.position = split.WritePosition();
+        entry.memory_manager = &memory_manager;
+        entry.address = dest;
+        entry.size = bytes;
+        if (unknown || bytes > MaxBufferedUploadBytes) {
+            entry.unknown = true;
+        } else if (bytes <= InlineUploadBytes) {
+            std::memcpy(entry.inline_bytes.data(), src, bytes);
+        } else {
+            entry.overflow_bytes.resize(bytes);
+            std::memcpy(entry.overflow_bytes.data(), src, bytes);
+        }
+        pending_uploads.push_back(std::move(entry));
+    }
+
+    void StageSingleUploadWord(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                               UploadCursor& cursor, u32 word, bool is_last_call) {
+        if (!cursor.linear || cursor.write_offset >= cursor.copy_size) {
+            return;
+        }
+        const u32 remaining = cursor.copy_size - cursor.write_offset;
+        const u32 bytes = (std::min)(u32{sizeof(u32)}, remaining);
+        if (cursor.staging.empty() && !cursor.staging_overflow) {
+            cursor.staging_offset = cursor.write_offset;
+        }
+        cursor.write_offset += bytes;
+        if (!cursor.staging_overflow) {
+            if (cursor.staging.size() + bytes <= MaxBufferedUploadBytes) {
+                const std::size_t prev = cursor.staging.size();
+                cursor.staging.resize(prev + bytes);
+                std::memcpy(cursor.staging.data() + prev, &word, bytes);
+            } else {
+                cursor.staging.clear();
+                cursor.staging_overflow = true;
+            }
+        }
+        if (!is_last_call && cursor.write_offset < cursor.copy_size) {
+            return;
+        }
+        const u32 total = cursor.write_offset - cursor.staging_offset;
+        const GPUVAddr dest =
+            ((GPUVAddr{cursor.dest_high} << 32) | cursor.dest_low) + cursor.staging_offset;
+        PushPendingUpload(split, memory_manager, dest, cursor.staging.data(), total,
+                          cursor.staging_overflow);
+        cursor.staging.clear();
+        cursor.staging_overflow = false;
     }
 
     void RecordUpload(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
@@ -352,22 +422,8 @@ private:
         const GPUVAddr dest =
             ((GPUVAddr{cursor.dest_high} << 32) | cursor.dest_low) + cursor.write_offset;
         cursor.write_offset += bytes;
-        if (bytes == 0 || dest + bytes < dest) {
-            return;
-        }
-        PrunePendingUploads(split.DiagConsumed());
-        PendingUpload entry{};
-        entry.position = split.WritePosition();
-        entry.memory_manager = &memory_manager;
-        entry.address = dest;
-        entry.size = bytes;
-        if (bytes <= MaxBufferedUploadBytes) {
-            entry.bytes.resize(bytes);
-            std::memcpy(entry.bytes.data(), words, bytes);
-        } else {
-            entry.unknown = true;
-        }
-        pending_uploads.push_back(std::move(entry));
+        PushPendingUpload(split, memory_manager, dest, reinterpret_cast<const u8*>(words), bytes,
+                          false);
     }
 
     bool ApplyUploadOverlay(const MemoryManager& memory_manager, GPUVAddr address, u64 after,
@@ -394,7 +450,7 @@ private:
             const std::size_t dst_offset = static_cast<std::size_t>(overlap_start - address);
             const std::size_t src_offset = static_cast<std::size_t>(overlap_start - up.address);
             const std::size_t len = static_cast<std::size_t>(overlap_end - overlap_start);
-            std::memcpy(qmd_bytes + dst_offset, up.bytes.data() + src_offset, len);
+            std::memcpy(qmd_bytes + dst_offset, up.Data() + src_offset, len);
             overlaid = true;
         }
         if (overlaid && profile) {

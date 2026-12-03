@@ -1342,7 +1342,8 @@ void KeplerCompute::FrontCallMethod(Core::System& system, VideoCommon::GpuSplit&
     }
     FrontApply(fs, method, argument);
     split.Method(this, method, argument, is_last_call, segment);
-    Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, method, argument);
+    Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, method, argument,
+                                            is_last_call);
     if (method == 0x6c3) {
         FrontNoteReport(split, fs, argument);
     }

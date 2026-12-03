@@ -629,7 +629,8 @@ void DmaPusher::CallMethod(u32 argument) {
                 type == Engines::EngineTypes::KeplerCompute ||
                 type == Engines::EngineTypes::Maxwell3D) {
                 FrontQmd::Get().NoteUploadMethod(split, memory_manager, subchannel,
-                                                 dma_state.method, argument);
+                                                 dma_state.method, argument,
+                                                 dma_state.is_last_call);
             }
             NoteBackSemaphore(type, dma_state.method, argument);
             DiagNoteEngine(memory_manager, subchannel, type, dma_state.method, &argument, 1);
