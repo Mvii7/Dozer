@@ -1985,7 +1985,15 @@ void RasterizerVulkan::DispatchCompute() {
         return;
     }
     CheckBufferLockOffB("RasterizerVulkan::DispatchCompute");
-    std::scoped_lock lock{texture_cache.mutex, buffer_cache.mutex};
+    const bool needs_texture_lock =
+        pipeline->UsesTextures() || native_key == 0x6e0ae200ee9aa220ULL;
+    std::unique_lock tex_lock{texture_cache.mutex, std::defer_lock};
+    std::unique_lock buf_lock{buffer_cache.mutex, std::defer_lock};
+    if (needs_texture_lock) {
+        std::lock(tex_lock, buf_lock);
+    } else {
+        buf_lock.lock();
+    }
     const auto configured =
         pipeline->Configure(*kepler_compute, *gpu_memory, scheduler, buffer_cache, texture_cache,
                             kepler_compute->IsNativeMode() ? &pipeline_cache : nullptr);
@@ -2025,24 +2033,15 @@ void RasterizerVulkan::DispatchCompute() {
     const bool is_amd_dispatch = dispatch_driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
                                  dispatch_driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
                                  dispatch_driver_id == VK_DRIVER_ID_MESA_RADV;
-    const auto record_read_barrier = [this, is_amd_dispatch] {
-        static constexpr VkMemoryBarrier READ_BARRIER{
-            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-            .pNext = nullptr,
-            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
-        };
-        const VkPipelineStageFlags dst_stages =
-            is_amd_dispatch ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-                            : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-        scheduler.Record([dst_stages](vk::CommandBuffer cmdbuf) {
-            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                                   READ_BARRIER);
-        });
-        if (is_amd_dispatch) {
-            scheduler.NoteComputeWrites();
-        }
+    static constexpr VkMemoryBarrier READ_BARRIER{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .pNext = nullptr,
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
     };
+    const VkPipelineStageFlags dst_stages =
+        is_amd_dispatch ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                        : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     if (indirect_address) {
         // DispatchIndirect
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
@@ -2050,9 +2049,13 @@ void RasterizerVulkan::DispatchCompute() {
         const auto [buffer, offset] =
             buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
         scheduler.RequestOutsideRenderPassOperationContext();
-        record_read_barrier();
-        scheduler.Record([pipeline, indirect_buffer = buffer->Handle(),
+        if (is_amd_dispatch) {
+            scheduler.NoteComputeWrites();
+        }
+        scheduler.Record([pipeline, dst_stages, indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
+            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                   READ_BARRIER);
             if (!pipeline->IsBound()) {
                 return;
             }
@@ -2067,8 +2070,12 @@ void RasterizerVulkan::DispatchCompute() {
         return;
     }
     scheduler.RequestOutsideRenderPassOperationContext();
-    record_read_barrier();
-    scheduler.Record([pipeline, dim](vk::CommandBuffer cmdbuf) {
+    if (is_amd_dispatch) {
+        scheduler.NoteComputeWrites();
+    }
+    scheduler.Record([pipeline, dst_stages, dim](vk::CommandBuffer cmdbuf) {
+        cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                               READ_BARRIER);
         if (!pipeline->IsBound()) {
             return;
         }
