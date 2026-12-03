@@ -47,7 +47,8 @@ public:
             if (target < 0 || target % 16 || target >= MaximumInstructions * 16)
                 return Result::InvalidTarget;
             // CALL.REL.NOINC (bit 86) pushes no return address, but its callee still returns
-            // with RET.REL.NODEC through the link register set ahead of the call.
+            // with RET.REL.NODEC through the link register set ahead of the call (the lowering
+            // pairs them), so the program ends at that RET, not at the EXIT before the callee.
             if (opcode == 0x944) {
                 last_call_target = std::max(last_call_target, static_cast<u32>(target / 16));
             } else {

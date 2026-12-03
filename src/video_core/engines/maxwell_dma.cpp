@@ -16,6 +16,7 @@
 #include "video_core/guest_memory.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2_mode_diag.h"
+#include "video_core/nx2_profile.h"
 #include "video_core/renderer_base.h"
 #include "video_core/textures/decoders.h"
 
@@ -386,12 +387,14 @@ void MaxwellDMA::ReleaseSemaphore() {
     case LaunchDMA::SemaphoreType::NONE:
         break;
     case LaunchDMA::SemaphoreType::RELEASE_ONE_WORD_SEMAPHORE: {
+        VideoCommon::Nx2AcquireWho::Note(address, VideoCommon::Nx2AcquireWho::Kind::Dma);
         rasterizer->Query(address, VideoCommon::QueryType::Payload, flags, payload, 0);
         break;
     }
     case LaunchDMA::SemaphoreType::RELEASE_FOUR_WORD_SEMAPHORE: {
         VideoCommon::Nx2ModeDiag::SourceScope diag_source{
             VideoCommon::Nx2ModeDiag::Source::DmaFourWord};
+        VideoCommon::Nx2AcquireWho::Note(address, VideoCommon::Nx2AcquireWho::Kind::Dma);
         rasterizer->Query(address, VideoCommon::QueryType::Payload,
                           flags | VideoCommon::QueryPropertiesFlags::HasTimeout, payload, 0);
         break;

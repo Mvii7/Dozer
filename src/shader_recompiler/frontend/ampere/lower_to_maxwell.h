@@ -50,6 +50,26 @@ inline u64 BranchOffsetField(const Instruction& insn) {
     return flag_ignored && ((raw & 0xf) == 1 || (raw & 0xf) == 3) ? raw & ~u64{0xf} : raw;
 }
 
+/// EDEN_NX2_AMPERE_REJECT=<hex opcodes, comma separated> (diagnostic): programs using one of them
+/// are rejected as if the opcode were not lowered, to find which lowering a rendering fault comes
+/// from (e.g. EDEN_NX2_AMPERE_REJECT=419,f60).
+inline bool OpcodeRejected(u32 opcode) {
+    static const std::vector<u32> rejected = [] {
+        std::vector<u32> list;
+        if (const char* text = std::getenv("EDEN_NX2_AMPERE_REJECT")) {
+            while (*text) {
+                char* end{};
+                const unsigned long value = std::strtoul(text, &end, 16);
+                if (end != text) list.push_back(static_cast<u32>(value));
+                text = end != text ? end : text + 1;
+                while (*text == ',' || *text == ' ') ++text;
+            }
+        }
+        return list;
+    }();
+    return !rejected.empty() && std::find(rejected.begin(), rejected.end(), opcode) != rejected.end();
+}
+
 // Lower only operations whose semantics are representable by the existing
 // Maxwell frontend. These are new instructions, not reinterpretations of the
 // native bytes. Scheduling/control words are added by the environment adapter.
@@ -110,6 +130,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
         result.source_instruction_offsets.push_back(static_cast<u32>(result.instructions.size()));
         u32 opcode = insn.Bits(0, 12);
         if (insn.Bits(12, 4) == 15) continue; // @!PT: never executes (compiler padding)
+        if (OpcodeRejected(opcode)) return fail(index, "native opcode rejected by EDEN_NX2_AMPERE_REJECT");
         std::optional<u32> active_link;
         u32 active_entry = 0;
         if (main_exited) {
@@ -132,7 +153,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
         // need not be aligned, which these lowerings accept: texture and surface ops (TEX, TLD,
         // TLD4 including its .PTP source pairs, TMML, TXD, SULD, SUST), LDSM and ALD / AST. 64- and
         // 128-bit memory and arithmetic operands are aligned to their size and stop at R239.
-        const bool unaligned_list = opcode == 0xb60 || opcode == 0xb66 || opcode == 0xb63 ||
+        const bool unaligned_list = opcode == 0xb60 || opcode == 0xf60 || opcode == 0xb66 || opcode == 0xb63 ||
                                     opcode == 0xb69 || opcode == 0xb6c || opcode == 0xb97 ||
                                     opcode == 0xb9b || opcode == 0x83b || opcode == 0x321 ||
                                     opcode == 0x322;
@@ -147,7 +168,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             // of the stores, RED, SURED and ATOMG, as RegisterPressure records.
             if (bit == 32 && insn.Bits(9, 3) != 1 && opcode != 0xb60 && opcode != 0xb66 && opcode != 0xb6c && opcode != 0x9a8 && opcode != 0xf60 && opcode != 0xf6c && opcode != 0x988 && opcode != 0x987 && opcode != 0xf66 && opcode != 0x98e && opcode != 0x59f &&
                 opcode != 0x589 && opcode != 0x593 && opcode != 0xb9b && opcode != 0xb9d &&
-                opcode != 0xb63 && opcode != 0xf63) continue;
+                opcode != 0xb63 && opcode != 0xf63 && opcode != 0x361) continue;
             const u32 reg = insn.Bits(bit, 8);
             if (reg >= (uses_uniform_bank ? 216U : 246U) && reg < 255) requires_shadow = true;
             else if (reg >= 240 && reg < 246) touches_hmma_scratch = true;
@@ -1258,10 +1279,10 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             const u32 data = insn.Bits(32, 8), coordinate = insn.Bits(24, 8);
             const u32 dimension = insn.Bits(61, 3);
             const u32 mask = insn.Bits(72, 4);
-            const u32 reserved = uses_uniform_bank ? 216U : 246U;
             const u32 mode = insn.words[2] & ~0xf00U;
+            const u32 reserved = uses_uniform_bank ? 216U : 246U;
             const bool strong = mode == 0x0010a000; // Strong stores are fenced on both sides.
-            if (!mask || (mode != 0x00100000 && !strong) || dimension == 2 || dimension > 5 ||
+            if (!mask || (mode != 0x00100000 && !strong) || dimension < 1 || dimension == 2 || dimension > 5 ||
                 binding >= 18 || offset > 0x1fff || insn.Bits(59, 2) || data > 252 ||
                 coordinate > (dimension >= 4 ? 252U : dimension == 3 ? 253U : 254U) ||
                 (dimension < 2 && (coordinate >= reserved ||
@@ -1277,23 +1298,31 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             if (strong) emit(0xef98000000000000ULL | predicate | (u64{1} << 8));
             break;
         }
-        case 0x593: { // SUATOM.D, direct descriptor.
-            const u32 binding = insn.Bits(54, 5), offset = insn.Bits(40, 14);
+        case 0x593:
+        case 0x394: { // SUATOM.D, direct descriptor, or (0x394) a handle in the register at 64-71.
+            const bool register_handle = opcode == 0x394;
+            const u32 binding = insn.Bits(54, 5), offset = insn.Bits(40, 14), handle = insn.Bits(64, 8);
             const u32 data = insn.Bits(32, 8), coordinate = insn.Bits(24, 8);
             const u32 dimension = insn.Bits(61, 3), operation = insn.Bits(87, 4);
             const u32 coordinates = dimension >= 4 ? 3U : dimension == 3 ? 2U : 1U;
             const u32 reserved = uses_uniform_bank ? 216U : 246U;
-            if ((insn.words[2] & ~0x07800000U) != 0x001ee000 || operation > 8 || dimension == 2 ||
-                dimension > 5 || binding >= 18 || offset > 0x1fff || insn.Bits(59, 2) ||
-                coordinate + coordinates > reserved || (data != 255 && data >= reserved) ||
-                (dest != 255 && dest >= reserved) || (insn.words[3] & 0xc00001ffU))
+            if ((insn.words[2] & ~(0x07800000U | (register_handle ? 0xffU : 0U))) != 0x001ee000 ||
+                operation > 8 || dimension == 2 || dimension > 5 ||
+                (register_handle ? insn.Bits(40, 21) != 0 || handle >= reserved
+                                 : binding >= 18 || offset > 0x1fff || insn.Bits(59, 2)) ||
+                coordinate + coordinates > reserved ||
+                (data != 255 && data >= reserved) || (dest != 255 && dest >= reserved) ||
+                (insn.words[3] & 0xc00001ffU))
                 return fail(index, "native formatted surface atomic mode");
-            if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
-                return fail(index, "native surface descriptor buffer conflict");
-            result.required_texture_buffer = binding;
-            // Maxwell SUATOM: operand at 20, operation at 29, dimension at 33, bound offset at 36.
+            if (!register_handle) {
+                if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
+                    return fail(index, "native surface descriptor buffer conflict");
+                result.required_texture_buffer = binding;
+            }
+            // Maxwell SUATOM: bindless 54 with the handle register at 39, else bound offset 36.
             emit(base(0xea00000000000000ULL) | (u64{coordinate} << 8) | (u64{data} << 20) |
-                 (u64{operation} << 29) | (u64{dimension} << 33) | (u64{offset} << 36));
+                 (u64{operation} << 29) | (u64{dimension} << 33) |
+                 (register_handle ? (u64{1} << 54) | (u64{handle} << 39) : u64{offset} << 36));
             break;
         }
         case 0x301: // BREV register.

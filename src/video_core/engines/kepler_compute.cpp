@@ -19,10 +19,12 @@
 #include "common/logging.h"
 #include "shader_recompiler/exception.h"
 #include "core/core.h"
+#include "video_core/front_qmd.h"
 #include "video_core/gpu_split.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_mode_diag.h"
+#include "video_core/nx2_sync_diag.h"
 #include "video_core/engines/fermi_2d.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/nx2_upscale_pick.h"
@@ -116,11 +118,14 @@ void KeplerCompute::ProcessNativeReportSemaphore(u32 argument) {
                               : reduction == 6 ? (old_value | payload)
                                                : (old_value ^ payload);
             memory_manager.Write<u32>(address, value);
+            VideoCommon::Nx2AcquireWho::Note(address,
+                                             VideoCommon::Nx2AcquireWho::Kind::ComputeReport);
         });
         return;
     }
     VideoCommon::Nx2ModeDiag::SourceScope diag_source{
         VideoCommon::Nx2ModeDiag::Source::ComputeReport};
+    VideoCommon::Nx2AcquireWho::Note(address, VideoCommon::Nx2AcquireWho::Kind::ComputeReport);
     rasterizer->Query(address, VideoCommon::QueryType::Payload,
                       one_word ? VideoCommon::QueryPropertiesFlags::IsAFence
                                : VideoCommon::QueryPropertiesFlags::HasTimeout,
@@ -378,14 +383,25 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                 return true;
             },
             [&](u64 address, u32 payload, u32 flags) {
-                if (!memory_manager.IsFullyMappedRange(address, sizeof(payload))) return false;
+                const bool four_words = (flags >> 30) == 0;
+                if (!memory_manager.IsFullyMappedRange(address, four_words ? 16 : sizeof(payload))) return false;
                 if (VideoCommon::Nx2ModeDiag::Enabled()) [[unlikely]] {
                     VideoCommon::Nx2ModeDiag::QmdRelease(flags, address);
                 }
+                const s64 sync_diag_ns =
+                    VideoCommon::Nx2SyncDiag::On() ? VideoCommon::Nx2SyncDiag::NowNs() : 0;
+                if (sync_diag_ns != 0 && (flags & ((1U << 26) | (1U << 19))) != 0) {
+                    VideoCommon::Nx2SyncDiag::NoteQmdRelease();
+                }
                 if (flags & (1U << 26)) {
-                    rasterizer->SignalFence([this, address, payload] {
+                    rasterizer->SignalFence([this, address, payload, sync_diag_ns] {
+                        if (sync_diag_ns != 0) {
+                            VideoCommon::Nx2SyncDiag::NoteQmdLanded(sync_diag_ns);
+                        }
                         const u32 value = memory_manager.Read<u32>(address) + payload;
                         memory_manager.Write<u32>(address, value);
+                        VideoCommon::Nx2AcquireWho::Note(address,
+                                                         VideoCommon::Nx2AcquireWho::Kind::QmdAdd);
                         if (const auto device = memory_manager.GpuToCpuAddress(address)) {
                             Tegra::Nx2SemaphoreWaiters::Get().OnWrite(*device, value,
                                                                 Tegra::Nx2LatchSource::QmdAdd);
@@ -404,14 +420,25 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                     // NVN2 tracks QMD completion with a max release (bit 19) into a word other
                     // releases also advance: a plain write would move it backwards and leave
                     // GEQ acquires waiting forever.
-                    rasterizer->SignalFence([this, address, payload] {
+                    rasterizer->SignalFence([this, address, payload, sync_diag_ns] {
+                        if (sync_diag_ns != 0) {
+                            VideoCommon::Nx2SyncDiag::NoteQmdLanded(sync_diag_ns);
+                        }
                         const u32 value = (std::max)(memory_manager.Read<u32>(address), payload);
                         memory_manager.Write<u32>(address, value);
+                        VideoCommon::Nx2AcquireWho::Note(address,
+                                                         VideoCommon::Nx2AcquireWho::Kind::QmdMax);
                         if (const auto device = memory_manager.GpuToCpuAddress(address)) {
                             Tegra::Nx2SemaphoreWaiters::Get().OnWrite(*device, value,
                                                                 Tegra::Nx2LatchSource::QmdMax);
                         }
                     });
+                } else if (four_words) {
+                    VideoCommon::Nx2AcquireWho::Note(address,
+                                                     VideoCommon::Nx2AcquireWho::Kind::QmdQuery);
+                    rasterizer->Query(address, VideoCommon::QueryType::Payload,
+                        VideoCommon::QueryPropertiesFlags::IsAFence | VideoCommon::QueryPropertiesFlags::HasTimeout,
+                        payload, 0);
                 } else {
                     static const u64 watch = [] {
                         const char* text = std::getenv("EDEN_NX2_SEM_WATCH");
@@ -420,6 +447,8 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                     if (watch != 0 && (address & ~u64{0xf}) == (watch & ~u64{0xf})) {
                         LOG_INFO(HW_GPU, "Semaphore watch: QMD release {:#x} = {:#x} flags {:#x}", address, payload, flags);
                     }
+                    VideoCommon::Nx2AcquireWho::Note(address,
+                                                     VideoCommon::Nx2AcquireWho::Kind::QmdQuery);
                     rasterizer->Query(address, VideoCommon::QueryType::Payload,
                         VideoCommon::QueryPropertiesFlags::IsAFence, payload, 0);
                 }
@@ -1340,15 +1369,39 @@ void KeplerCompute::FrontCallMethod(Core::System& system, VideoCommon::GpuSplit&
     if (method == 0x6c3) {
         FrontNoteReport(split, fs, argument);
     }
-    FrontNoteLaunch(split, method);
+    FrontNoteLaunch(split, fs, method, argument);
 }
 
-void KeplerCompute::FrontNoteLaunch(VideoCommon::GpuSplit& split, u32 method) {
-    // The QMD control methods and the inline QMD (ProcessNativeMethod): the QMD's releases are
-    // read on the back.
-    if (method == 0xae || method == 0xaf || method == 0xb0 || method == 0x107) {
-        split.NoteComputeLaunch();
+void KeplerCompute::FrontNoteLaunch(VideoCommon::GpuSplit& split, const FrontState& fs, u32 method,
+                                    u32 argument) {
+    // The QMD control methods and the inline QMD (ProcessNativeMethod): without EDEN_NX2_FRONT_QMD
+    // the QMD's releases are read on the back.
+    if (method != 0xae && method != 0xaf && method != 0xb0 && method != 0x107) {
+        return;
     }
+    if (!Tegra::FrontQmd::Enabled()) {
+        split.NoteComputeLaunch();
+        return;
+    }
+    if (method == 0x107) {
+        const GPUVAddr address =
+            ((GPUVAddr{fs.registers[0xc6]} << 32) | fs.registers[0xc7]) << 8;
+        if (!memory_manager.IsFullyMappedRange(address, 256)) {
+            return;
+        }
+        const u32 control = fs.registers[0xa7];
+        const bool launch = (control & (1U << 24)) || !(fs.registers[0xcc] & (1U << 12));
+        Tegra::FrontQmd::Get().NoteInlineQmd(
+            split, memory_manager, address,
+            std::span<const u32, 64>{fs.registers.data() + 0xc8, 64}, launch);
+        return;
+    }
+    if (method == 0xae || (method == 0xaf && !(argument & 2U)) ||
+        (method == 0xb0 && ((argument & 15U) == 0 || (argument & 15U) == 1))) {
+        return;
+    }
+    const GPUVAddr qmd_address = GPUVAddr{fs.registers[0xad]} << 8;
+    Tegra::FrontQmd::Get().Signal(split, memory_manager, qmd_address, argument);
 }
 
 void KeplerCompute::FrontNoteReport(VideoCommon::GpuSplit& split, const FrontState& fs,
@@ -1394,8 +1447,8 @@ void KeplerCompute::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuS
             FrontNoteReport(split, fs, base_start[i]);
         }
     }
-    if (amount != 0) {
-        FrontNoteLaunch(split, method);
+    for (u32 i = 0; i < amount; ++i) {
+        FrontNoteLaunch(split, fs, method, base_start[i]);
     }
 }
 
@@ -1428,7 +1481,7 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
             if (address == 0x6c3) {
                 FrontNoteReport(split, fs, value);
             }
-            FrontNoteLaunch(split, address);
+            FrontNoteLaunch(split, fs, address, value);
             return true;
         });
     if (!result.success) {

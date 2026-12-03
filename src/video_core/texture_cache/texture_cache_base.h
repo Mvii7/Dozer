@@ -141,6 +141,8 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     u64 native_critical_memory{};
     u64 native_expected_memory{};
     u64 budget_check_frames{};
+    /// Set from the first budget read: under 13 GiB (a 12 GB card), not a 16 GB card shrunk later.
+    bool small_budget{};
     u64 memory_slack_estimate{};
     u64 astc_opaque_images{};
     u64 astc_alpha_images{};

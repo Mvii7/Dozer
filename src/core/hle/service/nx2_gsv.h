@@ -5,10 +5,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <thread>
 #include <chrono>
 #include <condition_variable>
 #include <cstring>
+#include <limits>
 #include <set>
 #include <span>
 #include <string>
@@ -27,6 +29,7 @@
 #include "common/display_hdr.h"
 #include "common/div_ceil.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_sync_diag.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "core/core.h"
@@ -259,9 +262,18 @@ private:
         auto& manager = system.Host1x().GetSyncpointManager();
         // The action runs on the GPU thread under the manager's lock, or inline if the value is
         // already reached.
+        // EDEN_NX2_SYNC_DIAG: the wait's request, for its time and what it waited for.
+        const s64 diag_request = Common::Nx2SyncDiag::On() ? Common::Nx2SyncDiag::NowNs() : 0;
+        const u32 diag_current = diag_request != 0 ? manager.GetGuestSyncpointValue(syncpoint) : 0;
         request.handle = manager.RegisterGuestAction(
             syncpoint, static_cast<u32>(value),
-            [shared = m_shared, &kernel = system.Kernel(), &request, event] {
+            [shared = m_shared, &kernel = system.Kernel(), &request, event, diag_request,
+             diag_current, syncpoint, target = static_cast<u32>(value)] {
+                if (diag_request != 0) {
+                    Common::Nx2SyncDiag::Syncpoints::Get().NoteWait(
+                        syncpoint, target, diag_current, diag_request,
+                        Common::Nx2SyncDiag::NowNs());
+                }
                 std::scoped_lock lk{shared->mutex};
                 if (!shared->alive) {
                     return;
@@ -340,6 +352,7 @@ public:
             {213, &INx2GpuSession::SubUnmapJob, "NormalUnmapGpuMemory4K"},
             {214, &INx2GpuSession::SubCreateGpuOnlyRegion, "CreateSparseRegion"},
             {215, &INx2GpuSession::SubDestroySparseRegion, "DestroySparseRegion"},
+            {216, &INx2GpuSession::SubSparseMap, "ExecuteSparseMapRequests"},
         });
         if (LazySparseRegions()) {
             Tegra::Nx2SetSparseBacking(
@@ -647,6 +660,130 @@ private:
         rb.Push(ResultSuccess);
     }
 
+    // nn::gpu::sdk::SparseMapRequest (216), filled from NvRm's nvgpu_as_remap_op.
+    struct SparseMapRequest {
+        u64 gpu_address;
+        u64 size;
+        u8 no_write;
+        u8 cacheable;
+        u8 unknown_12;
+        u8 kind;          ///< Wanted: the compressible kind if there is one
+        u8 fallback_kind; ///< The incompressible kind
+        u8 unknown_15;    ///< Remap op flag bit 15
+        u16 padding_16;
+        u32 memory_handle; ///< Sub 101's handle; 0 unmaps the range
+        u32 padding_1c;
+        u64 offset; ///< Into that memory
+    };
+    static_assert(sizeof(SparseMapRequest) == 40);
+
+    // Sub 216 (nn::gpu::sdk::ExecuteSparseMapRequests, behind nvnMemoryPoolMapVirtual and NvRm's
+    // remap): an A buffer of SparseMapRequests and a B buffer that gets the kind applied to each;
+    // word 14 is the job slot. The reply is the number of requests done. A map points the range at
+    // the memory 101 registered, as 211 does. Ranges inside a lazily backed sparse region keep the
+    // blocks that region backs as the GPU writes them, and a request that crosses a region's edge
+    // is applied piece by piece.
+    void SubSparseMap(HLERequestContext& ctx) {
+        const auto* w = ctx.CommandBuffer();
+        const u32 slot = w[14];
+        const auto data = ctx.BufferDescriptorA().empty() ? std::span<const u8>{} : ctx.ReadBufferA(0);
+        const size_t count = data.size() / sizeof(SparseMapRequest);
+        std::vector<u8> kinds(count);
+        {
+            std::scoped_lock lk{m_region_mutex};
+            for (size_t i = 0; i < count; ++i) {
+                SparseMapRequest request;
+                std::memcpy(&request, data.data() + i * sizeof(SparseMapRequest), sizeof(request));
+                kinds[i] = request.kind;
+                ApplySparseMapRequest(request);
+            }
+        }
+        if (!ctx.BufferDescriptorB().empty() && count != 0) {
+            ctx.WriteBufferB(kinds.data(), kinds.size(), 0);
+        }
+        SignalAfterGpu(slot);
+        TipcReplyWords(ctx, {static_cast<u32>(count), static_cast<u32>(u64{count} >> 32)});
+    }
+
+    void ApplySparseMapRequest(const SparseMapRequest& request) {
+        if (request.size == 0) {
+            return;
+        }
+        const u64 gpu_address = request.gpu_address;
+        const u64 size = request.size;
+        if (size > std::numeric_limits<u64>::max() - gpu_address) {
+            LOG_WARNING(Service, "nx2:gpu 216 [{:#x}, +{:#x}] wraps the address space", gpu_address,
+                        size);
+            return;
+        }
+        auto& registry = Nvidia::Devices::Nx2GpuMemoryRegistry::Get();
+        const bool unmap = request.memory_handle == 0;
+        u64 memory_address = 0;
+        if (unmap) {
+            LOG_DEBUG(Service, "nx2:gpu 216 unmap [{:#x}, +{:#x}]", gpu_address, size);
+        } else {
+            const auto memory = m_memory.find(request.memory_handle);
+            if (memory == m_memory.end() || request.offset > memory->second.size ||
+                size > memory->second.size - request.offset) {
+                LOG_WARNING(Service,
+                            "nx2:gpu 216 map [{:#x}, +{:#x}] of unknown memory {} offset {:#x}",
+                            gpu_address, size, request.memory_handle, request.offset);
+                return;
+            }
+            memory_address = memory->second.address + request.offset;
+            LOG_DEBUG(Service, "nx2:gpu 216 map [{:#x}, +{:#x}] -> memory {} offset {:#x} kind {:#x}",
+                      gpu_address, size, request.memory_handle, request.offset, request.kind);
+        }
+        // Walk the range in pieces that each lie in one kind of region: a lazily backed sparse
+        // region keeps its own blocks, a GPU-only region shows its own memory again on an unmap,
+        // and anything else maps or unmaps as asked.
+        const u64 end = gpu_address + size;
+        for (u64 cursor = gpu_address; cursor < end;) {
+            u64 piece_end = end;
+            bool in_sparse = false;
+            auto sparse = m_sparse_regions.upper_bound(cursor);
+            if (sparse != m_sparse_regions.end()) {
+                piece_end = (std::min)(piece_end, sparse->first);
+            }
+            if (sparse != m_sparse_regions.begin()) {
+                const auto previous = std::prev(sparse);
+                const u64 previous_end = previous->first + previous->second.size;
+                if (cursor < previous_end) {
+                    in_sparse = true;
+                    piece_end = (std::min)(end, previous_end);
+                }
+            }
+            const GpuOnlyRegion* own = nullptr;
+            u64 own_start = 0;
+            if (!in_sparse) {
+                const auto gpu_only = m_gpu_only_regions.upper_bound(cursor);
+                if (gpu_only != m_gpu_only_regions.end()) {
+                    piece_end = (std::min)(piece_end, gpu_only->first);
+                }
+                if (gpu_only != m_gpu_only_regions.begin()) {
+                    const auto previous = std::prev(gpu_only);
+                    const u64 previous_end = previous->first + previous->second.size;
+                    if (cursor < previous_end) {
+                        own = &previous->second;
+                        own_start = previous->first;
+                        piece_end = (std::min)(piece_end, previous_end);
+                    }
+                }
+            }
+            const u64 length = piece_end - cursor;
+            if (in_sparse) {
+                // Left to the region's own backing.
+            } else if (!unmap) {
+                registry.MapAt(cursor, memory_address + (cursor - gpu_address), length);
+            } else if (own != nullptr) {
+                registry.MapAt(cursor, own->cpu_address + (cursor - own_start), length);
+            } else {
+                registry.Unmap(cursor, length);
+            }
+            cursor = piece_end;
+        }
+    }
+
     // Returns the pages of destroyed regions the GPU thread is done with to the kernel.
     void FreeReleasedRegions() {
         auto* const process = system.ApplicationProcess();
@@ -745,6 +882,9 @@ private:
             const u64 last_block = ((std::min)(end, start + region.size) - 1 - start) / SparseBlockSize;
             for (u64 block = first_block; block <= last_block; ++block) {
                 if (region.blocks[block] != BlockEmpty) {
+                    // The bit can miss a table republish. The next write takes this lock once
+                    // and sets it again, and the ones after that stay off this path.
+                    Tegra::Nx2SparseMarkSettled(start, block);
                     continue;
                 }
                 const u64 block_address = start + block * SparseBlockSize;
@@ -752,6 +892,7 @@ private:
                 const auto address = BackGpuOnlyRegion(block_address, block_size, false, true);
                 if (!address) {
                     region.blocks[block] = BlockFailed; // out of memory: not again for every write
+                    Tegra::Nx2SparseMarkSettled(start, block);
                     if (!region.warned) {
                         region.warned = true;
                         LOG_WARNING(Service, "nx2:gpu sparse region at {:#x}: pool exhausted, GPU writes "
@@ -764,6 +905,7 @@ private:
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Get().BackSparse(block_address, *address,
                                                                         block_size);
                 Tegra::Nx2SparseBlockWritten(start, block);
+                Tegra::Nx2SparseMarkSettled(start, block);
                 m_sparse_backed_bytes += block_size;
                 if (++m_sparse_blocks == 1 || (m_sparse_blocks % 64) == 0) {
                     LOG_INFO(Service, "nx2:gpu {} sparse blocks backed ({} MiB); {} MiB of GPU-only "
@@ -1046,6 +1188,7 @@ public:
             {1, &INx2Vi2Session::ReturnOne, "Unknown1"},
             {3, &INx2Vi2Session::ReturnOne, "GetDisplayCount (guessed)"},
             {5, &INx2Vi2Session::GetTimestampRecorderCount, "GetTimestampRecorderCount (guessed)"},
+            {53, &INx2Vi2Session::GetRecordedTimestamps, "GetRecordedTimestamps"},
             {11, &INx2Vi2Session::GetNotificationEvent, "GetNotificationEvent"},
             {13, &INx2Vi2Session::SucceedQuietly, "ReleaseNotificationEvent"},
             {21, &INx2Vi2Session::GetNotifications, "GetNotifications"},
@@ -1282,6 +1425,10 @@ private:
             }
         }
         const auto paced = std::chrono::steady_clock::now();
+        // Word 18 is only part of the request if its data size reaches it.
+        if (const u32 recorder = (w[1] & 0x3ff) + 2 > 18 ? w[18] & 0xf : 0; recorder != 0) {
+            m_recorded_ticks[recorder - 1] = system.CoreTiming().GetClockTicks();
+        }
         if (m_vrr_present_timer) {
             PresentVrrVsync();
         }
@@ -2512,6 +2659,32 @@ private:
         TipcReplyWords(ctx, {7});
     }
 
+    // 53(B buffer, u32 recorder, u64 checkpoint bits, u64 max count): one u64 tick per checkpoint
+    // bit, in bit order, then the u64 byte count written and a u8 "still pending". A present names
+    // its recorder in word 18 (bits 0-3, recorder + 1). nn::vi::ListFrameHistory reports a frame as
+    // shown only once its recorder has a tick, and Unreal's frame flip tracking waits for that:
+    // Orbitals froze after the Unreal logo and aborted on its render fence timeout without it.
+    // The recorder here is the client's index, so a present's word 18 less one. Every checkpoint
+    // gets the present's tick, an approximation of the hardware's per-stage times.
+    void GetRecordedTimestamps(HLERequestContext& ctx) {
+        const auto* w = ctx.CommandBuffer();
+        const u32 recorder = w[5];
+        const u64 checkpoints = (u64{w[6]} | (u64{w[7]} << 32)) & 0x1f;
+        const u64 max_count = u64{w[8]} | (u64{w[9]} << 32);
+        if (recorder >= m_recorded_ticks.size() || !m_recorded_ticks[recorder]) {
+            TipcReplyWords(ctx, {0, 0, 1});
+            return;
+        }
+        std::vector<u64> ticks((std::min<u64>)(std::popcount(checkpoints), max_count),
+                               *m_recorded_ticks[recorder]);
+        const size_t size = (std::min)(ticks.size() * sizeof(u64), ctx.GetWriteBufferSize(0)) &
+                            ~size_t{7};
+        if (size != 0) {
+            ctx.WriteBufferB(ticks.data(), size, 0);
+        }
+        TipcReplyWords(ctx, {static_cast<u32>(size), 0, 0});
+    }
+
     // 11: the notification event the SDK's render thread waits on while it tears a client down.
     // One event per session, signalled as bitmaps fill (201/202, 101/102); a fresh, never
     // signalled event per call left that thread blocked forever after 202.
@@ -3122,6 +3295,7 @@ private:
     }
     std::shared_ptr<Core::Timing::EventType> m_vsync_timer;
     u64 m_presents{};
+    std::array<std::optional<u64>, 15> m_recorded_ticks{}; ///< 53's recorders, by present word 18
     u64 m_shown_layout{}; // image and crop size last logged
     u64 m_logged_hdr_output{~u64{}}; // HDR status last logged
     std::atomic<bool> m_told_hdr{};  // the last HDR status answer was HDR
@@ -3361,10 +3535,16 @@ private:
                 const char* env_value = std::getenv("EDEN_NX2_VDEC_EOS_RELEASE_NOW");
                 return env_value != nullptr && env_value[0] != '0';
             }();
-            if (release_now && release_fence && m_stream_ended && m_inputs.Empty() &&
-                m_decoded.empty()) {
-                const u32 reached = static_cast<u32>(
-                    system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(m_syncpoint));
+            // Mario Kart World also acquires a frame for each completed fence, so its images
+            // released after the end come back as end-of-stream frames (after Lichii): an empty
+            // ring there aborted the game (2162-0001) on an endless loading screen.
+            const bool drain_eos = DrainsEndOfStream();
+            if ((drain_eos || release_now) && release_fence && m_stream_ended &&
+                m_inputs.Empty() && m_decoded.empty()) {
+                const u32 reached =
+                    drain_eos ? DrainFreeAsEndOfStream()
+                              : static_cast<u32>(system.Host1x().GetSyncpointManager()
+                                                     .GetGuestSyncpointValue(m_syncpoint));
                 m_sync_base = reached;
                 m_handed = 0;
                 value = reached;
@@ -3544,6 +3724,10 @@ private:
                     m_stream_ended = true;
                 }
                 system.Host1x().GetSyncpointManager().IncrementGuest(m_syncpoint);
+                m_last_output = m_outputs.back();
+                if (frame.end && m_inputs.Empty() && m_decoded.empty() && DrainsEndOfStream()) {
+                    DrainFreeAsEndOfStream();
+                }
                 ++m_frames_out;
                 if (m_frames_out == 1 || (m_frames_out % 600) == 0 || frame.end) {
                     LOG_INFO(Service, "{} frame {} ({}x{}, pts {} us{}) in image {}",
@@ -3591,6 +3775,33 @@ private:
                 }
             }
         }
+    }
+
+    // EDEN_NX2_VDEC_EOS_DRAIN=0 turns the end-of-stream drain off.
+    bool DrainsEndOfStream() const {
+        static const bool enabled = [] {
+            const char* value = std::getenv("EDEN_NX2_VDEC_EOS_DRAIN");
+            return value == nullptr || value[0] != '0';
+        }();
+        return enabled && system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL;
+    }
+
+    // Hands every free image out as an end-of-stream frame (m_mutex held); returns the syncpoint.
+    u32 DrainFreeAsEndOfStream() {
+        auto& syncpoints = system.Host1x().GetSyncpointManager();
+        if (!m_free.empty()) {
+            LOG_INFO(Service, "{} end of stream: {} released images handed out as final frames",
+                     GetServiceName(), m_free.size());
+        }
+        while (!m_free.empty()) {
+            const u32 image = m_free.front();
+            m_free.pop_front();
+            m_release_fences.erase(image);
+            m_outputs.push_back(
+                {image, m_last_output.width, m_last_output.height, m_last_output.pts, true});
+            syncpoints.IncrementGuest(m_syncpoint);
+        }
+        return static_cast<u32>(syncpoints.GetGuestSyncpointValue(m_syncpoint));
     }
 
     // Waits (bounded) until the client's reads of an image it gave back have passed.
@@ -3765,6 +3976,7 @@ private:
     std::deque<u32> m_free;            ///< Output images, in the order the client acquires them
     std::map<u32, Fence> m_release_fences;
     std::deque<Output> m_outputs;      ///< Finished, for 213
+    Output m_last_output{};            ///< Size and pts for synthetic end-of-stream frames
     bool m_stream_ended{};             ///< End-of-stream frame handed out, nothing submitted since
     bool m_flush{};
     bool m_quit{};
@@ -3789,7 +4001,7 @@ public:
             {111, &INx2GraphicsSystemSession::CreateNativeMemory, "CreateNativeMemory"},
             {112, &INx2GraphicsSystemSession::DestroyNativeMemory, "DestroyNativeMemory"},
             {114, &INx2GraphicsSystemSession::BindNativeMemory, "BindNativeMemory"},
-            {115, &INx2GraphicsSystemSession::ConfigureNativeMemory, "ConfigureNativeMemory"},
+            {115, &INx2GraphicsSystemSession::QueryGrantedFeatures, "QueryGrantedFeatures"},
             {314, &INx2GraphicsSystemSession::ConfigureWindowImagePool, "DestroyNativeWindowAliasImagePool"},
             {315, &INx2GraphicsSystemSession::ConfigureWindowImagePool, "CreateNativeWindowAliasImagePool"},
             {423, &INx2GraphicsSystemSession::BindNativeGpuMemory, "BindNativeGpuMemory"},
@@ -4102,10 +4314,19 @@ private:
         TipcReplyWords(ctx, {});
     }
 
-    // 115(u32 mode, u32): replies a u64 optional memory mode; 0 keeps the nvdrv-compatible path
-    // (an empty reply leaves the request's mode word where the SDK reads it).
-    void ConfigureNativeMemory(HLERequestContext& ctx) {
-        TipcReplyWords(ctx, {0, 0});
+    // 115(u64 requested feature flags): the subset that is granted. A zeroed reply denies every
+    // feature (the Duskbloods network test asks for 0x2 and tears its GPU context down without
+    // it), so that title gets all it asks for. Other titles keep the zeroed reply, the
+    // nvdrv-compatible path, until their features are implemented.
+    void QueryGrantedFeatures(HLERequestContext& ctx) {
+        constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
+        const auto* w = ctx.CommandBuffer();
+        LOG_INFO(Service, "nx2:gsv TIPC 115 features {:#x}", u64{w[2]} | (u64{w[3]} << 32));
+        if (Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == DuskbloodsNetworkTestProgramId) {
+            TipcReplyWords(ctx, {w[2], w[3]});
+        } else {
+            TipcReplyWords(ctx, {0, 0});
+        }
     }
 
     // 114(u32 id, u64 address, u64 size, u64 flags, u64 offset): back native memory with process
