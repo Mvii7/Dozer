@@ -713,7 +713,7 @@ void DmaPusher::CallMultiMethod(const u32* base_start, u32 num_methods) {
                         const u32 m = dma_state.method + step;
                         if (static_cast<u32>(m - 0x60) <= 0xd) {
                             FrontQmd::Get().NoteUploadMethod(split, memory_manager, subchannel, m,
-                                                             base_start[i]);
+                                                             base_start[i], i + 1 == num_methods);
                         }
                     }
                 }

@@ -131,7 +131,7 @@ public:
     /// `g_nx2_gpu_written_pages` before `DmaPusher` reads it.
     bool NeedsFirstReadDrain(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
                              GPUVAddr address, std::size_t size) {
-        if (size == 0 || UploadOverlayMode() != 1 || address + size < address) {
+        if (size == 0 || !Enabled() || address + size < address) {
             return false;
         }
         SyncSession(split);
