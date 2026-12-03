@@ -1469,7 +1469,7 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
             split.MacroWrite(this, address, value);
             if (static_cast<u32>(address - 0x60) <= 0xd) {
                 Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, address,
-                                                        value);
+                                                        value, false);
             }
             if (address == 0x6c3) {
                 FrontNoteReport(split, fs, value);
