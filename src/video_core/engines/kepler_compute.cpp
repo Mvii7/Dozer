@@ -1342,6 +1342,10 @@ void KeplerCompute::FrontCallMethod(Core::System& system, VideoCommon::GpuSplit&
     }
     FrontApply(fs, method, argument);
     split.Method(this, method, argument, is_last_call, segment);
+    if (static_cast<u32>(method - 0x60) <= 0xd) {
+        Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, method, argument,
+                                                is_last_call);
+    }
     if (method == 0x6c3) {
         FrontNoteReport(split, fs, argument);
     }
@@ -1418,6 +1422,15 @@ void KeplerCompute::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuS
         }
     }
     split.MultiMethod(this, method, base_start, amount, methods_pending, segment);
+    if (method == 0x6d) {
+        Tegra::FrontQmd::Get().NoteUploadMulti(split, memory_manager, this, method, base_start,
+                                               amount);
+    } else if (method >= 0x60 && method < 0x6d) {
+        for (u32 i = 0; i < amount; ++i) {
+            Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, method,
+                                                    base_start[i]);
+        }
+    }
     if (method == 0x6c3) {
         for (u32 i = 0; i < amount; ++i) {
             FrontNoteReport(split, fs, base_start[i]);
@@ -1454,6 +1467,10 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
             }
             FrontApply(fs, address, value);
             split.MacroWrite(this, address, value);
+            if (static_cast<u32>(address - 0x60) <= 0xd) {
+                Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, address,
+                                                        value, false);
+            }
             if (address == 0x6c3) {
                 FrontNoteReport(split, fs, value);
             }

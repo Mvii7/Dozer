@@ -156,6 +156,18 @@ public:
         FlushPending();
         return write_position;
     }
+    /// Front: a position strictly after queued or held writes without flushing the current macro
+    /// batch (flushes only if within MaxPending words of wrapping the ring).
+    [[nodiscard]] u64 PendingPosition() {
+        if (pending_count == 0) {
+            return write_position;
+        }
+        if ((write_position & RingMask) + 1 + MaxPending <= RingWords) {
+            return write_position + 1;
+        }
+        FlushPending();
+        return write_position;
+    }
     /// Front: whether the entry starting at `position` may already be visible to the back.
     [[nodiscard]] bool Published(u64 position) const {
         return position < published_local;
