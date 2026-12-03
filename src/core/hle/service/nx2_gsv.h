@@ -881,6 +881,9 @@ private:
             const u64 last_block = ((std::min)(end, start + region.size) - 1 - start) / SparseBlockSize;
             for (u64 block = first_block; block <= last_block; ++block) {
                 if (region.blocks[block] != BlockEmpty) {
+                    // The bit can miss a table republish. The next write takes this lock once
+                    // and sets it again, and the ones after that stay off this path.
+                    Tegra::Nx2SparseMarkSettled(start, block);
                     continue;
                 }
                 const u64 block_address = start + block * SparseBlockSize;
@@ -888,6 +891,7 @@ private:
                 const auto address = BackGpuOnlyRegion(block_address, block_size, false, true);
                 if (!address) {
                     region.blocks[block] = BlockFailed; // out of memory: not again for every write
+                    Tegra::Nx2SparseMarkSettled(start, block);
                     if (!region.warned) {
                         region.warned = true;
                         LOG_WARNING(Service, "nx2:gpu sparse region at {:#x}: pool exhausted, GPU writes "
@@ -900,6 +904,7 @@ private:
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Get().BackSparse(block_address, *address,
                                                                         block_size);
                 Tegra::Nx2SparseBlockWritten(start, block);
+                Tegra::Nx2SparseMarkSettled(start, block);
                 m_sparse_backed_bytes += block_size;
                 if (++m_sparse_blocks == 1 || (m_sparse_blocks % 64) == 0) {
                     LOG_INFO(Service, "nx2:gpu {} sparse blocks backed ({} MiB); {} MiB of GPU-only "

@@ -1,16 +1,53 @@
-<p align="center"><img src="dist/qt_themes/default/icons/256x256/dozer.png" width="128" alt="Dozer"></p>
+<h1 align="center">
+  <br>
+  <img src="dist/qt_themes/default/icons/256x256/dozer.png" width="150" alt="Dozer">
+  <br>
+  <b>Dozer</b>
+  <br>
+</h1>
 
-# Dozer
+<h4 align="center">Nintendo Switch 2 emulator tuned for Donkey Kong Bananza with support
+for other games.</h4>
 
-**Dozer — a Nintendo Switch 2 emulator for Windows, tuned for Donkey Kong Bananza and Mario Kart
-World (more games may follow).**
+<p align="center">Not affiliated with Nintendo or the Eglantine project; please report problems in this
+repository's Issues, not to them.</p>
 
-Not affiliated with Nintendo or the Eglantine project; please report problems in this
-repository's Issues, not to them. https://github.com/Mvii7/Dozer/issues
+## Supported games
 
-**Support is limited.** Dozer is tuned for two games, Donkey Kong Bananza and Mario Kart World.
-Other games may work but are not supported yet. More may be added later, and any game Dozer is
-tuned for will be listed here.
+<table align="center">
+<thead>
+<tr>
+<th align="left" width="260">Game</th>
+<th align="left" width="80" nowrap>FPS</th>
+<th align="left">Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Donkey Kong Bananza</td>
+<td>60</td>
+<td>Performance preset. May dip to 40, or even 30 in heavier scenes such as the Void Kong battle in The Junction.</td>
+</tr>
+<tr>
+<td>Mario Kart World</td>
+<td>60</td>
+<td>May dip to 50 in heavier scenes.</td>
+</tr>
+<tr>
+<td>Splatoon Raiders</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Super Mario Bros. Wonder</td>
+<td>60</td>
+<td></td>
+</tr>
+</tbody>
+</table>
+
+FPS is based on a Ryzen 7 5700X3D, 32 GB RAM, and an RTX 5070 Ti. More games may be
+added later.
 
 ## At a glance
 
@@ -21,7 +58,7 @@ Dozer runs on its own: unzip it into a new, empty folder (see "Install"). It shi
 - **`dozer-cli.exe`**, the program without menus (SDL), with launchers (`start-*.bat`) that start
   it with the same settings.
 
-- This is a preview release (0.2.3). The program does not show the version number: the commit is
+- This is a preview release (0.2.4). The program does not show the version number: the commit is
   in the window title and the log.
 - Source: https://github.com/Mvii7/Dozer (GPLv3, see "License").
 - Changes: `CHANGELOG_DOZER.md`. Every switch: `dist/nx2_switches.txt`. Building from source:
@@ -38,7 +75,7 @@ Dozer runs on its own: unzip it into a new, empty folder (see "Install"). It shi
 - A GPU with a current **Vulkan** driver. Only NVIDIA GPUs were tried (an RTX 4060 Ti and an
   RTX 5070 Ti).
 - An x86-64 CPU. The build asks for no AVX2 (the only AVX2 code is in the Opus audio codec,
-  which checks the CPU at run time), but only a Ryzen 7 5700X was tried. Many changes speed up
+  which checks the CPU at run time), but only a Ryzen 7 5700X3D was tried. Many changes speed up
   the GPU thread on a fast desktop CPU; on a slow CPU expect less.
 - Multicore CPU emulation on (the default). The frame pacing switches need it.
 - Optional: RivaTuner Statistics Server (RTSS) for the on-screen FPS / speed display.
