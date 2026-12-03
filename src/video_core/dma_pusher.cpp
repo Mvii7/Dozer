@@ -797,9 +797,11 @@ void DmaPusher::NoteBackSemaphore(Engines::EngineTypes type, u32 method, u32 arg
         return;
     }
     const auto launch = std::bit_cast<MaxwellDMA::LaunchDMA>(argument);
-    if (launch.data_transfer_type.Value() != MaxwellDMA::LaunchDMA::DataTransferType::NONE) {
+    if (launch.data_transfer_type.Value() != MaxwellDMA::LaunchDMA::DataTransferType::NONE &&
+        launch.dst_memory_layout.Value() == MaxwellDMA::LaunchDMA::MemoryLayout::PITCH) {
         const GPUVAddr dst = MaxwellDMA::PackedGPUVAddr{dma_copy[0], dma_copy[1]};
-        const u64 lines = dma_copy[3] != 0 ? u64{dma_copy[3]} : u64{1};
+        const u64 lines =
+            (launch.multi_line_enable != 0 && dma_copy[3] != 0) ? u64{dma_copy[3]} : u64{1};
         const u64 elem = launch.remap_enable != 0 ? u64{16} : u64{1};
         const u64 bytes = u64{dma_copy[2]} * elem * lines;
         if (bytes != 0) {
