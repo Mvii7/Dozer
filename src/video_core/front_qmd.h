@@ -45,8 +45,9 @@ public:
         return enabled;
     }
 
-    /// EDEN_NX2_FRONT_QMD_UPLOAD: 0/unset = off, 1 = active overlay, 2 = shadow verify (logs
-    /// watermarks and compares overlaid bytes against BC without affecting Signal behavior).
+    /// EDEN_NX2_FRONT_QMD_UPLOAD: unset/1 = active overlay (default on with FRONT_QMD), 0 = off,
+    /// 2 = shadow verify (logs watermarks and compares overlaid bytes against BC without affecting
+    /// Signal behavior).
     static u32 UploadOverlayMode() {
         static const u32 mode = [] {
             if (!Enabled()) {
@@ -54,15 +55,15 @@ public:
             }
             const char* value = std::getenv("EDEN_NX2_FRONT_QMD_UPLOAD");
             if (value == nullptr) {
-                return 0U;
-            }
-            if (value[0] == '1') {
                 return 1U;
+            }
+            if (value[0] == '0') {
+                return 0U;
             }
             if (value[0] == '2') {
                 return 2U;
             }
-            return 0U;
+            return 1U;
         }();
         return mode;
     }

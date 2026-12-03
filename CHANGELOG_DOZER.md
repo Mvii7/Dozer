@@ -15,7 +15,8 @@ and `=0` brings back the 2.0.0 code path.
   Kong Bananza has no sparse regions.
 - `EDEN_NX2_FRONT_QMD` (split front, on by default, `=0` off): mirrors native QMD semaphore
   releases on the front thread so later greater-or-equal acquires can be satisfied without
-  draining the back thread.
+  draining the back thread. Also overlays still-queued inline uploads onto QMD reads
+  (`EDEN_NX2_FRONT_QMD_UPLOAD`, default `=1`, `=0` off, `=2` shadow verify).
 - `EDEN_NX2_STAGE_COMPUTE` and `EDEN_NX2_HLE_RENDER_ENABLE` are now on by default (`=0` off).
 
 ## Dozer 0.2.3 (`v0.2.3`)
