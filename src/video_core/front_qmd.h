@@ -15,6 +15,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/settings.h"
@@ -57,8 +58,9 @@ public:
         return instance;
     }
 
-    void NoteUploadMethod(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
-                          const void* engine, u32 method, u32 argument, bool is_last_call = true) {
+    YUZU_NO_INLINE void NoteUploadMethod(VideoCommon::GpuSplit& split,
+                                         const MemoryManager& memory_manager, const void* engine,
+                                         u32 method, u32 argument, bool is_last_call = true) {
         if (method < 0x60 || method > 0x6d || !UploadOverlayEnabled()) {
             return;
         }
@@ -93,8 +95,9 @@ public:
         }
     }
 
-    void NoteUploadMulti(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
-                         const void* engine, u32 method, const u32* words, u32 count) {
+    YUZU_NO_INLINE void NoteUploadMulti(VideoCommon::GpuSplit& split,
+                                        const MemoryManager& memory_manager, const void* engine,
+                                        u32 method, const u32* words, u32 count) {
         if (method != 0x6d || count == 0 || !UploadOverlayEnabled()) {
             return;
         }
