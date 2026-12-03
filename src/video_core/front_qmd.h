@@ -321,13 +321,14 @@ private:
 
     static constexpr u32 BlockSize = sizeof(Descriptor);
     static constexpr u32 MaxBufferedUploadBytes = 4096;
+    static constexpr std::size_t MaxUploadSlabBytes = 1U << 20;
 
     struct BlockSlice {
         u64 position{};
         const MemoryManager* memory_manager{};
+        u32 slab_offset{};
         u16 offset{};
         u16 length{};
-        std::array<u8, BlockSize> bytes{};
     };
 
     struct LargeUpload {
@@ -360,20 +361,41 @@ private:
         return cursor;
     }
 
+    static void PruneSliceVec(std::vector<BlockSlice>& vec, u64 done) {
+        std::size_t first_live = 0;
+        while (first_live < vec.size() && vec[first_live].position <= done) {
+            ++first_live;
+        }
+        if (first_live != 0) {
+            vec.erase(vec.begin(), vec.begin() + static_cast<std::ptrdiff_t>(first_live));
+        }
+    }
+
     void PruneUploadBlocks(u64 done) {
         while (!large_uploads.empty() && large_uploads.front().position <= done) {
             large_uploads.pop_front();
         }
         for (auto it = uploads_by_block.begin(); it != uploads_by_block.end();) {
-            auto& queue = it->second;
-            while (!queue.empty() && queue.front().position <= done) {
-                queue.pop_front();
-            }
-            if (queue.empty()) {
+            PruneSliceVec(it->second, done);
+            if (it->second.empty()) {
                 it = uploads_by_block.erase(it);
             } else {
                 ++it;
             }
+        }
+        if (uploads_by_block.empty()) {
+            upload_slab.clear();
+        } else if (upload_slab.size() >= MaxUploadSlabBytes / 2) {
+            std::vector<u8> compacted;
+            for (auto& [block, vec] : uploads_by_block) {
+                for (auto& slice : vec) {
+                    const u32 new_offset = static_cast<u32>(compacted.size());
+                    compacted.insert(compacted.end(), upload_slab.data() + slice.slab_offset,
+                                     upload_slab.data() + slice.slab_offset + slice.length);
+                    slice.slab_offset = new_offset;
+                }
+            }
+            upload_slab.swap(compacted);
         }
     }
 
@@ -383,7 +405,8 @@ private:
             return;
         }
         const u64 done = split.DiagConsumed();
-        const u64 position = split.WritePosition();
+        const u64 position =
+            split.DiagHeldWrites() != 0 ? split.WritePosition() : split.DiagWritePosition();
         if (unknown || bytes > MaxBufferedUploadBytes) {
             while (!large_uploads.empty() && large_uploads.front().position <= done) {
                 large_uploads.pop_front();
@@ -391,10 +414,15 @@ private:
             large_uploads.push_back(LargeUpload{position, &memory_manager, dest, bytes});
             return;
         }
-        if (uploads_by_block.size() >= uploads_prune_limit) {
+        if (uploads_by_block.size() >= uploads_prune_limit ||
+            upload_slab.size() + bytes >= MaxUploadSlabBytes) {
             PruneUploadBlocks(done);
             uploads_prune_limit = (std::max)(std::size_t{1024}, uploads_by_block.size() * 2);
         }
+        const u32 base_slab = static_cast<u32>(upload_slab.size());
+        upload_slab.resize(base_slab + bytes);
+        std::memcpy(upload_slab.data() + base_slab, src, bytes);
+
         const GPUVAddr end = dest + bytes;
         GPUVAddr cur = dest;
         while (cur < end) {
@@ -402,17 +430,10 @@ private:
             const u16 offset = static_cast<u16>(cur & (BlockSize - 1));
             const u16 length = static_cast<u16>(
                 (std::min<u64>)(end - cur, static_cast<u64>(BlockSize - offset)));
-            auto& queue = uploads_by_block[block];
-            while (!queue.empty() && queue.front().position <= done) {
-                queue.pop_front();
-            }
-            BlockSlice slice{};
-            slice.position = position;
-            slice.memory_manager = &memory_manager;
-            slice.offset = offset;
-            slice.length = length;
-            std::memcpy(slice.bytes.data(), src + (cur - dest), length);
-            queue.push_back(std::move(slice));
+            auto& vec = uploads_by_block[block];
+            PruneSliceVec(vec, done);
+            vec.push_back(BlockSlice{position, &memory_manager,
+                                     base_slab + static_cast<u32>(cur - dest), offset, length});
             cur += length;
         }
     }
@@ -488,21 +509,23 @@ private:
         if (it == uploads_by_block.end()) {
             return true;
         }
-        auto& queue = it->second;
-        while (!queue.empty() && queue.front().position <= done) {
-            queue.pop_front();
-        }
-        if (queue.empty()) {
+        auto& vec = it->second;
+        PruneSliceVec(vec, done);
+        if (vec.empty()) {
             uploads_by_block.erase(it);
+            if (uploads_by_block.empty()) {
+                upload_slab.clear();
+            }
             return true;
         }
         bool overlaid = false;
         auto* const qmd_bytes = reinterpret_cast<u8*>(qmd.data());
-        for (const auto& slice : queue) {
+        for (const auto& slice : vec) {
             if (slice.position <= after || slice.memory_manager != &memory_manager) {
                 continue;
             }
-            std::memcpy(qmd_bytes + slice.offset, slice.bytes.data(), slice.length);
+            std::memcpy(qmd_bytes + slice.offset, upload_slab.data() + slice.slab_offset,
+                        slice.length);
             overlaid = true;
         }
         if (overlaid && profile) {
@@ -599,6 +622,7 @@ private:
         last_upload_cursor = nullptr;
         uploads_by_block.clear();
         uploads_prune_limit = 1024;
+        upload_slab.clear();
         large_uploads.clear();
     }
 
@@ -626,8 +650,9 @@ private:
     std::unordered_map<const void*, UploadCursor> upload_cursors;
     const void* last_upload_engine{};
     UploadCursor* last_upload_cursor{};
-    std::unordered_map<u64, std::deque<BlockSlice>> uploads_by_block;
+    std::unordered_map<u64, std::vector<BlockSlice>> uploads_by_block;
     std::size_t uploads_prune_limit{1024};
+    std::vector<u8> upload_slab;
     std::deque<LargeUpload> large_uploads;
     Stats stats{};
 };

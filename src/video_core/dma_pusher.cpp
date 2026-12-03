@@ -625,9 +625,10 @@ void DmaPusher::CallMethod(u32 argument) {
             split.Method(subchannel, dma_state.method, argument, dma_state.is_last_call,
                          WantsSegment() ? &segment : nullptr);
             const auto type = subchannel_type[dma_state.subchannel];
-            if (type == Engines::EngineTypes::KeplerMemory ||
-                type == Engines::EngineTypes::KeplerCompute ||
-                type == Engines::EngineTypes::Maxwell3D) {
+            if (static_cast<u32>(dma_state.method - 0x60) <= 0xd &&
+                (type == Engines::EngineTypes::KeplerMemory ||
+                 type == Engines::EngineTypes::KeplerCompute ||
+                 type == Engines::EngineTypes::Maxwell3D)) {
                 FrontQmd::Get().NoteUploadMethod(split, memory_manager, subchannel,
                                                  dma_state.method, argument,
                                                  dma_state.is_last_call);
@@ -698,12 +699,18 @@ void DmaPusher::CallMultiMethod(const u32* base_start, u32 num_methods) {
                 if (dma_state.non_incrementing && dma_state.method == 0x6d) {
                     FrontQmd::Get().NoteUploadMulti(split, memory_manager, subchannel,
                                                     dma_state.method, base_start, num_methods);
-                } else {
+                } else if (dma_state.method <= 0x6d &&
+                           (dma_state.non_incrementing
+                                ? dma_state.method >= 0x60
+                                : dma_state.method + num_methods > 0x60)) {
                     for (u32 i = 0; i < num_methods; ++i) {
                         const u32 step =
                             dma_state.non_incrementing ? 0 : dma_increment_once ? (i != 0) : i;
-                        FrontQmd::Get().NoteUploadMethod(split, memory_manager, subchannel,
-                                                         dma_state.method + step, base_start[i]);
+                        const u32 m = dma_state.method + step;
+                        if (static_cast<u32>(m - 0x60) <= 0xd) {
+                            FrontQmd::Get().NoteUploadMethod(split, memory_manager, subchannel, m,
+                                                             base_start[i]);
+                        }
                     }
                 }
             }

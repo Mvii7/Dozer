@@ -2036,8 +2036,10 @@ void Maxwell3D::FrontWrite(VideoCommon::GpuSplit& split, FrontState& fs, u32 met
     } else {
         split.Method(this, method, argument, is_last_call, nullptr);
     }
-    Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, method, argument,
-                                            from_macro || is_last_call);
+    if (static_cast<u32>(method - 0x60) <= 0xd) {
+        Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, method, argument,
+                                                from_macro || is_last_call);
+    }
     if (method == MAXWELL3D_REG_INDEX(report_semaphore.query)) {
         FrontNoteReport(split, fs);
     }
