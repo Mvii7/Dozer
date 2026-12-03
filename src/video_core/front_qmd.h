@@ -63,7 +63,7 @@ public:
             return;
         }
         SyncSession(split);
-        auto& cursor = upload_cursors[engine];
+        auto& cursor = CursorFor(engine);
         switch (method) {
         case 0x60:
             cursor.line_length_in = argument;
@@ -99,7 +99,7 @@ public:
             return;
         }
         SyncSession(split);
-        auto& cursor = upload_cursors[engine];
+        auto& cursor = CursorFor(engine);
         cursor.staging.clear();
         cursor.staging_overflow = false;
         RecordUpload(split, memory_manager, cursor, words, count);
@@ -145,7 +145,6 @@ public:
 
         const auto read_valid = [&](GPUVAddr address, Descriptor& qmd) -> bool {
             const u64 done = split.DiagConsumed();
-            PrunePendingUploads(done);
             u64 overlay_after = done;
             if (const auto it = inline_qmds.find(address); it != inline_qmds.end()) {
                 if (it->second.position > done) {
@@ -160,7 +159,7 @@ public:
             } else if (!ReadGuestQmd(memory_manager, address, qmd)) {
                 return false;
             }
-            if (!ApplyUploadOverlay(memory_manager, address, overlay_after, qmd, profile)) {
+            if (!ApplyUploadOverlay(memory_manager, address, done, overlay_after, qmd, profile)) {
                 return false;
             }
             if ((qmd[18] & 0xff) == 0x30 || (qmd[24] & 0xff) != 0x30 || (qmd[10] & 0x100)) {
@@ -320,21 +319,22 @@ private:
         std::vector<u8> staging;
     };
 
-    static constexpr u32 InlineUploadBytes = 256;
+    static constexpr u32 BlockSize = sizeof(Descriptor);
     static constexpr u32 MaxBufferedUploadBytes = 4096;
 
-    struct PendingUpload {
+    struct BlockSlice {
+        u64 position{};
+        const MemoryManager* memory_manager{};
+        u16 offset{};
+        u16 length{};
+        std::array<u8, BlockSize> bytes{};
+    };
+
+    struct LargeUpload {
         u64 position{};
         const MemoryManager* memory_manager{};
         GPUVAddr address{};
         u32 size{};
-        bool unknown{};
-        std::array<u8, InlineUploadBytes> inline_bytes{};
-        std::vector<u8> overflow_bytes;
-
-        const u8* Data() const noexcept {
-            return size <= InlineUploadBytes ? inline_bytes.data() : overflow_bytes.data();
-        }
     };
 
     struct Stats {
@@ -350,9 +350,30 @@ private:
         std::chrono::steady_clock::time_point next{};
     };
 
-    void PrunePendingUploads(u64 done) {
-        while (!pending_uploads.empty() && pending_uploads.front().position <= done) {
-            pending_uploads.pop_front();
+    UploadCursor& CursorFor(const void* engine) {
+        if (engine == last_upload_engine && last_upload_cursor != nullptr) {
+            return *last_upload_cursor;
+        }
+        auto& cursor = upload_cursors[engine];
+        last_upload_engine = engine;
+        last_upload_cursor = &cursor;
+        return cursor;
+    }
+
+    void PruneUploadBlocks(u64 done) {
+        while (!large_uploads.empty() && large_uploads.front().position <= done) {
+            large_uploads.pop_front();
+        }
+        for (auto it = uploads_by_block.begin(); it != uploads_by_block.end();) {
+            auto& queue = it->second;
+            while (!queue.empty() && queue.front().position <= done) {
+                queue.pop_front();
+            }
+            if (queue.empty()) {
+                it = uploads_by_block.erase(it);
+            } else {
+                ++it;
+            }
         }
     }
 
@@ -361,21 +382,39 @@ private:
         if (bytes == 0 || dest + bytes < dest) {
             return;
         }
-        PrunePendingUploads(split.DiagConsumed());
-        PendingUpload entry{};
-        entry.position = split.WritePosition();
-        entry.memory_manager = &memory_manager;
-        entry.address = dest;
-        entry.size = bytes;
+        const u64 done = split.DiagConsumed();
+        const u64 position = split.WritePosition();
         if (unknown || bytes > MaxBufferedUploadBytes) {
-            entry.unknown = true;
-        } else if (bytes <= InlineUploadBytes) {
-            std::memcpy(entry.inline_bytes.data(), src, bytes);
-        } else {
-            entry.overflow_bytes.resize(bytes);
-            std::memcpy(entry.overflow_bytes.data(), src, bytes);
+            while (!large_uploads.empty() && large_uploads.front().position <= done) {
+                large_uploads.pop_front();
+            }
+            large_uploads.push_back(LargeUpload{position, &memory_manager, dest, bytes});
+            return;
         }
-        pending_uploads.push_back(std::move(entry));
+        if (uploads_by_block.size() >= 1024) {
+            PruneUploadBlocks(done);
+        }
+        const GPUVAddr end = dest + bytes;
+        GPUVAddr cur = dest;
+        while (cur < end) {
+            const u64 block = cur >> 8;
+            const GPUVAddr block_end = (block + 1) << 8;
+            const GPUVAddr slice_end = (std::min)(end, block_end);
+            const u16 offset = static_cast<u16>(cur & (BlockSize - 1));
+            const u16 length = static_cast<u16>(slice_end - cur);
+            auto& queue = uploads_by_block[block];
+            while (!queue.empty() && queue.front().position <= done) {
+                queue.pop_front();
+            }
+            BlockSlice slice{};
+            slice.position = position;
+            slice.memory_manager = &memory_manager;
+            slice.offset = offset;
+            slice.length = length;
+            std::memcpy(slice.bytes.data(), src + (cur - dest), length);
+            queue.push_back(std::move(slice));
+            cur = slice_end;
+        }
     }
 
     void StageSingleUploadWord(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
@@ -426,31 +465,44 @@ private:
                           false);
     }
 
-    bool ApplyUploadOverlay(const MemoryManager& memory_manager, GPUVAddr address, u64 after,
-                            Descriptor& qmd, bool profile) {
-        if (pending_uploads.empty()) {
+    bool ApplyUploadOverlay(const MemoryManager& memory_manager, GPUVAddr address, u64 done,
+                            u64 after, Descriptor& qmd, bool profile) {
+        if (!large_uploads.empty()) {
+            while (!large_uploads.empty() && large_uploads.front().position <= done) {
+                large_uploads.pop_front();
+            }
+            const GPUVAddr qmd_end = address + sizeof(Descriptor);
+            for (const auto& up : large_uploads) {
+                if (up.position <= after || up.memory_manager != &memory_manager) {
+                    continue;
+                }
+                if (up.address < qmd_end && up.address + up.size > address) {
+                    return false;
+                }
+            }
+        }
+        if (uploads_by_block.empty()) {
             return true;
         }
-        const GPUVAddr qmd_end = address + sizeof(Descriptor);
+        const auto it = uploads_by_block.find(address >> 8);
+        if (it == uploads_by_block.end()) {
+            return true;
+        }
+        auto& queue = it->second;
+        while (!queue.empty() && queue.front().position <= done) {
+            queue.pop_front();
+        }
+        if (queue.empty()) {
+            uploads_by_block.erase(it);
+            return true;
+        }
         bool overlaid = false;
         auto* const qmd_bytes = reinterpret_cast<u8*>(qmd.data());
-        for (const auto& up : pending_uploads) {
-            if (up.position <= after || up.memory_manager != &memory_manager) {
+        for (const auto& slice : queue) {
+            if (slice.position <= after || slice.memory_manager != &memory_manager) {
                 continue;
             }
-            const GPUVAddr up_end = up.address + up.size;
-            if (up_end <= address || up.address >= qmd_end) {
-                continue;
-            }
-            if (up.unknown) {
-                return false;
-            }
-            const GPUVAddr overlap_start = (std::max)(address, up.address);
-            const GPUVAddr overlap_end = (std::min)(qmd_end, up_end);
-            const std::size_t dst_offset = static_cast<std::size_t>(overlap_start - address);
-            const std::size_t src_offset = static_cast<std::size_t>(overlap_start - up.address);
-            const std::size_t len = static_cast<std::size_t>(overlap_end - overlap_start);
-            std::memcpy(qmd_bytes + dst_offset, up.Data() + src_offset, len);
+            std::memcpy(qmd_bytes + slice.offset, slice.bytes.data(), slice.length);
             overlaid = true;
         }
         if (overlaid && profile) {
@@ -543,7 +595,10 @@ private:
         states.clear();
         inline_qmds.clear();
         upload_cursors.clear();
-        pending_uploads.clear();
+        last_upload_engine = nullptr;
+        last_upload_cursor = nullptr;
+        uploads_by_block.clear();
+        large_uploads.clear();
     }
 
     void MaybeLog() {
@@ -568,7 +623,10 @@ private:
     std::unordered_map<GPUVAddr, State> states;
     std::unordered_map<GPUVAddr, InlineEntry> inline_qmds;
     std::unordered_map<const void*, UploadCursor> upload_cursors;
-    std::deque<PendingUpload> pending_uploads;
+    const void* last_upload_engine{};
+    UploadCursor* last_upload_cursor{};
+    std::unordered_map<u64, std::deque<BlockSlice>> uploads_by_block;
+    std::deque<LargeUpload> large_uploads;
     Stats stats{};
 };
 
