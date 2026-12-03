@@ -391,17 +391,17 @@ private:
             large_uploads.push_back(LargeUpload{position, &memory_manager, dest, bytes});
             return;
         }
-        if (uploads_by_block.size() >= 1024) {
+        if (uploads_by_block.size() >= uploads_prune_limit) {
             PruneUploadBlocks(done);
+            uploads_prune_limit = (std::max)(std::size_t{1024}, uploads_by_block.size() * 2);
         }
         const GPUVAddr end = dest + bytes;
         GPUVAddr cur = dest;
         while (cur < end) {
             const u64 block = cur >> 8;
-            const GPUVAddr block_end = (block + 1) << 8;
-            const GPUVAddr slice_end = (std::min)(end, block_end);
             const u16 offset = static_cast<u16>(cur & (BlockSize - 1));
-            const u16 length = static_cast<u16>(slice_end - cur);
+            const u16 length = static_cast<u16>(
+                (std::min<u64>)(end - cur, static_cast<u64>(BlockSize - offset)));
             auto& queue = uploads_by_block[block];
             while (!queue.empty() && queue.front().position <= done) {
                 queue.pop_front();
@@ -413,7 +413,7 @@ private:
             slice.length = length;
             std::memcpy(slice.bytes.data(), src + (cur - dest), length);
             queue.push_back(std::move(slice));
-            cur = slice_end;
+            cur += length;
         }
     }
 
@@ -598,6 +598,7 @@ private:
         last_upload_engine = nullptr;
         last_upload_cursor = nullptr;
         uploads_by_block.clear();
+        uploads_prune_limit = 1024;
         large_uploads.clear();
     }
 
@@ -626,6 +627,7 @@ private:
     const void* last_upload_engine{};
     UploadCursor* last_upload_cursor{};
     std::unordered_map<u64, std::deque<BlockSlice>> uploads_by_block;
+    std::size_t uploads_prune_limit{1024};
     std::deque<LargeUpload> large_uploads;
     Stats stats{};
 };
