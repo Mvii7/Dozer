@@ -8,10 +8,6 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
-- Native shader lowering: SULD (`0xb97`), SURED (`0x59f`) and ATOMS (`0x38c`) are rejected unless
-  `EDEN_NX2_AMPERE_REJECT=` is set to an empty value. With them lowered, Orbitals' gameplay lost
-  the Vulkan device or froze within about two minutes; the cause is not found. Programs using
-  them are skipped, so some of its compute passes do not run.
 - Native shader lowering, from Lichii, for the compute dispatches Orbitals makes in gameplay (about
   40 distinct shaders were rejected and their dispatches skipped): surface loads on buffer and 3D
   surfaces (`0xb97`), TXD with a uniform handle (`0xf6c`), SURED (`0x59f`/`0x3a0`), REDUX with MIN,
@@ -23,6 +19,38 @@ and `=0` brings back the 2.0.0 code path.
   shows the programs built last (`EDEN_NX2_REJECT=<address>` drops one).
 - Native QMD: a four-word release with bit 19 is a query again, as before #143's review fix;
   with it taken as a max release, Orbitals' gameplay hung the GPU (on main too).
+
+## Dozer 0.2.4 (`v0.2.4`)
+
+- `EDEN_NX2_SPARSE_FAST` (on; `=0` off): a GPU write into a Switch 2 sparse block that already
+  has memory skips the backing locks, which the game's sparse map calls also take. A write
+  inside the span but outside every sparse region skips them too. Mario Kart World's last
+  stretch, once about 3 GiB of terrain is backed, went from 19.4 to 18.9 ms per frame; Donkey
+  Kong Bananza has no sparse regions.
+- `EDEN_NX2_FRONT_QMD` (split front, on by default, `=0` off): mirrors native QMD semaphore
+  releases on the front thread so later greater-or-equal acquires can be satisfied without
+  draining the back thread.
+- `EDEN_NX2_STAGE_COMPUTE` and `EDEN_NX2_HLE_RENDER_ENABLE` are now on by default (`=0` off).
+
+## Dozer 0.2.3 (`v0.2.3`)
+
+- Mario Kart World's heavy stretch: about 12% faster (21.4 to 18.9 ms per frame on one lap),
+  and Donkey Kong Bananza no slower. `=0` turns each off:
+  - `EDEN_NX2_LIGHT_INDEX`: an index format change, `render_enable.mode` and
+    `clear_report_value` no longer end the light chain, as in Lichii's fast draw.
+  - `EDEN_NX2_LIGHT_LOOP`: `index_buffer8/16/32` and one-instance `vertex_array_instance_*`
+    draws stay light; when their own binds end the render pass, it is begun again.
+  - `EDEN_NX2_SUBMIT_DRAWS`: Switch 2 titles submit every 1024 draws instead of 4096 (from 512
+    at a render pass boundary, or when the GPU has finished the previous submission). 1024 ran
+    both games faster than 512.
+- Mario Kart World's texture cache on a 12 GB card (a video memory budget under 13 GiB): the
+  collector starts a margin under its critical line, instead of near 7 GB, so costly images are
+  no longer evicted and rebuilt with about 4 GB unused. The size is read from the first budget
+  check, as a 16 GB card's budget later shrinks to about 13.5 GB.
+- Mario Kart World's video decoder: after a movie ends the game acquires a frame for each
+  completed fence, so the images it releases are handed back as end-of-stream frames (ported from
+  Lichii). Before, an empty ring aborted the game (2162-0001) on an endless loading screen.
+  On for that title only; `EDEN_NX2_VDEC_EOS_DRAIN=0` turns it off.
 
 ## Dozer 0.2.2 (`v0.2.2`)
 
@@ -157,22 +185,23 @@ and `=0` brings back the 2.0.0 code path.
   fit), and the memory totals it reads leave the remote memory out. Only for this title. Ported from Lichii.
 - Profile: the memory stage's light draws in parts on cut a (`light geometry`, `index bind`,
   `vertex bind`, `light queries`, `light uniform`, `uniform storage/update/binds/record`).
-- `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
-  the stage that owns the caches, in the stream's order, instead of on A with the stages parked.
-  Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a second for its culling
-  dispatches; each park waits for everything queued to finish and leaves the memory stage idle.
+- `EDEN_NX2_STAGE_COMPUTE` (back stages, cut a, on by default, `=0` off): the compute engine's
+  methods run on BC, the stage that owns the caches, in the stream's order, instead of on A with
+  the stages parked. Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a
+  second for its culling dispatches; each park waits for everything queued to finish and leaves
+  the memory stage idle.
 - `EDEN_NX2_COND_POST=1` (back stages, off): a render enable write whose override or mode reads
   no memory (always/never render, or mode True/False: every call of NVN's render enable macro in
   Donkey Kong Bananza's first boss fight, ~1500 a second) no longer parks the stages: A sets the
   result itself and sends the rest (ending host conditional rendering) to the stages in order.
   The other modes still read their counters in a join.
-- `EDEN_NX2_HLE_RENDER_ENABLE` (split front, off): NVN's render enable macro without the front
-  waiting for the back. `=1` sends the macro's writes and has the back read the two counters and
-  set `render_enable.mode` at the same point of the stream (stages parked, as for a conditional
-  render), so the result is the one the macro gets today; `=2` runs the macro as before and logs
-  where the back's mode would differ. With `=1` the front's copy of the mode is not kept: a macro
-  that reads it waits for the back first, and `EDEN_NX2_COND_DIAG` counts the calls on the back
-  (no read times).
+- `EDEN_NX2_HLE_RENDER_ENABLE` (split front, default `=1`, `=0` off): NVN's render enable macro
+  without the front waiting for the back. `=1` sends the macro's writes and has the back read the
+  two counters and set `render_enable.mode` at the same point of the stream (stages parked, as for
+  a conditional render), so the result is the one the macro gets today; `=2` runs the macro as
+  before and logs where the back's mode would differ. With `=1` the front's copy of the mode is
+  not kept: a macro that reads it waits for the back first, and `EDEN_NX2_COND_DIAG` counts the
+  calls on the back (no read times).
 - `EDEN_NX2_COND_DIAG=1` (diagnostics, off): every 10 s, NVN's render enable macro on the split
   front, which reads two counters the GPU writes and sets `render_enable.mode` by whether they
   differ (Donkey Kong Bananza: 670-820 calls a second in its first boss fight, each draining the
