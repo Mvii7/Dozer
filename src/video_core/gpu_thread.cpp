@@ -17,6 +17,7 @@
 #include "video_core/dma_pusher.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_thread.h"
+#include "video_core/front_qmd.h"
 #include "video_core/gpu_split.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_busy_clock.h"
@@ -85,6 +86,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
             if (split.Active()) {
                 VideoCommon::Nx2FrontDiag::CountDrain(
                     split, VideoCommon::Nx2Profile::DrainSite::MappingChange);
+                Tegra::FrontQmd::Get().OnMappingChange();
             }
         };
         while (!stop_token.stop_requested()) {

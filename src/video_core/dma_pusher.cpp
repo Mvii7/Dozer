@@ -192,6 +192,12 @@ bool DmaPusher::Step() {
                 bool back_idle = false;
                 const GPUVAddr address = dma_state.dma_get;
                 const size_t bytes = words * sizeof(u32);
+                if (auto& split = VideoCommon::GpuSplit::Get();
+                    split.Active() &&
+                    FrontQmd::Get().NeedsFirstReadDrain(split, memory_manager, address, bytes)) {
+                    VideoCommon::Nx2FrontDiag::CountDrain(
+                        split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
+                }
                 // NVN's indexed indirect draw macro, continued by a record the GPU wrote: the
                 // host GPU reads the record itself (Maxwell3D::FrontTakeIndirectRecord).
                 if (macro_payload && words == 5 && dma_state.method_count == 5 &&
@@ -819,14 +825,18 @@ void DmaPusher::FlushGpuWrittenCommands(GPUVAddr address, size_t size) {
     if (!Tegra::g_nx2_ampere.load(std::memory_order_relaxed) || size == 0) {
         return;
     }
-    if (!IsGpuWrittenRange(address, size)) {
+    auto& split = VideoCommon::GpuSplit::Get();
+    const bool first_read_drain =
+        split.Active() &&
+        FrontQmd::Get().NeedsFirstReadDrain(split, memory_manager, address, size);
+    if (!first_read_drain && !IsGpuWrittenRange(address, size)) {
         return;
     }
     // The caches belong to the split's back: it first runs what the front queued (the dispatch
-    // that writes these words among it).
+    // or inline upload that writes these words among it).
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CommandListChecks, 1);
     if (VideoCommon::Nx2FrontDiag::CountDrain(
-            VideoCommon::GpuSplit::Get(), VideoCommon::Nx2Profile::DrainSite::PusherCommandList)) {
+            split, VideoCommon::Nx2Profile::DrainSite::PusherCommandList)) {
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CommandListDrainWaits, 1);
     }
     if (memory_manager.IsMemoryDirty(address, size, VideoCommon::CacheType::BufferCache)) {
