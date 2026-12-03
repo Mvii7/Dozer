@@ -487,6 +487,8 @@ public:
 
     void BindHostGeometryBuffers(bool is_indexed);
 
+    void RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 bound_tick);
+
     void BindHostStageBuffers(size_t stage);
 
     void BindHostComputeBuffers();
