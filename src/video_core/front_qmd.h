@@ -98,12 +98,11 @@ public:
             cursor.dest_low = argument;
             return;
         case 0x6c:
+            FlushStagedUpload(split, memory_manager, cursor);
             cursor.linear = (argument & 1U) != 0 && cursor.line_count == 1;
             cursor.copy_size = cursor.line_length_in * cursor.line_count;
             cursor.write_offset = 0;
             cursor.staging_offset = 0;
-            cursor.staging.clear();
-            cursor.staging_overflow = false;
             return;
         case 0x6d:
             StageSingleUploadWord(split, memory_manager, cursor, argument, is_last_call);
@@ -121,8 +120,7 @@ public:
         }
         SyncSession(split);
         auto& cursor = CursorFor(engine);
-        cursor.staging.clear();
-        cursor.staging_overflow = false;
+        FlushStagedUpload(split, memory_manager, cursor);
         RecordUpload(split, memory_manager, cursor, words, count);
     }
 
@@ -182,6 +180,9 @@ public:
     void Signal(VideoCommon::GpuSplit& split, MemoryManager& memory_manager, GPUVAddr qmd_address,
                 u32 argument) {
         SyncSession(split);
+        if (has_staged_uploads) {
+            FlushStagedUploads(split);
+        }
         const bool profile = VideoCommon::Nx2Profile::Enabled();
         if (profile) {
             ++stats.signals;
@@ -344,8 +345,7 @@ public:
                 return;
             }
             state.completed = true;
-            last_launch_position =
-                split.DiagHeldWrites() != 0 ? split.WritePosition() : split.DiagWritePosition();
+            last_launch_position = split.PendingPosition();
             if (profile) {
                 ++stats.runs;
             }
@@ -406,6 +406,8 @@ private:
     };
 
     struct UploadCursor {
+        const MemoryManager* memory_manager{};
+        GPUVAddr staging_dest{};
         u32 line_length_in{};
         u32 line_count{};
         u32 dest_high{};
@@ -504,8 +506,7 @@ private:
             return;
         }
         const u64 done = split.DiagConsumed();
-        const u64 position =
-            split.DiagHeldWrites() != 0 ? split.WritePosition() : split.DiagWritePosition();
+        const u64 position = split.PendingPosition();
         if (unknown || bytes > MaxBufferedUploadBytes) {
             while (!large_uploads.empty() && large_uploads.front().position <= done) {
                 large_uploads.pop_front();
@@ -544,6 +545,27 @@ private:
         }
     }
 
+    void FlushStagedUpload(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                           UploadCursor& cursor) {
+        if (cursor.staging.empty() && !cursor.staging_overflow) {
+            return;
+        }
+        const u32 total = cursor.write_offset - cursor.staging_offset;
+        PushPendingUpload(split, memory_manager, cursor.staging_dest, cursor.staging.data(), total,
+                          cursor.staging_overflow);
+        cursor.staging.clear();
+        cursor.staging_overflow = false;
+    }
+
+    void FlushStagedUploads(VideoCommon::GpuSplit& split) {
+        has_staged_uploads = false;
+        for (auto& [engine, cursor] : upload_cursors) {
+            if (cursor.memory_manager != nullptr) {
+                FlushStagedUpload(split, *cursor.memory_manager, cursor);
+            }
+        }
+    }
+
     void StageSingleUploadWord(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
                                UploadCursor& cursor, u32 word, bool is_last_call) {
         if (!cursor.linear || cursor.write_offset >= cursor.copy_size) {
@@ -552,7 +574,10 @@ private:
         const u32 remaining = cursor.copy_size - cursor.write_offset;
         const u32 bytes = (std::min)(u32{sizeof(u32)}, remaining);
         if (cursor.staging.empty() && !cursor.staging_overflow) {
+            cursor.memory_manager = &memory_manager;
             cursor.staging_offset = cursor.write_offset;
+            cursor.staging_dest =
+                ((GPUVAddr{cursor.dest_high} << 32) | cursor.dest_low) + cursor.write_offset;
         }
         cursor.write_offset += bytes;
         if (!cursor.staging_overflow) {
@@ -566,15 +591,10 @@ private:
             }
         }
         if (!is_last_call && cursor.write_offset < cursor.copy_size) {
+            has_staged_uploads = true;
             return;
         }
-        const u32 total = cursor.write_offset - cursor.staging_offset;
-        const GPUVAddr dest =
-            ((GPUVAddr{cursor.dest_high} << 32) | cursor.dest_low) + cursor.staging_offset;
-        PushPendingUpload(split, memory_manager, dest, cursor.staging.data(), total,
-                          cursor.staging_overflow);
-        cursor.staging.clear();
-        cursor.staging_overflow = false;
+        FlushStagedUpload(split, memory_manager, cursor);
     }
 
     void RecordUpload(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
@@ -730,6 +750,7 @@ private:
         upload_cursors.clear();
         last_upload_engine = nullptr;
         last_upload_cursor = nullptr;
+        has_staged_uploads = false;
         uploads_by_block.clear();
         uploads_prune_limit = 1024;
         upload_slab.clear();
@@ -785,6 +806,7 @@ private:
     std::unordered_map<const void*, UploadCursor> upload_cursors;
     const void* last_upload_engine{};
     UploadCursor* last_upload_cursor{};
+    bool has_staged_uploads{};
     std::unordered_map<u64, std::vector<BlockSlice>> uploads_by_block;
     std::size_t uploads_prune_limit{1024};
     std::vector<u8> upload_slab;
