@@ -3359,10 +3359,28 @@ private:
         if (Nx2FirstVideoCommand(GetServiceName(), ctx.GetCommand())) {
             LOG_INFO(Service, "{} TIPC {} {} (first use): words {:08x}", GetServiceName(),
                      ctx.GetCommand(), what, fmt::join(std::span<const u32>{w, 12}, " "));
-        } else if (static const bool trace = std::getenv("EDEN_NX2_VDEC_TRACE") != nullptr; trace) {
-            // EDEN_NX2_VDEC_TRACE=1: every video decoder call at Info level.
-            LOG_INFO(Service, "{} TIPC {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x}",
-                     GetServiceName(), ctx.GetCommand(), what, w[2], w[3], w[4], w[5]);
+        } else if (static const bool trace = std::getenv("EDEN_NX2_VDEC_TRACE") != nullptr;
+                   trace || m_logged_calls < LoggedCallsPerSession) {
+            // EDEN_NX2_VDEC_TRACE=1: every video decoder call at Info level. Without it, each
+            // session's first calls, with the queue state: Mario Kart World's rare abort
+            // (2162-0001) comes in the first seconds of a video.
+            ++m_logged_calls;
+            u64 inputs{}, decoded{}, free{}, outputs{}, out{};
+            bool ended{};
+            {
+                std::scoped_lock lk{m_mutex};
+                inputs = m_inputs.Size();
+                decoded = m_decoded.size();
+                free = m_free.size();
+                outputs = m_outputs.size();
+                ended = m_stream_ended;
+                out = m_frames_out;
+            }
+            LOG_INFO(Service,
+                     "{} TIPC {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x} | submitted {} out {} "
+                     "queued {} decoded {} free {} ready {} ended {}",
+                     GetServiceName(), ctx.GetCommand(), what, w[2], w[3], w[4], w[5], m_submitted,
+                     out, inputs, decoded, free, outputs, ended);
         } else {
             LOG_DEBUG(Service, "{} TIPC {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x}",
                       GetServiceName(), ctx.GetCommand(), what, w[2], w[3], w[4], w[5]);
@@ -3613,6 +3631,7 @@ private:
             }
         }
         if (!output) {
+            LOG_WARNING(Service, "{} output info: none ready (0x1c286f)", GetServiceName());
             // Nothing finished: the code the client's own Acquire uses for an empty ring.
             IPC::ResponseBuilder rb{ctx, 2};
             rb.PushRaw<u32>(0x1c286f);
@@ -3906,7 +3925,9 @@ private:
     std::deque<Output> m_outputs;      ///< Finished, for 213
     Output m_last_output{};            ///< Size and pts for synthetic end-of-stream frames
     bool m_stream_ended{};             ///< End-of-stream frame handed out, nothing submitted since
-    bool m_end_queued{};               ///< End of stream submitted, not yet handed out
+    bool m_end_queued{};
+    static constexpr u32 LoggedCallsPerSession = 400;
+    u32 m_logged_calls{};               ///< End of stream submitted, not yet handed out
     bool m_flush{};
     bool m_quit{};
     std::thread m_worker;
