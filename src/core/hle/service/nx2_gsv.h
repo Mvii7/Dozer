@@ -3562,6 +3562,13 @@ private:
                 CompleteHandedFences();
             }
         }
+        if (ctx.GetCommand() == 8) {
+            // Room again: wake a waiting client now rather than at the next 4 ms tick.
+            std::scoped_lock lk{m_ready->mutex};
+            if (m_ready->event != nullptr && m_ready->running) {
+                m_ready->event->Signal(system.Kernel());
+            }
+        }
         m_cv.notify_one();
         TipcReplyWords(ctx, {});
     }
