@@ -3639,7 +3639,11 @@ private:
             }
         }
         if (!output) {
-            LOG_WARNING(Service, "{} output info: none ready (0x1c286f)", GetServiceName());
+            if (m_logged_calls < LoggedCallsPerSession) {
+                LOG_WARNING(Service, "{} output info: none ready (0x1c286f)", GetServiceName());
+            } else {
+                LOG_DEBUG(Service, "{} output info: none ready (0x1c286f)", GetServiceName());
+            }
             // Nothing finished: the code the client's own Acquire uses for an empty ring.
             IPC::ResponseBuilder rb{ctx, 2};
             rb.PushRaw<u32>(0x1c286f);
@@ -3933,9 +3937,9 @@ private:
     std::deque<Output> m_outputs;      ///< Finished, for 213
     Output m_last_output{};            ///< Size and pts for synthetic end-of-stream frames
     bool m_stream_ended{};             ///< End-of-stream frame handed out, nothing submitted since
-    bool m_end_queued{};
+    bool m_end_queued{};               ///< End of stream submitted, not yet handed out
     static constexpr u32 LoggedCallsPerSession = 400;
-    u32 m_logged_calls{};               ///< End of stream submitted, not yet handed out
+    u32 m_logged_calls{};              ///< Calls logged at Info (the first of each session)
     bool m_flush{};
     bool m_quit{};
     std::thread m_worker;
