@@ -15,7 +15,6 @@
 #include <memory>
 #include <span>
 #include <unordered_map>
-#include <unordered_set>
 #include <vector>
 
 #include "common/assert.h"
@@ -127,75 +126,36 @@ public:
         RecordUpload(split, memory_manager, cursor, words, count);
     }
 
-    void OnMappingChange() {
-        seen_pb_pages.clear();
-    }
-
-    /// Returns true if `DmaPusher` should drain before reading `[address, address + size)`:
-    /// - when a queued inline upload overlaps the range, or
-    /// - the first time a 4 KiB device page is read (since session start or last mapping change)
-    ///   while a compute QMD launch is still queued on the back thread, so the compute shader can
-    ///   run and mark `g_nx2_gpu_written_pages` before `DmaPusher` reads it.
+    /// Returns true the first time `DmaPusher` reads an unseen 4 KiB device page while a compute
+    /// QMD launch is still queued on the back thread, so the compute shader can run and mark
+    /// `g_nx2_gpu_written_pages` before `DmaPusher` reads it.
     bool NeedsFirstReadDrain(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
                              GPUVAddr address, std::size_t size) {
         if (size == 0 || UploadOverlayMode() != 1 || address + size < address) {
             return false;
         }
         SyncSession(split);
-        const u64 done = split.DiagConsumed();
-        const GPUVAddr end = address + size;
-        if (!large_uploads.empty()) {
-            while (!large_uploads.empty() && large_uploads.front().position <= done) {
-                large_uploads.pop_front();
-            }
-            for (const auto& up : large_uploads) {
-                if (up.memory_manager == &memory_manager && up.address < end &&
-                    up.address + up.size > address) {
-                    return true;
-                }
-            }
-        }
-        if (!uploads_by_block.empty()) {
-            const u64 first_block = address >> 8;
-            const u64 last_block = (end - 1) >> 8;
-            for (u64 block = first_block; block <= last_block; ++block) {
-                const auto it = uploads_by_block.find(block);
-                if (it == uploads_by_block.end()) {
-                    continue;
-                }
-                auto& vec = it->second;
-                PruneSliceVec(vec, done);
-                if (vec.empty()) {
-                    uploads_by_block.erase(it);
-                    if (uploads_by_block.empty()) {
-                        upload_slab.clear();
-                    }
-                    continue;
-                }
-                for (const auto& slice : vec) {
-                    if (slice.memory_manager != &memory_manager) {
-                        continue;
-                    }
-                    const GPUVAddr slice_start = (block << 8) + slice.offset;
-                    if (slice_start < end && slice_start + slice.length > address) {
-                        return true;
-                    }
-                }
-            }
-        }
-        if (last_launch_position <= done) {
+        if (last_launch_position <= split.DiagConsumed()) {
             return false;
         }
         bool unseen = false;
-        if (seen_pb_pages.size() >= 65536) {
-            seen_pb_pages.clear();
-        }
+        const GPUVAddr end = address + size;
         for (GPUVAddr page = address & ~GPUVAddr{0xfff}; page < end; page += 0x1000) {
             const auto device = memory_manager.GpuToCpuAddress(page);
             if (!device) {
                 continue;
             }
-            if (seen_pb_pages.insert(*device >> 12).second) {
+            const u64 pfn = *device >> 12;
+            const std::size_t word = static_cast<std::size_t>(pfn >> 6);
+            const u64 bit = u64{1} << (pfn & 63);
+            if (word >= seen_pb_bits.size()) {
+                if (word >= (1U << 18)) {
+                    continue;
+                }
+                seen_pb_bits.resize(word + 1, 0);
+            }
+            if ((seen_pb_bits[word] & bit) == 0) {
+                seen_pb_bits[word] |= bit;
                 unseen = true;
             }
         }
@@ -775,7 +735,7 @@ private:
         upload_slab.clear();
         upload_slab_limit = MaxUploadSlabBytes;
         large_uploads.clear();
-        seen_pb_pages.clear();
+        seen_pb_bits.clear();
         last_launch_position = 0;
     }
 
@@ -831,7 +791,7 @@ private:
     std::size_t upload_slab_limit{MaxUploadSlabBytes};
     std::deque<LargeUpload> large_uploads;
     u64 last_launch_position{};
-    std::unordered_set<u64> seen_pb_pages;
+    std::vector<u64> seen_pb_bits;
     std::size_t peak_blocks{};
     std::size_t peak_slab_bytes{};
     u64 verify_unknown_overlaps{};
