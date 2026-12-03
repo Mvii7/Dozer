@@ -5,12 +5,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
 #include <deque>
 #include <limits>
+#include <memory>
 #include <span>
 #include <unordered_map>
 #include <vector>
@@ -42,15 +44,30 @@ public:
         return enabled;
     }
 
-    static bool UploadOverlayEnabled() {
-        static const bool enabled = [] {
+    /// EDEN_NX2_FRONT_QMD_UPLOAD: 0/unset = off, 1 = active overlay, 2 = shadow verify (logs
+    /// watermarks and compares overlaid bytes against BC without affecting Signal behavior).
+    static u32 UploadOverlayMode() {
+        static const u32 mode = [] {
             if (!Enabled()) {
-                return false;
+                return 0U;
             }
             const char* value = std::getenv("EDEN_NX2_FRONT_QMD_UPLOAD");
-            return value == nullptr || value[0] != '0';
+            if (value == nullptr) {
+                return 0U;
+            }
+            if (value[0] == '1') {
+                return 1U;
+            }
+            if (value[0] == '2') {
+                return 2U;
+            }
+            return 0U;
         }();
-        return enabled;
+        return mode;
+    }
+
+    static bool UploadOverlayEnabled() {
+        return UploadOverlayMode() != 0;
     }
 
     static FrontQmd& Get() {
@@ -162,8 +179,48 @@ public:
             } else if (!ReadGuestQmd(memory_manager, address, qmd)) {
                 return false;
             }
-            if (!ApplyUploadOverlay(memory_manager, address, done, overlay_after, qmd, profile)) {
-                return false;
+            const u32 upload_mode = UploadOverlayMode();
+            if (upload_mode == 1) {
+                if (!ApplyUploadOverlay(memory_manager, address, done, overlay_after, qmd,
+                                        profile)) {
+                    return false;
+                }
+            } else if (upload_mode == 2) {
+                Descriptor overlaid = qmd;
+                bool hit = false;
+                const bool ok = ApplyUploadOverlay(memory_manager, address, done, overlay_after,
+                                                   overlaid, true, &hit);
+                if (!ok) {
+                    ++verify_unknown_overlaps;
+                } else if (hit) {
+                    auto* const expected = new Descriptor(overlaid);
+                    auto* const mem = &memory_manager;
+                    split.DeferTo<VideoCommon::DeferTarget::Owner>([mem, address, expected] {
+                        const std::unique_ptr<Descriptor> guard{expected};
+                        if (!mem->IsFullyMappedRange(address, sizeof(Descriptor))) {
+                            return;
+                        }
+                        Descriptor actual{};
+                        mem->ReadBlockUnsafe(address, actual.data(), sizeof(Descriptor));
+                        if (actual == *expected) {
+                            verify_matches.fetch_add(1, std::memory_order_relaxed);
+                            return;
+                        }
+                        const u64 n = verify_mismatches.fetch_add(1, std::memory_order_relaxed);
+                        if (n < 16) {
+                            for (std::size_t w = 0; w < actual.size(); ++w) {
+                                if (actual[w] != (*expected)[w]) {
+                                    LOG_WARNING(HW_GPU,
+                                                "Front QMD upload verify mismatch #{}: qmd={:#x} "
+                                                "word[{}] overlay={:#x} actual={:#x}",
+                                                n + 1, address, w, (*expected)[w], actual[w]);
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                }
+                MaybeLogVerify();
             }
             if ((qmd[18] & 0xff) == 0x30 || (qmd[24] & 0xff) != 0x30 || (qmd[10] & 0x100)) {
                 return true;
@@ -426,6 +483,9 @@ private:
         const u32 base_slab = static_cast<u32>(upload_slab.size());
         upload_slab.resize(base_slab + bytes);
         std::memcpy(upload_slab.data() + base_slab, src, bytes);
+        if (upload_slab.size() > peak_slab_bytes) {
+            peak_slab_bytes = upload_slab.size();
+        }
 
         const GPUVAddr end = dest + bytes;
         GPUVAddr cur = dest;
@@ -439,6 +499,9 @@ private:
             vec.push_back(BlockSlice{position, &memory_manager,
                                      base_slab + static_cast<u32>(cur - dest), offset, length});
             cur += length;
+        }
+        if (uploads_by_block.size() > peak_blocks) {
+            peak_blocks = uploads_by_block.size();
         }
     }
 
@@ -491,7 +554,8 @@ private:
     }
 
     bool ApplyUploadOverlay(const MemoryManager& memory_manager, GPUVAddr address, u64 done,
-                            u64 after, Descriptor& qmd, bool profile) {
+                            u64 after, Descriptor& qmd, bool profile,
+                            bool* out_overlaid = nullptr) {
         if (!large_uploads.empty()) {
             while (!large_uploads.empty() && large_uploads.front().position <= done) {
                 large_uploads.pop_front();
@@ -531,6 +595,9 @@ private:
             std::memcpy(qmd_bytes + slice.offset, upload_slab.data() + slice.slab_offset,
                         slice.length);
             overlaid = true;
+        }
+        if (out_overlaid != nullptr) {
+            *out_overlaid = overlaid;
         }
         if (overlaid && profile) {
             ++stats.upload_overlays;
@@ -649,6 +716,28 @@ private:
         stats.next = now + std::chrono::seconds{10};
     }
 
+    void MaybeLogVerify() {
+        const auto now = std::chrono::steady_clock::now();
+        if (verify_next == std::chrono::steady_clock::time_point{}) {
+            verify_next = now + std::chrono::seconds{10};
+            return;
+        }
+        if (now < verify_next) {
+            return;
+        }
+        LOG_INFO(HW_GPU,
+                 "Front QMD upload verify (10 s): {} matches, {} mismatches, {} large-overlaps | "
+                 "blocks={} (peak {}), slab={} KiB (peak {} KiB), large={}",
+                 verify_matches.exchange(0, std::memory_order_relaxed),
+                 verify_mismatches.load(std::memory_order_relaxed), verify_unknown_overlaps,
+                 uploads_by_block.size(), peak_blocks, upload_slab.size() / 1024,
+                 peak_slab_bytes / 1024, large_uploads.size());
+        verify_unknown_overlaps = 0;
+        peak_blocks = uploads_by_block.size();
+        peak_slab_bytes = upload_slab.size();
+        verify_next = now + std::chrono::seconds{10};
+    }
+
     u64 session{~u64{0}};
     std::unordered_map<GPUVAddr, State> states;
     std::unordered_map<GPUVAddr, InlineEntry> inline_qmds;
@@ -660,6 +749,12 @@ private:
     std::vector<u8> upload_slab;
     std::size_t upload_slab_limit{MaxUploadSlabBytes};
     std::deque<LargeUpload> large_uploads;
+    std::size_t peak_blocks{};
+    std::size_t peak_slab_bytes{};
+    u64 verify_unknown_overlaps{};
+    std::chrono::steady_clock::time_point verify_next{};
+    static inline std::atomic<u64> verify_matches{};
+    static inline std::atomic<u64> verify_mismatches{};
     Stats stats{};
 };
 

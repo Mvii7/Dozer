@@ -627,8 +627,7 @@ void DmaPusher::CallMethod(u32 argument) {
             const auto type = subchannel_type[dma_state.subchannel];
             if (static_cast<u32>(dma_state.method - 0x60) <= 0xd &&
                 (type == Engines::EngineTypes::KeplerMemory ||
-                 type == Engines::EngineTypes::KeplerCompute ||
-                 type == Engines::EngineTypes::Maxwell3D)) {
+                 type == Engines::EngineTypes::KeplerCompute)) {
                 FrontQmd::Get().NoteUploadMethod(split, memory_manager, subchannel,
                                                  dma_state.method, argument,
                                                  dma_state.is_last_call);
@@ -694,8 +693,7 @@ void DmaPusher::CallMultiMethod(const u32* base_start, u32 num_methods) {
                               dma_state.method_count, WantsSegment() ? &segment : nullptr);
             const auto type = subchannel_type[dma_state.subchannel];
             if (type == Engines::EngineTypes::KeplerMemory ||
-                type == Engines::EngineTypes::KeplerCompute ||
-                type == Engines::EngineTypes::Maxwell3D) {
+                type == Engines::EngineTypes::KeplerCompute) {
                 if (dma_state.non_incrementing && dma_state.method == 0x6d) {
                     FrontQmd::Get().NoteUploadMulti(split, memory_manager, subchannel,
                                                     dma_state.method, base_start, num_methods);
