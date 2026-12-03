@@ -1966,10 +1966,20 @@ void RasterizerVulkan::DispatchCompute() {
         if (kepler_compute->IsNativeMode()) throw Shader::RuntimeError("Native compute resources unavailable");
         return;
     }
+    static const bool sync_dispatch = [] {
+        const char* const value = std::getenv("EDEN_NX2_SYNC_DISPATCH");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (sync_dispatch) {
+        scheduler.Flush();
+    }
     // EDEN_NX2_EARLY_DOWNLOADS: downloads of the pages it writes go right behind it.
     SCOPE_EXIT {
         if (VideoCommon::Nx2AsyncReadback::EarlyDownloads()) {
             buffer_cache.NoteReadBackPoint(true);
+        }
+        if (sync_dispatch) {
+            scheduler.Flush();
         }
     };
 
