@@ -385,7 +385,7 @@ private:
         }
         if (uploads_by_block.empty()) {
             upload_slab.clear();
-        } else if (upload_slab.size() >= MaxUploadSlabBytes / 2) {
+        } else if (upload_slab.size() >= upload_slab_limit / 2) {
             std::vector<u8> compacted;
             for (auto& [block, vec] : uploads_by_block) {
                 for (auto& slice : vec) {
@@ -415,9 +415,10 @@ private:
             return;
         }
         if (uploads_by_block.size() >= uploads_prune_limit ||
-            upload_slab.size() + bytes >= MaxUploadSlabBytes) {
+            upload_slab.size() + bytes >= upload_slab_limit) {
             PruneUploadBlocks(done);
             uploads_prune_limit = (std::max)(std::size_t{1024}, uploads_by_block.size() * 2);
+            upload_slab_limit = (std::max)(MaxUploadSlabBytes, upload_slab.size() * 2);
         }
         const u32 base_slab = static_cast<u32>(upload_slab.size());
         upload_slab.resize(base_slab + bytes);
@@ -623,6 +624,7 @@ private:
         uploads_by_block.clear();
         uploads_prune_limit = 1024;
         upload_slab.clear();
+        upload_slab_limit = MaxUploadSlabBytes;
         large_uploads.clear();
     }
 
@@ -653,6 +655,7 @@ private:
     std::unordered_map<u64, std::vector<BlockSlice>> uploads_by_block;
     std::size_t uploads_prune_limit{1024};
     std::vector<u8> upload_slab;
+    std::size_t upload_slab_limit{MaxUploadSlabBytes};
     std::deque<LargeUpload> large_uploads;
     Stats stats{};
 };
