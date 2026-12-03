@@ -8,9 +8,12 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <deque>
 #include <limits>
 #include <span>
 #include <unordered_map>
+#include <vector>
 
 #include "common/common_types.h"
 #include "common/logging.h"
@@ -38,9 +41,62 @@ public:
         return enabled;
     }
 
+    static bool UploadOverlayEnabled() {
+        static const bool enabled = [] {
+            if (!Enabled()) {
+                return false;
+            }
+            const char* value = std::getenv("EDEN_NX2_FRONT_QMD_UPLOAD");
+            return value == nullptr || value[0] != '0';
+        }();
+        return enabled;
+    }
+
     static FrontQmd& Get() {
         static FrontQmd instance;
         return instance;
+    }
+
+    void NoteUploadMethod(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                          const void* engine, u32 method, u32 argument) {
+        if (method < 0x60 || method > 0x6d || !UploadOverlayEnabled()) {
+            return;
+        }
+        SyncSession(split);
+        auto& cursor = upload_cursors[engine];
+        switch (method) {
+        case 0x60:
+            cursor.line_length_in = argument;
+            return;
+        case 0x61:
+            cursor.line_count = argument;
+            return;
+        case 0x62:
+            cursor.dest_high = argument;
+            return;
+        case 0x63:
+            cursor.dest_low = argument;
+            return;
+        case 0x6c:
+            cursor.linear = (argument & 1U) != 0 && cursor.line_count == 1;
+            cursor.copy_size = cursor.line_length_in * cursor.line_count;
+            cursor.write_offset = 0;
+            return;
+        case 0x6d:
+            RecordUpload(split, memory_manager, cursor, &argument, 1);
+            return;
+        default:
+            return;
+        }
+    }
+
+    void NoteUploadMulti(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                         const void* engine, u32 method, const u32* words, u32 count) {
+        if (method != 0x6d || count == 0 || !UploadOverlayEnabled()) {
+            return;
+        }
+        SyncSession(split);
+        RecordUpload(split, memory_manager, upload_cursors[engine], words, count);
     }
 
     void NoteInlineQmd(VideoCommon::GpuSplit& split, MemoryManager& memory_manager,
@@ -83,9 +139,12 @@ public:
 
         const auto read_valid = [&](GPUVAddr address, Descriptor& qmd) -> bool {
             const u64 done = split.DiagConsumed();
+            PrunePendingUploads(done);
+            u64 overlay_after = done;
             if (const auto it = inline_qmds.find(address); it != inline_qmds.end()) {
                 if (it->second.position > done) {
                     qmd = it->second.descriptor;
+                    overlay_after = it->second.position;
                 } else {
                     inline_qmds.erase(it);
                     if (!ReadGuestQmd(memory_manager, address, qmd)) {
@@ -93,6 +152,9 @@ public:
                     }
                 }
             } else if (!ReadGuestQmd(memory_manager, address, qmd)) {
+                return false;
+            }
+            if (!ApplyUploadOverlay(memory_manager, address, overlay_after, qmd, profile)) {
                 return false;
             }
             if ((qmd[18] & 0xff) == 0x30 || (qmd[24] & 0xff) != 0x30 || (qmd[10] & 0x100)) {
@@ -239,17 +301,107 @@ private:
         Descriptor descriptor{};
     };
 
+    struct UploadCursor {
+        u32 line_length_in{};
+        u32 line_count{};
+        u32 dest_high{};
+        u32 dest_low{};
+        u32 copy_size{};
+        u32 write_offset{};
+        bool linear{};
+    };
+
+    struct PendingUpload {
+        u64 position{};
+        const MemoryManager* memory_manager{};
+        GPUVAddr address{};
+        u32 size{};
+        bool unknown{};
+        std::vector<u8> bytes;
+    };
+
     struct Stats {
         u64 signals{};
         u64 runs{};
         u64 adds{};
         u64 maxes{};
         u64 queries{};
+        u64 upload_overlays{};
         u64 fallbacks{};
         u64 unreadable{};
         u64 errors{};
         std::chrono::steady_clock::time_point next{};
     };
+
+    static constexpr u32 MaxBufferedUploadBytes = 4096;
+
+    void PrunePendingUploads(u64 done) {
+        while (!pending_uploads.empty() && pending_uploads.front().position <= done) {
+            pending_uploads.pop_front();
+        }
+    }
+
+    void RecordUpload(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                      UploadCursor& cursor, const u32* words, u32 count) {
+        if (!cursor.linear || cursor.write_offset >= cursor.copy_size) {
+            return;
+        }
+        const u32 remaining = cursor.copy_size - cursor.write_offset;
+        const u32 bytes = static_cast<u32>(
+            (std::min<std::size_t>)(std::size_t{count} * sizeof(u32), remaining));
+        const GPUVAddr dest =
+            ((GPUVAddr{cursor.dest_high} << 32) | cursor.dest_low) + cursor.write_offset;
+        cursor.write_offset += bytes;
+        if (bytes == 0 || dest + bytes < dest) {
+            return;
+        }
+        PrunePendingUploads(split.DiagConsumed());
+        PendingUpload entry{};
+        entry.position = split.WritePosition();
+        entry.memory_manager = &memory_manager;
+        entry.address = dest;
+        entry.size = bytes;
+        if (bytes <= MaxBufferedUploadBytes) {
+            entry.bytes.resize(bytes);
+            std::memcpy(entry.bytes.data(), words, bytes);
+        } else {
+            entry.unknown = true;
+        }
+        pending_uploads.push_back(std::move(entry));
+    }
+
+    bool ApplyUploadOverlay(const MemoryManager& memory_manager, GPUVAddr address, u64 after,
+                            Descriptor& qmd, bool profile) {
+        if (pending_uploads.empty()) {
+            return true;
+        }
+        const GPUVAddr qmd_end = address + sizeof(Descriptor);
+        bool overlaid = false;
+        auto* const qmd_bytes = reinterpret_cast<u8*>(qmd.data());
+        for (const auto& up : pending_uploads) {
+            if (up.position <= after || up.memory_manager != &memory_manager) {
+                continue;
+            }
+            const GPUVAddr up_end = up.address + up.size;
+            if (up_end <= address || up.address >= qmd_end) {
+                continue;
+            }
+            if (up.unknown) {
+                return false;
+            }
+            const GPUVAddr overlap_start = (std::max)(address, up.address);
+            const GPUVAddr overlap_end = (std::min)(qmd_end, up_end);
+            const std::size_t dst_offset = static_cast<std::size_t>(overlap_start - address);
+            const std::size_t src_offset = static_cast<std::size_t>(overlap_start - up.address);
+            const std::size_t len = static_cast<std::size_t>(overlap_end - overlap_start);
+            std::memcpy(qmd_bytes + dst_offset, up.bytes.data() + src_offset, len);
+            overlaid = true;
+        }
+        if (overlaid && profile) {
+            ++stats.upload_overlays;
+        }
+        return true;
+    }
 
     static bool ReleasesLandAtOnce() {
         const bool delay_fence =
@@ -334,6 +486,8 @@ private:
         session = current;
         states.clear();
         inline_qmds.clear();
+        upload_cursors.clear();
+        pending_uploads.clear();
     }
 
     void MaybeLog() {
@@ -346,10 +500,10 @@ private:
             return;
         }
         LOG_INFO(HW_GPU,
-                 "Front QMD in 10 s: {} signals, {} runs ({} add, {} max, {} query), {} fallbacks "
-                 "({} unreadable, {} error)",
+                 "Front QMD in 10 s: {} signals, {} runs ({} add, {} max, {} query, {} upload "
+                 "overlays), {} fallbacks ({} unreadable, {} error)",
                  stats.signals, stats.runs, stats.adds, stats.maxes, stats.queries,
-                 stats.fallbacks, stats.unreadable, stats.errors);
+                 stats.upload_overlays, stats.fallbacks, stats.unreadable, stats.errors);
         stats = Stats{};
         stats.next = now + std::chrono::seconds{10};
     }
@@ -357,6 +511,8 @@ private:
     u64 session{~u64{0}};
     std::unordered_map<GPUVAddr, State> states;
     std::unordered_map<GPUVAddr, InlineEntry> inline_qmds;
+    std::unordered_map<const void*, UploadCursor> upload_cursors;
+    std::deque<PendingUpload> pending_uploads;
     Stats stats{};
 };
 

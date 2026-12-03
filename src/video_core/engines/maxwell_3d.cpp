@@ -22,6 +22,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/nx2_reg_replica.h"
 #include "video_core/gpu.h"
+#include "video_core/front_qmd.h"
 #include "video_core/gpu_split.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2.h"
@@ -2035,6 +2036,7 @@ void Maxwell3D::FrontWrite(VideoCommon::GpuSplit& split, FrontState& fs, u32 met
     } else {
         split.Method(this, method, argument, is_last_call, nullptr);
     }
+    Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, method, argument);
     if (method == MAXWELL3D_REG_INDEX(report_semaphore.query)) {
         FrontNoteReport(split, fs);
     }
@@ -2187,6 +2189,15 @@ void Maxwell3D::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuSplit
         fs.NoteGapMethod(2, method);
     }
     split.MultiMethod(this, method, base_start, amount, methods_pending, nullptr);
+    if (method == MAXWELL3D_REG_INDEX(inline_data)) {
+        Tegra::FrontQmd::Get().NoteUploadMulti(split, memory_manager, this, method, base_start,
+                                               amount);
+    } else if (method >= 0x60 && method < 0x6d) {
+        for (u32 i = 0; i < amount; ++i) {
+            Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, method,
+                                                    base_start[i]);
+        }
+    }
     if (method == MAXWELL3D_REG_INDEX(report_semaphore.query) && amount != 0) {
         FrontNoteReport(split, fs);
     }

@@ -21,6 +21,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/gpu.h"
+#include "video_core/front_qmd.h"
 #include "video_core/gpu_split.h"
 #include "video_core/guest_memory.h"
 #include "video_core/memory_manager.h"
@@ -623,9 +624,15 @@ void DmaPusher::CallMethod(u32 argument) {
             }
             split.Method(subchannel, dma_state.method, argument, dma_state.is_last_call,
                          WantsSegment() ? &segment : nullptr);
-            NoteBackSemaphore(subchannel_type[dma_state.subchannel], dma_state.method, argument);
-            DiagNoteEngine(memory_manager, subchannel, subchannel_type[dma_state.subchannel],
-                           dma_state.method, &argument, 1);
+            const auto type = subchannel_type[dma_state.subchannel];
+            if (type == Engines::EngineTypes::KeplerMemory ||
+                type == Engines::EngineTypes::KeplerCompute ||
+                type == Engines::EngineTypes::Maxwell3D) {
+                FrontQmd::Get().NoteUploadMethod(split, memory_manager, subchannel,
+                                                 dma_state.method, argument);
+            }
+            NoteBackSemaphore(type, dma_state.method, argument);
+            DiagNoteEngine(memory_manager, subchannel, type, dma_state.method, &argument, 1);
             return;
         }
         Diag::SetSendKind(Diag::SendKind::Direct);
@@ -683,13 +690,28 @@ void DmaPusher::CallMultiMethod(const u32* base_start, u32 num_methods) {
             }
             split.MultiMethod(subchannel, dma_state.method, base_start, num_methods,
                               dma_state.method_count, WantsSegment() ? &segment : nullptr);
+            const auto type = subchannel_type[dma_state.subchannel];
+            if (type == Engines::EngineTypes::KeplerMemory ||
+                type == Engines::EngineTypes::KeplerCompute ||
+                type == Engines::EngineTypes::Maxwell3D) {
+                if (dma_state.non_incrementing && dma_state.method == 0x6d) {
+                    FrontQmd::Get().NoteUploadMulti(split, memory_manager, subchannel,
+                                                    dma_state.method, base_start, num_methods);
+                } else {
+                    for (u32 i = 0; i < num_methods; ++i) {
+                        const u32 step =
+                            dma_state.non_incrementing ? 0 : dma_increment_once ? (i != 0) : i;
+                        FrontQmd::Get().NoteUploadMethod(split, memory_manager, subchannel,
+                                                         dma_state.method + step, base_start[i]);
+                    }
+                }
+            }
             for (u32 i = 0; i < num_methods; ++i) {
                 const u32 step = dma_state.non_incrementing ? 0 : dma_increment_once ? (i != 0) : i;
-                NoteBackSemaphore(subchannel_type[dma_state.subchannel], dma_state.method + step,
-                                  base_start[i]);
+                NoteBackSemaphore(type, dma_state.method + step, base_start[i]);
             }
-            DiagNoteEngine(memory_manager, subchannel, subchannel_type[dma_state.subchannel],
-                           dma_state.method, base_start, num_methods);
+            DiagNoteEngine(memory_manager, subchannel, type, dma_state.method, base_start,
+                           num_methods);
             return;
         }
         Diag::SetSendKind(Diag::SendKind::Direct);

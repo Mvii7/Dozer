@@ -641,7 +641,9 @@
 #EDEN_NX2_STAGE_COMPUTE=0
 # FRONT_QMD (split front): mirrors QMD semaphore releases on the front thread so greater-or-equal
 # acquires can be satisfied without draining the back thread. Default: on (0: off).
+# FRONT_QMD_UPLOAD=0: disables overlaying still-queued inline uploads onto QMD reads.
 #EDEN_NX2_FRONT_QMD=0
+#EDEN_NX2_FRONT_QMD_UPLOAD=0
 # MACRO_DUMP=<n>: log the code of the macros called most and <n> of their calls (parameters, data
 # RAM, every write), for writing hand-made versions of them. Logging only.
 #EDEN_NX2_MACRO_DUMP=16
