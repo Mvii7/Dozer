@@ -80,6 +80,11 @@ public:
         return static_cast<bool>(pipeline);
     }
 
+    [[nodiscard]] bool UsesTextures() const noexcept {
+        return !info.texture_buffer_descriptors.empty() || !info.image_buffer_descriptors.empty() ||
+               !info.texture_descriptors.empty() || !info.image_descriptors.empty();
+    }
+
 private:
     [[nodiscard]] bool OutputsHoldGpuData(
         const BufferCache& buffer_cache, const TextureCache& texture_cache,

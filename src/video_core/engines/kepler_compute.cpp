@@ -334,8 +334,10 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
         return true;
     case 0xae: case 0xaf: case 0xb0: {
         const GPUVAddr qmd_address = GPUVAddr{native_registers[0xad]} << 8;
-        VideoCommon::TraceNativeQuery(9, memory_manager.GetID(), qmd_address,
-            memory_manager.GpuToCpuAddress(qmd_address).value_or(0), method, argument, 0);
+        if (VideoCommon::TraceNativeQueryEnabled()) {
+            VideoCommon::TraceNativeQuery(9, memory_manager.GetID(), qmd_address,
+                memory_manager.GpuToCpuAddress(qmd_address).value_or(0), method, argument, 0);
+        }
         if (method == 0xae || (method == 0xaf && !(argument & 2)) ||
             (method == 0xb0 && ((argument & 15) == 0 || (argument & 15) == 1))) return true;
         static const bool qmd_diagnostics = std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr;
@@ -361,13 +363,15 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                              fmt::join(std::span{descriptor}.subspan(28, 4), ","),
                              fmt::join(std::span{descriptor}.subspan(52, 4), ","));
                 }
-                for (u32 slot = 0; slot < 2; ++slot) {
-                    const u32 flags = descriptor[25 + slot * 4];
-                    if (!(flags & (1U << 23))) continue;
-                    const GPUVAddr destination = (GPUVAddr{flags & 0xff} << 32) | descriptor[24 + slot * 4];
-                    VideoCommon::TraceNativeQuery(7 + slot, memory_manager.GetID(), destination,
-                        memory_manager.GpuToCpuAddress(destination).value_or(0),
-                        descriptor[4], descriptor[26 + slot * 4], flags);
+                if (VideoCommon::TraceNativeQueryEnabled()) {
+                    for (u32 slot = 0; slot < 2; ++slot) {
+                        const u32 flags = descriptor[25 + slot * 4];
+                        if (!(flags & (1U << 23))) continue;
+                        const GPUVAddr destination = (GPUVAddr{flags & 0xff} << 32) | descriptor[24 + slot * 4];
+                        VideoCommon::TraceNativeQuery(7 + slot, memory_manager.GetID(), destination,
+                            memory_manager.GpuToCpuAddress(destination).value_or(0),
+                            descriptor[4], descriptor[26 + slot * 4], flags);
+                    }
                 }
                 return true;
             },
@@ -391,7 +395,8 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                         memory_manager.Write<u32>(address, value);
                         VideoCommon::Nx2AcquireWho::Note(address,
                                                          VideoCommon::Nx2AcquireWho::Kind::QmdAdd);
-                        if (const auto device = memory_manager.GpuToCpuAddress(address)) {
+                        const auto device = memory_manager.GpuToCpuAddress(address);
+                        if (device) {
                             Tegra::Nx2SemaphoreWaiters::Get().OnWrite(*device, value,
                                                                 Tegra::Nx2LatchSource::QmdAdd);
                         }
@@ -402,8 +407,10 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                         if (watch != 0 && (address & ~u64{0xf}) == watch) {
                             LOG_INFO(HW_GPU, "Semaphore watch: QMD release add {:#x} -> {:#x}", address, value);
                         }
-                        VideoCommon::TraceNativeQuery(1, memory_manager.GetID(), address,
-                            memory_manager.GpuToCpuAddress(address).value_or(0), 0, value, 1U << 26);
+                        if (VideoCommon::TraceNativeQueryEnabled()) {
+                            VideoCommon::TraceNativeQuery(1, memory_manager.GetID(), address,
+                                device.value_or(0), 0, value, 1U << 26);
+                        }
                     });
                 } else if (flags & (1U << 19)) {
                     // NVN2 tracks QMD completion with a max release (bit 19) into a word other
