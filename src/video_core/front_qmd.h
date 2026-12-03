@@ -108,6 +108,76 @@ public:
         RecordUpload(split, memory_manager, cursor, words, count);
     }
 
+    YUZU_NO_INLINE void NoteUnknownWrite(VideoCommon::GpuSplit& split,
+                                         const MemoryManager& memory_manager, GPUVAddr dest,
+                                         u64 bytes) {
+        if (bytes == 0 || !UploadOverlayEnabled() || dest + bytes < dest) {
+            return;
+        }
+        SyncSession(split);
+        const u64 done = split.DiagConsumed();
+        const u64 position =
+            split.DiagHeldWrites() != 0 ? split.WritePosition() : split.DiagWritePosition();
+        while (!large_uploads.empty() && large_uploads.front().position <= done) {
+            large_uploads.pop_front();
+        }
+        large_uploads.push_back(LargeUpload{position, &memory_manager, dest, bytes});
+    }
+
+    bool HasPendingUpload(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                          GPUVAddr address, std::size_t size) {
+        if (size == 0 || !UploadOverlayEnabled() || address + size < address) {
+            return false;
+        }
+        SyncSession(split);
+        if (uploads_by_block.empty() && large_uploads.empty()) {
+            return false;
+        }
+        const u64 done = split.DiagConsumed();
+        const GPUVAddr end = address + size;
+        if (!large_uploads.empty()) {
+            while (!large_uploads.empty() && large_uploads.front().position <= done) {
+                large_uploads.pop_front();
+            }
+            for (const auto& up : large_uploads) {
+                if (up.memory_manager == &memory_manager && up.address < end &&
+                    up.address + up.size > address) {
+                    return true;
+                }
+            }
+        }
+        if (uploads_by_block.empty()) {
+            return false;
+        }
+        const u64 first_block = address >> 8;
+        const u64 last_block = (end - 1) >> 8;
+        for (u64 block = first_block; block <= last_block; ++block) {
+            const auto it = uploads_by_block.find(block);
+            if (it == uploads_by_block.end()) {
+                continue;
+            }
+            auto& vec = it->second;
+            PruneSliceVec(vec, done);
+            if (vec.empty()) {
+                uploads_by_block.erase(it);
+                if (uploads_by_block.empty()) {
+                    upload_slab.clear();
+                }
+                continue;
+            }
+            for (const auto& slice : vec) {
+                if (slice.memory_manager != &memory_manager) {
+                    continue;
+                }
+                const GPUVAddr slice_start = (block << 8) + slice.offset;
+                if (slice_start < end && slice_start + slice.length > address) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     void NoteInlineQmd(VideoCommon::GpuSplit& split, MemoryManager& memory_manager,
                        GPUVAddr address, std::span<const u32, 64> words, bool launch) {
         SyncSession(split);
@@ -338,7 +408,7 @@ private:
         u64 position{};
         const MemoryManager* memory_manager{};
         GPUVAddr address{};
-        u32 size{};
+        u64 size{};
     };
 
     struct Stats {

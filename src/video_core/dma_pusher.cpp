@@ -773,12 +773,42 @@ void DmaPusher::NoteBackSemaphore(Engines::EngineTypes type, u32 method, u32 arg
         dma_semaphore[method - MaxwellDMA::SemaphoreMethod] = argument;
         return;
     }
+    constexpr u32 DmaOffsetOutHigh = 0x408 / sizeof(u32);
+    constexpr u32 DmaOffsetOutLow = 0x40c / sizeof(u32);
+    constexpr u32 DmaLineLengthIn = 0x418 / sizeof(u32);
+    constexpr u32 DmaLineCount = 0x41c / sizeof(u32);
+    if (method == DmaOffsetOutHigh) {
+        dma_copy[0] = argument;
+        return;
+    }
+    if (method == DmaOffsetOutLow) {
+        dma_copy[1] = argument;
+        return;
+    }
+    if (method == DmaLineLengthIn) {
+        dma_copy[2] = argument;
+        return;
+    }
+    if (method == DmaLineCount) {
+        dma_copy[3] = argument;
+        return;
+    }
     if (method != MaxwellDMA::LaunchDmaMethod) {
         return;
     }
+    const auto launch = std::bit_cast<MaxwellDMA::LaunchDMA>(argument);
+    if (launch.data_transfer_type.Value() != MaxwellDMA::LaunchDMA::DataTransferType::NONE) {
+        const GPUVAddr dst = MaxwellDMA::PackedGPUVAddr{dma_copy[0], dma_copy[1]};
+        const u64 lines = dma_copy[3] != 0 ? u64{dma_copy[3]} : u64{1};
+        const u64 elem = launch.remap_enable != 0 ? u64{16} : u64{1};
+        const u64 bytes = u64{dma_copy[2]} * elem * lines;
+        if (bytes != 0) {
+            FrontQmd::Get().NoteUnknownWrite(split, memory_manager, dst, bytes);
+        }
+    }
     // As MaxwellDMA::ReleaseSemaphore writes it.
     using SemaphoreType = MaxwellDMA::LaunchDMA::SemaphoreType;
-    const auto semaphore = std::bit_cast<MaxwellDMA::LaunchDMA>(argument).semaphore_type.Value();
+    const auto semaphore = launch.semaphore_type.Value();
     if (semaphore != SemaphoreType::RELEASE_ONE_WORD_SEMAPHORE &&
         semaphore != SemaphoreType::RELEASE_FOUR_WORD_SEMAPHORE) {
         return;
@@ -819,14 +849,18 @@ void DmaPusher::FlushGpuWrittenCommands(GPUVAddr address, size_t size) {
     if (!Tegra::g_nx2_ampere.load(std::memory_order_relaxed) || size == 0) {
         return;
     }
-    if (!IsGpuWrittenRange(address, size)) {
+    auto& split = VideoCommon::GpuSplit::Get();
+    const bool pending_upload =
+        split.Active() &&
+        FrontQmd::Get().HasPendingUpload(split, memory_manager, address, size);
+    if (!pending_upload && !IsGpuWrittenRange(address, size)) {
         return;
     }
     // The caches belong to the split's back: it first runs what the front queued (the dispatch
-    // that writes these words among it).
+    // or inline upload that writes these words among it).
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CommandListChecks, 1);
     if (VideoCommon::Nx2FrontDiag::CountDrain(
-            VideoCommon::GpuSplit::Get(), VideoCommon::Nx2Profile::DrainSite::PusherCommandList)) {
+            split, VideoCommon::Nx2Profile::DrainSite::PusherCommandList)) {
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CommandListDrainWaits, 1);
     }
     if (memory_manager.IsMemoryDirty(address, size, VideoCommon::CacheType::BufferCache)) {

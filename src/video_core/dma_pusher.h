@@ -252,6 +252,8 @@ public:
     std::array<Engines::EngineTypes, max_subchannels> subchannel_type;
     /// The copy engine's semaphore address and payload as last sent (NoteBackSemaphore).
     std::array<u32, 3> dma_semaphore{};
+    /// The copy engine's destination address and line size as last sent (offset_out, line_length_in, line_count).
+    std::array<u32, 4> dma_copy{};
 
     Engines::Puller puller;
     std::mutex sync_mutex;
