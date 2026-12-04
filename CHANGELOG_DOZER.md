@@ -12,11 +12,15 @@ and `=0` brings back the 2.0.0 code path.
   the front thread overlays still-queued inline uploads onto QMD reads, so a greater-or-equal
   acquire on a QMD semaphore no longer drains the back thread while the descriptor is
   patched in place. Mario Kart World's compute-heavy stretches were the case it targets.
-- Mario Kart World's compute path, aimed at its BC and compute time in the final stretch (no
-  before and after numbers yet): native compute inline uploads go in bulk transfers, a duplicate
-  QMD descriptor read is skipped, small unmodified compute uniform buffers skip the buffer
+- Mario Kart World's compute path: native compute inline uploads go in bulk transfers split at
+  4 KiB GPU pages, a duplicate QMD descriptor read is skipped, compute shaders that use no
+  textures skip the texture cache lock, small unmodified compute uniform buffers skip the buffer
   lookup, and repeat compute dispatches reuse a 4-entry pipeline cache and record their binds
-  and dispatch in one call.
+  and dispatch in one call. BC `method` time in its compute-heavy race went from 102.0 to
+  28.5 ms per second.
+- Measured from 0.2.4 to 0.2.5: Donkey Kong Bananza's heavy stretch went from 26.39 to
+  23.23 ms per frame (37.9 to 43.1 fps) with no hitches. Mario Kart World's two-race Grand Prix
+  averages 17.4 to 17.8 ms per frame (56 to 57 fps) with 0 to 1 in-race hitches.
 - `EDEN_NX2_MEMSET_HLE` also recognises Mario Kart World's SDK `memset`, so it runs as host
   code in that title too (`EDEN_NX2_MEMSET_HLE=0` turns it off). Donkey Kong Bananza is
   unchanged.
