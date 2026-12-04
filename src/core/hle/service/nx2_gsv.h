@@ -30,6 +30,7 @@
 #include "common/div_ceil.h"
 #include "common/nx2_slow_frame.h"
 #include "common/nx2_sync_diag.h"
+#include "common/nx2_vdec_recorder.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "core/core.h"
@@ -202,6 +203,9 @@ private:
                               ? system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(syncpoint)
                               : 0;
         LOG_DEBUG(Service, "nx2:syncpt 103 syncpoint={} value={:#x}", syncpoint, value);
+        if (Common::Nx2VdecRecorder::Watches(syncpoint)) {
+            Common::Nx2VdecRecorder::Record("syncpt 103 syncpoint {} = {}", syncpoint, value);
+        }
         TipcReplyWords(ctx, {static_cast<u32>(value), static_cast<u32>(value >> 32), 0});
     }
 
@@ -264,14 +268,25 @@ private:
         // EDEN_NX2_SYNC_DIAG: the wait's request, for its time and what it waited for.
         const s64 diag_request = Common::Nx2SyncDiag::On() ? Common::Nx2SyncDiag::NowNs() : 0;
         const u32 diag_current = diag_request != 0 ? manager.GetGuestSyncpointValue(syncpoint) : 0;
+        const bool recorded = Common::Nx2VdecRecorder::Watches(syncpoint);
+        if (recorded) {
+            Common::Nx2VdecRecorder::Record("syncpt 201 slot {:#x} waits for syncpoint {} = {} "
+                                            "(now {}, mode {})",
+                                            slot, syncpoint, value,
+                                            manager.GetGuestSyncpointValue(syncpoint), mode);
+        }
         request.handle = manager.RegisterGuestAction(
             syncpoint, static_cast<u32>(value),
             [shared = m_shared, &kernel = system.Kernel(), &request, event, diag_request,
-             diag_current, syncpoint, target = static_cast<u32>(value)] {
+             diag_current, recorded, slot, syncpoint, target = static_cast<u32>(value)] {
                 if (diag_request != 0) {
                     Common::Nx2SyncDiag::Syncpoints::Get().NoteWait(
                         syncpoint, target, diag_current, diag_request,
                         Common::Nx2SyncDiag::NowNs());
+                }
+                if (recorded) {
+                    Common::Nx2VdecRecorder::Record("syncpt slot {:#x}: syncpoint {} reached {}",
+                                                    slot, syncpoint, target);
                 }
                 std::scoped_lock lk{shared->mutex};
                 if (!shared->alive) {
@@ -287,7 +302,12 @@ private:
         const u32 slot = ctx.CommandBuffer()[2];
         LOG_DEBUG(Service, "nx2:syncpt TIPC 202 slot={:#x}", slot);
         if (auto it = m_requests.find(slot); it != m_requests.end()) {
-            Cancel(it->second);
+            const bool pending = Cancel(it->second);
+            if (Common::Nx2VdecRecorder::Watches(it->second.syncpoint)) {
+                Common::Nx2VdecRecorder::Record("syncpt 202 slot {:#x} cancelled (syncpoint {}, {})",
+                                                slot, it->second.syncpoint,
+                                                pending ? "was pending" : "already reached");
+            }
         }
         // nn::syncpt::sdk's cancel always waits on the slot's event after this reply, so a cancel
         // signals it like a completion, also when nothing was pending; the client rechecks the
@@ -3334,8 +3354,10 @@ public:
             m_context.CloseEvent(m_event);
         }
         if (m_syncpoint != NoSyncpoint) {
+            Common::Nx2VdecRecorder::Watch(m_syncpoint, false);
             NvdrvSyncpoints().FreeSyncpoint(m_syncpoint);
         }
+        Common::Nx2VdecRecorder::Record("vdec#{} closed", m_id);
     }
 
 private:
@@ -3360,33 +3382,29 @@ private:
     static constexpr size_t MaxDecodedAhead = 2; // decoded frames held while no image is free
     static constexpr u32 HostSyncpoints = 192;   // Tegra::Host1x::SyncpointManager
 
+    // Every call goes to the recorder (common/nx2_vdec_recorder.h) with the queue state; the first
+    // of each command, and with EDEN_NX2_VDEC_TRACE=1 every one, to the log too.
     void Log(HLERequestContext& ctx, std::string_view what) {
         const auto* w = ctx.CommandBuffer();
+        static const bool trace = std::getenv("EDEN_NX2_VDEC_TRACE") != nullptr;
+        std::string state;
+        if (Common::Nx2VdecRecorder::Enabled() || trace) {
+            std::scoped_lock lk{m_mutex};
+            state = fmt::format("submitted {} out {} queued {} decoded {} free {} ready {} ended {} "
+                                "handed {}+{}",
+                                m_submitted, m_frames_out, m_inputs.Size(), m_decoded.size(),
+                                m_free.size(), m_outputs.size(), m_stream_ended, m_sync_base,
+                                m_handed);
+        }
+        Common::Nx2VdecRecorder::Record("vdec#{} {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x} | {}",
+                                        m_id, ctx.GetCommand(), what, w[2], w[3], w[4], w[5],
+                                        state);
         if (Nx2FirstVideoCommand(GetServiceName(), ctx.GetCommand())) {
             LOG_INFO(Service, "{} TIPC {} {} (first use): words {:08x}", GetServiceName(),
                      ctx.GetCommand(), what, fmt::join(std::span<const u32>{w, 12}, " "));
-        } else if (static const bool trace = std::getenv("EDEN_NX2_VDEC_TRACE") != nullptr;
-                   trace || m_logged_calls < LoggedCallsPerSession) {
-            // EDEN_NX2_VDEC_TRACE=1: every video decoder call at Info level. Without it, each
-            // session's first calls, with the queue state: Mario Kart World's rare abort
-            // (2162-0001) comes in the first seconds of a video.
-            ++m_logged_calls;
-            u64 inputs{}, decoded{}, free{}, outputs{}, out{};
-            bool ended{};
-            {
-                std::scoped_lock lk{m_mutex};
-                inputs = m_inputs.Size();
-                decoded = m_decoded.size();
-                free = m_free.size();
-                outputs = m_outputs.size();
-                ended = m_stream_ended;
-                out = m_frames_out;
-            }
-            LOG_INFO(Service,
-                     "{} TIPC {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x} | submitted {} out {} "
-                     "queued {} decoded {} free {} ready {} ended {}",
-                     GetServiceName(), ctx.GetCommand(), what, w[2], w[3], w[4], w[5], m_submitted,
-                     out, inputs, decoded, free, outputs, ended);
+        } else if (trace) {
+            LOG_INFO(Service, "{} TIPC {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x} | {}",
+                     GetServiceName(), ctx.GetCommand(), what, w[2], w[3], w[4], w[5], state);
         } else {
             LOG_DEBUG(Service, "{} TIPC {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x}",
                       GetServiceName(), ctx.GetCommand(), what, w[2], w[3], w[4], w[5]);
@@ -3460,12 +3478,16 @@ private:
             constexpr std::chrono::nanoseconds ReadyInterval{std::chrono::milliseconds{4}};
             system.CoreTiming().ScheduleLoopingEvent(ReadyInterval, ReadyInterval, m_ready_timer);
         }
+        bool signalled = false;
         {
             std::scoped_lock lk{m_ready->mutex};
             if (m_ready->running && m_ready->room.load(std::memory_order_relaxed)) {
                 m_event->Signal(system.Kernel());
+                signalled = true;
             }
         }
+        Common::Nx2VdecRecorder::Record("vdec#{} -> ready event{}", m_id,
+                                        signalled ? ", signalled" : "");
         IPC::ResponseBuilder rb{ctx, 2, 1, 0};
         rb.Push(ResultSuccess);
         rb.PushCopyObjects(ctx, m_event->GetReadableEvent());
@@ -3479,8 +3501,10 @@ private:
             m_sync_base = system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(m_syncpoint);
             LOG_INFO(Service, "{} counts decoded frames on syncpoint {} from {}",
                      GetServiceName(), m_syncpoint, m_sync_base);
+            Common::Nx2VdecRecorder::Watch(m_syncpoint, true);
         }
         u32 value;
+        bool drained = false;
         {
             std::scoped_lock lk{m_mutex};
             m_free.push_back(image);
@@ -3508,10 +3532,14 @@ private:
                 m_sync_base = reached;
                 m_handed = 0;
                 value = reached;
+                drained = true;
             } else {
                 value = m_sync_base + ++m_handed;
             }
         }
+        Common::Nx2VdecRecorder::Record("vdec#{} -> image {} done at syncpoint {} = {}{}", m_id,
+                                        image, m_syncpoint, value,
+                                        drained ? " (after the end of stream)" : "");
         m_cv.notify_one();
         return {~m_syncpoint, 0, value, 0};
     }
@@ -3559,6 +3587,7 @@ private:
             // Accepting the burst let the opening pictures lag the audio.
             if (!m_inputs.Submit(std::move(input))) {
                 m_ready->room.store(false, std::memory_order_relaxed);
+                Common::Nx2VdecRecorder::Record("vdec#{} -> busy", m_id);
                 constexpr Result ResultDecoderBusy{ErrorModule::HwOpus, 3603};
                 IPC::ResponseBuilder rb{ctx, 2};
                 rb.PushRaw<u32>(ResultDecoderBusy.raw);
@@ -3622,6 +3651,8 @@ private:
         auto& syncpoints = system.Host1x().GetSyncpointManager();
         const u32 target = m_sync_base + m_handed;
         u32 current = static_cast<u32>(syncpoints.GetGuestSyncpointValue(m_syncpoint));
+        Common::Nx2VdecRecorder::Record("vdec#{} handed-out images completed: syncpoint {} {} -> {}",
+                                        m_id, m_syncpoint, current, target);
         while (static_cast<s32>(target - current) > 0) {
             syncpoints.IncrementGuest(m_syncpoint);
             ++current;
@@ -3639,16 +3670,16 @@ private:
             }
         }
         if (!output) {
-            if (m_logged_calls < LoggedCallsPerSession) {
-                LOG_WARNING(Service, "{} output info: none ready (0x1c286f)", GetServiceName());
-            } else {
-                LOG_DEBUG(Service, "{} output info: none ready (0x1c286f)", GetServiceName());
-            }
+            LOG_DEBUG(Service, "{} output info: none ready (0x1c286f)", GetServiceName());
+            Common::Nx2VdecRecorder::Record("vdec#{} -> none ready (0x1c286f)", m_id);
             // Nothing finished: the code the client's own Acquire uses for an empty ring.
             IPC::ResponseBuilder rb{ctx, 2};
             rb.PushRaw<u32>(0x1c286f);
             return;
         }
+        Common::Nx2VdecRecorder::Record("vdec#{} -> image {} {}x{} pts {} us{}", m_id, output->image,
+                                        output->width, output->height, output->pts,
+                                        output->end ? ", end of stream" : "");
         const u64 pts_ns = output->pts * 1000;
         TipcReplyWords(ctx, {output->image, output->width, output->height, output->width,
                              output->height, 0, static_cast<u32>(pts_ns),
@@ -3674,6 +3705,8 @@ private:
             }
             if (m_flush) {
                 m_flush = false;
+                Common::Nx2VdecRecorder::Record("vdec#{} flushed, {} decoded frames dropped", m_id,
+                                                m_decoded.size());
                 m_decoded.clear();
                 if (decoder) {
                     lk.unlock();
@@ -3711,6 +3744,10 @@ private:
                     DrainFreeAsEndOfStream();
                 }
                 ++m_frames_out;
+                Common::Nx2VdecRecorder::Record(
+                    "vdec#{} frame {} pts {} us{} in image {}, syncpoint {} = {}", m_id,
+                    m_frames_out, frame.pts, frame.end ? " (end of stream)" : "", image, m_syncpoint,
+                    system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(m_syncpoint));
                 if (m_frames_out == 1 || (m_frames_out % 600) == 0 || frame.end) {
                     LOG_INFO(Service, "{} frame {} ({}x{}, pts {} us{}) in image {}",
                              GetServiceName(), m_frames_out, width, height, frame.pts,
@@ -3733,6 +3770,10 @@ private:
                 decoder->Drain(pictures);
             }
             lk.lock();
+            Common::Nx2VdecRecorder::Record("vdec#{} input pts {} us ({} bytes{}): {} pictures{}",
+                                            m_id, input.pts, input.data.size(),
+                                            input.end ? ", end of stream" : "", pictures.size(),
+                                            m_flush ? ", dropped by a flush" : "");
             if (m_flush) {
                 continue;
             }
@@ -3778,6 +3819,9 @@ private:
             m_outputs.push_back(
                 {image, m_last_output.width, m_last_output.height, m_last_output.pts, true});
             syncpoints.IncrementGuest(m_syncpoint);
+            Common::Nx2VdecRecorder::Record(
+                "vdec#{} image {} handed back as an end-of-stream frame, syncpoint {} = {}", m_id,
+                image, m_syncpoint, syncpoints.GetGuestSyncpointValue(m_syncpoint));
         }
         return static_cast<u32>(syncpoints.GetGuestSyncpointValue(m_syncpoint));
     }
@@ -3792,6 +3836,11 @@ private:
         while (!syncpoints.IsReadyGuest(fence.syncpoint, fence.value) &&
                std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds{1});
+        }
+        if (!syncpoints.IsReadyGuest(fence.syncpoint, fence.value)) {
+            Common::Nx2VdecRecorder::Record(
+                "vdec#{} release fence syncpoint {} = {} not reached in 100 ms (now {})", m_id,
+                fence.syncpoint, fence.value, syncpoints.GetGuestSyncpointValue(fence.syncpoint));
         }
     }
 
@@ -3892,6 +3941,11 @@ private:
         bool running{true};           ///< Between Start and Stop/Finalize
     };
 
+    static u32 NextSessionId() {
+        static std::atomic<u32> next{};
+        return ++next;
+    }
+
     // While stopped the ready event stays clear (after Lichii's Nx2VideoReadyState).
     void SetRunning(bool value) {
         std::scoped_lock lk{m_ready->mutex};
@@ -3919,6 +3973,7 @@ private:
     std::shared_ptr<ReadyState> m_ready = std::make_shared<ReadyState>();
     std::shared_ptr<Core::Timing::EventType> m_ready_timer;
     u64 m_submitted{};
+    const u32 m_id = NextSessionId(); ///< Tells sessions apart in the recorder
     u32 m_syncpoint{NoSyncpoint}; ///< Counts finished frames (allocated at the first register)
     u32 m_sync_base{};            ///< Its value before the first frame
 
@@ -3938,8 +3993,6 @@ private:
     Output m_last_output{};            ///< Size and pts for synthetic end-of-stream frames
     bool m_stream_ended{};             ///< End-of-stream frame handed out, nothing submitted since
     bool m_end_queued{};               ///< End of stream submitted, not yet handed out
-    static constexpr u32 LoggedCallsPerSession = 400;
-    u32 m_logged_calls{};              ///< Calls logged at Info (the first of each session)
     bool m_flush{};
     bool m_quit{};
     std::thread m_worker;
