@@ -181,7 +181,7 @@ bool ComputePipeline::OutputsHoldGpuData(const BufferCache& buffer_cache,
 ComputePipeline::ConfigureResult ComputePipeline::Configure(
     Tegra::Engines::KeplerCompute& kepler_compute, Tegra::MemoryManager& gpu_memory,
     Scheduler& scheduler, BufferCache& buffer_cache, TextureCache& texture_cache,
-    PipelineCache* unbuilt_policy) {
+    BindState& bind_state, PipelineCache* unbuilt_policy) {
     guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
 
     buffer_cache.SetComputeUniformBufferState(info.constant_buffer_mask, &uniform_buffer_sizes);
@@ -330,46 +330,51 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
         descriptor_buffer_chunk = alloc.chunk;
     }
 
-    const bool bind_descriptor_buffer{
-        uses_descriptor_buffer && scheduler.UpdateDescriptorBufferChunk(descriptor_buffer_chunk)};
-
     const bool is_rescaling = !info.texture_descriptors.empty() || !info.image_descriptors.empty();
-    scheduler.Record([this, descriptor_data, is_rescaling, descriptor_buffer_offset,
-                      descriptor_buffer_chunk, bind_descriptor_buffer,
-                      rescaling_data = rescaling.Data()](vk::CommandBuffer cmdbuf) {
-        if (bind_descriptor_buffer) {
-            const VkDescriptorBufferBindingInfoEXT binding_info{
-                descriptor_buffer_ring.BindingInfo(descriptor_buffer_chunk)};
-            cmdbuf.BindDescriptorBuffersEXT(binding_info);
-        }
-        if (!pipeline) {
-            return;
-        }
-        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
-        if (!descriptor_set_layout) {
-            return;
-        }
-        if (is_rescaling) {
-            cmdbuf.PushConstants(*pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
-                                 RESCALING_LAYOUT_WORDS_OFFSET, sizeof(rescaling_data),
-                                 rescaling_data.data());
-        }
-        if (uses_descriptor_buffer) {
-            const u32 buffer_index{};
-            cmdbuf.SetDescriptorBufferOffsetsEXT(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline_layout,
-                                                 0, buffer_index, descriptor_buffer_offset);
-        } else if (uses_push_descriptor) {
-            cmdbuf.PushDescriptorSetWithTemplateKHR(*descriptor_update_template, *pipeline_layout,
-                                                    0, descriptor_data);
-        } else {
-            const VkDescriptorSet descriptor_set{descriptor_allocator.Commit()};
-            const vk::Device& dev{device.GetLogical()};
-            dev.UpdateDescriptorSet(descriptor_set, *descriptor_update_template, descriptor_data);
-            cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline_layout, 0,
-                                      descriptor_set, nullptr);
-        }
-    });
+    bind_state = BindState{
+        .descriptor_data = descriptor_data,
+        .descriptor_buffer_offset = descriptor_buffer_offset,
+        .descriptor_buffer_chunk = descriptor_buffer_chunk,
+        .is_rescaling = is_rescaling,
+        .rescaling_data = is_rescaling ? rescaling.Data() : std::array<u32, NUM_TEXTURE_AND_IMAGE_SCALING_WORDS>{},
+    };
     return ConfigureResult::Ready;
+}
+
+bool ComputePipeline::RecordBind(vk::CommandBuffer cmdbuf, const BindState& bind,
+                                 bool bind_descriptor_buffer) {
+    if (bind_descriptor_buffer) {
+        const VkDescriptorBufferBindingInfoEXT binding_info{
+            descriptor_buffer_ring.BindingInfo(bind.descriptor_buffer_chunk)};
+        cmdbuf.BindDescriptorBuffersEXT(binding_info);
+    }
+    if (!pipeline) {
+        return false;
+    }
+    cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
+    if (!descriptor_set_layout) {
+        return true;
+    }
+    if (bind.is_rescaling) {
+        cmdbuf.PushConstants(*pipeline_layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                             RESCALING_LAYOUT_WORDS_OFFSET, sizeof(bind.rescaling_data),
+                             bind.rescaling_data.data());
+    }
+    if (uses_descriptor_buffer) {
+        const u32 buffer_index{};
+        cmdbuf.SetDescriptorBufferOffsetsEXT(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline_layout, 0,
+                                             buffer_index, bind.descriptor_buffer_offset);
+    } else if (uses_push_descriptor) {
+        cmdbuf.PushDescriptorSetWithTemplateKHR(*descriptor_update_template, *pipeline_layout, 0,
+                                                bind.descriptor_data);
+    } else {
+        const VkDescriptorSet descriptor_set{descriptor_allocator.Commit()};
+        const vk::Device& dev{device.GetLogical()};
+        dev.UpdateDescriptorSet(descriptor_set, *descriptor_update_template, bind.descriptor_data);
+        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline_layout, 0,
+                                  descriptor_set, nullptr);
+    }
+    return true;
 }
 
 } // namespace Vulkan

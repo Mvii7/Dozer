@@ -57,13 +57,25 @@ public:
         Skipped, ///< Still compiling, and its outputs keep what the GPU wrote before.
     };
 
+    struct BindState {
+        const DescriptorUpdateEntry* descriptor_data{};
+        VkDeviceSize descriptor_buffer_offset{};
+        u32 descriptor_buffer_chunk{};
+        bool is_rescaling{};
+        std::array<u32, NUM_TEXTURE_AND_IMAGE_SCALING_WORDS> rescaling_data{};
+    };
+
     /// With unbuilt_policy, a dispatch whose pipeline is still compiling may be skipped when
     /// every output already holds GPU writes (PipelineCache::WaitForUnbuiltDispatch).
     [[nodiscard]] ConfigureResult Configure(Tegra::Engines::KeplerCompute& kepler_compute,
                                             Tegra::MemoryManager& gpu_memory,
                                             Scheduler& scheduler, BufferCache& buffer_cache,
-                                            TextureCache& texture_cache,
+                                            TextureCache& texture_cache, BindState& bind_state,
                                             PipelineCache* unbuilt_policy = nullptr);
+
+    /// Records compute pipeline and descriptor binding into `cmdbuf`. Returns false if the
+    /// pipeline failed to build.
+    bool RecordBind(vk::CommandBuffer cmdbuf, const BindState& bind, bool bind_descriptor_buffer);
 
     [[nodiscard]] bool IsBuilt() const noexcept {
         return is_built.load(std::memory_order::relaxed);
@@ -78,6 +90,10 @@ public:
 
     bool IsBound() const noexcept {
         return static_cast<bool>(pipeline);
+    }
+
+    [[nodiscard]] bool UsesDescriptorBuffer() const noexcept {
+        return uses_descriptor_buffer;
     }
 
     [[nodiscard]] bool UsesTextures() const noexcept {
