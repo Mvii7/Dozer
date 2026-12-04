@@ -13,6 +13,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <vector>
 
 #include <fmt/format.h>
@@ -92,10 +93,12 @@ private:
         std::array<Entry, Size> entries{};
     };
 
-    // Held for a few stores: the owning thread and a service thread answering its request.
+    // Held for a few stores: the owning thread and a service thread answering its request. A
+    // waiter yields, in case the holder was preempted.
     struct Lock {
         explicit Lock(Ring& ring_) : ring{ring_} {
             while (ring.busy.test_and_set(std::memory_order_acquire)) {
+                std::this_thread::yield();
             }
         }
         ~Lock() {
@@ -224,6 +227,12 @@ inline void Dump(u64 thread_id, std::string_view thread_name, std::string_view r
         return;
     }
     const auto lines = Format(Get().Snapshot(thread_id), NowNs());
+    if (lines.empty()) {
+        LOG_ERROR(Kernel, "nx2 guest recorder ({}): thread {} ({}): nothing recorded, another "
+                  "thread {} ids apart took its ring over",
+                  reason, thread_id, thread_name, Rings::Count);
+        return;
+    }
     LOG_ERROR(Kernel, "nx2 guest recorder ({}): thread {} ({}), its last {} SVCs and service "
               "requests, times before now",
               reason, thread_id, thread_name, lines.size());
