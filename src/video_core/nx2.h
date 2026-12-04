@@ -107,6 +107,8 @@ inline u32 Nx2WrittenAge() {
 /// (dma_pusher.cpp).
 void Nx2CheckMarkWord(u64 index, u64 mask, u64 pages);
 
+inline std::atomic<u64> g_nx2_written_clear_epoch{};
+
 inline void Nx2MarkGpuWritten(u64 device_address, u64 size) {
     if (size == 0) {
         return;
@@ -131,7 +133,24 @@ inline void Nx2MarkGpuWritten(u64 device_address, u64 size) {
     const u64 first = device_address >> Nx2WrittenPageBits;
     const u64 last = std::min<u64>((device_address + size - 1) >> Nx2WrittenPageBits,
                                    g_nx2_gpu_written_pages.size() * 64 - 1);
-    auto& recent = g_nx2_recent_written_pages[g_nx2_recent_set.load(std::memory_order_acquire) % 2];
+    const u32 set = g_nx2_recent_set.load(std::memory_order_acquire);
+    const u64 clear_epoch = g_nx2_written_clear_epoch.load(std::memory_order_acquire);
+    if (mode != 2) {
+        struct MarkMemo {
+            u64 first{};
+            u64 last{};
+            u64 clear_epoch{~u64{0}};
+            u32 set{};
+        };
+        thread_local std::array<MarkMemo, 16> mark_memo{};
+        MarkMemo& slot = mark_memo[(first ^ (last >> 4)) & 15];
+        if (slot.first == first && slot.last == last && slot.set == set &&
+            slot.clear_epoch == clear_epoch) {
+            return;
+        }
+        slot = MarkMemo{first, last, clear_epoch, set};
+    }
+    auto& recent = g_nx2_recent_written_pages[set % 2];
     if (mode != 0) {
         for (u64 index = first / 64; first <= last && index <= last / 64; ++index) {
             const u64 low = index == first / 64 ? first % 64 : 0;
@@ -221,6 +240,7 @@ inline void Nx2ClearGpuWrittenPages() {
         }
     }
     g_nx2_recent_frames.store(0, std::memory_order_relaxed);
+    g_nx2_written_clear_epoch.fetch_add(1, std::memory_order_release);
     std::scoped_lock lock{g_nx2_aged_skips_mutex};
     g_nx2_aged_skips.clear();
 }

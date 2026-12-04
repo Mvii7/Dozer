@@ -392,7 +392,7 @@ private:
     /// waited for it).
     CacheFlushes CommitCacheFlushes(bool delay_fence) {
         CacheFlushes flushes{};
-        {
+        if (texture_cache.MaybeHasAsyncFlushWork()) {
             std::scoped_lock lock{texture_cache.mutex};
             flushes.should_flush = texture_cache.HasUncommittedFlushes();
             if (texture_cache.HasAsyncFlushWork()) {

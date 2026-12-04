@@ -598,6 +598,7 @@ public:
         CheckTrapSetLock("ForgetReadTraps");
         if (Nx2Reactive::TrapRearm()) {
             read_trapped_ranges.Subtract(device_addr, size);
+            ++read_trap_clear_epoch;
         }
     }
 
@@ -1118,6 +1119,14 @@ private:
         }
         const DAddr begin = Common::AlignDown(device_addr, Core::DEVICE_PAGESIZE);
         const DAddr end = Common::AlignUp(device_addr + size, Core::DEVICE_PAGESIZE);
+        ArmedTrapMemo* memo_slot = nullptr;
+        if (!check) {
+            memo_slot = &armed_trap_memo[((begin >> 12) ^ (end >> 16)) & (armed_trap_memo.size() - 1)];
+            if (memo_slot->epoch == read_trap_clear_epoch && memo_slot->begin == begin &&
+                memo_slot->end == end) {
+                return;
+            }
+        }
         u64 armed_bytes = 0;
         bool outside = false;
         DAddr outside_lower = 0;
@@ -1137,6 +1146,9 @@ private:
         if (outside && check) [[unlikely]] {
             ReportTrapSet(TrapSetIssue::PieceOutside, from, begin, end - begin, outside_lower,
                           outside_upper);
+        }
+        if (memo_slot != nullptr) {
+            *memo_slot = ArmedTrapMemo{begin, end, read_trap_clear_epoch};
         }
         if (armed_bytes == end - begin) {
             return;
@@ -1171,6 +1183,13 @@ private:
     /// Pages handed to ArmReadTraps and not read since (ForgetReadTraps): a GPU write to one of
     /// them arms nothing new.
     Common::RangeSet<DAddr> read_trapped_ranges;
+    struct ArmedTrapMemo {
+        DAddr begin{};
+        DAddr end{};
+        u64 epoch{};
+    };
+    u64 read_trap_clear_epoch{1};
+    std::array<ArmedTrapMemo, 16> armed_trap_memo{};
 
     /// Whether every GPU write in this range is in a committed copy back (async_downloads).
     [[nodiscard]] bool CopyBackCovers(DAddr addr, u64 size) const;

@@ -651,6 +651,7 @@ bool TextureCache<P>::PublishComputeCollisionImage(u32 index) {
     // The next fence downloads it and writes it back once the GPU reaches that fence, the same
     // path as a preemptive render-target download. No wait for the GPU here.
     uncommitted_downloads.emplace_back(PendingImageDownload<Image>{true, 0, image_id});
+    has_async_flush_work.store(true, std::memory_order_release);
     return true;
 }
 
@@ -1453,6 +1454,7 @@ void TextureCache<P>::CommitAsyncFlushes() {
             uncommitted_downloads.clear();
             async_buffers.emplace_back(std::move(uncommitted_async_buffers));
             uncommitted_async_buffers.clear();
+            has_async_flush_work.store(false, std::memory_order_release);
             return;
         }
         size_t total_size_bytes = 0;
@@ -1500,6 +1502,7 @@ void TextureCache<P>::CommitAsyncFlushes() {
     }
     committed_downloads.emplace_back(std::move(uncommitted_downloads));
     uncommitted_downloads.clear();
+    has_async_flush_work.store(false, std::memory_order_release);
 }
 
 template <class P>
@@ -1838,6 +1841,7 @@ void TextureCache<P>::DownloadImageIntoBuffer(typename TextureCache<P>::Image* i
         uncommitted_downloads.emplace_back(new_download);
         auto download_map = runtime.DownloadStagingBuffer(size, true);
         uncommitted_async_buffers.emplace_back(download_map);
+        has_async_flush_work.store(true, std::memory_order_release);
         std::array buffers{
             buffer,
             download_map.buffer,
@@ -4241,6 +4245,7 @@ void TextureCache<P>::BindRenderTarget(ImageViewId* old_id, ImageViewId new_id) 
             False(slot_images[old_view.image_id].flags & (ImageFlagBits::Unbacked | ImageFlagBits::TrimmedLevels))) {
             const PendingDownload new_download{true, 0, old_view.image_id};
             uncommitted_downloads.emplace_back(new_download);
+            has_async_flush_work.store(true, std::memory_order_release);
             if (Common::Nx2Reactive::StatsEnabled()) [[unlikely]] {
                 NoteReactiveRtDownload(slot_images[old_view.image_id]);
             }

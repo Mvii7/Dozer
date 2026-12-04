@@ -233,6 +233,7 @@ void BufferCache<P>::MarkCpuWritten(DAddr device_addr, u64 size, bool engine_wri
             const DAddr begin = Common::AlignDown(device_addr, DEVICE_PAGESIZE);
             read_trapped_ranges.Subtract(
                 begin, Common::AlignUp(device_addr + size, DEVICE_PAGESIZE) - begin);
+            ++read_trap_clear_epoch;
         }
     }
 }
@@ -1680,6 +1681,9 @@ void BufferCache<P>::DisarmCopiedReadTraps(DAddr addr, u64 size) {
         read_trapped_ranges.Subtract(run_begin, run_end - run_begin);
         pages += (run_end - run_begin) / Core::DEVICE_PAGESIZE;
     }
+    if (pages != 0) {
+        ++read_trap_clear_epoch;
+    }
     if (pages != 0 && Common::Nx2Reactive::StatsEnabled()) [[unlikely]] {
         Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::TrapsDisarmedAtCopyBack, pages);
         Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::PopDisarmRuns, runs.size());
@@ -1815,6 +1819,7 @@ void BufferCache<P>::AgeCpuReads() {
         // Neither copied back nor trapped any more: the next GPU write traps it again.
         CheckTrapSetLock("AgeCpuReads");
         read_trapped_ranges.Subtract(page, DEVICE_PAGESIZE);
+        ++read_trap_clear_epoch;
     });
     Common::Nx2Reactive::BumpReadAreaEpoch();
     if (dropped != 0 && Common::Nx2Reactive::StatsEnabled()) {
@@ -3937,6 +3942,7 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
     CheckTrapSetLock("DeleteBuffer");
     read_trapped_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(),
                                  slot_buffers[buffer_id].SizeBytes());
+    ++read_trap_clear_epoch;
     bool dirty_index{false};
     boost::container::small_vector<u64, NUM_VERTEX_BUFFERS> dirty_vertex_buffers;
     const auto scalar_replace = [buffer_id](Binding& binding) {

@@ -317,6 +317,12 @@ public:
     /// Whether CommitAsyncFlushes would commit anything (downloads or their buffers).
     [[nodiscard]] bool HasAsyncFlushWork() const noexcept;
 
+    /// Lock-free hint for FenceManager::CommitCacheFlushes to skip texture_cache.mutex when
+    /// no texture downloads or async buffers are pending.
+    [[nodiscard]] bool MaybeHasAsyncFlushWork() const noexcept {
+        return has_async_flush_work.load(std::memory_order_acquire);
+    }
+
     /// Return true when the caller should wait for async downloads
     [[nodiscard]] bool ShouldWaitAsyncFlushes() const noexcept;
 
@@ -663,6 +669,7 @@ private:
     std::vector<AsyncBuffer> uncommitted_async_buffers;
     std::deque<std::vector<AsyncBuffer>> async_buffers;
     std::deque<AsyncBuffer> async_buffers_death_ring;
+    std::atomic<bool> has_async_flush_work{false};
 
     struct LRUItemParams {
         using ObjectType = ImageId;
