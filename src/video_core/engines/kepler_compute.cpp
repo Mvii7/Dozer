@@ -554,6 +554,16 @@ void KeplerCompute::CallMethod(Core::System& system, u32 method, u32 method_argu
 
 void KeplerCompute::CallMultiMethod(Core::System& system, u32 method, const u32* base_start, u32 amount, u32 methods_pending) {
     if (native_mode) {
+        if (method == KEPLER_COMPUTE_REG_INDEX(data_upload) && amount > 0 &&
+            regs.exec_upload.linear != 0 && regs.upload.line_count == 1) {
+            native_registers[method] = base_start[amount - 1];
+            regs.reg_array[method] = base_start[amount - 1];
+            upload_address = current_dma_segment;
+            upload_dirty = current_dirty;
+            current_dirty = false;
+            upload_state.ProcessData(base_start, amount);
+            return;
+        }
         for (u32 i = 0; i < amount; ++i) CallMethod(system, method, base_start[i], methods_pending - i <= 1);
         return;
     }
@@ -569,6 +579,40 @@ void KeplerCompute::CallMultiMethod(Core::System& system, u32 method, const u32*
             CallMethod(system, method, base_start[i], methods_pending - i <= 1);
         }
         break;
+    }
+}
+
+void KeplerCompute::CallMethodBatch(Core::System& system, const u64* writes, u32 count) {
+    constexpr u32 data_upload_method = KEPLER_COMPUTE_REG_INDEX(data_upload);
+    for (u32 i = 0; i < count;) {
+        const u32 method = static_cast<u32>(writes[i] & 0xffff);
+        const u32 argument = static_cast<u32>(writes[i] >> 32);
+        if (native_mode && method < native_plain_methods.size() && native_plain_methods[method]) {
+            native_registers[method] = argument;
+            if (method < Regs::NUM_REGS) {
+                regs.reg_array[method] = argument;
+            }
+            ++i;
+            continue;
+        }
+        if (native_mode && method == data_upload_method && regs.exec_upload.linear != 0 &&
+            regs.upload.line_count == 1) {
+            std::array<u32, 64> run{};
+            u32 n = 0;
+            while (i < count && n < run.size() &&
+                   static_cast<u32>(writes[i] & 0xffff) == data_upload_method) {
+                run[n++] = static_cast<u32>(writes[i++] >> 32);
+            }
+            native_registers[data_upload_method] = run[n - 1];
+            regs.reg_array[data_upload_method] = run[n - 1];
+            upload_address = current_dma_segment;
+            upload_dirty = current_dirty;
+            current_dirty = false;
+            upload_state.ProcessData(run.data(), n);
+            continue;
+        }
+        CallMethod(system, method, argument, true);
+        ++i;
     }
 }
 
