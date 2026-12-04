@@ -17,6 +17,7 @@
 #include <fmt/ranges.h>
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_guest_recorder.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/hle/ipc.h"
@@ -203,6 +204,14 @@ void ServiceFrameworkBase::TraceRequest(HLERequestContext& ctx) {
 Result ServiceFrameworkBase::HandleSyncRequest(Kernel::KServerSession& session,
                                                HLERequestContext& ctx) {
     const auto guard = LockService();
+    // The request for the requesting thread's recorder (common/nx2_guest_recorder.h); the reply
+    // overwrites the command buffer.
+    static const bool record = Common::Nx2GuestRecorder::Enabled();
+    const s64 record_start = record ? Common::Nx2GuestRecorder::NowNs() : 0;
+    std::array<u32, 8> request_words{};
+    if (record) {
+        std::copy_n(ctx.CommandBuffer(), request_words.size(), request_words.begin());
+    }
     SCOPE_EXIT {
         const auto* cmd_buf = ctx.CommandBuffer();
         u32 result_word = 0;
@@ -218,6 +227,11 @@ Result ServiceFrameworkBase::HandleSyncRequest(Kernel::KServerSession& session,
             }
         }
         CountRequest(service_name, ctx.GetCommand(), type, result_word);
+        if (record) {
+            Common::Nx2GuestRecorder::AddRequest(ctx.GetThread().GetThreadId(), service_name,
+                                                 ctx.GetCommand(), type, result_word,
+                                                 request_words, record_start);
+        }
     };
 
     // EDEN_NX2_IPC_TRACE=<filter>: the requesting thread's backtrace, once per new request.

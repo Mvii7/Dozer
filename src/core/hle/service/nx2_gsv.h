@@ -204,7 +204,8 @@ private:
                               : 0;
         LOG_DEBUG(Service, "nx2:syncpt 103 syncpoint={} value={:#x}", syncpoint, value);
         if (Common::Nx2VdecRecorder::Watches(syncpoint)) {
-            Common::Nx2VdecRecorder::Record("syncpt 103 syncpoint {} = {}", syncpoint, value);
+            Common::Nx2VdecRecorder::Record("t{} syncpt 103 syncpoint {} = {}",
+                                            ctx.GetThread().GetThreadId(), syncpoint, value);
         }
         TipcReplyWords(ctx, {static_cast<u32>(value), static_cast<u32>(value >> 32), 0});
     }
@@ -270,9 +271,9 @@ private:
         const u32 diag_current = diag_request != 0 ? manager.GetGuestSyncpointValue(syncpoint) : 0;
         const bool recorded = Common::Nx2VdecRecorder::Watches(syncpoint);
         if (recorded) {
-            Common::Nx2VdecRecorder::Record("syncpt 201 slot {:#x} waits for syncpoint {} = {} "
+            Common::Nx2VdecRecorder::Record("t{} syncpt 201 slot {:#x} waits for syncpoint {} = {} "
                                             "(now {}, mode {})",
-                                            slot, syncpoint, value,
+                                            ctx.GetThread().GetThreadId(), slot, syncpoint, value,
                                             manager.GetGuestSyncpointValue(syncpoint), mode);
         }
         request.handle = manager.RegisterGuestAction(
@@ -304,8 +305,9 @@ private:
         if (auto it = m_requests.find(slot); it != m_requests.end()) {
             const bool pending = Cancel(it->second);
             if (Common::Nx2VdecRecorder::Watches(it->second.syncpoint)) {
-                Common::Nx2VdecRecorder::Record("syncpt 202 slot {:#x} cancelled (syncpoint {}, {})",
-                                                slot, it->second.syncpoint,
+                Common::Nx2VdecRecorder::Record("t{} syncpt 202 slot {:#x} cancelled (syncpoint {}, {})",
+                                                ctx.GetThread().GetThreadId(), slot,
+                                                it->second.syncpoint,
                                                 pending ? "was pending" : "already reached");
             }
         }
@@ -3396,9 +3398,9 @@ private:
                                 m_free.size(), m_outputs.size(), m_stream_ended, m_sync_base,
                                 m_handed);
         }
-        Common::Nx2VdecRecorder::Record("vdec#{} {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x} | {}",
-                                        m_id, ctx.GetCommand(), what, w[2], w[3], w[4], w[5],
-                                        state);
+        Common::Nx2VdecRecorder::Record("t{} vdec#{} {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x} | {}",
+                                        ctx.GetThread().GetThreadId(), m_id, ctx.GetCommand(),
+                                        what, w[2], w[3], w[4], w[5], state);
         if (Nx2FirstVideoCommand(GetServiceName(), ctx.GetCommand())) {
             LOG_INFO(Service, "{} TIPC {} {} (first use): words {:08x}", GetServiceName(),
                      ctx.GetCommand(), what, fmt::join(std::span<const u32>{w, 12}, " "));
