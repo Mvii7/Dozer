@@ -1138,6 +1138,65 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
     });
 }
 
+void BufferCacheRuntime::CopyDownloadBuffers(
+    VkBuffer dst_buffer, std::span<const std::pair<VideoCommon::BufferCopy, Buffer*>> copies) {
+    if (dst_buffer == VK_NULL_HANDLE || copies.empty()) {
+        return;
+    }
+    struct CopyBatch {
+        VkBuffer src_buffer;
+        u32 first;
+        u32 count;
+    };
+    boost::container::small_vector<CopyBatch, 8> batches;
+    boost::container::small_vector<VkBufferCopy, 16> vk_copies;
+    vk_copies.reserve(copies.size());
+    for (const auto& [copy, buffer] : copies) {
+        const VkBuffer src_buffer = buffer->Handle();
+        if (src_buffer == VK_NULL_HANDLE) {
+            continue;
+        }
+        const u32 idx = static_cast<u32>(vk_copies.size());
+        vk_copies.push_back(MakeBufferCopy(copy));
+        if (!batches.empty() && batches.back().src_buffer == src_buffer) {
+            ++batches.back().count;
+        } else {
+            batches.push_back(CopyBatch{
+                .src_buffer = src_buffer,
+                .first = idx,
+                .count = 1,
+            });
+        }
+    }
+    if (batches.empty()) {
+        return;
+    }
+    target.RequestOutsideRenderPassOperationContext();
+    target.Record([dst_buffer, batches = std::move(batches),
+                   vk_copies = std::move(vk_copies)](vk::CommandBuffer cmdbuf) {
+        static constexpr VkMemoryBarrier READ_BARRIER{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+        };
+        static constexpr VkMemoryBarrier WRITE_BARRIER{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+        };
+        cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, READ_BARRIER);
+        for (const CopyBatch& batch : batches) {
+            cmdbuf.CopyBuffer(batch.src_buffer, dst_buffer,
+                              vk::Span<VkBufferCopy>{vk_copies.data() + batch.first, batch.count});
+        }
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, WRITE_BARRIER);
+    });
+}
+
 void BufferCacheRuntime::PreCopyBarrier() {
     static constexpr VkMemoryBarrier READ_BARRIER{
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,

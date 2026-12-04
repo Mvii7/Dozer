@@ -181,6 +181,10 @@ public:
                     std::span<const VideoCommon::BufferCopy> copies, bool barrier,
                     bool can_reorder_upload = false);
 
+    void CopyDownloadBuffers(
+        VkBuffer dst_buffer,
+        std::span<const std::pair<VideoCommon::BufferCopy, Buffer*>> copies);
+
     void PostCopyBarrier();
 
     void ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t size, u32 value);

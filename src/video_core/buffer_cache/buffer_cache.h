@@ -1518,11 +1518,20 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                                  total_size_bytes);
     }
     auto download_staging = runtime.DownloadStagingBuffer(total_size_bytes, true);
-    boost::container::small_vector<BufferCopy, 4> normalized_copies;
-    runtime.PreCopyBarrier();
+    boost::container::small_vector<BufferCopy, 16> normalized_copies;
+    normalized_copies.reserve(downloads.size());
+    constexpr bool has_batched_download = requires {
+        runtime.CopyDownloadBuffers(download_staging.buffer,
+                                    std::span<const std::pair<BufferCopy, Buffer*>>{});
+    };
+    boost::container::small_vector<std::pair<BufferCopy, Buffer*>, 16> batched_copies;
+    if constexpr (has_batched_download) {
+        batched_copies.reserve(downloads.size());
+    } else {
+        runtime.PreCopyBarrier();
+    }
     for (auto& [copy, buffer_id] : downloads) {
         copy.dst_offset += download_staging.offset;
-        const std::array copies{copy};
         BufferCopy second_copy{copy};
         Buffer& buffer = slot_buffers[buffer_id];
         second_copy.src_offset = static_cast<size_t>(buffer.CpuAddr()) + copy.src_offset;
@@ -1542,10 +1551,19 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
         }
         async_downloads.Add(orig_device_addr, copy.size);
         buffer.MarkUsage(copy.src_offset, copy.size);
-        runtime.CopyBuffer(download_staging.buffer, buffer, copies, false);
+        if constexpr (has_batched_download) {
+            batched_copies.emplace_back(copy, &buffer);
+        } else {
+            const std::array copies{copy};
+            runtime.CopyBuffer(download_staging.buffer, buffer, copies, false);
+        }
         normalized_copies.push_back(second_copy);
     }
-    runtime.PostCopyBarrier();
+    if constexpr (has_batched_download) {
+        runtime.CopyDownloadBuffers(download_staging.buffer, batched_copies);
+    } else {
+        runtime.PostCopyBarrier();
+    }
     pending_downloads.emplace_back(std::move(normalized_copies));
     pending_download_read_seqs.push_back(read_download_seq);
     async_buffers.emplace_back(download_staging);
