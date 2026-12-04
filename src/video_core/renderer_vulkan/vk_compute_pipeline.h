@@ -75,7 +75,8 @@ public:
 
     /// Records compute pipeline and descriptor binding into `cmdbuf`. Returns false if the
     /// pipeline failed to build.
-    bool RecordBind(vk::CommandBuffer cmdbuf, const BindState& bind, bool bind_descriptor_buffer);
+    bool RecordBind(vk::CommandBuffer cmdbuf, const BindState& bind, bool bind_descriptor_buffer,
+                    bool bind_pipeline);
 
     [[nodiscard]] bool IsBuilt() const noexcept {
         return is_built.load(std::memory_order::relaxed);

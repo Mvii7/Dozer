@@ -323,6 +323,14 @@ bool Scheduler::UpdateGraphicsPipeline(GraphicsPipeline* pipeline) {
     return true;
 }
 
+bool Scheduler::UpdateComputePipeline(ComputePipeline* pipeline) {
+    if (pipeline != nullptr && state.compute_pipeline == pipeline) {
+        return false;
+    }
+    state.compute_pipeline = pipeline;
+    return true;
+}
+
 bool Scheduler::UpdateRescaling(bool is_rescaling) {
     if (state.rescaling_defined && is_rescaling == state.is_rescaling) {
         return false;
@@ -495,6 +503,7 @@ void Scheduler::InvalidateState() {
     ++record_count;
     ++state_invalidations;
     state.graphics_pipeline = nullptr;
+    state.compute_pipeline = nullptr;
     state.rescaling_defined = false;
     state.descriptor_buffer_bound = false;
     state_tracker.InvalidateCommandBufferState();
@@ -593,6 +602,7 @@ void Scheduler::Replay(RecordList& list, u64 seq) {
         LOG_ERROR(Render_Vulkan, "Record list of seq {} replayed for seq {}", list.Seq(), seq);
     }
     VideoCommon::Nx2Profile::Scope zone{VideoCommon::Nx2Profile::Zone::ListReplay};
+    state.compute_pipeline = nullptr;
     list.Replay([this] { RequestOutsideRenderPassOperationContext(); },
                 [this](const RecordList::Group& group) {
                     RecordWithUploadBuffer([group](vk::CommandBuffer cmdbuf,

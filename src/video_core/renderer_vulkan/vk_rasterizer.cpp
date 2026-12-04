@@ -2056,10 +2056,11 @@ void RasterizerVulkan::DispatchCompute() {
         const bool bind_descriptor_buffer =
             pipeline->UsesDescriptorBuffer() &&
             scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
-        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, dst_stages,
+        const bool bind_pipeline = scheduler.UpdateComputePipeline(pipeline);
+        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, bind_pipeline, dst_stages,
                           indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
-            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
+            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer, bind_pipeline)) {
                 return;
             }
             cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
@@ -2081,15 +2082,16 @@ void RasterizerVulkan::DispatchCompute() {
     const bool bind_descriptor_buffer =
         pipeline->UsesDescriptorBuffer() &&
         scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
-    scheduler.Record(
-        [pipeline, bind_state, bind_descriptor_buffer, dst_stages, dim](vk::CommandBuffer cmdbuf) {
-            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
-                return;
-            }
-            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                                   READ_BARRIER);
-            cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
-        });
+    const bool bind_pipeline = scheduler.UpdateComputePipeline(pipeline);
+    scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, bind_pipeline, dst_stages,
+                      dim](vk::CommandBuffer cmdbuf) {
+        if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer, bind_pipeline)) {
+            return;
+        }
+        cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                               READ_BARRIER);
+        cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
+    });
     publish_collision_map();
 
     // Log compute dispatch

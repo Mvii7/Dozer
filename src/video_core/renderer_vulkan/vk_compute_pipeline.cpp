@@ -342,7 +342,7 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
 }
 
 bool ComputePipeline::RecordBind(vk::CommandBuffer cmdbuf, const BindState& bind,
-                                 bool bind_descriptor_buffer) {
+                                 bool bind_descriptor_buffer, bool bind_pipeline) {
     if (bind_descriptor_buffer) {
         const VkDescriptorBufferBindingInfoEXT binding_info{
             descriptor_buffer_ring.BindingInfo(bind.descriptor_buffer_chunk)};
@@ -351,7 +351,9 @@ bool ComputePipeline::RecordBind(vk::CommandBuffer cmdbuf, const BindState& bind
     if (!pipeline) {
         return false;
     }
-    cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
+    if (bind_pipeline) {
+        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
+    }
     if (!descriptor_set_layout) {
         return true;
     }

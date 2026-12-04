@@ -304,6 +304,7 @@ public:
         bool valid;
     };
     std::array<StorageResolved, NUM_STAGES> storage_resolved{};
+    u64 compute_storage_layout_epoch = 0;
 
     std::array<u32, NUM_STAGES> dirty_uniform_buffers{};
     std::array<u32, NUM_STAGES> fast_bound_uniform_buffers{};
@@ -1012,6 +1013,8 @@ private:
         u64 map_epoch;
         size_t owner;
         Binding binding;
+        u64 layout_epoch;
+        BufferId resolved_buffer_id;
         bool is_written;
     };
     static constexpr size_t STORAGE_BINDING_MEMO_SIZE = 256;

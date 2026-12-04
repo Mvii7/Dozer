@@ -33,6 +33,7 @@ class QueryCacheBase;
 namespace Vulkan {
 
 class CommandPool;
+class ComputePipeline;
 class Device;
 class Framebuffer;
 class GraphicsPipeline;
@@ -110,6 +111,9 @@ public:
 
     /// Update the pipeline to the current execution context.
     bool UpdateGraphicsPipeline(GraphicsPipeline* pipeline);
+
+    /// Update the compute pipeline to the current execution context.
+    bool UpdateComputePipeline(ComputePipeline* pipeline);
 
     /// Update the rescaling state. Returns true if the state has to be updated.
     bool UpdateRescaling(bool is_rescaling);
@@ -367,6 +371,7 @@ private:
         VkFramebuffer framebuffer{};
         VkExtent2D render_area = {0, 0};
         GraphicsPipeline* graphics_pipeline = nullptr;
+        ComputePipeline* compute_pipeline = nullptr;
         bool is_rescaling = false;
         bool rescaling_defined = false;
         bool needs_state_enable_refresh = false;
@@ -469,6 +474,7 @@ struct RecordTarget {
     void RecordWithUploadBuffer(T&& command);
 
     void RequestOutsideRenderPassOperationContext();
+    void InvalidateComputePipeline();
 };
 
 template <typename T>
@@ -501,6 +507,12 @@ inline void RecordTarget::RequestOutsideRenderPassOperationContext() {
         return;
     }
     list->MarkOutsideRenderPass();
+}
+
+inline void RecordTarget::InvalidateComputePipeline() {
+    if (list == nullptr) {
+        scheduler->UpdateComputePipeline(nullptr);
+    }
 }
 
 } // namespace Vulkan
