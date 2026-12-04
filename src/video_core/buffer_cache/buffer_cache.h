@@ -2570,20 +2570,10 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
     u32 binding_index = 0;
     ForEachEnabledBit(channel_state->enabled_compute_uniform_buffer_mask, [&](u32 index) {
         const Binding& binding = channel_state->compute_uniform_buffers[index];
-        const u32 size =
-            (std::min)(binding.size, (*channel_state->compute_uniform_buffer_sizes)[index]);
-        if constexpr (!IS_OPENGL) {
-            if (binding.device_addr != 0 && size != 0 &&
-                size <= channel_state->uniform_buffer_skip_cache_size &&
-                !memory_tracker.IsRegionGpuModified(binding.device_addr, size)) {
-                const std::span<u8> span =
-                    runtime.BindMappedUniformBuffer(0, binding_index, size);
-                device_memory.ReadBlockUnsafe(binding.device_addr, span.data(), size);
-                return;
-            }
-        }
         Buffer& buffer = slot_buffers[binding.buffer_id];
         TouchBuffer(buffer, binding.buffer_id);
+        const u32 size =
+            (std::min)(binding.size, (*channel_state->compute_uniform_buffer_sizes)[index]);
         const bool has_host_buffer = binding.buffer_id != NULL_BUFFER_ID;
         const u32 offset = has_host_buffer ? buffer.Offset(binding.device_addr) : 0;
         const bool needs_alignment_stream = [&]() {
@@ -2597,8 +2587,15 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
                 return alignment > 1 && (offset % alignment) != 0;
             }
         }();
+        // Small buffers the GPU has not written are streamed, as graphics ones are: synchronizing
+        // them made every dispatch re-protect pages an inline upload had just unprotected (two
+        // VirtualProtect calls per dispatch, ~4,000 dispatches a second in title 1).
+        const bool use_fast_buffer =
+            needs_alignment_stream ||
+            (has_host_buffer && size <= channel_state->uniform_buffer_skip_cache_size &&
+             !memory_tracker.IsRegionGpuModified(binding.device_addr, size));
         if constexpr (!IS_OPENGL) {
-            if (needs_alignment_stream) {
+            if (use_fast_buffer) {
                 const std::span<u8> span =
                     runtime.BindMappedUniformBuffer(0, binding_index, size);
                 device_memory.ReadBlockUnsafe(binding.device_addr, span.data(), size);
@@ -3143,15 +3140,6 @@ void BufferCache<P>::UpdateComputeUniformBuffers() {
             if (device_addr) {
                 binding.device_addr = *device_addr;
                 binding.size = cbuf.size;
-            }
-        }
-        if constexpr (!IS_OPENGL) {
-            const u32 size =
-                (std::min)(binding.size, (*channel_state->compute_uniform_buffer_sizes)[index]);
-            if (binding.device_addr == 0 || size == 0 ||
-                (size <= channel_state->uniform_buffer_skip_cache_size &&
-                 !memory_tracker.IsRegionGpuModified(binding.device_addr, size))) {
-                return;
             }
         }
         binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
