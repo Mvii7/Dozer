@@ -390,6 +390,10 @@ constexpr std::array<u32, 32> MemsetHeadMkw{
     0x381fe101, 0x381fd101, 0xf1001c5f, 0x54000563, 0x39000c01, 0x381fc101, 0xf100245f, 0x540004e3,
     0x4b0003e8, 0x3200c3eb, 0x92400509, 0x8b090008, 0xcb090049, 0x927ef52a, 0x12001c29, 0x1b0b7d29,
     0x8b0a010b, 0xb9000109, 0xb81fc169, 0xf100255f, 0x54000343, 0x2900a509, 0x293ea569, 0xf100655f};
+constexpr u64 MemsetMiddleOffset = 0x80;
+constexpr std::array<u32, 16> MemsetMiddleMkw{
+    0x540002c3, 0x2901a509, 0x2902a509, 0x293ca569, 0x293da569, 0x927e010b, 0xb27d056b, 0xcb0b014a,
+    0xf100815f, 0x540001a3, 0xaa098129, 0x8b0b0108, 0xd503201f, 0xd503201f, 0xd503201f, 0xd503201f};
 constexpr std::array<u32, 7> MemsetTailMkw{0xa9002509, 0xa9012509, 0xd100814a, 0x91008108,
                                            0xf1007d5f, 0x54ffff68, 0xd65f03c0};
 // memmove's first 24 instructions (the overlap checks, then the byte loop to align).
@@ -437,7 +441,7 @@ void LogFound(Core::Memory::Memory& memory, Function function, u64 pc, u64 code_
              Mode(function), code_pc, words);
 }
 
-// Logging only, for titles whose memset differs: functions that start like a memset (cbz x2,
+// With =2 only, for titles whose memset differs: functions that start like a memset (cbz x2,
 // then strb w1, [x0] within the next two words) and match no signature, at most 16.
 void LogMemsetCandidate(Core::Memory::Memory& memory, u64 pc, u32 word) {
     static std::atomic<u32> count{};
@@ -464,11 +468,13 @@ std::optional<Function> Identify(Core::Memory::Memory& memory, u64 pc, u32 word)
     if (word == MemsetHeadBananza[0] && Mode(Function::Memset) != 0 &&
         ((WordsAt(memory, pc, MemsetHeadBananza) &&
           WordsAt(memory, pc + MemsetTailOffset, MemsetTailBananza)) ||
-         (WordsAt(memory, pc, MemsetHeadMkw) && WordsAt(memory, pc + MemsetTailOffset, MemsetTailMkw)))) {
+         (WordsAt(memory, pc, MemsetHeadMkw) &&
+          WordsAt(memory, pc + MemsetMiddleOffset, MemsetMiddleMkw) &&
+          WordsAt(memory, pc + MemsetTailOffset, MemsetTailMkw)))) {
         LogFound(memory, Function::Memset, pc, pc, MemsetTailOffset + MemsetTailBananza.size() * 4);
         return Function::Memset;
     }
-    if (Mode(Function::Memset) != 0) {
+    if (Mode(Function::Memset) == 2) {
         LogMemsetCandidate(memory, pc, word);
     }
     if (Mode(Function::Memcpy) == 0) {
