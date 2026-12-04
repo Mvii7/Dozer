@@ -213,6 +213,13 @@ void EmitX64::EmitVectorGetElement16(EmitContext& ctx, IR::Inst* inst) {
 }
 
 void EmitX64::EmitVectorGetElement32(EmitContext& ctx, IR::Inst* inst) {
+    if (const auto offset = inst->GetArg(0).IsImmediate() ? std::nullopt : code.DeferredVectorRead(inst->GetArg(0).GetInst())) {
+        // trim_host_code: the element straight from the guest state (the A64GetQ was not emitted).
+        const Xbyak::Reg32 dest = ctx.reg_alloc.ScratchGpr(code).cvt32();
+        code.mov(dest, dword[code.ABI_JIT_PTR + *offset + 4 * inst->GetArg(1).GetU8()]);
+        ctx.reg_alloc.DefineValue(code, inst, dest);
+        return;
+    }
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
@@ -234,6 +241,12 @@ void EmitX64::EmitVectorGetElement32(EmitContext& ctx, IR::Inst* inst) {
 }
 
 void EmitX64::EmitVectorGetElement64(EmitContext& ctx, IR::Inst* inst) {
+    if (const auto offset = inst->GetArg(0).IsImmediate() ? std::nullopt : code.DeferredVectorRead(inst->GetArg(0).GetInst())) {
+        const Xbyak::Reg64 dest = ctx.reg_alloc.ScratchGpr(code);
+        code.mov(dest, qword[code.ABI_JIT_PTR + *offset + 8 * inst->GetArg(1).GetU8()]);
+        ctx.reg_alloc.DefineValue(code, inst, dest);
+        return;
+    }
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();

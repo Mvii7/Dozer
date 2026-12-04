@@ -102,6 +102,10 @@ public:
     };
     std::optional<DoNotFastmemMarker> ShouldFastmem(A64EmitContext& ctx, IR::Inst* inst) const;
     void AddFastmemPatch(CodePtr location, CodePtr resume_location, void (*callback)(), const DoNotFastmemMarker& marker, bool recompile, bool read = false);
+    void FindDeferredVectorReads(IR::Block& block);
+    bool KeepsFlags(A64EmitContext& ctx, std::size_t bitsize, bool ordered, bool fastmem, const Argument& vaddr);
+    void EmitFlagSavingFallback(const void* location, void (*wrapped_fn)(), Xbyak::Reg64 vaddr, std::optional<s32> disp,
+                                const DoNotFastmemMarker& marker, Xbyak::Label& end, bool read);
     FakeCall FastmemCallback(u64 rip);
 
     // Memory access helpers

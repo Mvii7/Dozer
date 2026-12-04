@@ -250,6 +250,20 @@ template<>
     }
 }
 
+// Whether EmitFastmemVAddr emits no instruction that changes the host flags.
+template<typename EmitContext>
+bool FastmemVAddrKeepsFlags(const EmitContext& ctx);
+
+template<>
+[[maybe_unused]] bool FastmemVAddrKeepsFlags<A32EmitContext>(const A32EmitContext&) {
+    return true;
+}
+
+template<>
+[[maybe_unused]] bool FastmemVAddrKeepsFlags<A64EmitContext>(const A64EmitContext& ctx) {
+    return ctx.conf.fastmem_address_space_bits == 64;
+}
+
 template<std::size_t bitsize>
 const void* EmitReadMemoryMov(BlockOfCode& code, int value_idx, const Xbyak::RegExp& addr, bool ordered) {
     // An x86 load is already ordered before later loads and stores (acquire), and ordered stores

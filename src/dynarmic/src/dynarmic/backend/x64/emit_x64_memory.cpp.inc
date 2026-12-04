@@ -113,6 +113,34 @@ bool AxxEmitX64::KeepFastmemAfterFault(const DoNotFastmemMarker& marker) {
     return ++faults.count <= max_faults;
 }
 
+bool AxxEmitX64::KeepsFlags(AxxEmitContext& ctx, std::size_t bitsize, bool ordered, bool fastmem, const Argument& vaddr) {
+    // Everything emitted up to the access must be mov/lea: no immediate operand (0 loads as xor),
+    // no address checks, no abort check after it.
+    return code.trim_host_code && code.nzcv_live_pos != nullptr && code.nzcv_live_pos == code.getCurr() && fastmem &&
+           bitsize != 128 && !ordered && !vaddr.IsImmediate() && !conf.check_halt_on_memory_access &&
+           FastmemVAddrKeepsFlags(ctx);
+}
+
+// The fault path of a fastmem access that keeps the host flags: the fallback is entered through
+// `stub`, which saves the flags around it, and returns to `resume`.
+void AxxEmitX64::EmitFlagSavingFallback(const void* location, void (*wrapped_fn)(), Xbyak::Reg64 vaddr, std::optional<s32> disp,
+                                        const DoNotFastmemMarker& marker, Xbyak::Label& end, bool read) {
+    const auto resume = code.getCurr();
+    code.jmp(end, code.T_NEAR);
+    const auto stub = code.getCurr<void (*)()>();
+    code.pushfq();
+    if (disp) {
+        code.lea(vaddr, code.ptr[vaddr + FoldedDisp(*disp)]);
+    }
+    code.call(wrapped_fn);
+    if (disp) {
+        code.lea(vaddr, code.ptr[vaddr + FoldedDisp(-*disp)]);
+    }
+    code.popfq();
+    code.ret();
+    AddFastmemPatch(location, resume, stub, marker, conf.recompile_on_fastmem_failure, read);
+}
+
 template<std::size_t bitsize, auto callback>
 void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
@@ -120,6 +148,9 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
     const auto fastmem_marker = ShouldFastmem(ctx, inst);
     // The address is base + disp with the Add folded in here (A64 fold_address_offsets).
     std::optional<s32> disp = args[1].IsImmediate() ? std::nullopt : code.FoldedAddressDisp(args[1].GetInst());
+    // trim_host_code: a plain fastmem load leaves the host flags alone, so guest flags held there
+    // stay live (the fault path below saves them).
+    const bool keep_flags = KeepsFlags(ctx, bitsize, ordered, fastmem_marker.has_value(), args[1]);
 
     if (!conf.page_table && !fastmem_marker) {
         // Neither fastmem nor page table: Use callbacks
@@ -174,6 +205,10 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
         const auto location = EmitReadMemoryMov<bitsize>(code, value_idx, src_ptr, ordered);
 
         ColdEmits(code, ctx).emplace_back([=, this, &ctx] {
+            if (keep_flags) {
+                EmitFlagSavingFallback(location, wrapped_fn, vaddr, disp, *fastmem_marker, *end, true);
+                return;
+            }
             if (disp) {
                 // A fault enters `stub`, which adds disp to vaddr and tail-calls the fallback; the
                 // fallback returns to `resume`, which takes disp off again.
@@ -212,6 +247,9 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
         });
     }
     code.L(*end);
+    if (keep_flags) {
+        code.nzcv_live_pos = code.getCurr();
+    }
 
     if constexpr (bitsize == 128) {
         ctx.reg_alloc.DefineValue(code, inst, Xbyak::Xmm{value_idx});
@@ -226,6 +264,7 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
     const bool ordered = IsOrdered(args[3].GetImmediateAccType());
     const auto fastmem_marker = ShouldFastmem(ctx, inst);
     std::optional<s32> disp = args[1].IsImmediate() ? std::nullopt : code.FoldedAddressDisp(args[1].GetInst());
+    const bool keep_flags = KeepsFlags(ctx, bitsize, ordered, fastmem_marker.has_value(), args[1]) && !args[2].IsImmediate();
 
     if (!conf.page_table && !fastmem_marker) {
         // Neither fastmem nor page table: Use callbacks
@@ -284,6 +323,10 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
         const auto location = EmitWriteMemoryMov<bitsize>(code, dest_ptr, value_idx, ordered);
 
         ColdEmits(code, ctx).emplace_back([=, this, &ctx] {
+            if (keep_flags) {
+                EmitFlagSavingFallback(location, wrapped_fn, vaddr, disp, *fastmem_marker, *end, false);
+                return;
+            }
             if (disp) {
                 // A fault enters `stub`, which adds disp to vaddr and tail-calls the fallback; the
                 // fallback returns to `resume`, which takes disp off again.
@@ -322,6 +365,9 @@ void AxxEmitX64::EmitMemoryWrite(AxxEmitContext& ctx, IR::Inst* inst) {
         });
     }
     code.L(*end);
+    if (keep_flags) {
+        code.nzcv_live_pos = code.getCurr();
+    }
 }
 
 template<std::size_t bitsize, auto callback>

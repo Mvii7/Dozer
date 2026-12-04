@@ -190,6 +190,24 @@ public:
 
     /// A64 elide_redundant_zext.
     bool elide_redundant_zext = false;
+    /// A64 trim_host_code.
+    bool trim_host_code = false;
+    /// trim_host_code: the host register SetNZCV stored the guest NZCV from, valid while
+    /// getCurr() == nzcv_reg_pos.
+    const void* nzcv_reg_pos = nullptr;
+    int nzcv_reg_idx = -1;
+    /// trim_host_code, per block: A64GetQ instructions whose only uses are VectorGetElement32/64
+    /// before the register is written again. The GetQ is not emitted; each use loads its element
+    /// from the guest state at this offset.
+    std::vector<std::pair<const void*, u32>> deferred_vector_reads;
+    std::optional<u32> DeferredVectorRead(const void* inst) const {
+        for (const auto& [get, offset] : deferred_vector_reads) {
+            if (get == inst) {
+                return offset;
+            }
+        }
+        return std::nullopt;
+    }
 
     /// Far code (A64 far_code): the last far_size bytes of the code space hold cold code. Call
     /// before PreludeComplete. Does nothing where the code space needs W^X switching.

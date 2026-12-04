@@ -1509,8 +1509,22 @@ void EmitX64::EmitSignExtendWordToLong(EmitContext& ctx, IR::Inst* inst) {
     ctx.reg_alloc.DefineValue(code, inst, result);
 }
 
+// trim_host_code: a load of at most `bytes` bytes is already zero-extended to 64 bits (movzx, or
+// the fallback's ZeroExtendFrom).
+static bool IsZeroExtendedLoad(BlockOfCode& code, const IR::Value& value, size_t bytes) {
+    if (!code.trim_host_code || value.IsImmediate()) {
+        return false;
+    }
+    const IR::Opcode opcode = value.GetInst()->GetOpcode();
+    return opcode == IR::Opcode::A64ReadMemory8 || (bytes == 2 && opcode == IR::Opcode::A64ReadMemory16);
+}
+
 void EmitX64::EmitZeroExtendByteToWord(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (IsZeroExtendedLoad(code, inst->GetArg(0), 1)) {
+        ctx.reg_alloc.DefineValue(code, inst, args[0]);
+        return;
+    }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
     code.movzx(result.cvt32(), result.cvt8());
     ctx.reg_alloc.DefineValue(code, inst, result);
@@ -1518,6 +1532,10 @@ void EmitX64::EmitZeroExtendByteToWord(EmitContext& ctx, IR::Inst* inst) {
 
 void EmitX64::EmitZeroExtendHalfToWord(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (IsZeroExtendedLoad(code, inst->GetArg(0), 2)) {
+        ctx.reg_alloc.DefineValue(code, inst, args[0]);
+        return;
+    }
     const Xbyak::Reg64 result = ctx.reg_alloc.UseScratchGpr(code, args[0]);
     code.movzx(result.cvt32(), result.cvt16());
     ctx.reg_alloc.DefineValue(code, inst, result);
@@ -1537,7 +1555,7 @@ void EmitX64::EmitZeroExtendWordToLong(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     // Only a register is known to be zero-extended: a spill slot holds just the 32 bits written to
     // it, and the 64-bit value aliasing it may be read straight from the slot as a memory operand.
-    if (code.elide_redundant_zext && !args[0].IsImmediate() && IsZeroExtendedU32Producer(args[0].GetInst()) && args[0].IsInGpr(ctx.reg_alloc)) {
+    if (code.elide_redundant_zext && !args[0].IsImmediate() && IsZeroExtendedU32Producer(args[0].GetInst(), code.trim_host_code) && args[0].IsInGpr(ctx.reg_alloc)) {
         ctx.reg_alloc.DefineValue(code, inst, args[0]);
         return;
     }

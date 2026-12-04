@@ -66,6 +66,7 @@ A64EmitX64::A64EmitX64(BlockOfCode& code, A64::UserConfig conf, A64::Jit* jit_in
         fast_dispatch_table_mask = u32(((size_t(1) << bits) - 1) * sizeof(FastDispatchEntry)) & ~u32(fast_dispatch_set_size * sizeof(FastDispatchEntry) - 1);
     }
     code.elide_redundant_zext = conf.elide_redundant_zext;
+    code.trim_host_code = conf.trim_host_code && conf.reuse_host_flags && !conf.enable_cycle_counting;
     code.fp_compare_host_flags = conf.reuse_host_flags && conf.fp_compare_host_flags && !conf.enable_cycle_counting;
     if (conf.far_code) {
         code.EnableFarCode(conf.code_cache_size / 4);
@@ -143,11 +144,17 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
         }
     }
 
+    code.deferred_vector_reads.clear();
+    if (code.trim_host_code) {
+        FindDeferredVectorReads(block);
+    }
+
     // Start emitting.
     code.align();
     const auto* const entrypoint = code.getCurr();
     code.nzcv_flags_pos = nullptr;
     code.nzcv_live_pos = nullptr;
+    code.nzcv_reg_pos = nullptr;
     check_bit_in_zf = false;
     call_return_target.reset();
     emitting_block = true;
@@ -229,8 +236,10 @@ finish_this_inst:
     call_return_target.reset();
     EmitTerminal(block.terminal, ctx.Location().SetSingleStepping(false), ctx.IsSingleStep());
     code.folded_address_adds.clear();
+    code.deferred_vector_reads.clear();
     code.nzcv_flags_pos = nullptr;
     code.nzcv_live_pos = nullptr;
+    code.nzcv_reg_pos = nullptr;
     check_bit_in_zf = false;
     code.int3();
     const bool far_code = code.HasFarCode();
@@ -494,6 +503,63 @@ void A64EmitX64::EmitA64SetNZCV(A64EmitContext& ctx, IR::Inst* inst) {
     const Xbyak::Reg32 to_store = ctx.reg_alloc.UseScratchGpr(code, args[0]).cvt32();
     code.mov(dword[code.ABI_JIT_PTR + offsetof(A64JitState, cpsr_nzcv)], to_store);
     code.nzcv_live_pos = flags_live ? code.getCurr() : nullptr;
+    if (code.trim_host_code) {
+        code.nzcv_reg_pos = code.getCurr();
+        code.nzcv_reg_idx = to_store.getIdx();
+    }
+}
+
+void A64EmitX64::FindDeferredVectorReads(IR::Block& block) {
+    struct Candidate {
+        IR::Inst* get;
+        size_t vec;
+        size_t uses = 0;
+        bool written = false;  ///< The register was set after the GetQ
+        bool other_use = false;
+    };
+    std::vector<Candidate> candidates;
+    for (auto& inst : block.instructions) {
+        const IR::Opcode opcode = inst.GetOpcode();
+        const bool get_element = (opcode == IR::Opcode::VectorGetElement32 || opcode == IR::Opcode::VectorGetElement64) && inst.GetArg(1).IsImmediate();
+        for (size_t i = 0; i < inst.NumArgs(); ++i) {
+            const IR::Value arg = inst.GetArg(i);
+            if (arg.IsImmediate()) {
+                continue;
+            }
+            for (auto& c : candidates) {
+                if (c.get == arg.GetInst()) {
+                    if (get_element && i == 0 && !c.written) {
+                        ++c.uses;
+                    } else {
+                        c.other_use = true;
+                    }
+                }
+            }
+        }
+        switch (opcode) {
+        case IR::Opcode::A64GetQ:
+            if (inst.UseCount() != 0) {
+                candidates.push_back({&inst, static_cast<size_t>(inst.GetArg(0).GetA64VecRef())});
+            }
+            break;
+        case IR::Opcode::A64SetS:
+        case IR::Opcode::A64SetD:
+        case IR::Opcode::A64SetQ:
+            for (auto& c : candidates) {
+                if (c.vec == static_cast<size_t>(inst.GetArg(0).GetA64VecRef())) {
+                    c.written = true;
+                }
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    for (const auto& c : candidates) {
+        if (!c.other_use && c.uses == c.get->UseCount()) {
+            code.deferred_vector_reads.emplace_back(c.get, static_cast<u32>(offsetof(A64JitState, vec) + sizeof(u64) * 2 * c.vec));
+        }
+    }
 }
 
 void A64EmitX64::EmitA64GetW(A64EmitContext& ctx, IR::Inst* inst) {
@@ -531,6 +597,9 @@ void A64EmitX64::EmitA64GetD(A64EmitContext& ctx, IR::Inst* inst) {
 }
 
 void A64EmitX64::EmitA64GetQ(A64EmitContext& ctx, IR::Inst* inst) {
+    if (code.DeferredVectorRead(inst)) {
+        return;
+    }
     const A64::Vec vec = inst->GetArg(0).GetA64VecRef();
     const auto addr = xword[code.ABI_JIT_PTR + offsetof(A64JitState, vec) + sizeof(u64) * 2 * static_cast<size_t>(vec)];
 
@@ -570,7 +639,7 @@ void A64EmitX64::EmitA64SetW(A64EmitContext& ctx, IR::Inst* inst) {
     const auto addr = qword[code.ABI_JIT_PTR + offsetof(A64JitState, reg) + sizeof(u64) * static_cast<size_t>(reg)];
     if (args[1].FitsInImmediateS32()) {
         code.mov(addr, args[1].GetImmediateS32());
-    } else if (conf.elide_redundant_zext && !args[1].IsImmediate() && IsZeroExtendedU32Producer(args[1].GetInst())) {
+    } else if (conf.elide_redundant_zext && !args[1].IsImmediate() && IsZeroExtendedU32Producer(args[1].GetInst(), code.trim_host_code)) {
         const Xbyak::Reg64 to_store = ctx.reg_alloc.UseGpr(code, args[1]);
         code.mov(addr, to_store);
     } else {

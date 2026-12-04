@@ -356,6 +356,11 @@ struct UserConfig {
     /// per guest call.
     bool host_call_return = false;
 
+    /// x64 only, with reuse_host_flags. Shorter host code: guest flags held in the host flags
+    /// stay there across plain fastmem loads and stores (the fault path saves them), and a
+    /// condition right after SetNZCV reads NZCV from its register instead of the guest state.
+    bool trim_host_code = false;
+
     /// This option relates to translation. Generally when we run into an unpredictable
     /// instruction the ExceptionRaised callback is called. If this is true, we define
     /// definite behaviour for some unpredictable instructions.

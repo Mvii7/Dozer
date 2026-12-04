@@ -63,8 +63,22 @@ void EmitX64::EmitInvalid(EmitContext&, IR::Inst* inst) {
 void EmitX64::EmitVoid(EmitContext&, IR::Inst*) {
 }
 
-bool IsZeroExtendedU32Producer(const IR::Inst* inst) noexcept {
+bool IsZeroExtendedU32Producer(const IR::Inst* inst, bool trim_host_code) noexcept {
     switch (inst->GetOpcode()) {
+    // trim_host_code: always a 32-bit and/or/xor/not/imul, movzx/movsx r32, or pextrd/movd r32.
+    case IR::Opcode::And32:
+    case IR::Opcode::Or32:
+    case IR::Opcode::Eor32:
+    case IR::Opcode::Not32:
+    case IR::Opcode::Mul32:
+    case IR::Opcode::ZeroExtendByteToWord:
+    case IR::Opcode::ZeroExtendHalfToWord:
+    case IR::Opcode::SignExtendByteToWord:
+    case IR::Opcode::SignExtendHalfToWord:
+    case IR::Opcode::VectorGetElement32:
+    case IR::Opcode::A64ReadMemory8:
+    case IR::Opcode::A64ReadMemory16:
+        return trim_host_code;
     case IR::Opcode::A64GetW:              // mov r32, [mem]
     case IR::Opcode::A64ReadMemory32:      // mov r32, [mem]; the fallbacks zero-extend
     case IR::Opcode::LeastSignificantWord: // mov r32, r32
@@ -320,7 +334,14 @@ Xbyak::Label EmitX64::EmitCond(IR::Cond cond) {
         }
         code.nzcv_live_pos = nullptr;
     } else {
-        code.mov(eax, dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_cpsr_nzcv]);
+        if (code.nzcv_reg_pos != nullptr && code.nzcv_reg_pos == code.getCurr()) {
+            // trim_host_code: SetNZCV right before stored NZCV from this register.
+            if (code.nzcv_reg_idx != eax.getIdx()) {
+                code.mov(eax, Xbyak::Reg32{code.nzcv_reg_idx});
+            }
+        } else {
+            code.mov(eax, dword[code.ABI_JIT_PTR + code.GetJitStateInfo().offsetof_cpsr_nzcv]);
+        }
         code.LoadRequiredFlagsForCondFromRax(cond);
     }
 
