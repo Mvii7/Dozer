@@ -275,6 +275,31 @@ bool LightDrawShape(const Tegra::Engines::Maxwell3D::DrawManager::State& draw_st
            (!is_indexed || draw_state.index_buffer.format != Maxwell::IndexFormat::UnsignedByte);
 }
 
+// A light draw records the current draw parameters. A general draw qualifies, and so does one
+// instance of vertex_array_instance_* (EDEN_NX2_LIGHT_LOOP): that call draws a single instance
+// at base_instance. Inline indexes do not, because they are not the bound index buffer.
+bool LightShapeOk(const Tegra::Engines::Maxwell3D::DrawManager::State& draw_state,
+                  u32 instance_count, bool is_indexed) {
+    using DrawMode = Tegra::Engines::Maxwell3D::DrawManager::DrawMode;
+    if (instance_count != 1 || !draw_state.inline_index_draw_indexes.empty() ||
+        !LightDrawShape(draw_state, is_indexed)) {
+        return false;
+    }
+    if (draw_state.draw_mode == DrawMode::General) {
+        return true;
+    }
+    return Tegra::Engines::Maxwell3D::LightChange::LoopEnabled() &&
+           draw_state.draw_mode == DrawMode::Instance;
+}
+
+// EDEN_NX2_LIGHT_INDEX=0: an index format other than the anchor's takes the full setup. The
+// small index draws set the format without a register write, so the class alone misses them.
+bool IndexFormatChanged(const Tegra::Engines::Maxwell3D::DrawManager::State& draw_state,
+                        bool is_indexed, Tegra::Engines::Maxwell3D::Regs::IndexFormat anchor) {
+    return !Tegra::Engines::Maxwell3D::LightChange::IndexEnabled() && is_indexed &&
+           draw_state.index_buffer.format != anchor;
+}
+
 // Back stages, cut c: the fence calls B runs in a join (nx2_stage_split.h), with this fence
 // manager's async check.
 using VideoCommon::Nx2Stages::FenceCall;
@@ -1116,8 +1141,7 @@ void RasterizerVulkan::NoteLightPipeline(const GraphicsPipeline& pipeline, bool 
     const auto& draw_state = maxwell3d->draw_manager.draw_state;
     if (!light_entry.shape_ok || indirect != last.indirect || is_indexed != last.is_indexed ||
         draw_state.topology != last.topology ||
-        (is_indexed && draw_state.index_buffer.format != last.index_format) ||
-        !LightFeedbackOff()) {
+        IndexFormatChanged(draw_state, is_indexed, last.index_format) || !LightFeedbackOff()) {
         return;
     }
     const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
@@ -1172,7 +1196,8 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     //   its value changes nothing). The pipeline key, the shaders, the texture and sampler
     //   pools, the render targets and the dynamic state do not read those (their dirty flags are
     //   the buffer cache's own: VertexBuffer*, IndexBuffer). Topology (the effect of
-    //   topology_override), index format and draw kind are the anchor's.
+    //   topology_override) and draw kind are the anchor's. EDEN_NX2_LIGHT_INDEX: the index
+    //   format may change; BindHostIndexBuffer reads the current one.
     // - memory: nothing was invalidated or flushed (light_epoch: CPU writes, unmaps, flushes,
     //   fences, frames, channel changes, clears, dispatches, copies), no other engine or method
     //   wrote memory (LightChange::Command) and every cached write since the anchor began was a
@@ -1231,8 +1256,7 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     const auto& draw_state = maxwell3d->draw_manager.draw_state;
     if (!light_entry.shape_ok || indirect != last.indirect || is_indexed != last.is_indexed ||
         draw_state.topology != last.topology ||
-        (is_indexed && draw_state.index_buffer.format != last.index_format) ||
-        !LightFeedbackOff()) {
+        IndexFormatChanged(draw_state, is_indexed, last.index_format) || !LightFeedbackOff()) {
         Profile::Add(Profile::Counter::LightShape, 1);
         return false;
     }
@@ -1299,6 +1323,11 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     }
     Profile::Scope scope{Profile::Zone::LightDraw};
     std::scoped_lock lock{buffer_cache.mutex};
+    // The record count check above leaves the command buffer as the anchor left it; only this
+    // draw's binds can end the pass. Pipeline, descriptors and dynamic state stay bound across
+    // a pass boundary, so the draw is recorded in the pass begun again below. A new command
+    // buffer on the way (a flush) has lost them: that falls back.
+    const u64 invalidations = scheduler.StateInvalidations();
     // What ConfigureImpl does for these buffers (UpdateGraphicsBuffers, BindHostGeometryBuffers).
     bool updated;
     {
@@ -1315,8 +1344,21 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     buffer_cache.plain_light_draw = VideoCommon::Nx2LightSyncSkip() != 0;
     buffer_cache.BindHostGeometryBuffers(is_indexed);
     buffer_cache.plain_light_draw = false;
-    // An upload needs ConfigureImpl's barrier after it and ends the render pass.
-    if (buffer_cache.any_buffer_uploaded || !scheduler.IsRenderPassActive()) {
+    if (scheduler.StateInvalidations() != invalidations) {
+        Profile::Add(Profile::Counter::LightFellBack, 1);
+        return false;
+    }
+    if (buffer_cache.any_buffer_uploaded) {
+        buffer_cache.runtime.PostCopyBarrier();
+        buffer_cache.any_buffer_uploaded = false;
+    }
+    if (!scheduler.IsRenderPassActive()) {
+        std::scoped_lock texture_lock{texture_cache.mutex};
+        if (const Framebuffer* framebuffer = texture_cache.GetFramebuffer()) {
+            scheduler.RequestRenderpass(framebuffer);
+        }
+    }
+    if (!scheduler.IsRenderPassActive()) {
         Profile::Add(Profile::Counter::LightFellBack, 1);
         return false;
     }
@@ -1440,13 +1482,9 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
     }
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
     {
-        // Light draws are plain: one instance, no instancing loop, no inline indices.
+        // Light draws record this call's parameters. Inline indexes stay on the full setup.
         const auto& draw_state = maxwell3d->draw_manager.draw_state;
-        BeginLightDraw(false, instance_count == 1 &&
-                                  draw_state.draw_mode ==
-                                      Tegra::Engines::Maxwell3D::DrawManager::DrawMode::General &&
-                                  draw_state.inline_index_draw_indexes.empty() &&
-                                  LightDrawShape(draw_state, is_indexed));
+        BeginLightDraw(false, LightShapeOk(draw_state, instance_count, is_indexed));
     }
     TraceWindowTarget(*maxwell3d, *gpu_memory, is_indexed ? "draw-indexed" : "draw",
                       is_indexed ? maxwell3d->draw_manager.draw_state.index_buffer.count
@@ -1937,7 +1975,7 @@ void RasterizerVulkan::DispatchCompute() {
     NoteLightWork();
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Compute};
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ComputeDispatches, 1);
-    FlushWork();
+    FlushWork(true);
     gpu_memory->FlushCaching();
 
     u64 native_key = 0;
@@ -1947,10 +1985,19 @@ void RasterizerVulkan::DispatchCompute() {
         return;
     }
     CheckBufferLockOffB("RasterizerVulkan::DispatchCompute");
-    std::scoped_lock lock{texture_cache.mutex, buffer_cache.mutex};
+    const bool needs_texture_lock =
+        pipeline->UsesTextures() || native_key == 0x6e0ae200ee9aa220ULL;
+    std::unique_lock tex_lock{texture_cache.mutex, std::defer_lock};
+    std::unique_lock buf_lock{buffer_cache.mutex, std::defer_lock};
+    if (needs_texture_lock) {
+        std::lock(tex_lock, buf_lock);
+    } else {
+        buf_lock.lock();
+    }
+    ComputePipeline::BindState bind_state{};
     const auto configured =
         pipeline->Configure(*kepler_compute, *gpu_memory, scheduler, buffer_cache, texture_cache,
-                            kepler_compute->IsNativeMode() ? &pipeline_cache : nullptr);
+                            bind_state, kepler_compute->IsNativeMode() ? &pipeline_cache : nullptr);
     if (configured == ComputePipeline::ConfigureResult::Skipped) {
         return;
     }
@@ -1987,24 +2034,15 @@ void RasterizerVulkan::DispatchCompute() {
     const bool is_amd_dispatch = dispatch_driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
                                  dispatch_driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
                                  dispatch_driver_id == VK_DRIVER_ID_MESA_RADV;
-    const auto record_read_barrier = [this, is_amd_dispatch] {
-        static constexpr VkMemoryBarrier READ_BARRIER{
-            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-            .pNext = nullptr,
-            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
-        };
-        const VkPipelineStageFlags dst_stages =
-            is_amd_dispatch ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-                            : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-        scheduler.Record([dst_stages](vk::CommandBuffer cmdbuf) {
-            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                                   READ_BARRIER);
-        });
-        if (is_amd_dispatch) {
-            scheduler.NoteComputeWrites();
-        }
+    static constexpr VkMemoryBarrier READ_BARRIER{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .pNext = nullptr,
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
     };
+    const VkPipelineStageFlags dst_stages =
+        is_amd_dispatch ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                        : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     if (indirect_address) {
         // DispatchIndirect
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
@@ -2012,12 +2050,20 @@ void RasterizerVulkan::DispatchCompute() {
         const auto [buffer, offset] =
             buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
         scheduler.RequestOutsideRenderPassOperationContext();
-        record_read_barrier();
-        scheduler.Record([pipeline, indirect_buffer = buffer->Handle(),
+        if (is_amd_dispatch) {
+            scheduler.NoteComputeWrites();
+        }
+        const bool bind_descriptor_buffer =
+            pipeline->UsesDescriptorBuffer() &&
+            scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
+        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, dst_stages,
+                          indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
-            if (!pipeline->IsBound()) {
+            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
                 return;
             }
+            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                   READ_BARRIER);
             cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
         });
         publish_collision_map();
@@ -2029,13 +2075,21 @@ void RasterizerVulkan::DispatchCompute() {
         return;
     }
     scheduler.RequestOutsideRenderPassOperationContext();
-    record_read_barrier();
-    scheduler.Record([pipeline, dim](vk::CommandBuffer cmdbuf) {
-        if (!pipeline->IsBound()) {
-            return;
-        }
-        cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
-    });
+    if (is_amd_dispatch) {
+        scheduler.NoteComputeWrites();
+    }
+    const bool bind_descriptor_buffer =
+        pipeline->UsesDescriptorBuffer() &&
+        scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
+    scheduler.Record(
+        [pipeline, bind_state, bind_descriptor_buffer, dst_stages, dim](vk::CommandBuffer cmdbuf) {
+            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
+                return;
+            }
+            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                   READ_BARRIER);
+            cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
+        });
     publish_collision_map();
 
     // Log compute dispatch
@@ -3160,7 +3214,7 @@ void RasterizerVulkan::LoadDiskResources(u64 title_id, std::stop_token stop_load
     pipeline_cache.LoadDiskResources(title_id, stop_loading, callback);
 }
 
-void RasterizerVulkan::FlushWork() {
+void RasterizerVulkan::FlushWork(bool ends_pass) {
 #ifdef __ANDROID__
     static constexpr u32 DRAWS_TO_DISPATCH = 512;
     static constexpr u32 CHECK_MASK = 3;
@@ -3170,17 +3224,64 @@ void RasterizerVulkan::FlushWork() {
     static constexpr u32 DRAWS_TO_DISPATCH = 4096;
     static constexpr u32 CHECK_MASK = 31;
 #endif // __ANDROID__
-
     static_assert(DRAWS_TO_DISPATCH % (CHECK_MASK + 1) == 0);
-    if ((++draw_counter & CHECK_MASK) != CHECK_MASK) {
+
+    // Switch 2 submits every 1024 draws, and from 512 at a pass boundary. 4096 left the host GPU
+    // idle through a heavy Mario Kart course. 128 submitted often enough to cost Donkey Kong
+    // Bananza 10-15% in a draw-heavy area: each submit ends the pass and the next draw binds
+    // again; 1024 ran both faster than 512. =0 keeps 4096 (512 on Android). A number in between
+    // is that budget.
+    static constexpr u32 DEFAULT_BUDGET = (std::min)(1024u, DRAWS_TO_DISPATCH);
+    static const u32 native_budget = [] {
+        const char* const value = std::getenv("EDEN_NX2_SUBMIT_DRAWS");
+        if (value == nullptr || value[0] == '\0') {
+            return DEFAULT_BUDGET;
+        }
+        if (value[0] == '0' && value[1] == '\0') {
+            return 0u;
+        }
+        char* end = nullptr;
+        const unsigned long parsed = std::strtoul(value, &end, 10);
+        if (end == value || *end != '\0' || parsed < 32 || parsed > DRAWS_TO_DISPATCH) {
+            return DEFAULT_BUDGET;
+        }
+        return static_cast<u32>(parsed);
+    }();
+
+    const bool native =
+        native_budget != 0 && gpu_memory != nullptr && gpu_memory->UsesNativeTiling();
+    if (!native) {
+        if ((++draw_counter & CHECK_MASK) != CHECK_MASK) {
+            return;
+        }
+        if (draw_counter < DRAWS_TO_DISPATCH) {
+            scheduler.DispatchWork();
+            return;
+        }
+        scheduler.Flush();
+        draw_counter = 0;
         return;
     }
-    if (draw_counter < DRAWS_TO_DISPATCH) {
+
+    ++draw_counter;
+    const bool pass_boundary = ends_pass || scheduler.IsBetweenRenderPasses();
+    if (draw_counter >= native_budget ||
+        (draw_counter >= native_budget / 2 && pass_boundary)) {
+        draw_counter = 0;
+        scheduler.Flush();
+        return;
+    }
+    // The GPU has finished the previous submission and commands are waiting outside a pass.
+    // Not before half the budget: a draw-heavy scene keeps the GPU idle because each draw is
+    // cheap, and submitting then only adds rebinds.
+    if (draw_counter >= native_budget / 2 && scheduler.IdleGpuAwaitsWork()) {
+        draw_counter = 0;
+        scheduler.Flush();
+        return;
+    }
+    if ((draw_counter & CHECK_MASK) == CHECK_MASK) {
         scheduler.DispatchWork();
-        return;
     }
-    scheduler.Flush();
-    draw_counter = 0;
 }
 
 AccelerateDMA::AccelerateDMA(BufferCache& buffer_cache_, TextureCache& texture_cache_,
@@ -4839,10 +4940,7 @@ void RasterizerVulkan::DrawB(bool is_indexed, u32 instance_count) {
     Tegra::Engines::Maxwell3D& mb = EngineB();
     // B's replica holds the draw's side state (the proxy's event record).
     const auto& draw_state = mb.draw_manager.draw_state;
-    const bool shape_ok =
-        instance_count == 1 &&
-        draw_state.draw_mode == Tegra::Engines::Maxwell3D::DrawManager::DrawMode::General &&
-        draw_state.inline_index_draw_indexes.empty() && LightDrawShape(draw_state, is_indexed);
+    const bool shape_ok = LightShapeOk(draw_state, instance_count, is_indexed);
     const DrawParams draw_params{MakeDrawParams(draw_state, instance_count, is_indexed)};
     StageDrawParams params{};
     params.command = StageCommand::Direct;
@@ -5089,7 +5187,7 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
             Profile::Add(Profile::Counter::LightOtherWork, 1);
         } else if (!shape_ok || indirect != last.indirect || is_indexed != last.is_indexed ||
                    draw_state.topology != last.topology ||
-                   (is_indexed && draw_state.index_buffer.format != last.index_format) ||
+                   IndexFormatChanged(draw_state, is_indexed, last.index_format) ||
                    mb.regs.transform_feedback_enabled != 0) {
             Profile::Add(Profile::Counter::LightShape, 1);
         } else {
@@ -5119,8 +5217,8 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
             seq = buffer_cache_runtime.BeginRecords(GeometryMirrorBinds());
             ForceGeometryB(mb);
             if (try_plain) {
-                // ConfigureImpl's geometry buffers (TryLightDraw); an upload needs the full
-                // setup's barrier.
+                // ConfigureImpl's geometry buffers (TryLightDraw). An upload's barrier stays in
+                // this packet; C begins the render pass again and records the draw.
                 Profile::FineScope geometry_scope{Profile::Zone::LightGeometry};
                 if (buffer_cache.UpdateGeometryBuffers(is_indexed)) {
                     // EDEN_NX2_LIGHT_SYNC_SKIP, as TryLightDraw: plain here by B's checks (its
@@ -5134,7 +5232,13 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
                     buffer_cache.plain_light_draw = VideoCommon::Nx2LightSyncSkip() != 0;
                     buffer_cache.BindHostGeometryBuffers(is_indexed);
                     buffer_cache.plain_light_draw = false;
-                    light_ok = !buffer_cache.any_buffer_uploaded;
+                    // The upload's barrier is in this packet (ConfigureDelta keeps the draw).
+                    // C begins the render pass again; the pipeline and descriptors stay bound.
+                    if (buffer_cache.any_buffer_uploaded) {
+                        buffer_cache.runtime.PostCopyBarrier();
+                        buffer_cache.any_buffer_uploaded = false;
+                    }
+                    light_ok = true;
                 }
                 if (light_ok) {
                     Stages::DrawToC& head = out.Head();
@@ -5793,6 +5897,7 @@ void RasterizerVulkan::PrepareDrawC(const StageDrawReader& in, const StageDrawPa
         static_cast<Maxwell::PrimitiveTopology>(params.topology);
     std::unique_lock lock{texture_cache.mutex};
     const u64 replay_tick = scheduler.CurrentTick();
+    const u64 invalidations = scheduler.StateInvalidations();
     if (head.records != nullptr) {
         scheduler.Replay(*head.records, head.seq);
     }
@@ -5834,6 +5939,15 @@ void RasterizerVulkan::PrepareDrawC(const StageDrawReader& in, const StageDrawPa
         break;
     }
     case DrawKind::LightPlain:
+        if (state_ok && textures_ok && !scheduler.IsRenderPassActive() &&
+            scheduler.StateInvalidations() == invalidations) {
+            // B's list (an upload barrier) ended the pass. Begin it again and keep the draw: the
+            // pipeline, descriptors and dynamic state are still bound in this command buffer.
+            // After a new command buffer the draw is repaired below.
+            if (const Framebuffer* framebuffer = texture_cache.GetFramebuffer()) {
+                scheduler.RequestRenderpass(framebuffer);
+            }
+        }
         if (state_ok && textures_ok && scheduler.IsRenderPassActive()) {
             set_up = false;
             configured = true;

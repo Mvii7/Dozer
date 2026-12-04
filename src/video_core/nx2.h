@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <functional>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <vector>
 
@@ -350,13 +351,8 @@ inline std::recursive_mutex g_nx2_sparse_backing_mutex;
 inline Nx2SparseBackingHandler g_nx2_sparse_backing;
 inline std::atomic<u64> g_nx2_sparse_low{~u64{0}};
 inline std::atomic<u64> g_nx2_sparse_high{0};
-
-inline void Nx2SetSparseBacking(Nx2SparseBackingHandler handler) {
-    std::scoped_lock lk{g_nx2_sparse_backing_mutex};
-    g_nx2_sparse_backing = std::move(handler);
-    g_nx2_sparse_low.store(~u64{0});
-    g_nx2_sparse_high.store(0);
-}
+struct Nx2SparsePubTable;
+inline std::atomic<const Nx2SparsePubTable*> g_nx2_sparse_pub{nullptr};
 
 /// Widens the span that writes are checked against (a new lazily backed region).
 inline void Nx2AddSparseSpan(u64 gpu_address, u64 size) {
@@ -366,17 +362,6 @@ inline void Nx2AddSparseSpan(u64 gpu_address, u64 size) {
     u64 high = g_nx2_sparse_high.load();
     while (gpu_address + size > high &&
            !g_nx2_sparse_high.compare_exchange_weak(high, gpu_address + size)) {
-    }
-}
-
-inline void Nx2BackSparseWrite(u64 gpu_address, u64 size) {
-    if (gpu_address + size <= g_nx2_sparse_low.load(std::memory_order_relaxed) ||
-        gpu_address >= g_nx2_sparse_high.load(std::memory_order_relaxed)) [[likely]] {
-        return;
-    }
-    std::scoped_lock lk{g_nx2_sparse_backing_mutex};
-    if (g_nx2_sparse_backing) {
-        g_nx2_sparse_backing(gpu_address, size);
     }
 }
 
@@ -391,21 +376,186 @@ struct Nx2SparseRegionState {
 inline std::mutex g_nx2_sparse_state_mutex;
 inline std::map<u64, Nx2SparseRegionState> g_nx2_sparse_state;
 
+// EDEN_NX2_SPARSE_FAST (on unless =0): a published copy of the regions, with one bit per block
+// that already has memory (or failed to get any). Writes into those blocks are the common case
+// once a course has backed its terrain, and they would otherwise take the backing lock to find
+// there is nothing to do. The bits are the only part that changes after a table is published.
+struct Nx2SparsePubRegion {
+    u64 start;
+    u64 size;
+    u64 block_size;
+    u64 block_count;
+    std::atomic<u64>* settled;
+};
+struct Nx2SparsePubTable {
+    std::vector<Nx2SparsePubRegion> regions;
+    ~Nx2SparsePubTable() {
+        for (const Nx2SparsePubRegion& region : regions) {
+            delete[] region.settled;
+        }
+    }
+};
+/// Tables replaced while a write may still read them (g_nx2_sparse_state_mutex). Freed by
+/// Nx2ClearSparseRegions, when no GPU thread of the previous session is left.
+inline std::vector<std::unique_ptr<const Nx2SparsePubTable>> g_nx2_sparse_retired;
+
+inline void Nx2SetSparseBacking(Nx2SparseBackingHandler handler) {
+    {
+        std::scoped_lock lk{g_nx2_sparse_backing_mutex};
+        g_nx2_sparse_backing = std::move(handler);
+        g_nx2_sparse_low.store(~u64{0});
+        g_nx2_sparse_high.store(0);
+    }
+    std::scoped_lock state_lk{g_nx2_sparse_state_mutex};
+    const Nx2SparsePubTable* const old =
+        g_nx2_sparse_pub.exchange(nullptr, std::memory_order_acq_rel);
+    if (old != nullptr) {
+        g_nx2_sparse_retired.emplace_back(old);
+    }
+}
+
+inline bool Nx2SparseFastEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_SPARSE_FAST");
+        return value == nullptr || value[0] != '0';
+    }();
+    return enabled;
+}
+
+/// Caller holds g_nx2_sparse_state_mutex. The old table is retired, not freed: a write may still
+/// be reading it.
+inline void Nx2PublishSparseRegions() {
+    const Nx2SparsePubTable* const old = g_nx2_sparse_pub.load(std::memory_order_acquire);
+    auto* fresh = new Nx2SparsePubTable;
+    fresh->regions.reserve(g_nx2_sparse_state.size());
+    for (const auto& [start, region] : g_nx2_sparse_state) {
+        Nx2SparsePubRegion pub{};
+        pub.start = start;
+        pub.size = region.size;
+        pub.block_size = region.block_size;
+        pub.block_count = region.written.size();
+        const u64 words = (pub.block_count + 63) / 64;
+        pub.settled = new std::atomic<u64>[words]();
+        if (old != nullptr) {
+            for (const Nx2SparsePubRegion& previous : old->regions) {
+                if (previous.start != start || previous.block_count != pub.block_count ||
+                    previous.settled == nullptr) {
+                    continue;
+                }
+                const u64 copy = (std::min)(words, (previous.block_count + 63) / 64);
+                for (u64 word = 0; word < copy; ++word) {
+                    pub.settled[word].store(previous.settled[word].load(std::memory_order_acquire),
+                                            std::memory_order_relaxed);
+                }
+                break;
+            }
+        }
+        fresh->regions.push_back(pub);
+    }
+    g_nx2_sparse_pub.store(fresh, std::memory_order_release);
+    if (old != nullptr) {
+        g_nx2_sparse_retired.emplace_back(old);
+    }
+}
+
 inline void Nx2SparseRegionCreated(u64 gpu_address, u64 size, u64 block_size) {
     std::scoped_lock lk{g_nx2_sparse_state_mutex};
     g_nx2_sparse_state[gpu_address] = {size, block_size,
                                        std::vector<bool>((size + block_size - 1) / block_size)};
+    Nx2PublishSparseRegions();
 }
 
 inline void Nx2SparseRegionDestroyed(u64 gpu_address) {
     std::scoped_lock lk{g_nx2_sparse_state_mutex};
     g_nx2_sparse_state.erase(gpu_address);
+    Nx2PublishSparseRegions();
 }
 
 /// A new emulation session: the previous game's regions are gone (nvdrv's Module clears them).
 inline void Nx2ClearSparseRegions() {
     std::scoped_lock lk{g_nx2_sparse_state_mutex};
     g_nx2_sparse_state.clear();
+    // Called between sessions (nvdrv's Module), with no GPU thread reading a table.
+    const Nx2SparsePubTable* const current =
+        g_nx2_sparse_pub.exchange(nullptr, std::memory_order_acq_rel);
+    if (current != nullptr) {
+        g_nx2_sparse_retired.emplace_back(current);
+    }
+    g_nx2_sparse_retired.clear();
+}
+
+/// Block `block` of the region at `region_address` has memory, or gave up getting any.
+inline void Nx2SparseMarkSettled(u64 region_address, u64 block) noexcept {
+    const Nx2SparsePubTable* const table = g_nx2_sparse_pub.load(std::memory_order_acquire);
+    if (table == nullptr) {
+        return;
+    }
+    for (const Nx2SparsePubRegion& region : table->regions) {
+        if (region.start != region_address || region.settled == nullptr) {
+            continue;
+        }
+        if (block >= region.block_count) {
+            return;
+        }
+        region.settled[block >> 6].fetch_or(u64{1} << (block & 63), std::memory_order_release);
+        return;
+    }
+}
+
+/// True when the write needs no backing. That is every sparse block it touches already having
+/// memory, or it touching none: fully backed GPU-only regions sit in the holes of the span, and
+/// a write there used to take both locks to find no region. A table published during the check
+/// still needs the locks, so a region created in a hole is not skipped from the table it replaced.
+inline bool Nx2SparseWriteSettled(u64 gpu_address, u64 size) noexcept {
+    if (size == 0 || gpu_address + size < gpu_address) {
+        return false;
+    }
+    const Nx2SparsePubTable* const table = g_nx2_sparse_pub.load(std::memory_order_acquire);
+    if (table == nullptr) {
+        return false;
+    }
+    const u64 end = gpu_address + size;
+    for (const Nx2SparsePubRegion& region : table->regions) {
+        if (region.start >= end) {
+            break;
+        }
+        if (region.start + region.size <= gpu_address) {
+            continue;
+        }
+        if (region.block_size == 0 || region.settled == nullptr) {
+            return false;
+        }
+        const u64 from = (std::max)(gpu_address, region.start);
+        const u64 to = (std::min)(end, region.start + region.size);
+        const u64 first = (from - region.start) / region.block_size;
+        const u64 last = (to - 1 - region.start) / region.block_size;
+        if (last >= region.block_count) {
+            return false;
+        }
+        for (u64 block = first; block <= last; ++block) {
+            const u64 word = region.settled[block >> 6].load(std::memory_order_acquire);
+            if (((word >> (block & 63)) & 1) == 0) {
+                return false;
+            }
+        }
+    }
+    return g_nx2_sparse_pub.load(std::memory_order_acquire) == table;
+}
+
+inline void Nx2BackSparseWrite(u64 gpu_address, u64 size) {
+    if (gpu_address + size <= g_nx2_sparse_low.load(std::memory_order_relaxed) ||
+        gpu_address >= g_nx2_sparse_high.load(std::memory_order_relaxed)) [[likely]] {
+        return;
+    }
+    // Inside the span, but nothing to allocate: the blocks already have memory, or no sparse
+    // region covers the write.
+    if (Nx2SparseFastEnabled() && Nx2SparseWriteSettled(gpu_address, size)) {
+        return;
+    }
+    std::scoped_lock lk{g_nx2_sparse_backing_mutex};
+    if (g_nx2_sparse_backing) {
+        g_nx2_sparse_backing(gpu_address, size);
+    }
 }
 
 inline void Nx2SparseBlockWritten(u64 region_address, u64 block) {

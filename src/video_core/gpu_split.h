@@ -156,6 +156,18 @@ public:
         FlushPending();
         return write_position;
     }
+    /// Front: a position strictly after queued or held writes without flushing the current macro
+    /// batch (flushes only if within MaxPending words of wrapping the ring).
+    [[nodiscard]] u64 PendingPosition() {
+        if (pending_count == 0) {
+            return write_position;
+        }
+        if ((write_position & RingMask) + 1 + MaxPending <= RingWords) {
+            return write_position + 1;
+        }
+        FlushPending();
+        return write_position;
+    }
     /// Front: whether the entry starting at `position` may already be visible to the back.
     [[nodiscard]] bool Published(u64 position) const {
         return position < published_local;
@@ -190,6 +202,14 @@ public:
     /// A semaphore release was just sent: once the back ran it, the word at `device_address` holds
     /// `payload`, or a value the front can't tell (`known` false: a reduction, a counter report).
     void NoteSemaphoreWrite(u64 device_address, u32 payload, bool known);
+    /// A max release (QMD bit 19) was just sent: once the back ran it, the word holds at least
+    /// `payload` (or the previous queued bound, if higher).
+    void NoteSemaphoreMax(u64 device_address, u32 payload);
+    /// An add release (QMD bit 26) was just sent: once the back ran it, the word advances by
+    /// `delta`. When no unconsumed write is queued for `device_address`, `read_memory` is called
+    /// after an acquire load of `consumed` to read the current guest word.
+    void NoteSemaphoreAdd(u64 device_address, u32 delta, bool (*read_memory)(void*, u32&),
+                          void* context);
     /// Something that may release a semaphore the front can't see was just sent (a report
     /// method or a macro of an engine whose macros run on the back).
     void NoteUnknownSemaphoreWrite() {
@@ -202,6 +222,7 @@ public:
     struct QueuedSemaphoreWrite {
         u32 payload;
         bool known;
+        bool at_least;     ///< Lower bound (QMD max/add); valid for greater-or-equal acquires
         bool launch_after; ///< A compute launch was sent after it (NoteComputeLaunch)
     };
     /// The last write sent to the semaphore word at `device_address`, if the back may not have run
@@ -386,6 +407,7 @@ private:
         u64 position; ///< The write position once it was sent
         u32 payload;
         bool known;
+        bool at_least;
     };
     /// NoteSemaphoreWrite's, by word address.
     std::unordered_map<u64, SemaphoreWrite> semaphore_writes;

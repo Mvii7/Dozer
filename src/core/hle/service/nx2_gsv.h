@@ -881,6 +881,9 @@ private:
             const u64 last_block = ((std::min)(end, start + region.size) - 1 - start) / SparseBlockSize;
             for (u64 block = first_block; block <= last_block; ++block) {
                 if (region.blocks[block] != BlockEmpty) {
+                    // The bit can miss a table republish. The next write takes this lock once
+                    // and sets it again, and the ones after that stay off this path.
+                    Tegra::Nx2SparseMarkSettled(start, block);
                     continue;
                 }
                 const u64 block_address = start + block * SparseBlockSize;
@@ -888,6 +891,7 @@ private:
                 const auto address = BackGpuOnlyRegion(block_address, block_size, false, true);
                 if (!address) {
                     region.blocks[block] = BlockFailed; // out of memory: not again for every write
+                    Tegra::Nx2SparseMarkSettled(start, block);
                     if (!region.warned) {
                         region.warned = true;
                         LOG_WARNING(Service, "nx2:gpu sparse region at {:#x}: pool exhausted, GPU writes "
@@ -900,6 +904,7 @@ private:
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Get().BackSparse(block_address, *address,
                                                                         block_size);
                 Tegra::Nx2SparseBlockWritten(start, block);
+                Tegra::Nx2SparseMarkSettled(start, block);
                 m_sparse_backed_bytes += block_size;
                 if (++m_sparse_blocks == 1 || (m_sparse_blocks % 64) == 0) {
                     LOG_INFO(Service, "nx2:gpu {} sparse blocks backed ({} MiB); {} MiB of GPU-only "
@@ -3270,6 +3275,8 @@ inline bool Nx2FirstVideoCommand(std::string_view service, u32 command) {
 //   rewritten once that handle (the client's reads) has passed. Reply the image's next handle.
 // - 212(u32 image id): unregister it.
 // - 109(A: one compressed frame, u64 pts in us, u8 end of stream): submit input; reply a u64.
+// - 400(A: frame, A: information block, then as 109): submit input with information.
+// - 201 / 202 / 210: initialize variants and an unknown call, answered with success.
 // - 213(): the next finished frame (16 words): u32 image id, u32 width, u32 height, u32 width,
 //   u32 height, u32 colour space, TimeSpan pts (ns), u8 end of stream.
 // A NativeSyncHandle is {u32 SyncCounterId (~syncpoint), u32 mode, u64 value}; clients wait on it
@@ -3287,21 +3294,26 @@ public:
         RegisterHandlersTipc({
             {1, &INx2VideoSession::CreateDecoderService, "CreateVideoDecoderService"},
             {3, &INx2VideoSession::GetEvent, "GetEvent"},
-            {6, &INx2VideoSession::Succeed, "Start"},
+            {6, &INx2VideoSession::Start, "Start"},
             {8, &INx2VideoSession::Flush, "Flush"},
             {101, &INx2VideoSession::Configure, "Configure"},
             {109, &INx2VideoSession::SubmitInput, "SubmitInputBuffer"},
             {115, &INx2VideoSession::Finalize, "Finalize"},
             {200, &INx2VideoSession::Succeed, "Initialize"},
+            {201, &INx2VideoSession::Succeed, "InitializeWithFlag"},
+            {202, &INx2VideoSession::Succeed, "InitializeWithFlagAndValue"},
             {207, &INx2VideoSession::Flush, "Stop"},
+            {210, &INx2VideoSession::Succeed, "Unknown210"},
             {212, &INx2VideoSession::UnregisterBuffer, "UnregisterBuffer"},
             {213, &INx2VideoSession::GetOutputInfo, "GetOutputInfo"},
             {311, &INx2VideoSession::RegisterBuffer, "RegisterBuffer"},
             {314, &INx2VideoSession::ReleaseBuffer, "ReleaseBuffer"},
+            {400, &INx2VideoSession::SubmitInput, "SubmitInputBufferWithInfo"},
         });
     }
 
     ~INx2VideoSession() override {
+        SetRunning(false);
         if (m_worker.joinable()) {
             {
                 std::scoped_lock lk{m_mutex};
@@ -3353,10 +3365,28 @@ private:
         if (Nx2FirstVideoCommand(GetServiceName(), ctx.GetCommand())) {
             LOG_INFO(Service, "{} TIPC {} {} (first use): words {:08x}", GetServiceName(),
                      ctx.GetCommand(), what, fmt::join(std::span<const u32>{w, 12}, " "));
-        } else if (static const bool trace = std::getenv("EDEN_NX2_VDEC_TRACE") != nullptr; trace) {
-            // EDEN_NX2_VDEC_TRACE=1: every video decoder call at Info level.
-            LOG_INFO(Service, "{} TIPC {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x}",
-                     GetServiceName(), ctx.GetCommand(), what, w[2], w[3], w[4], w[5]);
+        } else if (static const bool trace = std::getenv("EDEN_NX2_VDEC_TRACE") != nullptr;
+                   trace || m_logged_calls < LoggedCallsPerSession) {
+            // EDEN_NX2_VDEC_TRACE=1: every video decoder call at Info level. Without it, each
+            // session's first calls, with the queue state: Mario Kart World's rare abort
+            // (2162-0001) comes in the first seconds of a video.
+            ++m_logged_calls;
+            u64 inputs{}, decoded{}, free{}, outputs{}, out{};
+            bool ended{};
+            {
+                std::scoped_lock lk{m_mutex};
+                inputs = m_inputs.Size();
+                decoded = m_decoded.size();
+                free = m_free.size();
+                outputs = m_outputs.size();
+                ended = m_stream_ended;
+                out = m_frames_out;
+            }
+            LOG_INFO(Service,
+                     "{} TIPC {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x} | submitted {} out {} "
+                     "queued {} decoded {} free {} ready {} ended {}",
+                     GetServiceName(), ctx.GetCommand(), what, w[2], w[3], w[4], w[5], m_submitted,
+                     out, inputs, decoded, free, outputs, ended);
         } else {
             LOG_DEBUG(Service, "{} TIPC {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x}",
                       GetServiceName(), ctx.GetCommand(), what, w[2], w[3], w[4], w[5]);
@@ -3421,7 +3451,8 @@ private:
                 [ready = m_ready, &kernel = system.Kernel()](
                     s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
                     std::scoped_lock lk{ready->mutex};
-                    if (ready->event != nullptr && ready->room.load(std::memory_order_relaxed)) {
+                    if (ready->event != nullptr && ready->running &&
+                        ready->room.load(std::memory_order_relaxed)) {
                         ready->event->Signal(kernel);
                     }
                     return std::nullopt;
@@ -3429,7 +3460,12 @@ private:
             constexpr std::chrono::nanoseconds ReadyInterval{std::chrono::milliseconds{4}};
             system.CoreTiming().ScheduleLoopingEvent(ReadyInterval, ReadyInterval, m_ready_timer);
         }
-        m_event->Signal(system.Kernel());
+        {
+            std::scoped_lock lk{m_ready->mutex};
+            if (m_ready->running && m_ready->room.load(std::memory_order_relaxed)) {
+                m_event->Signal(system.Kernel());
+            }
+        }
         IPC::ResponseBuilder rb{ctx, 2, 1, 0};
         rb.Push(ResultSuccess);
         rb.PushCopyObjects(ctx, m_event->GetReadableEvent());
@@ -3459,10 +3495,16 @@ private:
                 const char* env_value = std::getenv("EDEN_NX2_VDEC_EOS_RELEASE_NOW");
                 return env_value != nullptr && env_value[0] != '0';
             }();
-            if (release_now && release_fence && m_stream_ended && m_inputs.Empty() &&
-                m_decoded.empty()) {
-                const u32 reached = static_cast<u32>(
-                    system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(m_syncpoint));
+            // Mario Kart World also acquires a frame for each completed fence, so its images
+            // released after the end come back as end-of-stream frames (after Lichii): an empty
+            // ring there aborted the game (2162-0001) on an endless loading screen.
+            const bool drain_eos = DrainsEndOfStream();
+            if ((drain_eos || release_now) && release_fence && m_stream_ended &&
+                m_inputs.Empty() && m_decoded.empty()) {
+                const u32 reached =
+                    drain_eos ? DrainFreeAsEndOfStream()
+                              : static_cast<u32>(system.Host1x().GetSyncpointManager()
+                                                     .GetGuestSyncpointValue(m_syncpoint));
                 m_sync_base = reached;
                 m_handed = 0;
                 value = reached;
@@ -3500,9 +3542,11 @@ private:
 
     void SubmitInput(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
-        // Words 2-4 are the A descriptor of the compressed frame.
-        const u64 pts = u64{w[5]} | (u64{w[6]} << 32);
-        const bool end = (w[7] & 0xFF) != 0;
+        // Words 2-4 are the A descriptor of the compressed frame (400: 5-7 that of its information
+        // block, as Lichii and Orchid read it); the data words follow.
+        const size_t words = 2 + 3 * ctx.BufferDescriptorA().size();
+        const u64 pts = u64{w[words]} | (u64{w[words + 1]} << 32);
+        const bool end = (w[words + 2] & 0xFF) != 0;
         Log(ctx, "submit");
         Nx2VideoInputQueue::Input input{{}, pts, end};
         if (!ctx.BufferDescriptorA().empty()) {
@@ -3521,7 +3565,8 @@ private:
                 return;
             }
             m_stream_ended = false;
-            m_ready->room.store(m_inputs.HasRoom(), std::memory_order_relaxed);
+            m_end_queued |= end;
+            m_ready->room.store(!m_end_queued && m_inputs.HasRoom(), std::memory_order_relaxed);
         }
         m_cv.notify_one();
         const u64 id = ++m_submitted;
@@ -3532,8 +3577,12 @@ private:
     // handed out keep their place, so the sync values stay in step with the client's ring.
     void Flush(HLERequestContext& ctx) {
         Log(ctx, ctx.GetCommand() == 8 ? "flush" : "stop");
+        if (ctx.GetCommand() == 207) {
+            SetRunning(false);
+        }
         {
             std::scoped_lock lk{m_mutex};
+            m_end_queued = false;
             m_inputs.Clear();
             m_flush = true;
             m_stream_ended = false;
@@ -3544,12 +3593,20 @@ private:
                 CompleteHandedFences();
             }
         }
+        if (ctx.GetCommand() == 8) {
+            // Room again: wake a waiting client now rather than at the next 4 ms tick.
+            std::scoped_lock lk{m_ready->mutex};
+            if (m_ready->event != nullptr && m_ready->running) {
+                m_ready->event->Signal(system.Kernel());
+            }
+        }
         m_cv.notify_one();
         TipcReplyWords(ctx, {});
     }
 
     void Finalize(HLERequestContext& ctx) {
         Log(ctx, "finalize");
+        SetRunning(false);
         {
             std::scoped_lock lk{m_mutex};
             CompleteHandedFences();
@@ -3582,6 +3639,11 @@ private:
             }
         }
         if (!output) {
+            if (m_logged_calls < LoggedCallsPerSession) {
+                LOG_WARNING(Service, "{} output info: none ready (0x1c286f)", GetServiceName());
+            } else {
+                LOG_DEBUG(Service, "{} output info: none ready (0x1c286f)", GetServiceName());
+            }
             // Nothing finished: the code the client's own Acquire uses for an empty ring.
             IPC::ResponseBuilder rb{ctx, 2};
             rb.PushRaw<u32>(0x1c286f);
@@ -3640,8 +3702,14 @@ private:
                 m_outputs.push_back({image, width, height, frame.pts, frame.end});
                 if (frame.end) {
                     m_stream_ended = true;
+                    m_end_queued = false;
+                    m_ready->room.store(false, std::memory_order_relaxed);
                 }
                 system.Host1x().GetSyncpointManager().IncrementGuest(m_syncpoint);
+                m_last_output = m_outputs.back();
+                if (frame.end && m_inputs.Empty() && m_decoded.empty() && DrainsEndOfStream()) {
+                    DrainFreeAsEndOfStream();
+                }
                 ++m_frames_out;
                 if (m_frames_out == 1 || (m_frames_out % 600) == 0 || frame.end) {
                     LOG_INFO(Service, "{} frame {} ({}x{}, pts {} us{}) in image {}",
@@ -3651,7 +3719,9 @@ private:
                 continue;
             }
             Nx2VideoInputQueue::Input input = m_inputs.Pop();
-            m_ready->room.store(m_inputs.HasRoom(), std::memory_order_relaxed);
+            if (!m_stream_ended && !m_end_queued) {
+                m_ready->room.store(m_inputs.HasRoom(), std::memory_order_relaxed);
+            }
             const std::string codec = m_codec;
             lk.unlock();
             if (!decoder || decoder->Name() != codec) {
@@ -3683,6 +3753,33 @@ private:
                 }
             }
         }
+    }
+
+    // EDEN_NX2_VDEC_EOS_DRAIN=0 turns the end-of-stream drain off.
+    bool DrainsEndOfStream() const {
+        static const bool enabled = [] {
+            const char* value = std::getenv("EDEN_NX2_VDEC_EOS_DRAIN");
+            return value == nullptr || value[0] != '0';
+        }();
+        return enabled && system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL;
+    }
+
+    // Hands every free image out as an end-of-stream frame (m_mutex held); returns the syncpoint.
+    u32 DrainFreeAsEndOfStream() {
+        auto& syncpoints = system.Host1x().GetSyncpointManager();
+        if (!m_free.empty()) {
+            LOG_INFO(Service, "{} end of stream: {} released images handed out as final frames",
+                     GetServiceName(), m_free.size());
+        }
+        while (!m_free.empty()) {
+            const u32 image = m_free.front();
+            m_free.pop_front();
+            m_release_fences.erase(image);
+            m_outputs.push_back(
+                {image, m_last_output.width, m_last_output.height, m_last_output.pts, true});
+            syncpoints.IncrementGuest(m_syncpoint);
+        }
+        return static_cast<u32>(syncpoints.GetGuestSyncpointValue(m_syncpoint));
     }
 
     // Waits (bounded) until the client's reads of an image it gave back have passed.
@@ -3792,7 +3889,29 @@ private:
         std::mutex mutex;
         Kernel::KEvent* event{};
         std::atomic<bool> room{true}; ///< The input queue takes more frames
+        bool running{true};           ///< Between Start and Stop/Finalize
     };
+
+    // While stopped the ready event stays clear (after Lichii's Nx2VideoReadyState).
+    void SetRunning(bool value) {
+        std::scoped_lock lk{m_ready->mutex};
+        m_ready->running = value;
+        if (m_ready->event != nullptr && !value) {
+            m_ready->event->Clear(system.Kernel());
+        }
+    }
+
+    void Start(HLERequestContext& ctx) {
+        Log(ctx, "start");
+        {
+            std::scoped_lock lk{m_ready->mutex};
+            m_ready->running = true;
+            if (m_ready->event != nullptr && m_ready->room.load(std::memory_order_relaxed)) {
+                m_ready->event->Signal(system.Kernel());
+            }
+        }
+        TipcReplyWords(ctx, {});
+    }
 
     KernelHelpers::ServiceContext m_context;
     std::shared_ptr<Nx2NativeObjects> m_objects;
@@ -3816,7 +3935,11 @@ private:
     std::deque<u32> m_free;            ///< Output images, in the order the client acquires them
     std::map<u32, Fence> m_release_fences;
     std::deque<Output> m_outputs;      ///< Finished, for 213
+    Output m_last_output{};            ///< Size and pts for synthetic end-of-stream frames
     bool m_stream_ended{};             ///< End-of-stream frame handed out, nothing submitted since
+    bool m_end_queued{};               ///< End of stream submitted, not yet handed out
+    static constexpr u32 LoggedCallsPerSession = 400;
+    u32 m_logged_calls{};              ///< Calls logged at Info (the first of each session)
     bool m_flush{};
     bool m_quit{};
     std::thread m_worker;

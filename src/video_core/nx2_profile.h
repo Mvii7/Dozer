@@ -304,7 +304,7 @@ enum class Counter : u32 {
     LightNotArmed,       ///< The previous draw was not one a light draw can follow
     LightStateChanged,   ///< Registers other than vertex/index buffers and draw parameters changed
     LightOtherWork,      ///< Other work in between: commands recorded, caches invalidated, memory written
-    LightShape,          ///< Another kind of draw (indexed, indirect, topology, index format)
+    LightShape,          ///< Another kind of draw (indexed, indirect, topology)
     LightFellBack,       ///< Buffers deleted, uploaded or the render pass ended on the way
     // Draws set up in full that a light draw may not follow, why (the first reason that applies):
     LightRefusedShape,    ///< Instances, inline indices, quads, 8-bit indices, count buffer, byte count
@@ -914,3 +914,57 @@ inline void Report(const char* thread_name = "GPU thread") {
 }
 
 } // namespace VideoCommon::Nx2Profile
+
+namespace VideoCommon::Nx2AcquireWho {
+
+/// What wrote a semaphore word while a not-met acquire had the split drained.
+enum class Kind : u8 {
+    None = 0,
+    QmdAdd,
+    QmdMax,
+    QmdQuery,
+    ComputeReport,
+    Report3D,
+    Dma,
+    Puller,
+    Count,
+};
+
+inline constexpr std::array<const char*, static_cast<size_t>(Kind::Count)> KindNames{
+    "unseen", "qmd add", "qmd max", "qmd query", "compute report", "3d report", "dma", "puller",
+};
+
+/// Armed only around one profiled not-met drain. The front is blocked in that drain, so one
+/// address is enough. Writes compare it and keep the last kind.
+inline std::atomic<u64>& WatchAddress() {
+    static std::atomic<u64> address{0};
+    return address;
+}
+
+inline std::atomic<u8>& WatchKind() {
+    static std::atomic<u8> kind{0};
+    return kind;
+}
+
+inline void Arm(u64 address) {
+    WatchKind().store(0, std::memory_order_relaxed);
+    WatchAddress().store(address, std::memory_order_release);
+}
+
+inline void Disarm() {
+    WatchAddress().store(0, std::memory_order_release);
+}
+
+inline Kind Take() {
+    return static_cast<Kind>(WatchKind().exchange(0, std::memory_order_acquire));
+}
+
+inline void Note(u64 address, Kind kind) {
+    const u64 watch = WatchAddress().load(std::memory_order_acquire);
+    if (watch == 0 || (address & ~u64{3}) != (watch & ~u64{3})) {
+        return;
+    }
+    WatchKind().store(static_cast<u8>(kind), std::memory_order_release);
+}
+
+} // namespace VideoCommon::Nx2AcquireWho
