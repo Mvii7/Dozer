@@ -358,7 +358,9 @@ struct UserConfig {
 
     /// x64 only, with reuse_host_flags. Shorter host code: guest flags held in the host flags
     /// stay there across plain fastmem loads and stores (the fault path saves them), and a
-    /// condition right after SetNZCV reads NZCV from its register instead of the guest state.
+    /// condition right after SetNZCV reads NZCV from its register instead of the guest state,
+    /// a GetQ used only for element reads loads just those elements, and more 32-bit results
+    /// (with elide_redundant_zext) skip a second zero-extension.
     bool trim_host_code = false;
 
     /// This option relates to translation. Generally when we run into an unpredictable
