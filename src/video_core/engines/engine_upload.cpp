@@ -55,12 +55,18 @@ void State::ProcessData(const u32 data, const bool is_last_call) {
 
 void State::ProcessData(const u32* data, size_t num_data) {
     if (native_partial && is_linear && regs.line_count == 1) {
-        const auto count = std::min<size_t>(num_data * sizeof(u32), copy_size - write_offset);
-        if (count) {
-            rasterizer->AccelerateInlineToMemory(regs.dest.Address() + write_offset, count,
-                std::span<const u8>{reinterpret_cast<const u8*>(data), count});
-            write_offset += static_cast<u32>(count);
+        static constexpr size_t PAGE_SIZE = 0x1000;
+        size_t remaining = std::min<size_t>(num_data * sizeof(u32), copy_size - write_offset);
+        const u8* src = reinterpret_cast<const u8*>(data);
+        while (remaining > 0) {
+            const GPUVAddr dst = regs.dest.Address() + write_offset;
+            const size_t page_room = PAGE_SIZE - static_cast<size_t>(dst & (PAGE_SIZE - 1));
+            const size_t chunk = (std::min)(remaining, page_room);
+            rasterizer->AccelerateInlineToMemory(dst, chunk, std::span<const u8>{src, chunk});
+            write_offset += static_cast<u32>(chunk);
             flushed_offset = write_offset;
+            src += chunk;
+            remaining -= chunk;
         }
         return;
     }
