@@ -83,6 +83,7 @@ add_library(
     memory_detect.h
     multi_level_page_table.cpp
     multi_level_page_table.h
+    nx2_guest_recorder.h
     nx2_rtss_osd.h
     nx2_slow_frame.h
     nx2_switch.h

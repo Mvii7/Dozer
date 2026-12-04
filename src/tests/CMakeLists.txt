@@ -10,6 +10,7 @@ add_executable(tests
     common/container_hash.cpp
     common/fibers.cpp
     common/host_memory.cpp
+    common/nx2_guest_recorder.cpp
     common/nx2_rtss_osd.cpp
     common/nx2_vdec_recorder.cpp
     common/page_table.cpp

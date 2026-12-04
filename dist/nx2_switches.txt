@@ -604,6 +604,9 @@
 # VDEC_RECORDER=0: no in-memory record of the video decoder's last events, which is logged when
 # the game breaks (on by default; it costs microseconds per event while a video plays).
 #EDEN_NX2_VDEC_RECORDER=0
+# GUEST_RECORDER=0: no in-memory record of each guest thread's last SVCs and service requests,
+# which is logged for a thread that breaks (on by default; well under a microsecond per SVC).
+#EDEN_NX2_GUEST_RECORDER=0
 #EDEN_NX2_HID_DIAG=1
 #EDEN_NX2_INDIRECT_DIAG=1
 #EDEN_NX2_FRONT_DIAG=0
