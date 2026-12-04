@@ -7,6 +7,7 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <string_view>
@@ -23,6 +24,7 @@
 // waits on its frames. The last events are kept in memory at all times and logged only when the
 // guest breaks (svcBreak): Mario Kart World's abort (2162-0001) in
 // movie::detail::VideoDecoderEventManager::Loop is too rare to catch with EDEN_NX2_VDEC_TRACE.
+// EDEN_NX2_VDEC_RECORDER=0 turns it off.
 namespace Common::Nx2VdecRecorder {
 
 class Ring {
@@ -36,13 +38,16 @@ public:
 
     explicit Ring(std::size_t capacity) : m_entries(capacity) {}
 
+    // An event identical to one of the last two is folded into it: a poll records its call and
+    // its reply, which alternate. A folded entry keeps its first and last time.
     void Add(s64 now_ns, std::string text) {
         std::scoped_lock lk{m_mutex};
-        if (m_count != 0) {
-            Entry& last = m_entries[(m_count - 1) % m_entries.size()];
-            if (last.text == text) {
-                ++last.repeats;
-                last.last_ns = now_ns;
+        const u64 recent = std::min<u64>({m_count, m_entries.size(), 2});
+        for (u64 back = 1; back <= recent; ++back) {
+            Entry& entry = m_entries[(m_count - back) % m_entries.size()];
+            if (entry.text == text) {
+                ++entry.repeats;
+                entry.last_ns = now_ns;
                 return;
             }
         }
@@ -90,8 +95,19 @@ inline s64 NowNs() {
         .count();
 }
 
+inline bool Enabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_VDEC_RECORDER");
+        return value == nullptr || value[0] != '0';
+    }();
+    return enabled;
+}
+
 template <typename... Args>
 void Record(fmt::format_string<Args...> format, Args&&... args) {
+    if (!Enabled()) {
+        return;
+    }
     GetRing().Add(NowNs(), fmt::format(format, std::forward<Args>(args)...));
     Recorded().store(true, std::memory_order_relaxed);
 }
@@ -103,7 +119,7 @@ inline std::array<std::atomic<bool>, MaxSyncpoints>& WatchedSyncpoints() {
 }
 
 inline void Watch(u32 syncpoint, bool watch) {
-    if (syncpoint < MaxSyncpoints) {
+    if (Enabled() && syncpoint < MaxSyncpoints) {
         WatchedSyncpoints()[syncpoint].store(watch, std::memory_order_relaxed);
     }
 }

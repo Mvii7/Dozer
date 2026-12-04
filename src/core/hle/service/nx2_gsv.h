@@ -3386,8 +3386,9 @@ private:
     // of each command, and with EDEN_NX2_VDEC_TRACE=1 every one, to the log too.
     void Log(HLERequestContext& ctx, std::string_view what) {
         const auto* w = ctx.CommandBuffer();
+        static const bool trace = std::getenv("EDEN_NX2_VDEC_TRACE") != nullptr;
         std::string state;
-        {
+        if (Common::Nx2VdecRecorder::Enabled() || trace) {
             std::scoped_lock lk{m_mutex};
             state = fmt::format("submitted {} out {} queued {} decoded {} free {} ready {} ended {} "
                                 "handed {}+{}",
@@ -3401,8 +3402,7 @@ private:
         if (Nx2FirstVideoCommand(GetServiceName(), ctx.GetCommand())) {
             LOG_INFO(Service, "{} TIPC {} {} (first use): words {:08x}", GetServiceName(),
                      ctx.GetCommand(), what, fmt::join(std::span<const u32>{w, 12}, " "));
-        } else if (static const bool trace = std::getenv("EDEN_NX2_VDEC_TRACE") != nullptr;
-                   trace) {
+        } else if (trace) {
             LOG_INFO(Service, "{} TIPC {} {}: [2]={:#x} [3]={:#x} [4]={:#x} [5]={:#x} | {}",
                      GetServiceName(), ctx.GetCommand(), what, w[2], w[3], w[4], w[5], state);
         } else {
