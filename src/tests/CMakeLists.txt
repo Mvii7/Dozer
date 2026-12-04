@@ -11,6 +11,7 @@ add_executable(tests
     common/fibers.cpp
     common/host_memory.cpp
     common/nx2_rtss_osd.cpp
+    common/nx2_vdec_recorder.cpp
     common/page_table.cpp
     common/param_package.cpp
     common/range_map.cpp

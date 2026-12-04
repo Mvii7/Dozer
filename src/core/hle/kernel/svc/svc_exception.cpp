@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cctype>
+#include "common/nx2_vdec_recorder.h"
 #include "core/core.h"
 #include "core/debugger/debugger.h"
 #include "core/hle/kernel/k_process.h"
@@ -108,6 +109,7 @@ void Break(Core::System& system, BreakReason reason, u64 info1, u64 info2) {
         handle_debug_buffer(info1, info2);
 
         system.CurrentPhysicalCore().LogBacktrace(system.Kernel());
+        Common::Nx2VdecRecorder::Dump("the guest broke execution");
     }
 
     const bool should_break = !notification_only;
