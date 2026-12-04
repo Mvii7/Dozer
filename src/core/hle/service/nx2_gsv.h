@@ -4049,7 +4049,7 @@ public:
 
     ~INx2GraphicsSystemSession() override {
         if (m_syncpt_memory != nullptr) {
-            system.Host1x().GetSyncpointManager().SetGuestMirror({});
+            system.Host1x().GetSyncpointManager().ClearGuestMirror(this);
         }
         if (m_syncpt_poll) {
             system.CoreTiming().UnscheduleEvent(m_syncpt_poll);
@@ -4167,8 +4167,10 @@ private:
             // the client's TryWaitNativeSync reads this page, and a client woken by an answered
             // wait (nx2:syncpt 201) before the next poll read the old value. Yoshi and the
             // Mysterious Book's movie player then aborted on purpose (2162-0001) a few minutes in.
+            // The page is the client's own transfer memory, which the GPU doesn't cache, so the
+            // write doesn't reach the rasterizer while the syncpoint lock is held.
             system.Host1x().GetSyncpointManager().SetGuestMirror(
-                [memory = m_syncpt_memory, values = m_syncpt_ro + SyncptValuesOffset,
+                this, [memory = m_syncpt_memory, values = m_syncpt_ro + SyncptValuesOffset,
                  count = std::min(m_syncpt_count, HostSyncpoints)](u32 id, u32 value) {
                     if (id < count) {
                         memory->Write64(values + u64{id} * 8, value);

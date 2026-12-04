@@ -16,7 +16,8 @@ TEST_CASE("The guest mirror sees each increment before it is published and its a
     SyncpointManager manager;
     std::vector<u32> mirrored;
     bool published_early{};
-    manager.SetGuestMirror([&](u32 id, u32 value) {
+    int owner{};
+    manager.SetGuestMirror(&owner, [&](u32 id, u32 value) {
         REQUIRE(id == 3);
         published_early |= manager.IsReadyGuest(id, value);
         mirrored.push_back(value);
@@ -30,7 +31,7 @@ TEST_CASE("The guest mirror sees each increment before it is published and its a
     REQUIRE_FALSE(published_early);
     REQUIRE(mirrored_at_action == 2);
 
-    manager.SetGuestMirror({});
+    manager.ClearGuestMirror(&owner);
     manager.IncrementGuest(3);
     REQUIRE(mirrored.size() == 2);
     REQUIRE(manager.GetGuestSyncpointValue(3) == 3);
@@ -48,4 +49,20 @@ TEST_CASE("Guest increments wait for a stable copy of the guest values", "[video
     increment.join();
     REQUIRE(value_while_stable == 0);
     REQUIRE(manager.GetGuestSyncpointValue(0) == 1);
+}
+
+TEST_CASE("Only the session that set the guest mirror clears it", "[video_core]") {
+    SyncpointManager manager;
+    int older{};
+    int newer{};
+    u32 calls{};
+    manager.SetGuestMirror(&older, [&](u32, u32) { ++calls; });
+    manager.SetGuestMirror(&newer, [&](u32, u32) { ++calls; });
+    manager.ClearGuestMirror(&older);
+    manager.IncrementGuest(0);
+    REQUIRE(calls == 1);
+
+    manager.ClearGuestMirror(&newer);
+    manager.IncrementGuest(0);
+    REQUIRE(calls == 1);
 }

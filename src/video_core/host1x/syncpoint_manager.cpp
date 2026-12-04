@@ -62,9 +62,18 @@ void SyncpointManager::IncrementGuest(u32 syncpoint_id) {
               syncpoint_id);
 }
 
-void SyncpointManager::SetGuestMirror(GuestMirror mirror) {
+void SyncpointManager::SetGuestMirror(const void* owner, GuestMirror mirror) {
     std::scoped_lock lk(guard);
+    guest_mirror_owner = owner;
     guest_mirror = std::move(mirror);
+}
+
+void SyncpointManager::ClearGuestMirror(const void* owner) {
+    std::scoped_lock lk(guard);
+    if (guest_mirror_owner == owner) {
+        guest_mirror_owner = nullptr;
+        guest_mirror = {};
+    }
 }
 
 void SyncpointManager::IncrementHost(u32 syncpoint_id) {
