@@ -46,6 +46,7 @@ add_executable(tests
     core/system_test_context.h
     frontend_common/nx_archive.cpp
     video_core/memory_tracker.cpp
+    video_core/syncpoint_mirror.cpp
     video_core/native_qmd.cpp
     video_core/ampere_returns.cpp
     video_core/nx2_present.cpp
