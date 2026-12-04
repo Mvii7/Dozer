@@ -28,6 +28,16 @@ and `=0` brings back the 2.0.0 code path.
   not yet confirmed on the game.
 - The decoder logs each session's first 400 calls at info level with the queue state, to help
   find that abort. `EDEN_NX2_VDEC_TRACE=1` still logs every call.
+- Switch 2 syncpoints (no switch): nx2:gsv's read-only page now mirrors each guest syncpoint
+  increment before a wait armed through nx2:syncpt is answered, so the woken client no longer
+  reads an old value from the page. `nn::movie` checks the frame's sync right then, which is the
+  likely cause of the rare abort (2162-0001) in Mario Kart World and Donkey Kong Bananza
+  mid-movie. Ported from Lichii; a candidate fix, not yet confirmed on the game.
+- Recorders for the next abort (2162-0001), on by default and logged when a guest thread breaks:
+  - `EDEN_NX2_VDEC_RECORDER` (`=0` off): the video decoder's last 2048 events, with the queue
+    state, each reply, and the syncpoint waits on the decoders' syncpoints.
+  - `EDEN_NX2_GUEST_RECORDER` (`=0` off): each guest thread's last 64 SVCs and service requests,
+    so the breaking thread's last waits and replies show up next to its backtrace.
 
 ## Dozer 0.2.4 (`v0.2.4`)
 
