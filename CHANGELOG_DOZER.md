@@ -6,6 +6,29 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Dozer 0.2.5 (`v0.2.5`)
+
+- `EDEN_NX2_FRONT_QMD_UPLOAD` (on with `EDEN_NX2_FRONT_QMD`; `=0` off, `=2` shadow verify):
+  the front thread overlays still-queued inline uploads onto QMD reads, so a greater-or-equal
+  acquire on a QMD semaphore no longer drains the back thread while the descriptor is
+  patched in place. Mario Kart World's compute-heavy stretches were the case it targets.
+- Mario Kart World's compute path, aimed at its BC and compute time in the final stretch (no
+  before and after numbers yet): native compute inline uploads go in bulk transfers, a duplicate
+  QMD descriptor read is skipped, small unmodified compute uniform buffers skip the buffer
+  lookup, and repeat compute dispatches reuse a 4-entry pipeline cache and record their binds
+  and dispatch in one call.
+- `EDEN_NX2_MEMSET_HLE` also recognises Mario Kart World's SDK `memset`, so it runs as host
+  code in that title too (`EDEN_NX2_MEMSET_HLE=0` turns it off). Donkey Kong Bananza is
+  unchanged.
+- Mario Kart World's video decoder, for the rare abort (2162-0001) at the start of a video: the
+  submission-ready event stays clear while the decoder is stopped and after the end of a
+  stream, and is signalled right after a flush. Start is its own command. Submit with info
+  (command 400) reads the frame's position from its information block, and the initialize
+  variants (201, 202, 210) answer with success. Ported from Lichii and Orchid; a candidate fix,
+  not yet confirmed on the game.
+- The decoder logs each session's first 400 calls at info level with the queue state, to help
+  find that abort. `EDEN_NX2_VDEC_TRACE=1` still logs every call.
+
 ## Dozer 0.2.4 (`v0.2.4`)
 
 - `EDEN_NX2_SPARSE_FAST` (on; `=0` off): a GPU write into a Switch 2 sparse block that already
@@ -15,8 +38,7 @@ and `=0` brings back the 2.0.0 code path.
   Kong Bananza has no sparse regions.
 - `EDEN_NX2_FRONT_QMD` (split front, on by default, `=0` off): mirrors native QMD semaphore
   releases on the front thread so later greater-or-equal acquires can be satisfied without
-  draining the back thread. Also overlays still-queued inline uploads onto QMD reads
-  (`EDEN_NX2_FRONT_QMD_UPLOAD`, default `=1`, `=0` off, `=2` shadow verify).
+  draining the back thread.
 - `EDEN_NX2_STAGE_COMPUTE` and `EDEN_NX2_HLE_RENDER_ENABLE` are now on by default (`=0` off).
 
 ## Dozer 0.2.3 (`v0.2.3`)
