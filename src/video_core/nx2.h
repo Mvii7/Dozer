@@ -26,10 +26,11 @@ namespace Tegra {
 inline std::atomic<bool> g_nx2_ampere{false};
 
 // EDEN_NX2_MEMBAR=1 (off by default, any vendor): the Ampere puller's MEM_OP_D MEMBAR (operation 5)
-// records a real memory barrier (RasterizerInterface::Nx2Membar) and WaitForIdle waits with every
-// stage it waited for as the destination, plus a memory barrier, instead of TOP_OF_PIPE without
-// one (57ffa55a8 does both on AMD's Windows driver only). An experiment against the black core and
-// white halo (H1): draws after a barrier must see GPU-written vertex, index and indirect data.
+// records a real memory barrier (RasterizerInterface::Nx2Membar) and WaitForIdle's barrier has
+// every stage it waited for as the destination (57ffa55a8 does both on AMD's Windows driver only).
+// WaitForIdle's memory barrier itself no longer needs it (EDEN_NX2_COMPUTE_ORDER). An experiment
+// against the black core and white halo (H1): draws after a barrier must see GPU-written vertex,
+// index and indirect data.
 inline bool Nx2MembarEnabled() {
     static const bool enabled = [] {
         const char* text = std::getenv("EDEN_NX2_MEMBAR");

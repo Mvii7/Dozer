@@ -182,9 +182,9 @@ private:
     /// buffer pages, staging pool) and writes the "nx2 reactive:" line. From TickFrame.
     void ReportReactiveStats();
 
-    /// EDEN_NX2_MEMBAR: WaitForIdle's event wait with `flags` as the destination and a memory
-    /// barrier; `membar`: for Nx2Membar (counted apart). The caller signals the ordering (on B
-    /// with cut c, where C records this).
+    /// EDEN_NX2_MEMBAR: a pipeline barrier over WaitForIdle's stages, `flags` as the destination,
+    /// with a memory barrier; `membar`: for Nx2Membar (counted apart). The caller signals the
+    /// ordering (on B with cut c, where C records this).
     void Nx2Barrier(VkPipelineStageFlags flags, bool membar);
     /// Nx2Membar's query notice and barrier (C's half with cut c, as WaitForIdleRecord).
     void Nx2MembarRecord();

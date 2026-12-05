@@ -395,6 +395,19 @@ void NoteDmaWrite(GPUVAddr address, u64 size) {
     }
 }
 } // namespace Diagnostics
+
+/// Whether compute writes are ordered before later draws, indirect reads and wait-for-idles
+/// with memory barriers. Without one Vulkan makes no GPU write visible to later reads; NVIDIA's
+/// driver often showed them anyway. EDEN_NX2_COMPUTE_ORDER=0: AMD only, as before.
+bool OrdersGpuWrites(const Device& device) {
+    static const bool all_vendors = [] {
+        const char* value = std::getenv("EDEN_NX2_COMPUTE_ORDER");
+        return value == nullptr || value[0] != '0';
+    }();
+    const VkDriverId driver_id = device.GetDriverID();
+    return all_vendors || driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
+           driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE || driver_id == VK_DRIVER_ID_MESA_RADV;
+}
 } // Anonymous namespace
 
 RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra::GPU& gpu_,
@@ -2028,12 +2041,9 @@ void RasterizerVulkan::DispatchCompute() {
         texture_cache.PublishComputeCollisionImage(index);
     };
     auto indirect_address = kepler_compute->GetIndirectComputeAddress();
-    // Earlier writes must be visible to the dispatch. On AMD that includes its indirect arguments,
-    // and what it writes must reach the next render pass.
-    const VkDriverId dispatch_driver_id = device.GetDriverID();
-    const bool is_amd_dispatch = dispatch_driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
-                                 dispatch_driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
-                                 dispatch_driver_id == VK_DRIVER_ID_MESA_RADV;
+    // Earlier writes must be visible to the dispatch, its indirect arguments included, and what
+    // it writes must reach the next render pass.
+    const bool orders_writes = OrdersGpuWrites(device);
     static constexpr VkMemoryBarrier READ_BARRIER{
         .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
         .pNext = nullptr,
@@ -2041,8 +2051,8 @@ void RasterizerVulkan::DispatchCompute() {
         .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
     };
     const VkPipelineStageFlags dst_stages =
-        is_amd_dispatch ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-                        : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+        orders_writes ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                      : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     if (indirect_address) {
         // DispatchIndirect
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
@@ -2050,7 +2060,7 @@ void RasterizerVulkan::DispatchCompute() {
         const auto [buffer, offset] =
             buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
         scheduler.RequestOutsideRenderPassOperationContext();
-        if (is_amd_dispatch) {
+        if (orders_writes) {
             scheduler.NoteComputeWrites();
         }
         const bool bind_descriptor_buffer =
@@ -2075,7 +2085,7 @@ void RasterizerVulkan::DispatchCompute() {
         return;
     }
     scheduler.RequestOutsideRenderPassOperationContext();
-    if (is_amd_dispatch) {
+    if (orders_writes) {
         scheduler.NoteComputeWrites();
     }
     const bool bind_descriptor_buffer =
@@ -2778,9 +2788,7 @@ void RasterizerVulkan::WaitForIdleRecord() {
         return;
     }
     scheduler.RequestOutsideRenderPassOperationContext();
-    const VkDriverId driver_id = device.GetDriverID();
-    if (driver_id != VK_DRIVER_ID_AMD_PROPRIETARY && driver_id != VK_DRIVER_ID_AMD_OPEN_SOURCE &&
-        driver_id != VK_DRIVER_ID_MESA_RADV) {
+    if (!OrdersGpuWrites(device)) {
         scheduler.Record([event = *wfi_event, flags](vk::CommandBuffer cmdbuf) {
             cmdbuf.SetEvent(event, flags);
             cmdbuf.WaitEvents(event, flags, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, {}, {}, {});
@@ -2788,7 +2796,7 @@ void RasterizerVulkan::WaitForIdleRecord() {
         return;
     }
     scheduler.Record([flags](vk::CommandBuffer cmdbuf) {
-        // AMD: later work waits for the earlier work and sees its writes.
+        // Later work waits for the earlier work and sees its writes.
         static constexpr VkMemoryBarrier WFI_BARRIER{
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .pNext = nullptr,
@@ -2847,15 +2855,16 @@ void RasterizerVulkan::Nx2Barrier(VkPipelineStageFlags flags, bool membar) {
         since = now;
     }
     scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([event = *wfi_event, flags](vk::CommandBuffer cmdbuf) {
+    // A pipeline barrier, not an event wait: the event is never reset, so a wait could be met by
+    // an earlier signal and order nothing.
+    scheduler.Record([flags](vk::CommandBuffer cmdbuf) {
         static constexpr VkMemoryBarrier memory_barrier{
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
         };
-        cmdbuf.SetEvent(event, flags);
-        cmdbuf.WaitEvents(event, flags, flags, memory_barrier, {}, {});
+        cmdbuf.PipelineBarrier(flags, flags, 0, memory_barrier);
     });
 }
 
