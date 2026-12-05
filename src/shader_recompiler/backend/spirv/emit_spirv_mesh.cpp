@@ -55,6 +55,32 @@ void If(EmitContext& ctx, Id condition, Func&& body) {
     ctx.AddLabel(merge_label);
 }
 
+// Zeroes a workgroup array, each invocation taking every mesh_threads-th word.
+void ClearShared(EmitContext& ctx, Id array, u32 words) {
+    const Id counter{ctx.AddLocalVariable(ctx.TypePointer(spv::StorageClass::Function, ctx.U32[1]),
+                                          spv::StorageClass::Function)};
+    ctx.OpStore(counter, LocalInvocation(ctx));
+    const Id header{ctx.OpLabel()};
+    const Id check{ctx.OpLabel()};
+    const Id body{ctx.OpLabel()};
+    const Id next{ctx.OpLabel()};
+    const Id merge{ctx.OpLabel()};
+    ctx.OpBranch(header);
+    ctx.AddLabel(header);
+    ctx.OpLoopMerge(merge, next, spv::LoopControlMask::MaskNone);
+    ctx.OpBranch(check);
+    ctx.AddLabel(check);
+    const Id index{ctx.OpLoad(ctx.U32[1], counter)};
+    ctx.OpBranchConditional(ctx.OpULessThan(ctx.U1, index, ctx.Const(words)), body, merge);
+    ctx.AddLabel(body);
+    ctx.OpStore(SharedWord(ctx, array, index), ctx.u32_zero_value);
+    ctx.OpBranch(next);
+    ctx.AddLabel(next);
+    ctx.OpStore(counter, ctx.OpIAdd(ctx.U32[1], index, ctx.Const(ctx.mesh_threads)));
+    ctx.OpBranch(header);
+    ctx.AddLabel(merge);
+}
+
 void CopyLines(EmitContext& ctx, Id index, u32 base, u32 num_lines,
                const std::vector<EmitContext::MeshLineTarget>& targets) {
     const Id group{ctx.OpShiftRightLogical(ctx.U32[1], index, ctx.Const(5U))};
@@ -166,7 +192,10 @@ void MeshEpilogue(EmitContext& ctx) {
             std::array<Id, 3> indices;
             for (u32 element = 0; element < primitive_vertices; ++element) {
                 const Id address{ctx.OpIAdd(ctx.U32[1], byte, ctx.Const(element))};
-                indices[element] = ctx.OpLoad(ctx.U32[1], SharedWord(ctx, ctx.mesh_map, address));
+                // An index past the vertices would read an output Vulkan leaves undefined.
+                indices[element] = Clamped(
+                    ctx, ctx.OpLoad(ctx.U32[1], SharedWord(ctx, ctx.mesh_map, address)),
+                    (std::max)(mesh.max_vertices, 1U));
             }
             const Id index_type{ctx.U32[primitive_vertices]};
             const Id output_indices{ctx.TypePointer(spv::StorageClass::Output, index_type)};
@@ -243,6 +272,10 @@ void EmitMeshPrologue(EmitContext& ctx) {
     }
     If(ctx, ctx.OpIEqual(ctx.U1, LocalInvocation(ctx), ctx.u32_zero_value),
        [&] { ctx.OpStore(ctx.mesh_primitive_count, ctx.u32_zero_value); });
+    // Workgroup memory starts undefined: vertices and indices the program does not write would
+    // otherwise reach Vulkan as garbage positions.
+    ClearShared(ctx, ctx.mesh_attributes, ctx.mesh_attribute_words);
+    ClearShared(ctx, ctx.mesh_map, ctx.mesh_map_bytes);
     Barrier(ctx);
 }
 
