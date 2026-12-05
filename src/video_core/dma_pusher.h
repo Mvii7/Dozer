@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <array>
 #include <condition_variable>
 #include <optional>
@@ -121,6 +122,14 @@ struct CommandList final {
     boost::container::small_vector<CommandHeader, 512> prefetch_command_list;
     /// EDEN_NX2_PB_CHECK: hash of each entry's words when it was submitted.
     std::vector<u64> submit_hashes;
+    /// EDEN_NX2_PB_SNAPSHOT: the entries' words when they were submitted, each entry's at
+    /// submitted_offsets[i] (NotSubmitted: not copied), executed instead of the memory, which the
+    /// game may already be refilling for a later frame.
+    static constexpr u32 NotSubmitted = ~0U;
+    std::vector<CommandHeader> submitted_words;
+    std::vector<u32> submitted_offsets;
+    /// DmaPusher::Suspensions() when the words were copied.
+    u64 snapshot_suspensions{};
 };
 
 /// FNV-1a over pushbuffer words (EDEN_NX2_PB_CHECK).
@@ -192,6 +201,23 @@ public:
     void FlushGpuWrittenCommands(GPUVAddr address, size_t size);
     /// Whether the GPU wrote a page of the range lately (Tegra::Nx2RecentlyGpuWritten).
     bool IsGpuWrittenRange(GPUVAddr address, size_t size) const;
+    /// Counts the times the channel waited on an acquire: odd while it waits. Lists copied while
+    /// it waited, or before a wait since, are read from memory: the game may write the commands
+    /// they run before it releases the acquire.
+    [[nodiscard]] u64 Suspensions() const {
+        return suspensions.load(std::memory_order_acquire);
+    }
+    void NoteSuspended() {
+        if ((suspensions.load(std::memory_order_relaxed) & 1) == 0) {
+            suspensions.fetch_add(1, std::memory_order_release);
+        }
+    }
+    void NoteResumed() {
+        if ((suspensions.load(std::memory_order_relaxed) & 1) != 0) {
+            suspensions.fetch_add(1, std::memory_order_release);
+        }
+    }
+    std::atomic<u64> suspensions{};
     /// Notes the semaphore an engine method sent to the split's back may release
     /// (GpuSplit::NoteSemaphoreWrite): a copy's release, or the reports and macros of the 3D and
     /// compute engines when they run on the back.

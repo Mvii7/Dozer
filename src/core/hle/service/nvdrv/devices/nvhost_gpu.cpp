@@ -21,6 +21,7 @@
 #include "core/hle/service/nvdrv/nvdrv.h"
 #include "core/memory.h"
 #include "video_core/control/channel_state.h"
+#include "video_core/memory_manager.h"
 #include "video_core/engines/puller.h"
 #include "video_core/gpu.h"
 #include "video_core/host1x/host1x.h"
@@ -441,6 +442,37 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
                 system.ApplicationMemory().ReadBlock(entry.addr.Value(), words.data(),
                                                      words.size() * sizeof(u32));
                 entries.submit_hashes.push_back(Tegra::HashPushbufferWords(words));
+            }
+        }
+        // The GPU thread reaches this work frames after the game submitted it, and the game may
+        // refill command memory it already submitted meanwhile: draws would run with a later
+        // frame's words. Keep the words as submitted (as Lichii cce6d44a; DmaPusher::Step reads
+        // memory where they may be newer). EDEN_NX2_PB_SNAPSHOT=0: execute from memory.
+        static const bool snapshot = [] {
+            const char* value = std::getenv("EDEN_NX2_PB_SNAPSHOT");
+            return value == nullptr || value[0] != '0';
+        }();
+        if (snapshot && channel_state->memory_manager && channel_state->payload) {
+            // Before the copy: a wait that starts during it counts as one after it.
+            entries.snapshot_suspensions = channel_state->payload->dma_pusher.Suspensions();
+            size_t words = 0;
+            for (const auto& entry : entries.command_lists) {
+                words += entry.size;
+            }
+            entries.submitted_words.resize(words);
+            entries.submitted_offsets.reserve(entries.command_lists.size());
+            size_t offset = 0;
+            for (const auto& entry : entries.command_lists) {
+                const u64 bytes = u64{entry.size} * sizeof(u32);
+                // A queued map would make the copy read memory the entry is not on yet.
+                if (system.GPU().IsMapPending(entry.addr, bytes)) {
+                    entries.submitted_offsets.push_back(Tegra::CommandList::NotSubmitted);
+                } else {
+                    entries.submitted_offsets.push_back(static_cast<u32>(offset));
+                    channel_state->memory_manager->ReadBlockUnsafe(
+                        entry.addr, entries.submitted_words.data() + offset, bytes);
+                }
+                offset += entry.size;
             }
         }
     }

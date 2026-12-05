@@ -126,8 +126,10 @@ bool DmaPusher::Step() {
         return false;
     }
     if (!puller.ResumeAcquire(*this)) {
+        NoteSuspended();
         return false;
     }
+    NoteResumed();
 
     CommandList& command_list = dma_pushbuffer.front();
 
@@ -145,6 +147,7 @@ bool DmaPusher::Step() {
         command_resume_offset +=
             ProcessCommands(commands.subspan(command_resume_offset), command_resume_offset);
         if (puller.HasPendingAcquire()) {
+            NoteSuspended();
             return false;
         }
         command_resume_offset = 0;
@@ -314,16 +317,38 @@ bool DmaPusher::Step() {
             command_resume_offset +=
                 ProcessCommands(commands.subspan(command_resume_offset), command_resume_offset);
         } else {
+            const size_t bytes = size_t{header.size} * sizeof(u32);
             if (!indirect_record) {
-                FlushGpuWrittenCommands(dma_state.dma_get, size_t{header.size} * sizeof(u32));
+                FlushGpuWrittenCommands(dma_state.dma_get, bytes);
             }
-            Tegra::Memory::GpuGuestMemory<Tegra::CommandHeader, Tegra::Memory::GuestMemoryFlags::UnsafeRead>headers(memory_manager, dma_state.dma_get, header.size, &command_headers);
-            const std::span<const CommandHeader> commands{headers.data(), headers.size()};
-            RecordParsedEntry(header, commands);
-            command_resume_offset +=
-                ProcessCommands(commands.subspan(command_resume_offset), command_resume_offset);
+            // The words as submitted, unless the entry resumes, the GPU writes it, the copy was
+            // skipped or the channel waited on an acquire since the copy (as Lichii cce6d44a and
+            // its later rules).
+            const u32 submitted_offset =
+                dma_pushbuffer_subindex < command_list.submitted_offsets.size()
+                    ? command_list.submitted_offsets[dma_pushbuffer_subindex]
+                    : CommandList::NotSubmitted;
+            const bool submitted = command_resume_offset == 0 &&
+                                   submitted_offset != CommandList::NotSubmitted &&
+                                   (command_list.snapshot_suspensions & 1) == 0 &&
+                                   command_list.snapshot_suspensions == Suspensions() &&
+                                   !indirect_record &&
+                                   !IsGpuWrittenRange(dma_state.dma_get, bytes);
+            if (submitted) {
+                const std::span<const CommandHeader> commands{
+                    command_list.submitted_words.data() + submitted_offset, header.size};
+                RecordParsedEntry(header, commands);
+                command_resume_offset += ProcessCommands(commands, 0);
+            } else {
+                Tegra::Memory::GpuGuestMemory<Tegra::CommandHeader, Tegra::Memory::GuestMemoryFlags::UnsafeRead>headers(memory_manager, dma_state.dma_get, header.size, &command_headers);
+                const std::span<const CommandHeader> commands{headers.data(), headers.size()};
+                RecordParsedEntry(header, commands);
+                command_resume_offset +=
+                    ProcessCommands(commands.subspan(command_resume_offset), command_resume_offset);
+            }
         }
         if (puller.HasPendingAcquire()) {
+            NoteSuspended();
             return false;
         }
         command_resume_offset = 0;

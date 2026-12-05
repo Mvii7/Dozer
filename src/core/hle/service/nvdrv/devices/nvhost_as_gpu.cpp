@@ -249,7 +249,8 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
                        ? std::make_shared<Kernel::KScopedAutoObject<Kernel::KProcess>>(
                              system.Kernel(), session->process)
                        : nullptr;
-    system.GPU().RunInOrder(
+    system.GPU().MapInOrder(
+        gpu_address, size,
         [gmmu = gmmu.get(), &smmu = system.Host1x().MemoryManager(), process = std::move(process),
          asid = session->asid, gpu_address, cpu_address, device_address, size] {
             if (process) {
@@ -257,8 +258,7 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
                                   device_address, cpu_address, size);
             }
             gmmu->Map(gpu_address, device_address, size, Tegra::PTEKind::PITCH, false);
-        },
-        true);
+        });
     LOG_DEBUG(Service_NVDRV, "Switch 2 GPU mapping {:#x}+{:#x} -> CPU {:#x}", gpu_address, size,
               cpu_address);
 }
@@ -342,11 +342,11 @@ void nvhost_as_gpu::Nx2Sparse(u64 gpu_address, u64 size, bool create) {
         return;
     }
     nx2_sparse_ranges[gpu_address] = {size, device_address};
-    system.GPU().RunInOrder(
-        [gmmu = gmmu.get(), gpu_address, device_address, size] {
-            gmmu->Map(gpu_address, device_address, size, Tegra::PTEKind::PITCH, false);
-        },
-        true);
+    system.GPU().MapInOrder(gpu_address, size,
+                            [gmmu = gmmu.get(), gpu_address, device_address, size] {
+                                gmmu->Map(gpu_address, device_address, size,
+                                          Tegra::PTEKind::PITCH, false);
+                            });
     LOG_DEBUG(Service_NVDRV, "Switch 2 sparse region {:#x}+{:#x} -> device {:#x}", gpu_address,
               size, device_address);
 }

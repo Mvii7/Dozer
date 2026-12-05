@@ -375,6 +375,38 @@ struct GPU::Impl {
         gpu_thread.Run(std::move(func), is_async, front_waits);
     }
 
+    void MapInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func) {
+        u64 id{};
+        {
+            std::scoped_lock lk{pending_maps_mutex};
+            id = ++pending_map_ids;
+            pending_maps.push_back({id, gpu_addr, size});
+        }
+        gpu_thread.Run(
+            [this, id, func = std::move(func)] {
+                func();
+                std::scoped_lock lk{pending_maps_mutex};
+                std::erase_if(pending_maps, [id](const PendingMap& map) { return map.id == id; });
+            },
+            is_async, true);
+    }
+
+    bool IsMapPending(GPUVAddr gpu_addr, u64 size) {
+        std::scoped_lock lk{pending_maps_mutex};
+        return std::ranges::any_of(pending_maps, [&](const PendingMap& map) {
+            return map.address < gpu_addr + size && gpu_addr < map.address + map.size;
+        });
+    }
+
+    struct PendingMap {
+        u64 id;
+        GPUVAddr address;
+        u64 size;
+    };
+    std::mutex pending_maps_mutex;
+    std::vector<PendingMap> pending_maps;
+    u64 pending_map_ids{};
+
     /// Notify rasterizer that any caches of the specified region should be flushed to Switch memory
     void FlushRegion(DAddr addr, u64 size) {
         gpu_thread.FlushRegion(addr, size, is_async);
@@ -802,6 +834,14 @@ void GPU::FlushRegion(DAddr addr, u64 size) {
 
 void GPU::RunInOrder(std::function<void()>&& func, bool front_waits) {
     impl->RunInOrder(std::move(func), front_waits);
+}
+
+void GPU::MapInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func) {
+    impl->MapInOrder(gpu_addr, size, std::move(func));
+}
+
+bool GPU::IsMapPending(GPUVAddr gpu_addr, u64 size) {
+    return impl->IsMapPending(gpu_addr, size);
 }
 
 void GPU::InvalidateRegion(DAddr addr, u64 size, bool preserve_gpu_writes) {
