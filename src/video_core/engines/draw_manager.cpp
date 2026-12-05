@@ -11,6 +11,7 @@
 #include <unordered_map>
 #include <vector>
 #include <algorithm>
+#include <array>
 
 #include <fmt/ranges.h>
 
@@ -345,14 +346,25 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
     const auto& regs = maxwell3d.regs;
     const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
     auto& memory = maxwell3d.GetMemoryManager();
-    static std::unordered_map<u64, bool> matches;
-    auto [it, inserted] = matches.try_emplace(vs, false);
-    if (inserted) {
+    // Shaders are loaded into memory that held others before, so an address is scanned again
+    // whenever its first instruction changes.
+    struct Scan {
+        std::array<u32, 4> head{};
+        bool match{};
+    };
+    static std::unordered_map<u64, Scan> matches;
+    std::array<u32, 4> head{};
+    if (vs != 0 && memory.IsFullyMappedRange(vs, sizeof(head))) {
+        memory.ReadBlockUnsafe(vs, head.data(), sizeof(head));
+    }
+    auto [it, inserted] = matches.try_emplace(vs);
+    if (inserted || it->second.head != head) {
+        it->second = Scan{.head = head, .match = false};
         std::vector<u32> code(0x1000 / sizeof(u32));
         if (vs != 0 && memory.IsFullyMappedRange(vs, 0x1000)) {
             memory.ReadBlockUnsafe(vs, code.data(), 0x1000);
-            it->second = std::ranges::search(code, pattern).begin() != code.end();
-            if (it->second) {
+            it->second.match = std::ranges::search(code, pattern).begin() != code.end();
+            if (it->second.match) {
                 LOG_INFO(HW_GPU, "Tracing draws of the vertex program at {:#x}", vs);
             }
         }
@@ -367,7 +379,7 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
                      matches.size(), draws, indirect_draws, failed);
         }
     };
-    if (!it->second) {
+    if (!it->second.match) {
         report();
         return;
     }
