@@ -136,6 +136,8 @@ inline constexpr u32 MaxDrawArgWords = 6;
 
 /// The words of `args` a draw of its command reads, to `out` (MaxDrawArgWords room); returns how
 /// many. Word 0: command, is_indexed and topology in bits 0-23, then per command
+/// Word 0 bit 24 is set for a mesh draw (vkCmdDrawMeshTasksEXT; num_vertices is the task
+/// workgroup count).
 ///   Direct:        word 0 bits 32-63 first_index; base_instance, num_instances; base_vertex,
 ///                  num_vertices (three words; 72 bytes unpacked, k2hiz)
 ///   Indirect, ByteCount: word 0 bits 32-63 stride; indirect_buffer; indirect_offset;
@@ -144,7 +146,7 @@ inline constexpr u32 MaxDrawArgWords = 6;
 ///   None:          word 0 alone
 [[nodiscard]] inline u32 PackDrawArgs(const DrawArgs& args, u64* out) noexcept {
     const u64 flags = u64{static_cast<u8>(args.command)} | (u64{args.is_indexed ? 1u : 0u} << 8) |
-                      (u64{args.topology} << 16);
+                      (u64{args.topology} << 16) | (u64{args.reserved & 1u} << 24);
     switch (args.command) {
     case DrawCommand::Direct:
         out[0] = flags | (u64{args.first_index} << 32);
@@ -182,6 +184,7 @@ inline constexpr u32 MaxDrawArgWords = 6;
     args.command = static_cast<DrawCommand>(w0 & 0xff);
     args.is_indexed = ((w0 >> 8) & 1) != 0;
     args.topology = static_cast<u8>(w0 >> 16);
+    args.reserved = static_cast<u8>((w0 >> 24) & 1);
     const auto need = [&](size_t count) {
         if (words.size() != count) [[unlikely]] {
             std::abort();

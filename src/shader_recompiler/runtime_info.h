@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <bitset>
 #include <map>
 #include <optional>
 #include <vector>
@@ -85,6 +86,11 @@ struct TransformFeedbackVarying {
 struct RuntimeInfo {
     std::array<AttributeType, 32> generic_input_types{};
     VaryingState previous_stage_stores;
+    /// Generics a mesh program wrote once per primitive. The fragment stage reads them with
+    /// PerPrimitiveEXT.
+    std::bitset<32> per_primitive_generics{};
+    /// Whether a mesh program is paired with a task program (provides a task payload).
+    bool mesh_has_task{};
     std::map<IR::Attribute, IR::Attribute> previous_stage_legacy_stores_mapping;
 
     bool convert_depth_mode{};

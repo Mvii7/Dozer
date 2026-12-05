@@ -1484,7 +1484,9 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
     {
         // Light draws record this call's parameters. Inline indexes stay on the full setup.
         const auto& draw_state = maxwell3d->draw_manager.draw_state;
-        BeginLightDraw(false, LightShapeOk(draw_state, instance_count, is_indexed));
+        const bool mesh{maxwell3d->GetNativeMacroEngine().native_turing &&
+                        maxwell3d->regs.IsMeshEnabled()};
+        BeginLightDraw(false, LightShapeOk(draw_state, instance_count, is_indexed) && !mesh);
     }
     TraceWindowTarget(*maxwell3d, *gpu_memory, is_indexed ? "draw-indexed" : "draw",
                       is_indexed ? maxwell3d->draw_manager.draw_state.index_buffer.count
@@ -1599,8 +1601,18 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const auto& draw_state = maxwell3d->draw_manager.draw_state;
         const u32 num_instances{instance_count};
         const DrawParams draw_params{MakeDrawParams(draw_state, num_instances, is_indexed)};
+        const bool mesh{maxwell3d->GetNativeMacroEngine().native_turing &&
+                        maxwell3d->regs.IsMeshEnabled()};
 
-        scheduler.Record([draw_params](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([draw_params, mesh](vk::CommandBuffer cmdbuf) {
+            if (mesh) {
+                // The draw count is the number of task workgroups (one mesh workgroup when there
+                // is no task). An empty launch is a no-op.
+                if (draw_params.num_vertices != 0) {
+                    cmdbuf.DrawMeshTasksEXT(draw_params.num_vertices, 1, 1);
+                }
+                return;
+            }
             if (draw_params.is_indexed) {
                 cmdbuf.DrawIndexed(draw_params.num_vertices, draw_params.num_instances,
                                    draw_params.first_index, draw_params.base_vertex,
@@ -1634,6 +1646,14 @@ void RasterizerVulkan::DrawIndirect() {
     }
     if (SplitOnB()) [[unlikely]] {
         DrawIndirectB();
+        return;
+    }
+    if (maxwell3d->GetNativeMacroEngine().native_turing && maxwell3d->regs.IsMeshEnabled()) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            LOG_WARNING(Render_Vulkan, "Indirect mesh draws are not supported; skipping");
+        }
         return;
     }
     if (split_draws) [[unlikely]] {
@@ -4940,10 +4960,12 @@ void RasterizerVulkan::DrawB(bool is_indexed, u32 instance_count) {
     Tegra::Engines::Maxwell3D& mb = EngineB();
     // B's replica holds the draw's side state (the proxy's event record).
     const auto& draw_state = mb.draw_manager.draw_state;
-    const bool shape_ok = LightShapeOk(draw_state, instance_count, is_indexed);
+    const bool mesh{mb.GetNativeMacroEngine().native_turing && mb.regs.IsMeshEnabled()};
+    const bool shape_ok = LightShapeOk(draw_state, instance_count, is_indexed) && !mesh;
     const DrawParams draw_params{MakeDrawParams(draw_state, instance_count, is_indexed)};
     StageDrawParams params{};
     params.command = StageCommand::Direct;
+    params.reserved = mesh ? u8{1} : u8{0};
     params.base_instance = draw_params.base_instance;
     params.num_instances = draw_params.num_instances;
     params.base_vertex = draw_params.base_vertex;
@@ -4956,6 +4978,14 @@ void RasterizerVulkan::DrawB(bool is_indexed, u32 instance_count) {
 void RasterizerVulkan::DrawIndirectB() {
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
     Tegra::Engines::Maxwell3D& mb = EngineB();
+    if (mb.GetNativeMacroEngine().native_turing && mb.regs.IsMeshEnabled()) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            LOG_WARNING(Render_Vulkan, "Indirect mesh draws are not supported; skipping");
+        }
+        return;
+    }
     const auto& indirect = mb.draw_manager.indirect_state;
     const bool shape_ok = indirect.is_indexed && !indirect.include_count &&
                           !indirect.is_byte_count &&
@@ -6108,7 +6138,13 @@ void RasterizerVulkan::RecordStageDraw(const StageDrawParams& params) {
             .first_index = params.first_index,
             .is_indexed = params.is_indexed,
         };
-        scheduler.Record([draw_params](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([draw_params, mesh = params.reserved != 0](vk::CommandBuffer cmdbuf) {
+            if (mesh) {
+                if (draw_params.num_vertices != 0) {
+                    cmdbuf.DrawMeshTasksEXT(draw_params.num_vertices, 1, 1);
+                }
+                return;
+            }
             if (draw_params.is_indexed) {
                 cmdbuf.DrawIndexed(draw_params.num_vertices, draw_params.num_instances,
                                    draw_params.first_index, draw_params.base_vertex,
