@@ -839,16 +839,29 @@ private:
 
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
 
+    /// How StorageBufferBinding sizes a binding: from the word after the pointer when it is a
+    /// size, or, for a native (Switch 2) graphics pointer, from the mapping (`Bare`), where a
+    /// declared NVN slot size may only extend a read-only binding (`BareSized`).
+    enum class StorageSizing : u8 { SizeWord, Bare, BareSized };
+
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                               bool is_written) const;
+                                               bool is_written,
+                                               StorageSizing sizing = StorageSizing::SizeWord) const;
 
     /// StorageBufferBinding from the two words already read at ssbo_addr (gpu_addr non-zero).
     [[nodiscard]] Binding StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword,
-                                                 u32 cbuf_index, bool is_written) const;
+                                                 u32 cbuf_index, bool is_written,
+                                                 StorageSizing sizing) const;
 
     /// StorageBufferBinding through storage_binding_memo (EDEN_NX2_SSBO_MEMO).
     [[nodiscard]] Binding MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                   bool is_written);
+                                                   bool is_written,
+                                                   StorageSizing sizing = StorageSizing::SizeWord);
+
+    /// The sizing of a graphics stage's storage buffer whose pointer is at cbuf_offset in
+    /// constant buffer cbuf_index.
+    [[nodiscard]] StorageSizing GraphicsStorageSizing(size_t stage, u32 cbuf_index,
+                                                      u32 cbuf_offset, bool is_written) const;
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);
@@ -1013,6 +1026,7 @@ private:
         size_t owner;
         Binding binding;
         bool is_written;
+        StorageSizing sizing;
     };
     static constexpr size_t STORAGE_BINDING_MEMO_SIZE = 256;
     std::array<StorageBindingMemo, STORAGE_BINDING_MEMO_SIZE> storage_binding_memo{};
