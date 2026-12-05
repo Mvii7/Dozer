@@ -1390,9 +1390,17 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
 
     const auto& cbufs = launch_desc.const_buffer_config;
     const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
+    // A native (Switch 2) compute program's pointer is bare: the word after it is another
+    // parameter (a dimension, stride or texture handle), not an NVN buffer size (as Lichii
+    // 2e12e0de). EDEN_NX2_BARE_COMPUTE_SSBO=0 takes it as a size again.
+    static const bool bare_compute = [] {
+        const char* value = std::getenv("EDEN_NX2_BARE_COMPUTE_SSBO");
+        return value == nullptr || value[0] != '0';
+    }();
+    const bool bare = bare_compute && kepler_compute->IsNativeMode();
     channel_state->compute_storage_buffers[ssbo_index] =
-        g_nx2_ssbo_memo ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written)
-                        : StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+        g_nx2_ssbo_memo ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written, bare)
+                        : StorageBufferBinding(ssbo_addr, cbuf_index, is_written, bare);
 }
 
 template <class P>
@@ -4017,7 +4025,7 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                             bool is_written) const {
+                                             bool is_written, bool bare) const {
     const GPUVAddr gpu_addr = gpu_memory->Read<u64>(ssbo_addr);
 
     if (gpu_addr == 0) {
@@ -4025,12 +4033,12 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
     }
 
     const u64 next_qword = gpu_memory->Read<u64>(ssbo_addr + 8);
-    return StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written);
+    return StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written, bare);
 }
 
 template <class P>
 Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                 bool is_written) {
+                                                 bool is_written, bool bare) {
     // EDEN_NX2_SSBO_MEMO: each draw resolved every storage buffer again (~1.4% of the split back
     // on the wide view, mostly GetMemoryLayoutSize: a lock and a range map walk). The constant
     // buffer words are still read every time; only what they resolve to is remembered.
@@ -4051,11 +4059,13 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
         LOG_INFO(HW_GPU, "Storage binding memo: {} of {} bindings reused", reused, bindings);
     }
     if (memo.gpu_addr == gpu_addr && memo.next_qword == next_qword &&
-        memo.map_epoch == map_epoch && memo.owner == owner && memo.is_written == is_written) {
+        memo.map_epoch == map_epoch && memo.owner == owner && memo.is_written == is_written &&
+        memo.bare == bare) {
         ++reused;
         return memo.binding;
     }
-    const Binding binding = StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written);
+    const Binding binding =
+        StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written, bare);
     if (binding.buffer_id != NULL_BUFFER_ID) {
         memo = StorageBindingMemo{
             .gpu_addr = gpu_addr,
@@ -4064,6 +4074,7 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
             .owner = owner,
             .binding = binding,
             .is_written = is_written,
+            .bare = bare,
         };
     }
     return binding;
@@ -4071,7 +4082,7 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword, u32 cbuf_index,
-                                               bool is_written) const {
+                                               bool is_written, bool bare) const {
     const int fast = Nx2SsboFast();
     const auto layout_size = [&]() -> u64 {
         if (fast == 0) {
@@ -4107,10 +4118,27 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
         const bool next_qword_is_size = static_cast<u32>(next_qword >> 32) == 0 &&
                                         packed_size != 0 &&
                                         packed_size <= memory_layout_size;
+        const u32 mapped = (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
+        if (bare) {
+            // Stop where the mapping or its device range does.
+            const u32 size = static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr, mapped));
+            if (next_qword_is_size && packed_size < size) {
+                // Taken as a size, the word would have cut this binding short.
+                static std::atomic<u32> reports{};
+                if (reports.fetch_add(1, std::memory_order_relaxed) < 32) {
+                    LOG_INFO(HW_GPU,
+                             "Native compute {} storage buffer {:#x}: {:#x} bytes from its mapping, "
+                             "the word after its pointer ({:#x}) would have bound {:#x}",
+                             is_written ? "written" : "read", gpu_addr, size, next_qword,
+                             packed_size);
+                }
+            }
+            return size;
+        }
         if (next_qword_is_size) {
             return packed_size;
         }
-        return (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
+        return mapped;
     }();
 
     // Alignment only applies to the offset of the buffer
