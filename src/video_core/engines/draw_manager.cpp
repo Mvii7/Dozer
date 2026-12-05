@@ -12,6 +12,8 @@
 #include <vector>
 #include <algorithm>
 
+#include <fmt/ranges.h>
+
 #include "common/settings.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/maxwell_3d.h"
@@ -317,7 +319,7 @@ namespace {
 // buffers are fully mapped. Logs the first failures in full and a count every 10 s. Shader
 // addresses change between sessions, so the program is found by its code.
 void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_state,
-               bool draw_indexed, u32 instance_count) {
+               bool draw_indexed, u32 instance_count, bool indirect) {
     static const std::vector<u32> pattern = [] {
         std::vector<u32> words;
         if (const char* value = std::getenv("EDEN_NX2_TRACE_VS")) {
@@ -330,11 +332,16 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
                 cursor = *end == ',' ? end + 1 : end;
             }
         }
+        if (!words.empty()) {
+            LOG_INFO(HW_GPU, "Tracing draws of vertex programs containing {:08x}", fmt::join(words, " "));
+        }
         return words;
     }();
     if (pattern.empty()) {
         return;
     }
+    static u64 draws = 0, indirect_draws = 0, failed = 0, logged = 0;
+    static auto last_report = std::chrono::steady_clock::now();
     const auto& regs = maxwell3d.regs;
     const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
     auto& memory = maxwell3d.GetMemoryManager();
@@ -350,11 +357,25 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
             }
         }
     }
+    const auto report = [&] {
+        if (const auto now = std::chrono::steady_clock::now();
+            now - last_report > std::chrono::seconds{10}) {
+            last_report = now;
+            LOG_INFO(HW_GPU,
+                     "Traced draws: {} vertex programs scanned, {} draws, {} indirect, {} with "
+                     "unmapped memory",
+                     matches.size(), draws, indirect_draws, failed);
+        }
+    };
     if (!it->second) {
+        report();
         return;
     }
-    static u64 draws = 0, failed = 0, logged = 0;
-    static auto last_report = std::chrono::steady_clock::now();
+    if (indirect) {
+        ++indirect_draws;
+        report();
+        return;
+    }
     std::string failures;
     const auto check = [&](std::string_view what, u32 index, GPUVAddr address, u64 size) {
         if (size == 0 || memory.IsFullyMappedRange(address, size)) {
@@ -395,16 +416,12 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
                         draw_indexed ? "indexed" : "arrays", instance_count, failures);
         }
     }
-    if (const auto now = std::chrono::steady_clock::now();
-        now - last_report > std::chrono::seconds{10}) {
-        last_report = now;
-        LOG_INFO(HW_GPU, "Traced draws: {} draws, {} with unmapped memory", draws, failed);
-    }
+    report();
 }
 } // namespace
 
 void Maxwell3D::DrawManager::ProcessDraw(Maxwell3D& maxwell3d, bool draw_indexed, u32 instance_count) {
-    TraceDraw(maxwell3d, draw_state, draw_indexed, instance_count);
+    TraceDraw(maxwell3d, draw_state, draw_indexed, instance_count, false);
     LOG_TRACE(HW_GPU, "called, topology={}, count={}", draw_state.topology, draw_indexed ? draw_state.index_buffer.count : draw_state.vertex_buffer.count);
     // A draw without indices, vertices or instances changes nothing on the GPU, but the
     // rasterizer still binds its buffers, textures and pipeline. EDEN_NX2_SKIP_EMPTY_DRAWS=1
@@ -429,6 +446,7 @@ void Maxwell3D::DrawManager::ProcessDraw(Maxwell3D& maxwell3d, bool draw_indexed
 }
 
 void Maxwell3D::DrawManager::ProcessDrawIndirect(Maxwell3D& maxwell3d) {
+    TraceDraw(maxwell3d, draw_state, false, 0, true);
     LOG_TRACE(HW_GPU, "called, topology={}, is_indexed={}, includes_count={}, buffer_size={}, max_draw_count={}", draw_state.topology, indirect_state.is_indexed, indirect_state.include_count, indirect_state.buffer_size, indirect_state.max_draw_counts);
     UpdateTopology(maxwell3d);
     if (maxwell3d.ShouldExecute()) {
