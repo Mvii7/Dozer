@@ -467,6 +467,7 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
                 // A queued map would make the copy read memory the entry is not on yet.
                 if (system.GPU().IsMapPending(entry.addr, bytes)) {
                     entries.submitted_offsets.push_back(Tegra::CommandList::NotSubmitted);
+                    entries.has_deferred = true;
                 } else {
                     entries.submitted_offsets.push_back(static_cast<u32>(offset));
                     channel_state->memory_manager->ReadBlockUnsafe(

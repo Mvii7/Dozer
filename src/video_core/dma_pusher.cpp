@@ -125,11 +125,25 @@ bool DmaPusher::Step() {
     if (!ib_enable || dma_pushbuffer.empty()) {
         return false;
     }
+    const u64 suspensions_before = Suspensions();
     if (!puller.ResumeAcquire(*this)) {
         NoteSuspended();
         return false;
     }
     NoteResumed();
+    const u64 suspensions_after = Suspensions();
+    if (ResnapshotEnabled() && suspensions_after != suspensions_before) {
+        if (auto& split = VideoCommon::GpuSplit::Get(); split.Active()) {
+            split.Publish();
+        }
+        size_t first_entry = dma_pushbuffer_subindex + (command_resume_offset != 0 ? 1 : 0);
+        for (CommandList& list : dma_pushbuffer) {
+            if (!list.submitted_offsets.empty()) {
+                RefreshSnapshot(list, suspensions_after, first_entry);
+            }
+            first_entry = 0;
+        }
+    }
 
     CommandList& command_list = dma_pushbuffer.front();
 
@@ -137,7 +151,7 @@ bool DmaPusher::Step() {
     const size_t command_list_size = command_list.command_lists.size();
 
     if (prefetch_size == 0 && command_list_size == 0) {
-        dma_pushbuffer.pop();
+        dma_pushbuffer.pop_front();
         dma_pushbuffer_subindex = 0;
         return true;
     }
@@ -151,7 +165,7 @@ bool DmaPusher::Step() {
             return false;
         }
         command_resume_offset = 0;
-        dma_pushbuffer.pop();
+        dma_pushbuffer.pop_front();
         return true;
     }
 
@@ -371,7 +385,7 @@ bool DmaPusher::Step() {
             }
         }
         parked_methods.clear();
-        dma_pushbuffer.pop();
+        dma_pushbuffer.pop_front();
         dma_pushbuffer_subindex = 0;
     } else {
         signal_sync = command_list.command_lists[dma_pushbuffer_subindex].sync && Settings::values.sync_memory_operations.GetValue();
@@ -825,6 +839,61 @@ void DmaPusher::NoteBackSemaphore(Engines::EngineTypes type, u32 method, u32 arg
         // 64 bits (a timestamp follows).
         split.NoteSemaphoreWrite(*device + 4, 0, true);
     }
+}
+
+bool DmaPusher::ResnapshotEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_RESNAPSHOT");
+        return value == nullptr || value[0] != '0';
+    }();
+    return enabled;
+}
+
+void DmaPusher::RefreshOnPush(CommandList& list) {
+    if (list.submitted_offsets.empty()) {
+        return;
+    }
+    const u64 now = Suspensions();
+    if ((now & 1) != 0) {
+        return;
+    }
+    if (ResnapshotEnabled() && list.snapshot_suspensions != now) {
+        RefreshSnapshot(list, now, 0);
+    } else if (list.has_deferred) {
+        RefreshDeferredEntries(list);
+    }
+}
+
+void DmaPusher::RefreshSnapshot(CommandList& list, u64 now, size_t first_entry) {
+    size_t offset = 0;
+    const size_t count = std::min(list.command_lists.size(), list.submitted_offsets.size());
+    for (size_t i = 0; i < count; ++i) {
+        const CommandListHeader& entry = list.command_lists[i];
+        if (i >= first_entry && offset + entry.size <= list.submitted_words.size()) {
+            memory_manager.ReadBlockUnsafe(entry.addr, list.submitted_words.data() + offset,
+                                           static_cast<size_t>(entry.size) * sizeof(u32));
+            list.submitted_offsets[i] = static_cast<u32>(offset);
+        }
+        offset += entry.size;
+    }
+    list.snapshot_suspensions = now;
+    list.has_deferred = false;
+}
+
+void DmaPusher::RefreshDeferredEntries(CommandList& list) {
+    size_t offset = 0;
+    const size_t count = std::min(list.command_lists.size(), list.submitted_offsets.size());
+    for (size_t i = 0; i < count; ++i) {
+        const CommandListHeader& entry = list.command_lists[i];
+        if (list.submitted_offsets[i] == CommandList::NotSubmitted &&
+            offset + entry.size <= list.submitted_words.size()) {
+            memory_manager.ReadBlockUnsafe(entry.addr, list.submitted_words.data() + offset,
+                                           static_cast<size_t>(entry.size) * sizeof(u32));
+            list.submitted_offsets[i] = static_cast<u32>(offset);
+        }
+        offset += entry.size;
+    }
+    list.has_deferred = false;
 }
 
 bool DmaPusher::IsGpuWrittenRange(GPUVAddr address, size_t size) const {

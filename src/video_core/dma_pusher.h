@@ -13,7 +13,7 @@
 #include <span>
 #include <vector>
 #include <boost/container/small_vector.hpp>
-#include <queue>
+#include <deque>
 
 #include "common/bit_field.h"
 #include "common/common_types.h"
@@ -130,6 +130,8 @@ struct CommandList final {
     std::vector<u32> submitted_offsets;
     /// DmaPusher::Suspensions() when the words were copied.
     u64 snapshot_suspensions{};
+    /// True when at least one entry was left NotSubmitted due to a pending GPU map.
+    bool has_deferred{};
 };
 
 /// FNV-1a over pushbuffer words (EDEN_NX2_PB_CHECK).
@@ -152,7 +154,8 @@ public:
     ~DmaPusher();
 
     void Push(CommandList&& entries) {
-        dma_pushbuffer.push(std::move(entries));
+        RefreshOnPush(entries);
+        dma_pushbuffer.push_back(std::move(entries));
     }
 
     void DispatchCalls();
@@ -224,13 +227,21 @@ public:
     void NoteBackSemaphore(Engines::EngineTypes type, u32 method, u32 argument);
     /// Downloads GPU-written macro parameters, with the records around them (one GPU wait).
     void FlushParameterWindow(GPUVAddr address, size_t size);
+    /// Refreshes a submitted list's snapshot on Push after an acquire wait or pending GPU map.
+    void RefreshOnPush(CommandList& list);
+    /// Copies the list's words from memory again from `first_entry` on, as of suspension count `now`.
+    void RefreshSnapshot(CommandList& list, u64 now, size_t first_entry = 0);
+    /// Copies entries skipped at submit due to a pending GPU map (now applied on the GPU thread).
+    void RefreshDeferredEntries(CommandList& list);
+    /// EDEN_NX2_RESNAPSHOT=0 disables resnapshotting after acquire waits.
+    [[nodiscard]] static bool ResnapshotEnabled();
 
 private:
 
 public:
     Common::ScratchBuffer<CommandHeader> command_headers; ///< Buffer for list of commands fetched at once
 
-    std::queue<CommandList> dma_pushbuffer; ///< Queue of command lists to be processed
+    std::deque<CommandList> dma_pushbuffer; ///< Queue of command lists to be processed
     std::size_t dma_pushbuffer_subindex{};  ///< Index within a command list within the pushbuffer
 
     struct DmaState {
