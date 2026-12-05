@@ -189,6 +189,22 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
     DAddr device_address{};
     bool heap = false;
     bool reused = false;
+    // A part of a range that already has an SMMU allocation (a 211/216 map into a pool, or a
+    // GPU-only region's own memory mapped back after a 216 unmap) uses that allocation: at a
+    // second device address the caches would keep two copies of the pages, and GPU writes
+    // through one would not be seen through the other. EDEN_NX2_SHARE_DEVICE=0 turns it off.
+    static const bool share = [] {
+        const char* value = std::getenv("EDEN_NX2_SHARE_DEVICE");
+        return value == nullptr || value[0] != '0';
+    }();
+    const auto containing = [&]() -> const std::pair<const u64, std::pair<u64, DAddr>>* {
+        auto it = nx2_device_allocations.upper_bound(cpu_address);
+        if (!share || it == nx2_device_allocations.begin()) {
+            return nullptr;
+        }
+        --it;
+        return cpu_address + size <= it->first + it->second.first ? &*it : nullptr;
+    };
     if (const auto it = nx2_device_ranges.find({cpu_address, size}); it != nx2_device_ranges.end()) {
         device_address = it->second.address;
         heap = it->second.heap;
@@ -197,6 +213,17 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
         device_address = session->mapper->Map(cpu_address, size);
         heap = true;
         reused = true;
+    } else if (const auto* allocation = containing()) {
+        device_address = allocation->second.second + (cpu_address - allocation->first);
+        reused = true;
+        nx2_device_ranges[{cpu_address, size}] = {device_address, false, true, allocation->second.second};
+        static std::atomic<u32> reports{};
+        if (reports.fetch_add(1, std::memory_order_relaxed) < 32) {
+            LOG_INFO(Service_NVDRV,
+                     "Switch 2 GPU mapping {:#x}+{:#x}: CPU {:#x} shares the device range of "
+                     "CPU {:#x}+{:#x}",
+                     gpu_address, size, cpu_address, allocation->first, allocation->second.first);
+        }
     } else {
         auto& smmu = system.Host1x().MemoryManager();
         device_address = smmu.Allocate(Common::AlignUp(size, 0x20000));
@@ -206,8 +233,9 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
             return;
         }
         smmu.Map(device_address, cpu_address, size, session->asid, true);
+        nx2_device_allocations.emplace(cpu_address, std::make_pair(size, device_address));
     }
-    nx2_device_ranges[{cpu_address, size}] = {device_address, heap};
+    nx2_device_ranges.try_emplace({cpu_address, size}, Nx2DeviceRange{device_address, heap});
     Nx2GpuMemoryRegistry::Get().RecordDeviceRange(cpu_address, size, device_address);
     // In GPU-thread order, as the unmaps are: applied at once, a queued unmap of the same
     // address would run afterwards and remove this mapping. With the GPU thread split, the front
@@ -253,6 +281,20 @@ void nvhost_as_gpu::Nx2Release(u64 cpu_address, u64 size) {
     }
     const Nx2DeviceRange range = it->second;
     nx2_device_ranges.erase(it);
+    if (range.shared) {
+        return; // the allocation it is part of stays
+    }
+    if (!range.heap) {
+        if (const auto allocation = nx2_device_allocations.find(cpu_address);
+            allocation != nx2_device_allocations.end() &&
+            allocation->second.second == range.address) {
+            nx2_device_allocations.erase(allocation);
+            // The parts that shared it go with it.
+            std::erase_if(nx2_device_ranges, [&](const auto& entry) {
+                return entry.second.shared && entry.second.parent == range.address;
+            });
+        }
+    }
     auto* session = container.GetSession(nx2_session);
     auto* const mapper = range.heap && session != nullptr ? session->mapper.get() : nullptr;
     auto& smmu = system.Host1x().MemoryManager();

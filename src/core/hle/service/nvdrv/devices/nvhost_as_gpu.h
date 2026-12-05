@@ -238,8 +238,11 @@ private:
     struct Nx2DeviceRange {
         DAddr address;
         bool heap; ///< Mapped through the session's heap mapper (else an SMMU allocation)
+        bool shared{}; ///< Part of the SMMU allocation at device address `parent`
+        DAddr parent{};
     };
     std::map<std::pair<u64, u64>, Nx2DeviceRange> nx2_device_ranges;
+    std::map<u64, std::pair<u64, DAddr>> nx2_device_allocations; ///< CPU start -> (size, device)
     void Nx2Release(u64 cpu_address, u64 size);
 
     // Switch 2 sparse regions: a device range per region, mapped for the GPU when it's created;
