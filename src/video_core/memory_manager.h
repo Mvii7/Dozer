@@ -161,9 +161,9 @@ public:
     };
     [[nodiscard]] BackingCheck CheckBacking(GPUVAddr gpu_addr, std::size_t size) const;
 
-    /// Bumped by every change to the page table, and the device memory's translations.
+    /// MappingEpoch and the device memory's translation generation.
     [[nodiscard]] std::pair<u64, u64> MapGenerations() const noexcept {
-        return {map_generation.load(std::memory_order_acquire), memory.TranslationGeneration()};
+        return {MappingEpoch(), memory.TranslationGeneration()};
     }
 
     /**
@@ -294,7 +294,6 @@ private:
     std::atomic<u64> mapping_epoch{};
     Core::System& system;
     MaxwellDeviceMemoryManager& memory;
-    std::atomic<u64> map_generation{};
 
     const u64 address_space_bits;
     GPUVAddr split_address;

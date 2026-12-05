@@ -501,7 +501,11 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
         index_size = native && Maxwell3D::NativeIndexSizeEnabled()
                          ? regs.NativeIndexBufferSize()
                          : index.EndAddress() - index.StartAddress();
-        check("index", 0, index.StartAddress(), index_size);
+        // Donkey Kong Bananza leaves the size at its maximum: only what the draw reads is checked
+        // (for an indirect draw, the estimate it binds).
+        check("index", 0, index.StartAddress(),
+              (std::min<u64>)(index_size,
+                              u64{index.first + index.count} * index.FormatSizeInBytes()));
     }
     std::array<u64, Maxwell3D::Regs::NumVertexArrays> vertex_sizes{};
     for (u32 i = 0; i < Maxwell3D::Regs::NumVertexArrays; ++i) {
@@ -555,6 +559,8 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
                                         highest, draw_state.base_index, vertex_sizes[i] / stride);
             }
             if (past) {
+                // Read from CPU memory: a list the GPU wrote may not be there yet.
+                failures += " (indices as CPU memory holds them)";
                 ++counts.vertex_past;
             }
         }
