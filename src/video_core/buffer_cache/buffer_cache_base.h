@@ -1186,6 +1186,14 @@ private:
     std::deque<boost::container::small_vector<BufferCopy, 4>> pending_downloads;
     std::optional<Async_Buffer> current_buffer;
 
+    struct CopyBackStat {
+        u64 copies{};
+        u64 bytes{};
+        u64 buf_size{};
+    };
+    std::unordered_map<DAddr, CopyBackStat> copyback_by_buffer;
+    std::unordered_map<DAddr, CopyBackStat> copyback_by_page;
+
     std::deque<Async_Buffer> async_buffers_death_ring;
 
     /// EDEN_NX2_ASYNC_READBACK: copies for guest CPU reads (and early ones, before them) not in

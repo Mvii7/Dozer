@@ -130,6 +130,46 @@ void BufferCache<P>::TickFrame() {
                           largest.end(), std::greater<>{});
         LOG_INFO(HW_GPU, "Buffer cache: {} buffers {} MiB; largest {}", count, total >> 20,
                  fmt::join(largest.begin(), largest.begin() + std::min<size_t>(6, largest.size()), ", "));
+        if (Common::Nx2Reactive::StatsEnabled() && !copyback_by_buffer.empty()) {
+            std::vector<std::pair<DAddr, CopyBackStat>> bufs(copyback_by_buffer.begin(),
+                                                             copyback_by_buffer.end());
+            const size_t top_b = std::min<size_t>(8, bufs.size());
+            std::partial_sort(bufs.begin(), bufs.begin() + top_b, bufs.end(),
+                              [](const auto& a, const auto& b) {
+                                  return a.second.bytes > b.second.bytes;
+                              });
+            std::string buf_summary;
+            for (size_t i = 0; i < top_b; ++i) {
+                const auto& [addr, st] = bufs[i];
+                if (i != 0) {
+                    buf_summary += "; ";
+                }
+                buf_summary += fmt::format("{:#x}({}K): {}x {}KiB (avg {}B)", addr,
+                                           st.buf_size >> 10, st.copies, st.bytes >> 10,
+                                           st.copies ? st.bytes / st.copies : 0);
+            }
+            LOG_INFO(HW_GPU, "Copy-back top buffers ({} unique): {}", bufs.size(), buf_summary);
+
+            std::vector<std::pair<DAddr, CopyBackStat>> pages(copyback_by_page.begin(),
+                                                              copyback_by_page.end());
+            const size_t top_p = std::min<size_t>(8, pages.size());
+            std::partial_sort(pages.begin(), pages.begin() + top_p, pages.end(),
+                              [](const auto& a, const auto& b) {
+                                  return a.second.copies > b.second.copies;
+                              });
+            std::string page_summary;
+            for (size_t i = 0; i < top_p; ++i) {
+                const auto& [addr, st] = pages[i];
+                if (i != 0) {
+                    page_summary += "; ";
+                }
+                page_summary += fmt::format("{:#x}: {}x {}KiB (avg {}B)", addr, st.copies,
+                                            st.bytes >> 10, st.copies ? st.bytes / st.copies : 0);
+            }
+            LOG_INFO(HW_GPU, "Copy-back top pages ({} unique): {}", pages.size(), page_summary);
+            copyback_by_buffer.clear();
+            copyback_by_page.clear();
+        }
     }
 
     // Calculate hits and shots and move hit bits to the right
@@ -1541,6 +1581,15 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
             Nx2Profile::Add(Nx2Profile::Counter::DownloadBytesOnDmaPages, on_dma_pages);
         }
         async_downloads.Add(orig_device_addr, copy.size);
+        if (Common::Nx2Reactive::StatsEnabled()) {
+            auto& b = copyback_by_buffer[buffer.CpuAddr()];
+            ++b.copies;
+            b.bytes += copy.size;
+            b.buf_size = buffer.SizeBytes();
+            auto& p = copyback_by_page[orig_device_addr & ~DAddr{0xfff}];
+            ++p.copies;
+            p.bytes += copy.size;
+        }
         buffer.MarkUsage(copy.src_offset, copy.size);
         runtime.CopyBuffer(download_staging.buffer, buffer, copies, false);
         normalized_copies.push_back(second_copy);
