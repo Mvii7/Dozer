@@ -237,6 +237,8 @@ public:
     /// Write multiple values to the register identified by method.
     void CallMultiMethod(Core::System& system, u32 method, const u32* base_start, u32 amount, u32 methods_pending) override;
 
+    void CallMethodBatch(Core::System& system, const u64* writes, u32 count) override;
+
     std::optional<GPUVAddr> GetIndirectComputeAddress() const {
         return indirect_compute;
     }
@@ -263,7 +265,8 @@ private:
     /// The release SET_REPORT_SEMAPHORE_D (`control`) makes on the back
     /// (GpuSplit::NoteSemaphoreWrite).
     void FrontNoteReport(VideoCommon::GpuSplit& split, const FrontState& state, u32 control);
-    void FrontNoteLaunch(VideoCommon::GpuSplit& split, u32 method);
+    void FrontNoteLaunch(VideoCommon::GpuSplit& split, const FrontState& state, u32 method,
+                         u32 argument);
     std::unique_ptr<FrontState> front;
     bool front_macros{}; ///< The front owns the macro code and bindings (the back skips them)
 

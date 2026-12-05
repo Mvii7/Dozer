@@ -34,6 +34,12 @@
 # AMD drivers (they sample black or fault on unbound memory, which left Mario Kart World's terrain
 # dark): those images are backed normally. =1 allows unbound images on every GPU, =0 on none.
 #EDEN_NX2_SPARSE_UNBACKED=0
+# SPARSE_FAST (on): a GPU write into a Switch 2 sparse block that already has memory does not take
+# the backing locks, and neither does a write that lands in the span but outside every sparse
+# region (Mario Kart World keeps fully backed GPU-only regions in those holes). After a course's
+# terrain is backed, the writes that keep landing in the span were taking those locks to find
+# nothing to allocate. =0 takes the locks on every write inside the sparse span.
+#EDEN_NX2_SPARSE_FAST=0
 # JIT_BLOCK_LIST (on; =0 off): the CPU JIT's compiled blocks are saved per game
 # (<cache>/nx2_jit/<title id>.bin, every 30 s and when emulation stops, as offsets from where the
 # game's code loaded), and after the game loads, before it runs, every core compiles the saved
@@ -595,6 +601,12 @@
 #EDEN_NX2_MODE_DIAG_MAX=48
 #EDEN_NX2_VI2_DIAG=1
 #EDEN_NX2_VDEC_TRACE=1
+# VDEC_RECORDER=0: no in-memory record of the video decoder's last events, which is logged when
+# the game breaks (on by default; it costs microseconds per event while a video plays).
+#EDEN_NX2_VDEC_RECORDER=0
+# GUEST_RECORDER=0: no in-memory record of each guest thread's last SVCs and service requests,
+# which is logged for a thread that breaks (on by default; well under a microsecond per SVC).
+#EDEN_NX2_GUEST_RECORDER=0
 #EDEN_NX2_HID_DIAG=1
 #EDEN_NX2_INDIRECT_DIAG=1
 #EDEN_NX2_FRONT_DIAG=0
@@ -625,14 +637,20 @@
 #EDEN_NX2_LOCK_BOOST=0
 #EDEN_NX2_LOCK_BOOST_PRIO=28
 # HLE_RENDER_ENABLE: NVN's render enable macro without the front waiting for the back (the back
-# reads the counters and sets the mode in order). =2 runs the macro and logs differences. Off.
-#EDEN_NX2_HLE_RENDER_ENABLE=1
+# reads the counters and sets the mode in order). =2 runs the macro and logs differences. Default: 1 (0: off).
+#EDEN_NX2_HLE_RENDER_ENABLE=0
 # COND_POST=1 (back stages): a render enable that reads no memory (always/never, True/False)
 # without parking the stages. Off.
 #EDEN_NX2_COND_POST=1
-# STAGE_COMPUTE=1 (back stages, cut a): compute engine methods run on BC in order, without
-# parking the stages. Off.
-#EDEN_NX2_STAGE_COMPUTE=1
+# STAGE_COMPUTE (back stages, cut a): compute engine methods run on BC in order, without
+# parking the stages. Default: on (0: off).
+#EDEN_NX2_STAGE_COMPUTE=0
+# FRONT_QMD (split front): mirrors QMD semaphore releases on the front thread so greater-or-equal
+# acquires can be satisfied without draining the back thread. Default: on (0: off).
+# FRONT_QMD_UPLOAD: overlays still-queued inline uploads onto QMD reads. Default: 1 (on), 0: off,
+# 2: shadow verify (logs mismatches against BC and buffer watermarks without affecting Signal).
+#EDEN_NX2_FRONT_QMD=0
+#EDEN_NX2_FRONT_QMD_UPLOAD=0
 # MACRO_DUMP=<n>: log the code of the macros called most and <n> of their calls (parameters, data
 # RAM, every write), for writing hand-made versions of them. Logging only.
 #EDEN_NX2_MACRO_DUMP=16

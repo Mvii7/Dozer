@@ -6,6 +6,51 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Dozer 0.2.5 (`v0.2.5`)
+
+- `EDEN_NX2_FRONT_QMD_UPLOAD` (on with `EDEN_NX2_FRONT_QMD`; `=0` off, `=2` shadow verify):
+  the front thread overlays still-queued inline uploads onto QMD reads, so a greater-or-equal
+  acquire on a QMD semaphore no longer drains the back thread while the descriptor is
+  patched in place. Mario Kart World's compute-heavy stretches were the case it targets.
+- Mario Kart World's compute path, aimed at its BC and compute time in the final stretch (no
+  before and after numbers yet): native compute inline uploads go in bulk transfers, a duplicate
+  QMD descriptor read is skipped, small unmodified compute uniform buffers skip the buffer
+  lookup, and repeat compute dispatches reuse a 4-entry pipeline cache and record their binds
+  and dispatch in one call.
+- `EDEN_NX2_MEMSET_HLE` also recognises Mario Kart World's SDK `memset`, so it runs as host
+  code in that title too (`EDEN_NX2_MEMSET_HLE=0` turns it off). Donkey Kong Bananza is
+  unchanged.
+- Mario Kart World's video decoder, for the rare abort (2162-0001) at the start of a video: the
+  submission-ready event stays clear while the decoder is stopped and after the end of a
+  stream, and is signalled right after a flush. Start is its own command. Submit with info
+  (command 400) reads the frame's position from its information block, and the initialize
+  variants (201, 202, 210) answer with success. Ported from Lichii and Orchid; a candidate fix,
+  not yet confirmed on the game.
+- The decoder logs each session's first 400 calls at info level with the queue state, to help
+  find that abort. `EDEN_NX2_VDEC_TRACE=1` still logs every call.
+- Switch 2 syncpoints (no switch): nx2:gsv's read-only page now mirrors each guest syncpoint
+  increment before a wait armed through nx2:syncpt is answered, so the woken client no longer
+  reads an old value from the page. `nn::movie` checks the frame's sync right then, which is the
+  likely cause of the rare abort (2162-0001) in Mario Kart World and Donkey Kong Bananza
+  mid-movie. Ported from Lichii; a candidate fix, not yet confirmed on the game.
+- Recorders for the next abort (2162-0001), on by default and logged when a guest thread breaks:
+  - `EDEN_NX2_VDEC_RECORDER` (`=0` off): the video decoder's last 2048 events, with the queue
+    state, each reply, and the syncpoint waits on the decoders' syncpoints.
+  - `EDEN_NX2_GUEST_RECORDER` (`=0` off): each guest thread's last 64 SVCs and service requests,
+    so the breaking thread's last waits and replies show up next to its backtrace.
+
+## Dozer 0.2.4 (`v0.2.4`)
+
+- `EDEN_NX2_SPARSE_FAST` (on; `=0` off): a GPU write into a Switch 2 sparse block that already
+  has memory skips the backing locks, which the game's sparse map calls also take. A write
+  inside the span but outside every sparse region skips them too. Mario Kart World's last
+  stretch, once about 3 GiB of terrain is backed, went from 19.4 to 18.9 ms per frame; Donkey
+  Kong Bananza has no sparse regions.
+- `EDEN_NX2_FRONT_QMD` (split front, on by default, `=0` off): mirrors native QMD semaphore
+  releases on the front thread so later greater-or-equal acquires can be satisfied without
+  draining the back thread.
+- `EDEN_NX2_STAGE_COMPUTE` and `EDEN_NX2_HLE_RENDER_ENABLE` are now on by default (`=0` off).
+
 ## Dozer 0.2.3 (`v0.2.3`)
 
 - Switch 2 task and mesh shaders (`VK_EXT_mesh_shader`). While mesh control is on, the vertex
@@ -163,22 +208,23 @@ and `=0` brings back the 2.0.0 code path.
   fit), and the memory totals it reads leave the remote memory out. Only for this title. Ported from Lichii.
 - Profile: the memory stage's light draws in parts on cut a (`light geometry`, `index bind`,
   `vertex bind`, `light queries`, `light uniform`, `uniform storage/update/binds/record`).
-- `EDEN_NX2_STAGE_COMPUTE=1` (back stages, cut a, off): the compute engine's methods run on BC,
-  the stage that owns the caches, in the stream's order, instead of on A with the stages parked.
-  Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a second for its culling
-  dispatches; each park waits for everything queued to finish and leaves the memory stage idle.
+- `EDEN_NX2_STAGE_COMPUTE` (back stages, cut a, on by default, `=0` off): the compute engine's
+  methods run on BC, the stage that owns the caches, in the stream's order, instead of on A with
+  the stages parked. Donkey Kong Bananza's first boss fight parks them ~1,100-1,400 times a
+  second for its culling dispatches; each park waits for everything queued to finish and leaves
+  the memory stage idle.
 - `EDEN_NX2_COND_POST=1` (back stages, off): a render enable write whose override or mode reads
   no memory (always/never render, or mode True/False: every call of NVN's render enable macro in
   Donkey Kong Bananza's first boss fight, ~1500 a second) no longer parks the stages: A sets the
   result itself and sends the rest (ending host conditional rendering) to the stages in order.
   The other modes still read their counters in a join.
-- `EDEN_NX2_HLE_RENDER_ENABLE` (split front, off): NVN's render enable macro without the front
-  waiting for the back. `=1` sends the macro's writes and has the back read the two counters and
-  set `render_enable.mode` at the same point of the stream (stages parked, as for a conditional
-  render), so the result is the one the macro gets today; `=2` runs the macro as before and logs
-  where the back's mode would differ. With `=1` the front's copy of the mode is not kept: a macro
-  that reads it waits for the back first, and `EDEN_NX2_COND_DIAG` counts the calls on the back
-  (no read times).
+- `EDEN_NX2_HLE_RENDER_ENABLE` (split front, default `=1`, `=0` off): NVN's render enable macro
+  without the front waiting for the back. `=1` sends the macro's writes and has the back read the
+  two counters and set `render_enable.mode` at the same point of the stream (stages parked, as for
+  a conditional render), so the result is the one the macro gets today; `=2` runs the macro as
+  before and logs where the back's mode would differ. With `=1` the front's copy of the mode is
+  not kept: a macro that reads it waits for the back first, and `EDEN_NX2_COND_DIAG` counts the
+  calls on the back (no read times).
 - `EDEN_NX2_COND_DIAG=1` (diagnostics, off): every 10 s, NVN's render enable macro on the split
   front, which reads two counters the GPU writes and sets `render_enable.mode` by whether they
   differ (Donkey Kong Bananza: 670-820 calls a second in its first boss fight, each draining the

@@ -10,6 +10,7 @@
 #include <cstring>
 #include <type_traits>
 
+#include "common/nx2_guest_recorder.h"
 #include "common/nx2_sync_diag.h"
 #include "core/arm/debug.h"
 #include "core/arm/arm_interface.h"
@@ -2525,6 +2526,13 @@ void Call(Core::System& system, u32 imm) {
                  GetCurrentThread(kernel).GetThreadId(),
                  GetArg64(args, 0), GetArg64(args, 1), GetArg64(args, 2), GetArg64(args, 3));
     }
+    // The thread's last SVCs, logged if it breaks (common/nx2_guest_recorder.h). Not
+    // ExitProcess/ExitThread: the thread may be torn down when they return.
+    static const bool record = Common::Nx2GuestRecorder::Enabled();
+    const bool recorded = record && imm != 0x07 && imm != 0x0A;
+    const u64 recorded_thread = recorded ? GetCurrentThread(kernel).GetThreadId() : 0;
+    const u64 record_ticket =
+        recorded ? Common::Nx2GuestRecorder::BeginSvc(recorded_thread, imm, args) : 0;
     if (imm == 0x80) {
         // Switch 2 only: svcSetGpuMemoryAttribute(address, size, mask, attr). nn::gpu::sdk and
         // nn::gs native memory set the new "GPU accessible" attribute (0x20) before registering
@@ -2577,6 +2585,9 @@ void Call(Core::System& system, u32 imm) {
         Call64(system, imm, args);
     } else {
         Call32(system, imm, args);
+    }
+    if (recorded) {
+        Common::Nx2GuestRecorder::EndSvc(recorded_thread, record_ticket, args);
     }
     if (svc_trace) {
         LOG_INFO(Kernel_SVC, "svc {:#04x} out t{} [0]={:#x} [1]={:#x} [2]={:#x}", imm,

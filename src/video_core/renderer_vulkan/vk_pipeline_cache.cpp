@@ -846,19 +846,37 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool texture_cache_lock
 }
 
 ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key) {
+    const auto& qmd{kepler_compute->launch_description};
+    const GPUVAddr shader_addr{kepler_compute->regs.code_loc.Address() + qmd.program_start};
+    const size_t owner{gpu_memory->GetID()};
+    const u64 map_epoch{gpu_memory->MappingEpoch()};
+    const u64 inv_hits{InvalidationHits()};
+    const std::array<u32, 3> wg{qmd.block_dim_x, qmd.block_dim_y, qmd.block_dim_z};
+    for (const auto& entry : compute_mru) {
+        if (entry.pipeline != nullptr && entry.shader_addr == shader_addr &&
+            entry.shared_memory_size == qmd.shared_alloc && entry.workgroup_size == wg &&
+            entry.owner == owner && entry.map_epoch == map_epoch &&
+            entry.invalidation_hits == inv_hits) {
+            if (native_key) {
+                *native_key = entry.native_key;
+            }
+            return entry.pipeline;
+        }
+    }
+
     const ShaderInfo* const shader{ComputeShader()};
+    const u64 resolved_native_key =
+        shader && shader->lowered_native ? shader->lowered_native->native_program_key : 0;
     if (native_key) {
-        *native_key = shader && shader->lowered_native ? shader->lowered_native->native_program_key
-                                                       : 0;
+        *native_key = resolved_native_key;
     }
     if (!shader) {
         return nullptr;
     }
-    const auto& qmd{kepler_compute->launch_description};
     const ComputePipelineCacheKey key{
         .unique_hash = shader->unique_hash,
         .shared_memory_size = qmd.shared_alloc,
-        .workgroup_size{qmd.block_dim_x, qmd.block_dim_y, qmd.block_dim_z},
+        .workgroup_size{wg},
     };
     const auto [pair, is_new]{compute_cache.try_emplace(key)};
     auto& pipeline{pair->second};
@@ -869,6 +887,19 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key) {
     // KeplerCompute's upscale stand-in, which looks for "matrix multiply", as a rejected one does.
     if (!pipeline && shader->lowered_native && shader->lowered_native->matrix_multiply) {
         throw Shader::RuntimeError("Native matrix multiply program has no compute pipeline");
+    }
+    if (pipeline) {
+        compute_mru[compute_mru_next] = ComputePipelineMruEntry{
+            .owner = owner,
+            .map_epoch = map_epoch,
+            .invalidation_hits = inv_hits,
+            .shader_addr = shader_addr,
+            .shared_memory_size = qmd.shared_alloc,
+            .workgroup_size = wg,
+            .pipeline = pipeline.get(),
+            .native_key = resolved_native_key,
+        };
+        compute_mru_next = (compute_mru_next + 1) & (compute_mru.size() - 1);
     }
     return pipeline.get();
 }
