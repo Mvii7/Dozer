@@ -1975,11 +1975,30 @@ void RasterizerVulkan::DispatchCompute() {
     NoteLightWork();
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Compute};
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ComputeDispatches, 1);
+    const bool prof = VideoCommon::Nx2Profile::Enabled();
+    static ComputePipeline::ProfileBreakdown breakdown{};
+    static u64 breakdown_report_ns = 0;
+    const auto now_ns = []() -> u64 {
+        return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count());
+    };
+    u64 t0 = prof ? now_ns() : 0;
     FlushWork(true);
     gpu_memory->FlushCaching();
+    if (prof) {
+        const u64 t1 = now_ns();
+        breakdown.flush_ns += t1 - t0;
+        t0 = t1;
+    }
 
     u64 native_key = 0;
     ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key)};
+    if (prof) {
+        const u64 t1 = now_ns();
+        breakdown.pipe_ns += t1 - t0;
+        t0 = t1;
+    }
     if (!pipeline) {
         if (kepler_compute->IsNativeMode()) throw Shader::RuntimeError("Native compute pipeline unavailable");
         return;
@@ -1994,10 +2013,16 @@ void RasterizerVulkan::DispatchCompute() {
     } else {
         buf_lock.lock();
     }
+    if (prof) {
+        const u64 t1 = now_ns();
+        breakdown.lock_ns += t1 - t0;
+        t0 = t1;
+        ++breakdown.dispatches;
+    }
     ComputePipeline::BindState bind_state{};
-    const auto configured =
-        pipeline->Configure(*kepler_compute, *gpu_memory, scheduler, buffer_cache, texture_cache,
-                            bind_state, kepler_compute->IsNativeMode() ? &pipeline_cache : nullptr);
+    const auto configured = pipeline->Configure(
+        *kepler_compute, *gpu_memory, scheduler, buffer_cache, texture_cache, bind_state,
+        kepler_compute->IsNativeMode() ? &pipeline_cache : nullptr, prof ? &breakdown : nullptr);
     if (configured == ComputePipeline::ConfigureResult::Skipped) {
         return;
     }
@@ -2005,8 +2030,33 @@ void RasterizerVulkan::DispatchCompute() {
         if (kepler_compute->IsNativeMode()) throw Shader::RuntimeError("Native compute resources unavailable");
         return;
     }
+    if (prof) {
+        t0 = now_ns();
+    }
     // EDEN_NX2_EARLY_DOWNLOADS: downloads of the pages it writes go right behind it.
     SCOPE_EXIT {
+        if (prof) {
+            const u64 t_end = now_ns();
+            breakdown.desc_rec_ns += t_end - t0;
+            if (breakdown_report_ns == 0) {
+                breakdown_report_ns = t_end;
+            } else if (t_end - breakdown_report_ns >= 10'000'000'000ULL) {
+                const double sec = static_cast<double>(t_end - breakdown_report_ns) * 1e-9;
+                const auto ms = [sec](u64 ns) { return (static_cast<double>(ns) * 1e-6) / sec; };
+                LOG_INFO(
+                    HW_GPU,
+                    "Compute breakdown per second ({} dispatches/s, {} with_tex/s): "
+                    "flush {:.1f} ms | pipe {:.1f} ms | lock {:.1f} ms | ssbo_bind {:.1f} ms | "
+                    "tex {:.1f} ms | update {:.1f} ms | bind_host {:.1f} ms | desc_rec {:.1f} ms",
+                    static_cast<u64>(static_cast<double>(breakdown.dispatches) / sec),
+                    static_cast<u64>(static_cast<double>(breakdown.with_tex) / sec),
+                    ms(breakdown.flush_ns), ms(breakdown.pipe_ns), ms(breakdown.lock_ns),
+                    ms(breakdown.ssbo_bind_ns), ms(breakdown.tex_ns), ms(breakdown.update_ns),
+                    ms(breakdown.bind_host_ns), ms(breakdown.desc_rec_ns));
+                breakdown = {};
+                breakdown_report_ns = t_end;
+            }
+        }
         if (VideoCommon::Nx2AsyncReadback::EarlyDownloads()) {
             buffer_cache.NoteReadBackPoint(true);
         }

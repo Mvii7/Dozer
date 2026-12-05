@@ -65,13 +65,27 @@ public:
         std::array<u32, NUM_TEXTURE_AND_IMAGE_SCALING_WORDS> rescaling_data{};
     };
 
+    struct ProfileBreakdown {
+        u64 dispatches{};
+        u64 with_tex{};
+        u64 flush_ns{};
+        u64 pipe_ns{};
+        u64 lock_ns{};
+        u64 ssbo_bind_ns{};
+        u64 tex_ns{};
+        u64 update_ns{};
+        u64 bind_host_ns{};
+        u64 desc_rec_ns{};
+    };
+
     /// With unbuilt_policy, a dispatch whose pipeline is still compiling may be skipped when
     /// every output already holds GPU writes (PipelineCache::WaitForUnbuiltDispatch).
     [[nodiscard]] ConfigureResult Configure(Tegra::Engines::KeplerCompute& kepler_compute,
                                             Tegra::MemoryManager& gpu_memory,
                                             Scheduler& scheduler, BufferCache& buffer_cache,
                                             TextureCache& texture_cache, BindState& bind_state,
-                                            PipelineCache* unbuilt_policy = nullptr);
+                                            PipelineCache* unbuilt_policy = nullptr,
+                                            ProfileBreakdown* breakdown = nullptr);
 
     /// Records compute pipeline and descriptor binding into `cmdbuf`. Returns false if the
     /// pipeline failed to build.
