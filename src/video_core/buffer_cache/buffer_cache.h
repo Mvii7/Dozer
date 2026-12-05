@@ -2746,8 +2746,30 @@ void BufferCache<P>::UpdateIndexBuffer() {
 
     const GPUVAddr gpu_addr_begin = index_buffer_ref.StartAddress();
     const GPUVAddr gpu_addr_end = index_buffer_ref.EndAddress();
-    const u32 address_size = static_cast<u32>(gpu_addr_end - gpu_addr_begin);
+    u32 address_size = static_cast<u32>(gpu_addr_end - gpu_addr_begin);
     const u32 draw_size = (index_buffer_ref.count + index_buffer_ref.first) * u32(index_buffer_ref.FormatSizeInBytes());
+    if (maxwell3d->NativeIndexSizeEnabled() && maxwell3d->GetNativeMacroEngine().native_turing) {
+        const u64 native_size = maxwell3d->regs.NativeIndexBufferSize();
+        const u32 native_address_size =
+            static_cast<u32>((std::min<u64>)(native_size, (std::numeric_limits<u32>::max)()));
+        // The limit registers are not in the native class: what they held cut draws short.
+        static std::atomic<u32> reports{};
+        if (native_size != 0 && address_size < draw_size && native_address_size > address_size &&
+            reports.fetch_add(1, std::memory_order_relaxed) < 16) {
+            LOG_WARNING(HW_GPU,
+                        "Index buffer {:#x}: {:#x} bytes from the limit registers, {:#x} from its "
+                        "size, the draw reads {:#x}",
+                        gpu_addr_begin, address_size, native_address_size, draw_size);
+        }
+        if (native_size != 0) {
+            static std::atomic<bool> seen{};
+            if (!seen.exchange(true, std::memory_order_relaxed)) {
+                LOG_INFO(HW_GPU, "Index buffer sizes taken from the native size registers "
+                                 "(EDEN_NX2_NATIVE_INDEX_SIZE)");
+            }
+            address_size = native_address_size;
+        }
+    }
     const u32 size = (std::min)(address_size, draw_size);
     // EDEN_NX2_INDEX_SKIP: every indexed draw marks the index buffer dirty (its count and first
     // change), and each paid a page table walk plus a buffer lookup for a start address that

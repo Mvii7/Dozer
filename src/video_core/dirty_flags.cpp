@@ -30,6 +30,7 @@ void SetupDirtyVertexBuffers(Maxwell3D::DirtyState::Tables& tables) {
 
 void SetupIndexBuffer(Maxwell3D::DirtyState::Tables& tables) {
     FillBlock(tables[0], OFF(index_buffer), NUM(index_buffer), IndexBuffer);
+    FillBlock(tables[0], 0x238 / sizeof(u32), 2, IndexBuffer); // Regs::NativeIndexBufferSize
 }
 
 void SetupDirtyDescriptors(Maxwell3D::DirtyState::Tables& tables) {

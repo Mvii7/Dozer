@@ -2625,6 +2625,13 @@ public:
         };
 
         // Native C597/C797 use byte counts at 0x600 rather than legacy end addresses.
+        /// The native class has no index buffer limit: SET_INDEX_BUFFER_SIZE_A/B (0x238, 0x23C)
+        /// give its size, in padding of the legacy layout.
+        u64 NativeIndexBufferSize() const {
+            constexpr std::size_t method = 0x238 / sizeof(u32);
+            return (u64{reg_array[method] & 0xffU} << 32) | reg_array[method + 1];
+        }
+
         u64 NativeVertexStreamSize(std::size_t index) const {
             const std::size_t method = 0x600 / sizeof(u32) + index * 2;
             return (u64{reg_array[method] & 0xffU} << 32) | reg_array[method + 1];
@@ -3372,6 +3379,20 @@ public:
     u32 GetMaxCurrentVertices();
 
     size_t EstimateIndexBufferSize();
+
+    /// Whether native draws take the index buffer's size from Regs::NativeIndexBufferSize, not
+    /// from the limit registers the native class does not have. EDEN_NX2_NATIVE_INDEX_SIZE=0
+    /// turns it off.
+    static bool NativeIndexSizeEnabled() {
+        static std::atomic<s8> enabled{-1};
+        s8 value = enabled.load(std::memory_order_relaxed);
+        if (value < 0) [[unlikely]] {
+            const char* env = std::getenv("EDEN_NX2_NATIVE_INDEX_SIZE");
+            value = static_cast<s8>(env == nullptr || env[0] != '0');
+            enabled.store(value, std::memory_order_relaxed);
+        }
+        return value != 0;
+    }
 
     /// Handles a write to the CLEAR_BUFFERS register.
     void ProcessClearBuffers(u32 layer_count);

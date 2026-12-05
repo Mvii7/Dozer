@@ -100,6 +100,7 @@ const std::array<u16, Maxwell3D::Regs::NUM_REGS>& LightClasses() {
         // Start and limit. EDEN_NX2_LIGHT_INDEX (on): the format too. The index bind reads the
         // current format, and it is not in the pipeline key. =0 leaves the format as State.
         fill(MAXWELL3D_REG_INDEX(index_buffer), 4, LightChange::IndexBuffer);
+        fill(0x238 / sizeof(u32), 2, LightChange::IndexBuffer); // Regs::NativeIndexBufferSize
         const bool light_index = Maxwell3D::LightChange::IndexEnabled();
         if (light_index) {
             classes[MAXWELL3D_REG_INDEX(index_buffer.format)] = LightChange::IndexBuffer;
@@ -605,6 +606,10 @@ u32 Maxwell3D::GetMaxCurrentVertices() {
 size_t Maxwell3D::EstimateIndexBufferSize() {
     GPUVAddr start_address = regs.index_buffer.StartAddress();
     GPUVAddr end_address = regs.index_buffer.EndAddress();
+    if (NativeIndexSizeEnabled() && GetNativeMacroEngine().native_turing &&
+        regs.NativeIndexBufferSize() != 0) {
+        end_address = start_address + regs.NativeIndexBufferSize();
+    }
     auto const byte_size = regs.index_buffer.FormatSizeInBytes();
     auto const max_size = 1ull << (byte_size * CHAR_BIT);
     auto const upper_cap = GetMaxCurrentVertices() * 4 * byte_size;
