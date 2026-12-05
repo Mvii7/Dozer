@@ -354,19 +354,19 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
         if (program.is_geometry_passthrough) {
             const auto& mask{env.GpPassthroughMask()};
             for (size_t i = 0; i < mask.size() * 32; ++i) {
-                program.info.passthrough.mask[i] = ((mask[i / 32] >> (i % 32)) & 1) == 0;
+                // Only position and the generics pass through. The skip mask covers every
+                // attribute word, and with the register cleared (Donkey Kong Bananza leaves it at
+                // 0) the rest (vertex and instance ids, front face, layer, point and tessellation
+                // coordinates...) became inputs a geometry shader can't have, with or without
+                // host passthrough.
+                const auto attribute = static_cast<IR::Attribute>(i);
+                const bool allowed = (attribute >= IR::Attribute::PositionX &&
+                                      attribute <= IR::Attribute::PositionW) ||
+                                     IR::IsGeneric(attribute);
+                program.info.passthrough.mask[i] = allowed && ((mask[i / 32] >> (i % 32)) & 1) == 0;
             }
 
             if (!normalized_host_info.support_geometry_shader_passthrough) {
-                // The lowered shader copies only Position and the generics; the mask's other
-                // bits (InstanceId, VertexId, FrontFace...) would declare stage inputs a geometry
-                // shader can't have.
-                for (size_t i = 0; i < program.info.passthrough.mask.size(); ++i) {
-                    if (i < static_cast<size_t>(IR::Attribute::PositionX) ||
-                        i > static_cast<size_t>(IR::Attribute::Generic31W)) {
-                        program.info.passthrough.mask[i] = false;
-                    }
-                }
                 program.output_vertices = GetOutputTopologyVertices(program.output_topology);
                 LowerGeometryPassthrough(program, normalized_host_info);
             }
