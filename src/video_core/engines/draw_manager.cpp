@@ -8,6 +8,9 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <unordered_map>
+#include <vector>
+#include <algorithm>
 
 #include "common/settings.h"
 #include "video_core/dirty_flags.h"
@@ -309,26 +312,49 @@ void Maxwell3D::DrawManager::UpdateTopology(Maxwell3D& maxwell3d) {
 }
 
 namespace {
-// EDEN_NX2_TRACE_VS=<hex GPU address>: for draws whose vertex shader is at that address, check
-// that the index, vertex and vertex-stage constant buffers are fully mapped. Logs the first
-// failures in full and a count every 10 s.
+// EDEN_NX2_TRACE_VS=<hex words>: for draws whose vertex program contains these consecutive
+// 32-bit words (in its first 4 KiB), check that the index, vertex and vertex-stage constant
+// buffers are fully mapped. Logs the first failures in full and a count every 10 s. Shader
+// addresses change between sessions, so the program is found by its code.
 void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_state,
                bool draw_indexed, u32 instance_count) {
-    static const u64 trace_vs = [] {
-        const char* value = std::getenv("EDEN_NX2_TRACE_VS");
-        return value != nullptr ? std::strtoull(value, nullptr, 16) : u64{0};
+    static const std::vector<u32> pattern = [] {
+        std::vector<u32> words;
+        if (const char* value = std::getenv("EDEN_NX2_TRACE_VS")) {
+            for (const char* cursor = value; *cursor != '\0';) {
+                char* end{};
+                words.push_back(static_cast<u32>(std::strtoul(cursor, &end, 16)));
+                if (end == cursor) {
+                    break;
+                }
+                cursor = *end == ',' ? end + 1 : end;
+            }
+        }
+        return words;
     }();
-    if (trace_vs == 0) {
+    if (pattern.empty()) {
         return;
     }
     const auto& regs = maxwell3d.regs;
     const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
-    if (vs != trace_vs) {
+    auto& memory = maxwell3d.GetMemoryManager();
+    static std::unordered_map<u64, bool> matches;
+    auto [it, inserted] = matches.try_emplace(vs, false);
+    if (inserted) {
+        std::vector<u32> code(0x1000 / sizeof(u32));
+        if (vs != 0 && memory.IsFullyMappedRange(vs, 0x1000)) {
+            memory.ReadBlockUnsafe(vs, code.data(), 0x1000);
+            it->second = std::ranges::search(code, pattern).begin() != code.end();
+            if (it->second) {
+                LOG_INFO(HW_GPU, "Tracing draws of the vertex program at {:#x}", vs);
+            }
+        }
+    }
+    if (!it->second) {
         return;
     }
     static u64 draws = 0, failed = 0, logged = 0;
     static auto last_report = std::chrono::steady_clock::now();
-    auto& memory = maxwell3d.GetMemoryManager();
     std::string failures;
     const auto check = [&](std::string_view what, u32 index, GPUVAddr address, u64 size) {
         if (size == 0 || memory.IsFullyMappedRange(address, size)) {
@@ -365,15 +391,14 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
         ++failed;
         if (logged < 32) {
             ++logged;
-            LOG_WARNING(HW_GPU, "Traced draw {} ({}, {} instances) has unmapped memory:{}", draws,
+            LOG_WARNING(HW_GPU, "Traced draw {} (vs {:#x}, {}, {} instances) has unmapped memory:{}", draws, vs,
                         draw_indexed ? "indexed" : "arrays", instance_count, failures);
         }
     }
     if (const auto now = std::chrono::steady_clock::now();
         now - last_report > std::chrono::seconds{10}) {
         last_report = now;
-        LOG_INFO(HW_GPU, "Traced draws of vs {:#x}: {} draws, {} with unmapped memory", vs, draws,
-                 failed);
+        LOG_INFO(HW_GPU, "Traced draws: {} draws, {} with unmapped memory", draws, failed);
     }
 }
 } // namespace
