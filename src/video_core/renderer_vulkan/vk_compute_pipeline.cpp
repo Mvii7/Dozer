@@ -181,7 +181,13 @@ bool ComputePipeline::OutputsHoldGpuData(const BufferCache& buffer_cache,
 ComputePipeline::ConfigureResult ComputePipeline::Configure(
     Tegra::Engines::KeplerCompute& kepler_compute, Tegra::MemoryManager& gpu_memory,
     Scheduler& scheduler, BufferCache& buffer_cache, TextureCache& texture_cache,
-    BindState& bind_state, PipelineCache* unbuilt_policy) {
+    BindState& bind_state, PipelineCache* unbuilt_policy, ProfileBreakdown* breakdown) {
+    const auto now_ns = []() -> u64 {
+        return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count());
+    };
+    u64 t0 = breakdown ? now_ns() : 0;
     guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
 
     buffer_cache.SetComputeUniformBufferState(info.constant_buffer_mask, &uniform_buffer_sizes);
@@ -195,11 +201,19 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
     }
 
     buffer_cache.UnbindComputeTextureBuffers();
+    if (breakdown) {
+        const u64 t1 = now_ns();
+        breakdown->ssbo_bind_ns += t1 - t0;
+        t0 = t1;
+    }
     boost::container::small_vector<VideoCommon::ImageViewInOut, 160> views;
     boost::container::small_vector<VideoCommon::SamplerId, 96> samplers;
 
     const bool uses_textures = UsesTextures();
     if (uses_textures) {
+        if (breakdown) {
+            ++breakdown->with_tex;
+        }
         texture_cache.SynchronizeDescriptors(true);
 
         const auto& qmd{kepler_compute.launch_description};
@@ -279,8 +293,18 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
         std::ranges::for_each(info.texture_buffer_descriptors, add_buffer);
         std::ranges::for_each(info.image_buffer_descriptors, add_buffer);
     }
+    if (breakdown) {
+        const u64 t1 = now_ns();
+        breakdown->tex_ns += t1 - t0;
+        t0 = t1;
+    }
 
     buffer_cache.UpdateComputeBuffers();
+    if (breakdown) {
+        const u64 t1 = now_ns();
+        breakdown->update_ns += t1 - t0;
+        t0 = t1;
+    }
     // Asked before BindHostComputeBuffers and PushImageDescriptors mark the outputs written.
     if (unbuilt_policy && !IsBuilt() &&
         OutputsHoldGpuData(buffer_cache, texture_cache, std::span(views.data(), views.size())) &&
@@ -292,6 +316,11 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
         buffer_cache.runtime.PostCopyBarrier();
         buffer_cache.any_buffer_uploaded = false;
     }
+    if (breakdown) {
+        const u64 t1 = now_ns();
+        breakdown->bind_host_ns += t1 - t0;
+        t0 = t1;
+    }
 
     RescalingPushConstant rescaling;
     if (uses_textures) {
@@ -299,6 +328,11 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
         const VideoCommon::ImageViewInOut* views_it{views.data()};
         PushImageDescriptors(texture_cache, guest_descriptor_queue, info, rescaling, samplers_it,
                              views_it);
+        if (breakdown) {
+            const u64 t1 = now_ns();
+            breakdown->tex_ns += t1 - t0;
+            t0 = t1;
+        }
     }
 
     if (!is_built.load(std::memory_order::relaxed)) {
@@ -338,6 +372,9 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
         .is_rescaling = is_rescaling,
         .rescaling_data = is_rescaling ? rescaling.Data() : std::array<u32, NUM_TEXTURE_AND_IMAGE_SCALING_WORDS>{},
     };
+    if (breakdown) {
+        breakdown->desc_rec_ns += now_ns() - t0;
+    }
     return ConfigureResult::Ready;
 }
 
