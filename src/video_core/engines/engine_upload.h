@@ -80,6 +80,7 @@ public:
 
 private:
     void ProcessData(std::span<const u8> read_buffer);
+    void AcceleratePartial(const u8* src, size_t size);
 
     bool native_partial{};
     u32 flushed_offset{};
