@@ -4,12 +4,15 @@
 // SPDX-FileCopyrightText: Copyright 2022 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 
 #include "common/settings.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/maxwell_3d.h"
+#include "video_core/memory_manager.h"
 #include "video_core/nx2_cond_diag.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/rasterizer_interface.h"
@@ -305,7 +308,78 @@ void Maxwell3D::DrawManager::UpdateTopology(Maxwell3D& maxwell3d) {
     }
 }
 
+namespace {
+// EDEN_NX2_TRACE_VS=<hex GPU address>: for draws whose vertex shader is at that address, check
+// that the index, vertex and vertex-stage constant buffers are fully mapped. Logs the first
+// failures in full and a count every 10 s.
+void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_state,
+               bool draw_indexed, u32 instance_count) {
+    static const u64 trace_vs = [] {
+        const char* value = std::getenv("EDEN_NX2_TRACE_VS");
+        return value != nullptr ? std::strtoull(value, nullptr, 16) : u64{0};
+    }();
+    if (trace_vs == 0) {
+        return;
+    }
+    const auto& regs = maxwell3d.regs;
+    const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
+    if (vs != trace_vs) {
+        return;
+    }
+    static u64 draws = 0, failed = 0, logged = 0;
+    static auto last_report = std::chrono::steady_clock::now();
+    auto& memory = maxwell3d.GetMemoryManager();
+    std::string failures;
+    const auto check = [&](std::string_view what, u32 index, GPUVAddr address, u64 size) {
+        if (size == 0 || memory.IsFullyMappedRange(address, size)) {
+            return;
+        }
+        u64 mapped = 0;
+        while (mapped < size && memory.IsFullyMappedRange(address, mapped + 0x1000)) {
+            mapped += 0x1000;
+        }
+        failures += fmt::format(" {}{} {:#x}+{:#x} (mapped {:#x})", what, index, address, size, mapped);
+    };
+    if (draw_indexed) {
+        const auto& index = draw_state.index_buffer;
+        check("index", 0, index.StartAddress(),
+              u64{index.first + index.count} * index.FormatSizeInBytes());
+    }
+    for (u32 i = 0; i < Maxwell3D::Regs::NumVertexArrays; ++i) {
+        const auto& stream = regs.vertex_streams[i];
+        if (!stream.IsEnabled()) {
+            continue;
+        }
+        const GPUVAddr limit = regs.vertex_stream_limits[i].Address();
+        check("vertex", i, stream.Address(),
+              limit >= stream.Address() ? limit - stream.Address() + 1 : 0);
+    }
+    for (u32 i = 0; i < Maxwell3D::Regs::MaxConstBuffers; ++i) {
+        const auto& buffer = maxwell3d.state.shader_stages[0].const_buffers[i];
+        if (buffer.enabled) {
+            check("cbuf", i, buffer.address, buffer.size);
+        }
+    }
+    ++draws;
+    if (!failures.empty()) {
+        ++failed;
+        if (logged < 32) {
+            ++logged;
+            LOG_WARNING(HW_GPU, "Traced draw {} ({}, {} instances) has unmapped memory:{}", draws,
+                        draw_indexed ? "indexed" : "arrays", instance_count, failures);
+        }
+    }
+    if (const auto now = std::chrono::steady_clock::now();
+        now - last_report > std::chrono::seconds{10}) {
+        last_report = now;
+        LOG_INFO(HW_GPU, "Traced draws of vs {:#x}: {} draws, {} with unmapped memory", vs, draws,
+                 failed);
+    }
+}
+} // namespace
+
 void Maxwell3D::DrawManager::ProcessDraw(Maxwell3D& maxwell3d, bool draw_indexed, u32 instance_count) {
+    TraceDraw(maxwell3d, draw_state, draw_indexed, instance_count);
     LOG_TRACE(HW_GPU, "called, topology={}, count={}", draw_state.topology, draw_indexed ? draw_state.index_buffer.count : draw_state.vertex_buffer.count);
     // A draw without indices, vertices or instances changes nothing on the GPU, but the
     // rasterizer still binds its buffers, textures and pipeline. EDEN_NX2_SKIP_EMPTY_DRAWS=1
