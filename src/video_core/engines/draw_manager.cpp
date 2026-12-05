@@ -316,11 +316,15 @@ void Maxwell3D::DrawManager::UpdateTopology(Maxwell3D& maxwell3d) {
 
 namespace {
 // EDEN_NX2_TRACE_VS=<hex words>: for draws whose vertex program contains these consecutive
-// 32-bit words (in its first 4 KiB), check that the index, vertex and vertex-stage constant
-// buffers are fully mapped. Logs the first failures in full and a count every 10 s. Shader
-// addresses change between sessions, so the program is found by its code.
+// 32-bit words (in its first 4 KiB), indirect ones included, check every page of the index,
+// vertex, vertex-stage constant and indirect record buffers: that the GPU page table maps it, that
+// it has memory behind it and that this is still the memory its CPU page has. Direct indexed
+// draws also check that their indices (as CPU memory holds them) stay within the vertex buffers.
+// Logs the first draws and failures in full and the counts every 10 s. Shader addresses change
+// between sessions, so the program is found by its code.
 void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_state,
-               bool draw_indexed, u32 instance_count, bool indirect) {
+               const Maxwell3D::DrawManager::IndirectParams& indirect_state, bool draw_indexed,
+               u32 instance_count, bool indirect) {
     static const std::vector<u32> pattern = [] {
         std::vector<u32> words;
         if (const char* value = std::getenv("EDEN_NX2_TRACE_VS")) {
@@ -341,7 +345,11 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
     if (pattern.empty()) {
         return;
     }
-    static u64 draws = 0, indirect_draws = 0, failed = 0, logged = 0;
+    struct Counts {
+        u64 draws, indirect, failed, unmapped, missing, stale, index_past, vertex_past, logged,
+            shown;
+    };
+    static Counts counts{};
     static auto last_report = std::chrono::steady_clock::now();
     const auto& regs = maxwell3d.regs;
     const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
@@ -374,44 +382,79 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
             now - last_report > std::chrono::seconds{10}) {
             last_report = now;
             LOG_INFO(HW_GPU,
-                     "Traced draws: {} vertex programs scanned, {} draws, {} indirect, {} with "
-                     "unmapped memory",
-                     matches.size(), draws, indirect_draws, failed);
+                     "Traced draws: {} vertex programs scanned, {} draws ({} indirect), {} with "
+                     "problems: {} pages unmapped, {} without memory, {} stale, {} with indices "
+                     "past the index buffer, {} with indices past a vertex buffer",
+                     matches.size(), counts.draws, counts.indirect, counts.failed, counts.unmapped,
+                     counts.missing, counts.stale, counts.index_past, counts.vertex_past);
         }
     };
     if (!it->second.match) {
         report();
         return;
     }
+    ++counts.draws;
     if (indirect) {
-        ++indirect_draws;
-        report();
-        return;
+        ++counts.indirect;
     }
+    const bool native = maxwell3d.GetNativeMacroEngine().native_turing;
+    const bool indexed = indirect ? indirect_state.is_indexed : draw_indexed;
     std::string failures;
+    std::string ranges;
     const auto check = [&](std::string_view what, u32 index, GPUVAddr address, u64 size) {
-        if (size == 0 || memory.IsFullyMappedRange(address, size)) {
+        ranges += fmt::format(" {}{} {:#x}+{:#x}", what, index, address, size);
+        if (size == 0) {
             return;
         }
-        u64 mapped = 0;
-        while (mapped < size && memory.IsFullyMappedRange(address, mapped + 0x1000)) {
-            mapped += 0x1000;
+        // A range found good is checked again once a translation changed, or after 100 ms (the
+        // CPU pages under it may have changed). The rest of a huge buffer is not checked.
+        struct Checked {
+            std::pair<u64, u64> generations;
+            std::chrono::steady_clock::time_point time;
+        };
+        static std::unordered_map<u64, Checked> checked;
+        const auto now = std::chrono::steady_clock::now();
+        const auto generations = memory.MapGenerations();
+        const u64 key = address ^ (size << 40) ^ (size >> 24);
+        if (const auto found = checked.find(key);
+            found != checked.end() && found->second.generations == generations &&
+            now - found->second.time < std::chrono::milliseconds{100}) {
+            return;
         }
-        failures += fmt::format(" {}{} {:#x}+{:#x} (mapped {:#x})", what, index, address, size, mapped);
+        const auto result = memory.CheckBacking(address, (std::min<u64>)(size, u64{64} << 20));
+        if (result.unmapped + result.missing + result.stale == 0) {
+            if (checked.size() > 4096) {
+                checked.clear();
+            }
+            checked[key] = Checked{generations, now};
+            return;
+        }
+        counts.unmapped += result.unmapped;
+        counts.missing += result.missing;
+        counts.stale += result.stale;
+        failures += fmt::format(" {}{} {:#x}+{:#x}: of {} pages {} unmapped, {} without memory, {} "
+                                "stale (first at {:#x})",
+                                what, index, address, size, result.pages, result.unmapped,
+                                result.missing, result.stale, result.first_bad);
     };
-    if (draw_indexed) {
-        const auto& index = draw_state.index_buffer;
-        check("index", 0, index.StartAddress(),
-              u64{index.first + index.count} * index.FormatSizeInBytes());
+    u64 index_size = 0;
+    const auto& index = draw_state.index_buffer;
+    if (indexed) {
+        index_size = native && Maxwell3D::NativeIndexSizeEnabled()
+                         ? regs.NativeIndexBufferSize()
+                         : index.EndAddress() - index.StartAddress();
+        check("index", 0, index.StartAddress(), index_size);
     }
+    std::array<u64, Maxwell3D::Regs::NumVertexArrays> vertex_sizes{};
     for (u32 i = 0; i < Maxwell3D::Regs::NumVertexArrays; ++i) {
         const auto& stream = regs.vertex_streams[i];
         if (!stream.IsEnabled()) {
             continue;
         }
         const GPUVAddr limit = regs.vertex_stream_limits[i].Address();
-        check("vertex", i, stream.Address(),
-              limit >= stream.Address() ? limit - stream.Address() + 1 : 0);
+        vertex_sizes[i] = native ? regs.NativeVertexStreamSize(i)
+                                 : (limit >= stream.Address() ? limit - stream.Address() + 1 : 0);
+        check("vertex", i, stream.Address(), vertex_sizes[i]);
     }
     for (u32 i = 0; i < Maxwell3D::Regs::MaxConstBuffers; ++i) {
         const auto& buffer = maxwell3d.state.shader_stages[0].const_buffers[i];
@@ -419,13 +462,58 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
             check("cbuf", i, buffer.address, buffer.size);
         }
     }
-    ++draws;
+    if (indirect) {
+        check("record", 0, indirect_state.indirect_start_address, indirect_state.buffer_size);
+    } else if (indexed && index.count != 0) {
+        const u32 format_size = index.FormatSizeInBytes();
+        const u64 end = u64{index.first + index.count} * format_size;
+        if (end > index_size) {
+            ++counts.index_past;
+            failures += fmt::format(" indices {}+{} end at {:#x}, past the index buffer", index.first,
+                                    index.count, end);
+        } else if (index.count <= (1U << 20) &&
+                   memory.IsFullyMappedRange(index.StartAddress() + u64{index.first} * format_size,
+                                             u64{index.count} * format_size)) {
+            std::vector<u8> bytes(u64{index.count} * format_size);
+            memory.ReadBlockUnsafe(index.StartAddress() + u64{index.first} * format_size,
+                                   bytes.data(), bytes.size());
+            u32 highest = 0;
+            for (u32 i = 0; i < index.count; ++i) {
+                u32 value = 0;
+                std::memcpy(&value, bytes.data() + u64{i} * format_size, format_size);
+                highest = (std::max)(highest, value);
+            }
+            const u64 vertex = u64{highest} + draw_state.base_index;
+            bool past = false;
+            for (u32 i = 0; i < Maxwell3D::Regs::NumVertexArrays; ++i) {
+                const u32 stride = regs.vertex_streams[i].stride;
+                if (vertex_sizes[i] == 0 || stride == 0 ||
+                    regs.vertex_stream_instances.IsInstancingEnabled(i) ||
+                    (vertex + 1) * stride <= vertex_sizes[i]) {
+                    continue;
+                }
+                past = true;
+                failures += fmt::format(" vertex{}: index {} + base {} past its {} vertices", i,
+                                        highest, draw_state.base_index, vertex_sizes[i] / stride);
+            }
+            if (past) {
+                ++counts.vertex_past;
+            }
+        }
+    }
+    const std::string_view kind = indirect ? "indirect" : indexed ? "indexed" : "arrays";
+    if (counts.shown < 4) {
+        ++counts.shown;
+        LOG_INFO(HW_GPU, "Traced draw {} (vs {:#x}, {}, {} instances, {} indices from {}, base {}):{}",
+                 counts.draws, vs, kind, instance_count, index.count, index.first,
+                 draw_state.base_index, ranges);
+    }
     if (!failures.empty()) {
-        ++failed;
-        if (logged < 32) {
-            ++logged;
-            LOG_WARNING(HW_GPU, "Traced draw {} (vs {:#x}, {}, {} instances) has unmapped memory:{}", draws, vs,
-                        draw_indexed ? "indexed" : "arrays", instance_count, failures);
+        ++counts.failed;
+        if (counts.logged < 64) {
+            ++counts.logged;
+            LOG_WARNING(HW_GPU, "Traced draw {} (vs {:#x}, {}, {} instances, {} indices from {}):{}",
+                        counts.draws, vs, kind, instance_count, index.count, index.first, failures);
         }
     }
     report();
@@ -433,7 +521,7 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
 } // namespace
 
 void Maxwell3D::DrawManager::ProcessDraw(Maxwell3D& maxwell3d, bool draw_indexed, u32 instance_count) {
-    TraceDraw(maxwell3d, draw_state, draw_indexed, instance_count, false);
+    TraceDraw(maxwell3d, draw_state, indirect_state, draw_indexed, instance_count, false);
     LOG_TRACE(HW_GPU, "called, topology={}, count={}", draw_state.topology, draw_indexed ? draw_state.index_buffer.count : draw_state.vertex_buffer.count);
     // A draw without indices, vertices or instances changes nothing on the GPU, but the
     // rasterizer still binds its buffers, textures and pipeline. EDEN_NX2_SKIP_EMPTY_DRAWS=1
@@ -458,7 +546,7 @@ void Maxwell3D::DrawManager::ProcessDraw(Maxwell3D& maxwell3d, bool draw_indexed
 }
 
 void Maxwell3D::DrawManager::ProcessDrawIndirect(Maxwell3D& maxwell3d) {
-    TraceDraw(maxwell3d, draw_state, false, 0, true);
+    TraceDraw(maxwell3d, draw_state, indirect_state, false, 0, true);
     LOG_TRACE(HW_GPU, "called, topology={}, is_indexed={}, includes_count={}, buffer_size={}, max_draw_count={}", draw_state.topology, indirect_state.is_indexed, indirect_state.include_count, indirect_state.buffer_size, indirect_state.max_draw_counts);
     UpdateTopology(maxwell3d);
     if (maxwell3d.ShouldExecute()) {

@@ -205,6 +205,33 @@ void DeviceMemoryManager<Traits>::Free(DAddr start, size_t size) {
 }
 
 template <typename Traits>
+std::pair<size_t, size_t> DeviceMemoryManager<Traits>::CountStaleBacking(DAddr address,
+                                                                       size_t size) {
+    std::scoped_lock lk(mapping_guard);
+    size_t missing = 0;
+    size_t stale = 0;
+    const size_t last = (address + size - 1) >> Memory::YUZU_PAGEBITS;
+    for (size_t page = address >> Memory::YUZU_PAGEBITS; page <= last; ++page) {
+        const u32 physical = tracked_entries[page].compressed_physical_ptr;
+        if (physical == 0) {
+            ++missing;
+            continue;
+        }
+        const auto [asid, cpu_address] = ExtractCPUBacking(page);
+        Memory::Memory* const process =
+            asid.id < registered_processes.size() ? registered_processes[asid.id] : nullptr;
+        u8* const now =
+            process != nullptr ? process->GetPointerSilent(Common::ProcessAddress(cpu_address))
+                               : nullptr;
+        if (now == nullptr ||
+            (GetRawPhysicalAddr(now) >> Memory::YUZU_PAGEBITS) != PAddr{physical - 1U}) {
+            ++stale;
+        }
+    }
+    return {missing, stale};
+}
+
+template <typename Traits>
 void DeviceMemoryManager<Traits>::Map(DAddr address, VAddr virtual_address, size_t size, Asid asid,
                                       bool track) {
     // After the mapping changed (EDEN_NX2_UBO_KEEP).

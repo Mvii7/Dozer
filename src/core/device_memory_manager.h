@@ -101,6 +101,10 @@ public:
         ApplyOpOnPAddr(address, buffer, operation);
     }
 
+    /// Diagnostics (EDEN_NX2_TRACE_VS): of the pages of [address, +size), how many have no
+    /// memory behind them and how many no longer point at the memory their CPU page has now.
+    std::pair<size_t, size_t> CountStaleBacking(DAddr address, size_t size);
+
     PAddr GetPhysicalRawAddressFromDAddr(DAddr address) const {
         PAddr subbits = PAddr(address & page_mask);
         auto paddr = tracked_entries[(address >> page_bits)].compressed_physical_ptr;

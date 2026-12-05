@@ -149,6 +149,23 @@ public:
      */
     [[nodiscard]] bool IsFullyMappedRange(GPUVAddr gpu_addr, std::size_t size) const;
 
+    /// Diagnostics (EDEN_NX2_TRACE_VS): of the pages of a GPU region, how many the GPU page table
+    /// does not map, how many have no memory behind them and how many point at memory their CPU
+    /// page no longer has.
+    struct BackingCheck {
+        std::size_t pages{};
+        std::size_t unmapped{};
+        std::size_t missing{};
+        std::size_t stale{};
+        GPUVAddr first_bad{};
+    };
+    [[nodiscard]] BackingCheck CheckBacking(GPUVAddr gpu_addr, std::size_t size) const;
+
+    /// Bumped by every change to the page table, and the device memory's translations.
+    [[nodiscard]] std::pair<u64, u64> MapGenerations() const noexcept {
+        return {map_generation.load(std::memory_order_acquire), memory.TranslationGeneration()};
+    }
+
     /**
      * Returns a vector with all the subranges of device addresses mapped beneath.
      * if the region is continuous, a single pair will be returned. If it's unmapped, an empty
@@ -277,6 +294,7 @@ private:
     std::atomic<u64> mapping_epoch{};
     Core::System& system;
     MaxwellDeviceMemoryManager& memory;
+    std::atomic<u64> map_generation{};
 
     const u64 address_space_bits;
     GPUVAddr split_address;

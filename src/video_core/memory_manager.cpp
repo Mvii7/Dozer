@@ -194,6 +194,7 @@ inline void MemoryManager::SetBigPageContinuous(size_t big_page_index, bool valu
 
 GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, MemoryManager::EntryType entry_type) {
     [[maybe_unused]] u64 remaining_size{size};
+    map_generation.fetch_add(1, std::memory_order_release);
     if (entry_type == EntryType::Mapped) {
         page_table.ReserveRange(gpu_addr, size);
     }
@@ -239,6 +240,7 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr de
 
 GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr dev_addr, size_t size, PTEKind kind, MemoryManager::EntryType entry_type) {
     [[maybe_unused]] u64 remaining_size{size};
+    map_generation.fetch_add(1, std::memory_order_release);
     GPUVAddr modified_start{};
     u64 modified_size{};
     const auto flush_modified = [&] {
@@ -325,6 +327,34 @@ void MemoryManager::Unmap(GPUVAddr gpu_addr, std::size_t size) {
 
     BigPageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Free);
     PageTableOp(gpu_addr, 0, size, PTEKind::INVALID, EntryType::Free);
+}
+
+MemoryManager::BackingCheck MemoryManager::CheckBacking(GPUVAddr gpu_addr,
+                                                        std::size_t size) const {
+    constexpr u64 PageSize = Core::DEVICE_PAGESIZE;
+    BackingCheck result;
+    if (size == 0) {
+        return result;
+    }
+    const GPUVAddr end = gpu_addr + size;
+    for (GPUVAddr page = Common::AlignDown(gpu_addr, PageSize); page < end; page += PageSize) {
+        ++result.pages;
+        const GPUVAddr address = std::max(page, gpu_addr);
+        bool bad = false;
+        if (const auto device = GpuToCpuAddress(address); !device) {
+            ++result.unmapped;
+            bad = true;
+        } else {
+            const auto [missing, stale] = memory.CountStaleBacking(*device, 1);
+            result.missing += missing;
+            result.stale += stale;
+            bad = missing + stale != 0;
+        }
+        if (bad && result.first_bad == 0) {
+            result.first_bad = address;
+        }
+    }
+    return result;
 }
 
 std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr gpu_addr) const {
