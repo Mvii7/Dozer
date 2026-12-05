@@ -408,6 +408,14 @@ public:
     std::vector<std::array<Id, 4>> mesh_tasks_markers;
     /// NumWorkgroups of a native mesh program (Profile::has_broken_mesh_user_sgprs only).
     Id mesh_num_workgroups{};
+    /// Compute fallback: the output block, and the task payload, offsets and arguments.
+    Id mesh_output_buffer{};
+    Id mesh_output_u32{};
+    Id mesh_task_payload_buffer{};
+    Id mesh_task_offsets_buffer{};
+    Id mesh_task_args_buffer{};
+    Id mesh_group_index{}; ///< this workgroup's index within its task
+    Id mesh_search_remaining{};
 
     Id load_const_func_u8{};
     Id load_const_func_u16{};
@@ -449,6 +457,7 @@ private:
     void DefineInputs(const IR::Program& program);
     void DefineOutputs(const IR::Program& program);
     void DefineMesh(const IR::Program& program);
+    void DefineMeshEmulationOutput();
 };
 
 } // namespace Shader::Backend::SPIRV

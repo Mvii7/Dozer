@@ -56,7 +56,9 @@ and `=0` brings back the 2.0.0 code path.
 - Switch 2 task and mesh shaders (`VK_EXT_mesh_shader`). While mesh control is on, the vertex
   slot is the task program (or the mesh program when there is no task) and the tessellation slot
   is the mesh program. Those draws run as `vkCmdDrawMeshTasksEXT`. A device without the extension
-  still skips them.
+  runs the same programs as compute shaders and draws the primitives they write. Indirect mesh
+  draws, and mesh pipelines that are not a task plus a mesh plus a fragment shader, are still
+  skipped.
 - Mario Kart World's heavy stretch: about 12% faster (21.4 to 18.9 ms per frame on one lap),
   and Donkey Kong Bananza no slower. `=0` turns each off:
   - `EDEN_NX2_LIGHT_INDEX`: an index format change, `render_enable.mode` and

@@ -246,17 +246,52 @@ public:
         if (is_compute) {
             return VK_SHADER_STAGE_COMPUTE_BIT;
         }
-        return is_mesh ? (VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_TASK_BIT_EXT |
-                          VK_SHADER_STAGE_MESH_BIT_EXT)
-                       : VK_SHADER_STAGE_ALL_GRAPHICS;
+        VkShaderStageFlags stages{VK_SHADER_STAGE_ALL_GRAPHICS};
+        if (is_mesh) {
+            stages |= VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
+        }
+        if (mesh_emulation) {
+            stages |= VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        return stages;
+    }
+
+    void EnableMeshEmulation() noexcept {
+        mesh_emulation = true;
+    }
+
+    /// Storage buffer appended after the program bindings. The guest descriptor queue writes it
+    /// last, and the given stages see it.
+    void AddMeshEmulationOutput(u32 binding_index,
+                                VkShaderStageFlags stage_flags = VK_SHADER_STAGE_VERTEX_BIT |
+                                                                 VK_SHADER_STAGE_COMPUTE_BIT) {
+        bindings.push_back({
+            .binding = binding_index,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = stage_flags,
+            .pImmutableSamplers = nullptr,
+        });
+        entries.push_back({
+            .dstBinding = binding_index,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .offset = offset,
+            .stride = sizeof(DescriptorUpdateEntry),
+        });
+        ++binding;
+        ++num_descriptors;
+        offset += sizeof(DescriptorUpdateEntry);
     }
 
     vk::PipelineLayout CreatePipelineLayout(VkDescriptorSetLayout descriptor_set_layout) const {
         using Shader::Backend::SPIRV::RenderAreaLayout;
         using Shader::Backend::SPIRV::RescalingLayout;
         const u32 size_offset = is_compute ? sizeof(RescalingLayout::down_factor) : 0u;
+        const VkShaderStageFlags stages{PushConstantStages()};
         const VkPushConstantRange range{
-            .stageFlags = PushConstantStages(),
+            .stageFlags = stages,
             .offset = 0,
             .size = static_cast<u32>(sizeof(RescalingLayout)) - size_offset +
                     static_cast<u32>(sizeof(RenderAreaLayout)),
@@ -273,7 +308,7 @@ public:
     }
 
     void Add(const Shader::Info& info, VkShaderStageFlags stage) {
-        is_compute |= (stage & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
+        is_compute |= (stage & VK_SHADER_STAGE_COMPUTE_BIT) != 0 && !mesh_emulation;
         is_mesh |= (stage & (VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT)) != 0;
 
         Add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, stage, info.constant_buffer_descriptors);
@@ -313,6 +348,7 @@ private:
     const Device* device{};
     bool is_compute{};
     bool is_mesh{};
+    bool mesh_emulation{};
     boost::container::small_vector<VkDescriptorSetLayoutBinding, 32> bindings;
     boost::container::small_vector<VkDescriptorUpdateTemplateEntry, 32> entries;
     u32 binding{};
