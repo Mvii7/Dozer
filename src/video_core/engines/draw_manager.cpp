@@ -315,85 +315,143 @@ void Maxwell3D::DrawManager::UpdateTopology(Maxwell3D& maxwell3d) {
 }
 
 namespace {
-// EDEN_NX2_TRACE_VS=<hex words>: for draws whose vertex program contains these consecutive
-// 32-bit words (in its first 4 KiB), indirect ones included, check every page of the index,
-// vertex, vertex-stage constant and indirect record buffers: that the GPU page table maps it, that
-// it has memory behind it and that this is still the memory its CPU page has. Direct indexed
-// draws also check that their indices (as CPU memory holds them) stay within the vertex buffers.
-// Logs the first draws and failures in full and the counts every 10 s. Shader addresses change
-// between sessions, so the program is found by its code.
-void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_state,
-               const Maxwell3D::DrawManager::IndirectParams& indirect_state, bool draw_indexed,
-               u32 instance_count, bool indirect) {
-    static const std::vector<u32> pattern = [] {
-        std::vector<u32> words;
-        if (const char* value = std::getenv("EDEN_NX2_TRACE_VS")) {
-            for (const char* cursor = value; *cursor != '\0';) {
-                char* end{};
-                words.push_back(static_cast<u32>(std::strtoul(cursor, &end, 16)));
-                if (end == cursor) {
-                    break;
+std::vector<u32> TracePattern(const char* name) {
+    std::vector<u32> words;
+    if (const char* value = std::getenv(name)) {
+        for (const char* cursor = value; *cursor != '\0';) {
+            char* end{};
+            words.push_back(static_cast<u32>(std::strtoul(cursor, &end, 16)));
+            if (end == cursor) {
+                break;
+            }
+            cursor = *end == ',' ? end + 1 : end;
+        }
+    }
+    if (!words.empty()) {
+        LOG_INFO(HW_GPU, "{}: tracing draws of programs containing {:08x}", name,
+                 fmt::join(words, " "));
+    }
+    return words;
+}
+
+/// Whether the program at an address contains a pattern (in its first 4 KiB). Shaders are loaded
+/// into memory that held others before, so an address is scanned again whenever its first
+/// instruction changes.
+class TraceMatcher {
+public:
+    explicit TraceMatcher(const char* name_) : name{name_}, pattern{TracePattern(name_)} {}
+
+    bool Enabled() const {
+        return !pattern.empty();
+    }
+
+    bool Match(MemoryManager& memory, u64 address) {
+        if (pattern.empty() || address == 0) {
+            return false;
+        }
+        std::array<u32, 4> head{};
+        if (memory.IsFullyMappedRange(address, sizeof(head))) {
+            memory.ReadBlockUnsafe(address, head.data(), sizeof(head));
+        }
+        auto [it, inserted] = scans.try_emplace(address);
+        if (inserted || it->second.head != head) {
+            it->second = Scan{.head = head, .match = false};
+            std::vector<u32> code(0x1000 / sizeof(u32));
+            if (memory.IsFullyMappedRange(address, 0x1000)) {
+                memory.ReadBlockUnsafe(address, code.data(), 0x1000);
+                it->second.match = std::ranges::search(code, pattern).begin() != code.end();
+                if (it->second.match) {
+                    LOG_INFO(HW_GPU, "{}: tracing draws of the program at {:#x}", name, address);
                 }
-                cursor = *end == ',' ? end + 1 : end;
             }
         }
-        if (!words.empty()) {
-            LOG_INFO(HW_GPU, "Tracing draws of vertex programs containing {:08x}", fmt::join(words, " "));
-        }
-        return words;
-    }();
-    if (pattern.empty()) {
-        return;
+        return it->second.match;
     }
-    struct Counts {
-        u64 draws, indirect, failed, unmapped, missing, stale, index_past, vertex_past, logged,
-            shown;
-    };
-    static Counts counts{};
-    static auto last_report = std::chrono::steady_clock::now();
-    const auto& regs = maxwell3d.regs;
-    const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
-    auto& memory = maxwell3d.GetMemoryManager();
-    // Shaders are loaded into memory that held others before, so an address is scanned again
-    // whenever its first instruction changes.
+
+    size_t Scanned() const {
+        return scans.size();
+    }
+
+private:
     struct Scan {
         std::array<u32, 4> head{};
         bool match{};
     };
-    static std::unordered_map<u64, Scan> matches;
-    std::array<u32, 4> head{};
-    if (vs != 0 && memory.IsFullyMappedRange(vs, sizeof(head))) {
-        memory.ReadBlockUnsafe(vs, head.data(), sizeof(head));
+    const char* name;
+    std::vector<u32> pattern;
+    std::unordered_map<u64, Scan> scans;
+};
+
+// EDEN_NX2_TRACE_VS=<hex words>, EDEN_NX2_TRACE_GS=<hex words>: for draws whose vertex or
+// geometry program contains these consecutive 32-bit words (in its first 4 KiB), indirect ones
+// included, check every page of the index, vertex, vertex-stage constant and indirect record
+// buffers: that the GPU page table maps it, that it has memory behind it and that this is still
+// the memory its CPU page has. Direct indexed draws also check that their indices (as CPU memory
+// holds them) stay within the vertex buffers.
+// NVN's culling geometry shader appends the indices of the triangles it keeps to the list at
+// c0[0x420] (counted at c0[0x410]), and a later indexed indirect draw draws them with the same
+// vertex buffer. Each traced geometry pass is remembered by its list, and a traced vertex draw
+// reading a list is compared with the pass that wrote it: a different vertex buffer means indices
+// of another mesh.
+// Logs the first draws and failures in full and the counts every 10 s.
+void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_state,
+               const Maxwell3D::DrawManager::IndirectParams& indirect_state, bool draw_indexed,
+               u32 instance_count, bool indirect) {
+    static TraceMatcher vs_matcher{"EDEN_NX2_TRACE_VS"};
+    static TraceMatcher gs_matcher{"EDEN_NX2_TRACE_GS"};
+    if (!vs_matcher.Enabled() && !gs_matcher.Enabled()) {
+        return;
     }
-    auto [it, inserted] = matches.try_emplace(vs);
-    if (inserted || it->second.head != head) {
-        it->second = Scan{.head = head, .match = false};
-        std::vector<u32> code(0x1000 / sizeof(u32));
-        if (vs != 0 && memory.IsFullyMappedRange(vs, 0x1000)) {
-            memory.ReadBlockUnsafe(vs, code.data(), 0x1000);
-            it->second.match = std::ranges::search(code, pattern).begin() != code.end();
-            if (it->second.match) {
-                LOG_INFO(HW_GPU, "Tracing draws of the vertex program at {:#x}", vs);
-            }
+    struct Counts {
+        u64 draws, passes, indirect, failed, unmapped, missing, stale, index_past, vertex_past,
+            logged, shown, shown_passes, from_pass, no_pass, other_vertices, failed_pass,
+            record_elsewhere;
+    };
+    static Counts counts{};
+    static auto last_report = std::chrono::steady_clock::now();
+    const auto& regs = maxwell3d.regs;
+    using ShaderType = Maxwell3D::Regs::ShaderType;
+    const auto program = [&](ShaderType type) -> u64 {
+        const auto index = static_cast<size_t>(type);
+        if (!regs.IsShaderConfigEnabled(index)) {
+            return 0;
         }
-    }
+        return (u64{regs.pipelines[index].reserved[0] & 0xff} << 32) |
+               regs.pipelines[index].reserved[1];
+    };
+    const u64 vs = program(ShaderType::VertexB);
+    const u64 gs = program(ShaderType::Geometry);
+    auto& memory = maxwell3d.GetMemoryManager();
+    const bool vs_match = vs_matcher.Match(memory, vs);
+    const bool gs_match = gs_matcher.Match(memory, gs);
     const auto report = [&] {
         if (const auto now = std::chrono::steady_clock::now();
             now - last_report > std::chrono::seconds{10}) {
             last_report = now;
             LOG_INFO(HW_GPU,
-                     "Traced draws: {} vertex programs scanned, {} draws ({} indirect), {} with "
-                     "problems: {} pages unmapped, {} without memory, {} stale, {} with indices "
-                     "past the index buffer, {} with indices past a vertex buffer",
-                     matches.size(), counts.draws, counts.indirect, counts.failed, counts.unmapped,
-                     counts.missing, counts.stale, counts.index_past, counts.vertex_past);
+                     "Traced draws: {}/{} programs scanned, {} draws ({} indirect) and {} geometry "
+                     "passes, {} with problems: {} pages unmapped, {} without memory, {} stale, {} "
+                     "with indices past the index buffer, {} with indices past a vertex buffer. "
+                     "Draws reading a pass's list: {} ({} with another vertex buffer, {} after a "
+                     "pass with problems, {} with the record away from its counter), {} reading "
+                     "no traced pass's list",
+                     vs_matcher.Scanned(), gs_matcher.Scanned(), counts.draws, counts.indirect,
+                     counts.passes, counts.failed, counts.unmapped, counts.missing, counts.stale,
+                     counts.index_past, counts.vertex_past, counts.from_pass,
+                     counts.other_vertices, counts.failed_pass, counts.record_elsewhere,
+                     counts.no_pass);
         }
     };
-    if (!it->second.match) {
+    if (!vs_match && !gs_match) {
         report();
         return;
     }
-    ++counts.draws;
+    if (vs_match) {
+        ++counts.draws;
+    }
+    if (gs_match) {
+        ++counts.passes;
+    }
     if (indirect) {
         ++counts.indirect;
     }
@@ -501,19 +559,83 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
             }
         }
     }
+    // The geometry pass's counter and list pointers (c0[0x410], c0[0x420]).
+    struct Pass {
+        GPUVAddr counter{};
+        GPUVAddr vertices{};
+        u64 vertex_size{};
+        u64 draw{};
+        bool failed{};
+    };
+    static std::unordered_map<GPUVAddr, Pass> passes;
+    std::array<u64, 4> pointers{};
+    if (gs_match) {
+        const auto& cbuf0 = maxwell3d.state.shader_stages[3].const_buffers[0];
+        if (cbuf0.enabled && cbuf0.size >= 0x430 &&
+            memory.IsFullyMappedRange(cbuf0.address + 0x410, sizeof(pointers))) {
+            memory.ReadBlockUnsafe(cbuf0.address + 0x410, pointers.data(), sizeof(pointers));
+        }
+        check("counter", 0, pointers[0], 0x40);
+        // Its size is not known here: the draws reading it check all of it.
+        check("list", 0, pointers[2], 0x1000);
+    }
     const std::string_view kind = indirect ? "indirect" : indexed ? "indexed" : "arrays";
-    if (counts.shown < 4) {
-        ++counts.shown;
-        LOG_INFO(HW_GPU, "Traced draw {} (vs {:#x}, {}, {} instances, {} indices from {}, base {}):{}",
-                 counts.draws, vs, kind, instance_count, index.count, index.first,
-                 draw_state.base_index, ranges);
+    const std::string_view role = gs_match ? (vs_match ? "pass+draw" : "pass") : "draw";
+    if (gs_match ? counts.shown_passes < 4 : counts.shown < 4) {
+        ++(gs_match ? counts.shown_passes : counts.shown);
+        LOG_INFO(HW_GPU,
+                 "Traced {} {} (vs {:#x}, gs {:#x}, {}, {} instances, {} indices from {}, base {}, "
+                 "c0[0x410..0x42f] {:#x}):{}",
+                 role, gs_match ? counts.passes : counts.draws, vs, gs, kind, instance_count,
+                 index.count, index.first, draw_state.base_index, fmt::join(pointers, " "), ranges);
+    }
+    if (gs_match && pointers[2] != 0) {
+        if (passes.size() > 4096) {
+            passes.clear();
+        }
+        passes[pointers[2]] = Pass{
+            .counter = pointers[0],
+            .vertices = regs.vertex_streams[0].IsEnabled() ? regs.vertex_streams[0].Address() : 0,
+            .vertex_size = vertex_sizes[0],
+            .draw = counts.passes,
+            .failed = !failures.empty(),
+        };
+    }
+    if (vs_match && indexed) {
+        if (const auto it = passes.find(index.StartAddress()); it == passes.end()) {
+            ++counts.no_pass;
+        } else {
+            ++counts.from_pass;
+            const Pass& pass = it->second;
+            const GPUVAddr vertices =
+                regs.vertex_streams[0].IsEnabled() ? regs.vertex_streams[0].Address() : 0;
+            if (pass.vertices != vertices || pass.vertex_size != vertex_sizes[0]) {
+                ++counts.other_vertices;
+                failures += fmt::format(
+                    " list {:#x} written by pass {} from vertex0 {:#x}+{:#x}, drawn with {:#x}+{:#x}",
+                    index.StartAddress(), pass.draw, pass.vertices, pass.vertex_size, vertices,
+                    vertex_sizes[0]);
+            }
+            if (pass.failed) {
+                ++counts.failed_pass;
+                failures += fmt::format(" list {:#x} written by pass {}, which had problems",
+                                        index.StartAddress(), pass.draw);
+            }
+            // Not a failure: where the record is kept relative to the counter is not known.
+            if (indirect && (indirect_state.indirect_start_address < pass.counter ||
+                             indirect_state.indirect_start_address >= pass.counter + 0x40)) {
+                ++counts.record_elsewhere;
+            }
+        }
     }
     if (!failures.empty()) {
         ++counts.failed;
         if (counts.logged < 64) {
             ++counts.logged;
-            LOG_WARNING(HW_GPU, "Traced draw {} (vs {:#x}, {}, {} instances, {} indices from {}):{}",
-                        counts.draws, vs, kind, instance_count, index.count, index.first, failures);
+            LOG_WARNING(HW_GPU,
+                        "Traced {} {} (vs {:#x}, gs {:#x}, {}, {} instances, {} indices from {}):{}",
+                        role, gs_match ? counts.passes : counts.draws, vs, gs, kind,
+                        instance_count, index.count, index.first, failures);
         }
     }
     report();
