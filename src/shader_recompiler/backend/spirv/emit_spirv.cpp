@@ -203,6 +203,27 @@ void Traverse(EmitContext& ctx, IR::Program& program) {
 
 Id DefineMain(EmitContext& ctx, IR::Program& program) {
     const Id void_function{ctx.TypeFunction(ctx.void_id)};
+    if (program.stage == Stage::Task || program.stage == Stage::Mesh) {
+        // Run the translated program in a helper function so conditional early EXITs return to
+        // main() and reconverge before the epilogue's workgroup barrier and mesh output/emit.
+        const Id body{
+            ctx.OpFunction(ctx.void_id, spv::FunctionControlMask::MaskNone, void_function)};
+        for (IR::Block* const block : program.blocks) {
+            block->SetDefinition(ctx.OpLabel());
+        }
+        Traverse(ctx, program);
+        ctx.OpFunctionEnd();
+
+        const Id main{
+            ctx.OpFunction(ctx.void_id, spv::FunctionControlMask::MaskNone, void_function)};
+        ctx.AddLabel();
+        EmitMeshPrologue(ctx);
+        ctx.OpFunctionCall(ctx.void_id, body);
+        EmitMeshEpilogue(ctx);
+        ctx.OpReturn();
+        ctx.OpFunctionEnd();
+        return main;
+    }
     const Id main{ctx.OpFunction(ctx.void_id, spv::FunctionControlMask::MaskNone, void_function)};
     for (IR::Block* const block : program.blocks) {
         block->SetDefinition(ctx.OpLabel());
