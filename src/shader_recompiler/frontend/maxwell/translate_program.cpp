@@ -416,11 +416,6 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
         program.mesh.max_vertices = (shader_a >> 4) & 0x1ff;
         program.mesh.max_primitives = (shader_a >> 13) & 0x3ff;
         const u32 threads{program.stage == Stage::Task ? init & 0x3f : (shader_b >> 20) & 0x3f};
-        LOG_INFO(Shader, "{} program: max vertices {}, max primitives {}, topology {}, threads {}, "
-                 "registers {:08x} {:08x} {:08x}",
-                 program.stage == Stage::Task ? "Task" : "Mesh", program.mesh.max_vertices,
-                 program.mesh.max_primitives, program.mesh.topology, threads, shader_a, shader_b,
-                 init);
         program.workgroup_size = {(std::max)(threads, 1U), 1, 1};
         if (program.stage == Stage::Mesh) {
             if (program.mesh.topology != 0 && program.mesh.topology != 1 &&
