@@ -728,6 +728,20 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
                                            VideoCommon::CacheType::BufferCache);
                         std::vector<u8> vtx_buf(vertex_sizes[0]);
                         memory.ReadBlockUnsafe(vtx0_addr, vtx_buf.data(), vertex_sizes[0]);
+                        static bool dumped_vtx0 = false;
+                        if (!dumped_vtx0 && vtx0_stride == 24 && vtx0_count >= 4) {
+                            dumped_vtx0 = true;
+                            for (u32 vi = 0; vi < 4; ++vi) {
+                                std::array<u32, 6> w{};
+                                std::array<float, 6> f{};
+                                std::memcpy(w.data(), vtx_buf.data() + u64{vi} * 24, 24);
+                                std::memcpy(f.data(), vtx_buf.data() + u64{vi} * 24, 24);
+                                LOG_INFO(HW_GPU,
+                                         "Goo vtx0[{}]: {:08x} {:08x} {:08x} {:08x} {:08x} {:08x} "
+                                         "| f=({:.3f}, {:.3f}, {:.3f})",
+                                         vi, w[0], w[1], w[2], w[3], w[4], w[5], f[0], f[1], f[2]);
+                            }
+                        }
                         for (u32 i = 0; i < idx_count; ++i) {
                             u32 v = 0;
                             std::memcpy(&v, idx_buf.data() + u64{i} * fmt_sz, fmt_sz);

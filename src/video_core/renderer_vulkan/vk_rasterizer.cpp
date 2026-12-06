@@ -2035,6 +2035,37 @@ void RasterizerVulkan::DispatchCompute() {
     };
 
     const auto& qmd{kepler_compute->launch_description};
+    if (Tegra::Nx2GooGpuTraceEnabled() && native_key == 0x89138b4a84ad8814ULL) {
+        static bool dumped_goo_compute = false;
+        if (!dumped_goo_compute) {
+            dumped_goo_compute = true;
+            const GPUVAddr shader_addr{kepler_compute->regs.code_loc.Address() + qmd.program_start};
+            LOG_INFO(HW_GPU,
+                     "Goo compute 0x89138b4a84ad8814: addr={:#x} grid=({},{},{}) block=({},{},{}) "
+                     "shared={:#x} local_pos={:#x} local_neg={:#x} local_crs={:#x}",
+                     shader_addr, u32{qmd.grid_dim_x}, u32{qmd.grid_dim_y}, u32{qmd.grid_dim_z},
+                     u32{qmd.block_dim_x}, u32{qmd.block_dim_y}, u32{qmd.block_dim_z},
+                     u32{qmd.shared_alloc}, u32{qmd.local_pos_alloc}, u32{qmd.local_neg_alloc},
+                     u32{qmd.local_crs_alloc});
+            u32 zero_run = 0;
+            for (u32 off = 0; off < 0x8000; off += 16) {
+                if (!gpu_memory->IsFullyMappedRange(shader_addr + off, 16)) {
+                    break;
+                }
+                std::array<u32, 4> insn{};
+                gpu_memory->ReadBlockUnsafe(shader_addr + off, insn.data(), sizeof(insn));
+                if (insn[0] == 0 && insn[1] == 0 && insn[2] == 0 && insn[3] == 0) {
+                    if (++zero_run >= 4 && off >= 0x100) {
+                        break;
+                    }
+                    continue;
+                }
+                zero_run = 0;
+                LOG_INFO(HW_GPU, "GooCS +{:#06x}: {:08x} {:08x} {:08x} {:08x}", off, insn[0],
+                         insn[1], insn[2], insn[3]);
+            }
+        }
+    }
     // WaterSurfaceCollisionHeightMap publishes a pitch-linear image. Queue it for the next fence
     // instead of idling the GPU (Lichii, no runtime.Finish).
     const auto publish_collision_map = [&] {
