@@ -1070,13 +1070,13 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
     if (!cpu_dst_address) {
         return false;
     }
-    NoteUniformWrite(*cpu_dst_address, amount * sizeof(u32));
-    const bool dest_dirty = IsRegionRegistered(*cpu_dst_address, amount);
+    const size_t size = amount * sizeof(u32);
+    NoteUniformWrite(*cpu_dst_address, size);
+    const bool dest_dirty = IsRegionRegistered(*cpu_dst_address, size);
     if (!dest_dirty) {
         return false;
     }
 
-    const size_t size = amount * sizeof(u32);
     FinishReadDownloads(*cpu_dst_address, size, VideoCommon::Nx2AsyncReadback::Landing::Gpu);
     ClearDownload(*cpu_dst_address, size);
     gpu_modified_ranges.Subtract(*cpu_dst_address, size);
