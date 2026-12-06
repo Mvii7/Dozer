@@ -14,6 +14,14 @@ and `=0` brings back the 2.0.0 code path.
 - Native shaders: the 64- and 128-bit zero stores (`STG.E.64/128 [URn + Ra], RZ`) no longer
   overwrite their own zeroed data with the computed address. Donkey Kong Bananza's melting goo
   got NaN normals from it.
+  The address pair also stays off R253, which a uniform-predicate guard uses to save its
+  predicate, so a guarded store no longer restores a wrong predicate.
+- Native shaders: 64- and 128-bit `STS` zero stores (0x388) zero scratch registers instead of
+  passing RZ, which the translator rejected as an unaligned source register.
+- `DMAClear` checks the full byte range when looking for registered buffers. It used a quarter
+  of it (the amount is in words), so buffers in the upper three quarters kept stale GPU data.
+- The DMA pusher's `dma_increment_once` flag can no longer be clobbered by the fence thread
+  writing `synced` (they shared one byte of bitfields; `synced` is now atomic).
 - Inline uploads: the word-by-word native upload flush now splits at 4 KiB GPU pages too, as the
   bulk path already did, so an upload crossing into a non-contiguous page no longer misses the
   second page's cache updates.
