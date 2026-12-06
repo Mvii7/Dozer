@@ -33,6 +33,7 @@
 #include "shader_recompiler/program_header.h"
 #include "shader_recompiler/runtime_info.h"
 #include "shader_recompiler/shader_info.h"
+#include "video_core/renderer_vulkan/vk_mesh_emulation.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/transform_feedback.h"
 
@@ -190,6 +191,7 @@ private:
 struct ReusableShaders {
     std::shared_ptr<const GraphicsShaderModules> modules;
     std::array<Shader::Info, Maxwell::MaxShaderStage> infos;
+    std::optional<MeshEmulationSetup> mesh;
     /// What translation asked each program's environment, in the order the environments come.
     boost::container::static_vector<TranslationReads, Maxwell::MaxShaderProgram> reads;
 

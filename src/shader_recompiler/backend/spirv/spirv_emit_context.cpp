@@ -489,6 +489,7 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineConstantBuffers(program.info, uniform_binding);
     DefineConstantBufferIndirectFunctions(program.info);
     DefineStorageBuffers(program.info, storage_binding);
+    DefineMeshEmulationOutput();
     DefineTextureBuffers(program.info, texture_binding);
     DefineImageBuffers(program.info, image_binding);
     DefineTextures(program.info, texture_binding, bindings.texture_scaling_index);
@@ -1544,7 +1545,12 @@ void EmitContext::DefineInputs(const IR::Program& program) {
         fswzadd_lut_b =
             ConstantComposite(F32[4], f32_minus_one, f32_minus_one, f32_one, f32_minus_one);
     }
-    if (loads[IR::Attribute::PrimitiveId]) {
+    if (loads[IR::Attribute::PrimitiveId] && stage == Stage::Fragment &&
+        runtime_info.primitive_id_location != ~0U) {
+        primitive_id = DefineInput(*this, U32[1], false);
+        Decorate(primitive_id, spv::Decoration::Location, runtime_info.primitive_id_location);
+        Decorate(primitive_id, spv::Decoration::Flat);
+    } else if (loads[IR::Attribute::PrimitiveId]) {
         primitive_id = DefineInput(*this, U32[1], false, spv::BuiltIn::PrimitiveId);
         if (stage == Stage::Fragment) {
             Decorate(primitive_id, spv::Decoration::Flat);
@@ -1643,7 +1649,12 @@ void EmitContext::DefineInputs(const IR::Program& program) {
         const bool is_integer = input_type == AttributeType::SignedInt ||
                                 input_type == AttributeType::UnsignedInt;
         if (runtime_info.per_primitive_generics.test(index)) {
-            // Written per primitive by a mesh program: constant over the primitive.
+            // Written per primitive by a mesh program: constant over the primitive. The compute
+            // fallback's vertex shader writes the value on each of the primitive's vertices.
+            if (runtime_info.per_primitive_flat) {
+                Decorate(id, spv::Decoration::Flat);
+                continue;
+            }
             AddExtension("SPV_EXT_mesh_shader");
             AddCapability(spv::Capability::MeshShadingEXT);
             Decorate(id, spv::Decoration::PerPrimitiveEXT);
@@ -1684,13 +1695,18 @@ void EmitContext::DefineMesh(const IR::Program& program) {
     if (stage != Stage::Task && stage != Stage::Mesh) {
         return;
     }
-    AddExtension("SPV_EXT_mesh_shader");
-    AddCapability(spv::Capability::MeshShadingEXT);
+    const bool as_compute{runtime_info.mesh_as_compute};
+    if (!as_compute) {
+        AddExtension("SPV_EXT_mesh_shader");
+        AddCapability(spv::Capability::MeshShadingEXT);
+    }
     mesh_info = program.mesh;
     mesh_threads = program.workgroup_size[0];
-    // The task's output region, which its mesh workgroups read as their input region.
-    if (stage == Stage::Task || runtime_info.mesh_has_task) {
-        const spv::StorageClass payload_class{spv::StorageClass::TaskPayloadWorkgroupEXT};
+    // The task's output region, which its mesh workgroups read as their input region. A mesh-only
+    // native pipeline has no payload. The fallback keeps it in workgroup memory.
+    if (stage == Stage::Task || runtime_info.mesh_has_task || as_compute) {
+        const spv::StorageClass payload_class{as_compute ? spv::StorageClass::Workgroup
+                                                         : spv::StorageClass::TaskPayloadWorkgroupEXT};
         const Id payload_type{TypeArray(U32[1], Const((std::max)(mesh_info.payload_words, 1U)))};
         mesh_payload = DefineVariable(*this, payload_type, std::nullopt, payload_class);
         this->Name(mesh_payload, "task_payload");
@@ -1718,6 +1734,9 @@ void EmitContext::DefineMesh(const IR::Program& program) {
     mesh_primitive_count = DefineVariable(*this, U32[1], std::nullopt, spv::StorageClass::Workgroup);
     this->Name(mesh_primitive_count, "isbe_primitive_count");
 
+    if (as_compute) {
+        return; // DefineMeshEmulationOutput, after the program's own storage buffers
+    }
     if (profile.has_broken_mesh_user_sgprs) {
         // On GFX11+, RADV gives a mesh shader user SGPRs only for the grid size and the draw
         // index. Without them, the next mesh draw writes a SET_SH_REG packet that declares more
@@ -1804,6 +1823,56 @@ void EmitContext::DefineMesh(const IR::Program& program) {
     }
     for (const u32 line : mesh_info.primitive_lines) {
         mesh_primitive_targets.push_back(target(line, true));
+    }
+}
+
+void EmitContext::DefineMeshEmulationOutput() {
+    if ((stage != Stage::Mesh && stage != Stage::Task) || !runtime_info.mesh_as_compute) {
+        return;
+    }
+    AddExtension("SPV_KHR_storage_buffer_storage_class");
+    Id struct_pointer{storage_types.U32.array};
+    if (!Sirit::ValidId(struct_pointer)) {
+        const Id array_type{TypeRuntimeArray(U32[1])};
+        Decorate(array_type, spv::Decoration::ArrayStride, 4U);
+        const Id struct_type{TypeStruct(array_type)};
+        Decorate(struct_type, spv::Decoration::Block);
+        MemberDecorate(struct_type, 0, spv::Decoration::Offset, 0U);
+        struct_pointer = TypePointer(spv::StorageClass::StorageBuffer, struct_type);
+    }
+    const auto define = [&](u32 binding, std::string_view name) {
+        const Id buffer{AddGlobalVariable(struct_pointer, spv::StorageClass::StorageBuffer)};
+        Decorate(buffer, spv::Decoration::Binding, binding);
+        Decorate(buffer, spv::Decoration::DescriptorSet, 0U);
+        this->Name(buffer, name);
+        if (profile.supported_spirv >= 0x00010400) {
+            interfaces.push_back(buffer);
+        }
+        return buffer;
+    };
+    mesh_output_u32 = TypePointer(spv::StorageClass::StorageBuffer, U32[1]);
+    const bool has_task{runtime_info.mesh_task_payload_binding != ~0U};
+    if (has_task) {
+        mesh_task_payload_buffer =
+            define(runtime_info.mesh_task_payload_binding, "mesh_emulation_task_payload");
+    }
+    if (stage == Stage::Task) {
+        return;
+    }
+    mesh_output_buffer = define(runtime_info.mesh_output_binding, "mesh_emulation_output");
+    if (has_task) {
+        mesh_task_offsets_buffer =
+            define(runtime_info.mesh_task_offsets_binding, "mesh_emulation_task_offsets");
+        mesh_task_args_buffer =
+            define(runtime_info.mesh_task_args_binding, "mesh_emulation_task_args");
+        mesh_group_index = AddGlobalVariable(private_u32, spv::StorageClass::Private);
+        this->Name(mesh_group_index, "mesh_group_index");
+        mesh_search_remaining = AddGlobalVariable(private_u32, spv::StorageClass::Private);
+        this->Name(mesh_search_remaining, "mesh_search_remaining");
+        if (profile.supported_spirv >= 0x00010400) {
+            interfaces.push_back(mesh_group_index);
+            interfaces.push_back(mesh_search_remaining);
+        }
     }
 }
 
