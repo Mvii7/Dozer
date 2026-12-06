@@ -6,6 +6,26 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Dozer 0.2.6 (`v0.2.6`)
+
+- Native shaders: `I2F.F32.U8` now lowers from any source byte, not only byte 0. Before, the
+  program was rejected and every draw using it was skipped; Donkey Kong Bananza's salt goo
+  vertex shader converts byte 3 and was not drawn.
+- Native shaders: the 64- and 128-bit zero stores (`STG.E.64/128 [URn + Ra], RZ`) no longer
+  overwrite their own zeroed data with the computed address. Donkey Kong Bananza's melting goo
+  got NaN normals from it.
+  The address pair also stays off R253, which a uniform-predicate guard uses to save its
+  predicate, so a guarded store no longer restores a wrong predicate.
+- Native shaders: 64- and 128-bit `STS` zero stores (0x388) zero scratch registers instead of
+  passing RZ, which the translator rejected as an unaligned source register.
+- `DMAClear` checks the full byte range when looking for registered buffers. It used a quarter
+  of it (the amount is in words), so buffers in the upper three quarters kept stale GPU data.
+- The DMA pusher's `dma_increment_once` flag can no longer be clobbered by the fence thread
+  writing `synced` (they shared one byte of bitfields; `synced` is now atomic).
+- Inline uploads: the word-by-word native upload flush now splits at 4 KiB GPU pages too, as the
+  bulk path already did, so an upload crossing into a non-contiguous page no longer misses the
+  second page's cache updates.
+
 ## Dozer 0.2.5 (`v0.2.5`)
 
 - `EDEN_NX2_FRONT_QMD_UPLOAD` (on with `EDEN_NX2_FRONT_QMD`; `=0` off, `=2` shadow verify):
