@@ -639,7 +639,8 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
     if (vs_match && indirect && indexed && Tegra::Nx2GooGpuTraceEnabled() &&
         indirect_state.buffer_size >= 5 * sizeof(u32) &&
         memory.IsFullyMappedRange(indirect_state.indirect_start_address, 5 * sizeof(u32))) {
-        static u64 gpu_nonempty{}, gpu_bad_rec{}, gpu_bad_idx{}, gpu_bad_vtx{}, gpu_shown{};
+        static u64 gpu_nonempty{}, gpu_bad_rec{}, gpu_bad_idx{}, gpu_bad_vtx{}, gpu_stretched{},
+            gpu_zero_vtx{}, gpu_bad_f16{}, gpu_shown{};
         memory.FlushRegion(indirect_state.indirect_start_address, 5 * sizeof(u32),
                            VideoCommon::CacheType::BufferCache);
         std::array<u32, 5> rec{};
@@ -742,25 +743,93 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
                                          vi, w[0], w[1], w[2], w[3], w[4], w[5], f[0], f[1], f[2]);
                             }
                         }
-                        for (u32 i = 0; i < idx_count; ++i) {
+                        bool flagged_vtx = false;
+                        bool flagged_zero = false;
+                        bool flagged_f16 = false;
+                        bool flagged_stretch = false;
+                        const auto read_index = [&](u32 idx_i) -> s64 {
                             u32 v = 0;
-                            std::memcpy(&v, idx_buf.data() + u64{i} * fmt_sz, fmt_sz);
-                            const s64 vi = static_cast<s64>(v) + base_vtx;
+                            std::memcpy(&v, idx_buf.data() + u64{idx_i} * fmt_sz, fmt_sz);
+                            return static_cast<s64>(v) + base_vtx;
+                        };
+                        const auto read_pos = [&](s64 vi) {
+                            std::array<float, 3> pos{};
+                            std::memcpy(pos.data(),
+                                        vtx_buf.data() + static_cast<u64>(vi) * vtx0_stride,
+                                        sizeof(pos));
+                            return pos;
+                        };
+                        for (u32 i = 0; i < idx_count; ++i) {
+                            const s64 vi = read_index(i);
                             if (vi < 0 || static_cast<u64>(vi) >= vtx0_count) {
                                 continue;
                             }
-                            std::array<float, 3> pos{};
-                            std::memcpy(pos.data(), vtx_buf.data() + static_cast<u64>(vi) * vtx0_stride,
-                                        sizeof(pos));
-                            if (!std::isfinite(pos[0]) || !std::isfinite(pos[1]) ||
-                                !std::isfinite(pos[2]) || std::fabs(pos[0]) > 1e5f ||
-                                std::fabs(pos[1]) > 1e5f || std::fabs(pos[2]) > 1e5f) {
+                            const auto pos = read_pos(vi);
+                            if (!flagged_vtx &&
+                                (!std::isfinite(pos[0]) || !std::isfinite(pos[1]) ||
+                                 !std::isfinite(pos[2]) || std::fabs(pos[0]) > 1e5f ||
+                                 std::fabs(pos[1]) > 1e5f || std::fabs(pos[2]) > 1e5f)) {
+                                flagged_vtx = true;
                                 ++gpu_bad_vtx;
                                 failures += fmt::format(
-                                    " GPU bad vertex0[{}]: ({}, {}, {}) rec=[{},{},{},{},{}] [{}]",
-                                    vi, pos[0], pos[1], pos[2], idx_count, inst_count, first_idx,
-                                    base_vtx, base_inst, writers_str());
-                                break;
+                                    " GPU bad vertex0[{}]: ({}, {}, {}) rec=[{},{},{},{},{}]", vi,
+                                    pos[0], pos[1], pos[2], idx_count, inst_count, first_idx,
+                                    base_vtx, base_inst);
+                            }
+                            if (!flagged_zero && pos[0] == 0.0f && pos[1] == 0.0f && pos[2] == 0.0f) {
+                                flagged_zero = true;
+                                ++gpu_zero_vtx;
+                                failures += fmt::format(
+                                    " GPU zero vertex0[{}] at idx[{}] rec=[{},{},{},{},{}]", vi, i,
+                                    idx_count, inst_count, first_idx, base_vtx, base_inst);
+                            }
+                            if (!flagged_f16 && vtx0_stride >= 24) {
+                                std::array<u16, 4> h{};
+                                std::memcpy(h.data(),
+                                            vtx_buf.data() + static_cast<u64>(vi) * vtx0_stride + 16,
+                                            sizeof(h));
+                                if ((h[0] & 0x7c00) == 0x7c00 || (h[1] & 0x7c00) == 0x7c00 ||
+                                    (h[2] & 0x7c00) == 0x7c00 || (h[3] & 0x7c00) == 0x7c00) {
+                                    flagged_f16 = true;
+                                    ++gpu_bad_f16;
+                                    failures += fmt::format(
+                                        " GPU bad f16x2 vertex0[{}]: {:04x} {:04x} {:04x} {:04x} "
+                                        "pos=({:.3f},{:.3f},{:.3f})",
+                                        vi, h[0], h[1], h[2], h[3], pos[0], pos[1], pos[2]);
+                                }
+                            }
+                        }
+                        for (u32 i = 0; !flagged_stretch && i + 2 < idx_count; i += 3) {
+                            const s64 v0 = read_index(i);
+                            const s64 v1 = read_index(i + 1);
+                            const s64 v2 = read_index(i + 2);
+                            if (v0 < 0 || v1 < 0 || v2 < 0 ||
+                                static_cast<u64>(v0) >= vtx0_count ||
+                                static_cast<u64>(v1) >= vtx0_count ||
+                                static_cast<u64>(v2) >= vtx0_count) {
+                                continue;
+                            }
+                            const auto p0 = read_pos(v0);
+                            const auto p1 = read_pos(v1);
+                            const auto p2 = read_pos(v2);
+                            const auto dist2 = [](const std::array<float, 3>& a,
+                                                  const std::array<float, 3>& b) {
+                                const float dx = a[0] - b[0];
+                                const float dy = a[1] - b[1];
+                                const float dz = a[2] - b[2];
+                                return dx * dx + dy * dy + dz * dz;
+                            };
+                            const float max_d2 =
+                                (std::max)({dist2(p0, p1), dist2(p1, p2), dist2(p2, p0)});
+                            if (max_d2 > 100.0f) {
+                                flagged_stretch = true;
+                                ++gpu_stretched;
+                                failures += fmt::format(
+                                    " GPU stretched tri ({},{},{}) max_edge={:.2f} "
+                                    "p0=({:.2f},{:.2f},{:.2f}) p1=({:.2f},{:.2f},{:.2f}) "
+                                    "p2=({:.2f},{:.2f},{:.2f})",
+                                    v0, v1, v2, std::sqrt(max_d2), p0[0], p0[1], p0[2], p1[0],
+                                    p1[1], p1[2], p2[0], p2[1], p2[2]);
                             }
                         }
                     }
@@ -769,8 +838,9 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
             if ((gpu_nonempty % 500) == 0) {
                 LOG_INFO(HW_GPU,
                          "Goo GPU trace totals: {} non-empty draws, {} bad records, {} bad indices, "
-                         "{} bad vertices",
-                         gpu_nonempty, gpu_bad_rec, gpu_bad_idx, gpu_bad_vtx);
+                         "{} bad vertices, {} stretched tris, {} zero vtx, {} bad f16x2",
+                         gpu_nonempty, gpu_bad_rec, gpu_bad_idx, gpu_bad_vtx, gpu_stretched,
+                         gpu_zero_vtx, gpu_bad_f16);
             }
         }
     }

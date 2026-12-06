@@ -952,6 +952,14 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             if (insn.Bits(91, 1) || type > 5 || operation > 7 || offset < -0x80000 || offset > 0x7ffff ||
                 insn.Bits(32, 8) >= 250 || (address != 255 && (address >= 249 || (insn.Bits(72, 1) && (address & 1)))))
                 return fail(index, "native global reduction mode");
+            static const bool nop_red_f16 = [] {
+                const char* value = std::getenv("EDEN_NX2_NOP_RED_F16");
+                return value != nullptr && value[0] != '0';
+            }();
+            if (nop_red_f16 && type == 4) {
+                emit(0x50b0000000000f00ULL | predicate);
+                break;
+            }
             emit(0xebf8000000000000ULL | predicate | insn.Bits(32, 8) | (u64{address} << 8) |
                  (u64{type} << 20) | (u64{operation} << 23) |
                  (u64{static_cast<u32>(offset) & 0xfffff} << 28) | (u64{insn.Bits(72, 1)} << 48));
