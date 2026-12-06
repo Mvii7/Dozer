@@ -32,6 +32,7 @@
 #include "shader_recompiler/frontend/maxwell/translate_program.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/ir_opt/nx2_root.h"
+#include "shader_recompiler/frontend/ir/attribute.h"
 #include "shader_recompiler/program_header.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
@@ -122,7 +123,7 @@ using VideoCommon::GraphicsEnvironment;
 
 // The disk cache stores lowered native code, so lowering changes need a new version. Ours count
 // from 1000 + upstream's: 2.5.0's 19 is another file layout and must never be read here.
-constexpr u32 CACHE_VERSION = 1018;
+constexpr u32 CACHE_VERSION = 1019;
 constexpr size_t VULKAN_CACHE_FLUSH_PIPELINES = 128;
 constexpr size_t VULKAN_CACHE_FLUSH_MIN_SECONDS = 30;
 constexpr std::array<char, 8> VULKAN_CACHE_MAGIC_NUMBER{'y', 'u', 'z', 'u', 'v', 'k', 'c', 'h'};
@@ -384,6 +385,14 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
         if (previous_program->is_geometry_passthrough) {
             info.previous_stage_stores.mask |= previous_program->info.passthrough.mask;
         }
+        if (previous_program->stage == Shader::Stage::Mesh) {
+            for (const u32 line : previous_program->mesh.primitive_lines) {
+                const auto attribute{static_cast<Shader::IR::Attribute>(line)};
+                if (Shader::IR::IsGeneric(attribute)) {
+                    info.per_primitive_generics.set(Shader::IR::GenericAttributeIndex(attribute));
+                }
+            }
+        }
     } else {
         info.previous_stage_stores.mask.set();
     }
@@ -405,6 +414,14 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
         info.tess_clockwise = key.tess_clockwise;
         info.tess_primitive = key.tess_primitive;
         info.tess_spacing = key.tess_spacing;
+        break;
+    case Shader::Stage::Mesh:
+        info.convert_depth_mode = key.convert_depth_mode;
+        info.mesh_has_task = previous_program != nullptr &&
+                             previous_program->stage == Shader::Stage::Task;
+        if (program.mesh.topology == 0 && point_size > 0.0f) {
+            info.fixed_state_point_size = point_size;
+        }
         break;
     case Shader::Stage::Geometry:
         if (program.output_topology == Shader::OutputTopology::PointList) {
@@ -608,7 +625,9 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
                            Shader::Stage::TessellationEval) |
         subgroup_stage_bit(VK_SHADER_STAGE_GEOMETRY_BIT, Shader::Stage::Geometry) |
         subgroup_stage_bit(VK_SHADER_STAGE_FRAGMENT_BIT, Shader::Stage::Fragment) |
-        subgroup_stage_bit(VK_SHADER_STAGE_COMPUTE_BIT, Shader::Stage::Compute)};
+        subgroup_stage_bit(VK_SHADER_STAGE_COMPUTE_BIT, Shader::Stage::Compute) |
+        subgroup_stage_bit(VK_SHADER_STAGE_TASK_BIT_EXT, Shader::Stage::Task) |
+        subgroup_stage_bit(VK_SHADER_STAGE_MESH_BIT_EXT, Shader::Stage::Mesh)};
     if (driver_id == VK_DRIVER_ID_MESA_TURNIP) {
         supported_subgroup_stages &= ~(1u << static_cast<u32>(Shader::Stage::Geometry));
     }
@@ -662,6 +681,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .support_shared_int64_atomics = device.IsSharedInt64AtomicsSupported(),
         .support_derivative_control = true,
         .support_geometry_shader_passthrough = device.IsNvGeometryShaderPassthroughSupported(),
+        .has_broken_mesh_user_sgprs = driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
+                                      driver_id == VK_DRIVER_ID_MESA_RADV,
         .support_native_ndc = device.IsExtDepthClipControlSupported(),
         .support_scaled_attributes = !device.MustEmulateScaledFormats(),
         .support_multi_viewport = device.SupportsMultiViewport(),
@@ -1392,6 +1413,17 @@ std::shared_ptr<ReusableShaders> PipelineCache::BuildGraphicsShaders(
         }
         Shader::Environment& env{*envs[env_index]};
         ++env_index;
+        if ((env.ShaderStage() == Shader::Stage::Task || env.ShaderStage() == Shader::Stage::Mesh) &&
+            !device.IsExtMeshShaderSupported()) {
+            // The compute fallback is a separate change. Until then a missing extension keeps
+            // today's behaviour: the draw is skipped.
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                LOG_WARNING(Render_Vulkan, "Mesh shaders are not supported; skipping the draw");
+            }
+            return nullptr;
+        }
 
         // Control flow analysis, translation and the dual vertex merge are charged together.
         std::optional<PipelineStats::ScopedTimer> translate_timer;
