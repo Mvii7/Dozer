@@ -1502,9 +1502,9 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                                  data + (size < 4 ? 1U : 1U << (size - 4)) > 246)))
                 return fail(index, "native global store size");
             if (data == 255 && size > 4) {
-                // Zeros wider than one register: store from zeroed scratch registers (aligned to the
-                // access: R248-R251 for 128 bits, R250-R251 for 64).
-                data = size == 6 ? 248 : 250;
+                // Zeros wider than one register: store from zeroed scratch registers (R248-R249
+                // for 64 bits, R248-R251 for 128), disjoint from the address scratch pair below.
+                data = 248;
                 for (u32 i = 0; i < (1U << (size - 4)); ++i) mov_imm(data + i, 0);
             }
             u32 address = insn.Bits(24, 8);
@@ -1518,11 +1518,11 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 else {
                     if (insn.Bits(90, 1) && ((address & 1) || address >= 254))
                         return fail(index, "native global store register address pair");
-                    emit(0x5c10000000000000ULL | predicate | 250 | (u64{uniform_address} << 8) |
+                    emit(0x5c10000000000000ULL | predicate | 252 | (u64{uniform_address} << 8) |
                         (u64{address} << 20) | (u64{1} << 47));
-                    emit(0x5c10000000000000ULL | predicate | 251 | (u64{uniform_address + 1} << 8) |
+                    emit(0x5c10000000000000ULL | predicate | 253 | (u64{uniform_address + 1} << 8) |
                         (u64{insn.Bits(90, 1) ? address + 1 : 255} << 20) | (u64{1} << 43));
-                    address = 250;
+                    address = 252;
                 }
             } else if ((insn.words[2] & ~0xe00U) != 0x0010a100) {
                 return fail(index, "native global store register addressing mode");
@@ -2213,7 +2213,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             mov_imm(static_cast<u32>(dest) + 1, 0);
             break;
         }
-        case 0x306: case 0xd06: { // I2F.F32.U8, low byte, round-to-nearest (0xd06: uniform source)
+        case 0x306: case 0xd06: { // I2F.F32.U8, round-to-nearest (0xd06: uniform source)
             const u32 source = opcode == 0xd06 ? uniform_register(insn.Bits(32, 8)) : insn.Bits(32, 8);
             if (opcode == 0x306 && insn.words[2] == 0x00101000 && !(insn.words[1] & 0xcfffff00U)) {
                 // I2F.U16 Rd, Rs(.H1): Maxwell's 16-bit source format, byte selector 0 or 2.
@@ -2222,9 +2222,11 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 break;
             }
             if (insn.words[2] != (opcode == 0xd06 ? 0x08001000U : 0x1000U) ||
-                (insn.words[1] & 0xffffff00U) || source == ~0U)
+                (insn.words[1] & 0xcfffff00U) || source == ~0U)
                 return fail(index, "native byte-to-float conversion mode");
-            emit(base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{source} << 20));
+            // Bits 60-61 pick the source byte, Maxwell's selector at bits 41-42.
+            emit(base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{source} << 20) |
+                 (u64{insn.Bits(60, 2)} << 41));
             break;
         }
         case 0x245: case 0xa45: case 0xc45: { // I2FP.F32.U32
