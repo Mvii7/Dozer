@@ -1243,12 +1243,51 @@ void BufferCache<P>::BindHostStageBuffers(size_t stage) {
 
 template <class P>
 void BufferCache<P>::BindHostComputeBuffers() {
+    const bool prof = Nx2Profile::Enabled();
+    const auto now_ns = []() -> u64 {
+        return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count());
+    };
+    u64 t0 = prof ? now_ns() : 0;
     BindHostComputeUniformBuffers();
+    if (prof) {
+        const u64 t1 = now_ns();
+        compute_bind_prof.ubo_ns += t1 - t0;
+        t0 = t1;
+    }
     BindHostComputeStorageBuffers();
+    if (prof) {
+        t0 = now_ns();
+    }
     BindHostComputeTextureBuffers();
     if (any_buffer_uploaded) {
         runtime.PostCopyBarrier();
         any_buffer_uploaded = false;
+    }
+    if (prof) {
+        const u64 t_end = now_ns();
+        compute_bind_prof.tbo_ns += t_end - t0;
+        if (compute_bind_prof.report_ns == 0) {
+            compute_bind_prof.report_ns = t_end;
+        } else if (t_end - compute_bind_prof.report_ns >= 10'000'000'000ULL) {
+            const double sec = static_cast<double>(t_end - compute_bind_prof.report_ns) * 1e-9;
+            const auto ms = [sec](u64 ns) { return (static_cast<double>(ns) * 1e-6) / sec; };
+            const auto rate = [sec](u64 n) {
+                return static_cast<u64>(static_cast<double>(n) / sec);
+            };
+            LOG_INFO(HW_GPU,
+                     "Compute bind_host/s: ubo {:.1f} ms ({} fast, {} sync) | "
+                     "ssbo_sync {:.1f} ms ({} total, {} uploaded) | "
+                     "ssbo_mark {:.1f} ms ({} written) | tbo {:.1f} ms ({} total)",
+                     ms(compute_bind_prof.ubo_ns), rate(compute_bind_prof.ubo_fast),
+                     rate(compute_bind_prof.ubo_sync), ms(compute_bind_prof.ssbo_sync_ns),
+                     rate(compute_bind_prof.ssbo_total), rate(compute_bind_prof.ssbo_uploaded),
+                     ms(compute_bind_prof.ssbo_mark_ns), rate(compute_bind_prof.ssbo_written),
+                     ms(compute_bind_prof.tbo_ns), rate(compute_bind_prof.tbo_total));
+            compute_bind_prof = {};
+            compute_bind_prof.report_ns = t_end;
+        }
     }
 }
 
@@ -2596,11 +2635,17 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
              !memory_tracker.IsRegionGpuModified(binding.device_addr, size));
         if constexpr (!IS_OPENGL) {
             if (use_fast_buffer) {
+                if (Nx2Profile::Enabled()) {
+                    ++compute_bind_prof.ubo_fast;
+                }
                 const std::span<u8> span =
                     runtime.BindMappedUniformBuffer(0, binding_index, size);
                 device_memory.ReadBlockUnsafe(binding.device_addr, span.data(), size);
                 return;
             }
+        }
+        if (Nx2Profile::Enabled()) {
+            ++compute_bind_prof.ubo_sync;
         }
 
         SynchronizeBuffer(buffer, binding.device_addr, size);
@@ -2617,24 +2662,54 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
 
 template <class P>
 void BufferCache<P>::BindHostComputeStorageBuffers() {
+    const bool prof = Nx2Profile::Enabled();
+    const auto now_ns = []() -> u64 {
+        return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                    std::chrono::steady_clock::now().time_since_epoch())
+                                    .count());
+    };
     u32 binding_index = 0;
     ForEachEnabledBit(channel_state->enabled_compute_storage_buffers, [&](u32 index) {
+        u64 t0 = prof ? now_ns() : 0;
         const Binding& binding = channel_state->compute_storage_buffers[index];
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;
+        if (prof) {
+            ++compute_bind_prof.ssbo_total;
+        }
         if (BindMultiRangeStorage(binding, is_written, compute_segments)) {
+            if (prof) {
+                compute_bind_prof.ssbo_sync_ns += now_ns() - t0;
+            }
             return;
         }
         Buffer& buffer = slot_buffers[binding.buffer_id];
         TouchBuffer(buffer, binding.buffer_id);
         const u32 size = binding.size;
+        const bool uploaded_before = any_buffer_uploaded;
         SynchronizeBuffer(buffer, binding.device_addr, size);
+        if (prof && any_buffer_uploaded && !uploaded_before) {
+            ++compute_bind_prof.ssbo_uploaded;
+        }
 
         const u32 offset = buffer.Offset(binding.device_addr);
         buffer.MarkUsage(offset, size);
+        if (prof) {
+            const u64 t1 = now_ns();
+            compute_bind_prof.ssbo_sync_ns += t1 - t0;
+            t0 = t1;
+        }
 
         if (is_written) {
+            if (prof) {
+                ++compute_bind_prof.ssbo_written;
+            }
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size, true);
+            if (prof) {
+                const u64 t1 = now_ns();
+                compute_bind_prof.ssbo_mark_ns += t1 - t0;
+                t0 = t1;
+            }
         }
 
         if constexpr (NEEDS_BIND_STORAGE_INDEX) {
@@ -2643,12 +2718,18 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         } else {
             runtime.BindStorageBuffer(buffer, offset, size, is_written);
         }
+        if (prof) {
+            compute_bind_prof.ssbo_sync_ns += now_ns() - t0;
+        }
     });
 }
 
 template <class P>
 void BufferCache<P>::BindHostComputeTextureBuffers() {
     ForEachEnabledBit(channel_state->enabled_compute_texture_buffers, [&](u32 index) {
+        if (Nx2Profile::Enabled()) {
+            ++compute_bind_prof.tbo_total;
+        }
         const TextureBufferBinding& binding = channel_state->compute_texture_buffers[index];
         Buffer& buffer = slot_buffers[binding.buffer_id];
         const u32 size = binding.size;

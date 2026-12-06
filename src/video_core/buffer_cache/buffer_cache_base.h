@@ -1186,6 +1186,21 @@ private:
     std::deque<boost::container::small_vector<BufferCopy, 4>> pending_downloads;
     std::optional<Async_Buffer> current_buffer;
 
+    struct ComputeBindProf {
+        u64 ubo_ns{};
+        u64 ubo_fast{};
+        u64 ubo_sync{};
+        u64 ssbo_sync_ns{};
+        u64 ssbo_mark_ns{};
+        u64 ssbo_total{};
+        u64 ssbo_written{};
+        u64 ssbo_uploaded{};
+        u64 tbo_ns{};
+        u64 tbo_total{};
+        u64 report_ns{};
+    };
+    ComputeBindProf compute_bind_prof{};
+
     std::deque<Async_Buffer> async_buffers_death_ring;
 
     /// EDEN_NX2_ASYNC_READBACK: copies for guest CPU reads (and early ones, before them) not in
