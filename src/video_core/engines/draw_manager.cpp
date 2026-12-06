@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <string>
@@ -19,6 +20,7 @@
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/memory_manager.h"
+#include "video_core/nx2.h"
 #include "video_core/nx2_cond_diag.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/rasterizer_interface.h"
@@ -631,6 +633,130 @@ void TraceDraw(Maxwell3D& maxwell3d, const Maxwell3D::DrawManager::State& draw_s
             if (indirect && (indirect_state.indirect_start_address < pass.counter ||
                              indirect_state.indirect_start_address >= pass.counter + 0x40)) {
                 ++counts.record_elsewhere;
+            }
+        }
+    }
+    if (vs_match && indirect && indexed && Tegra::Nx2GooGpuTraceEnabled() &&
+        indirect_state.buffer_size >= 5 * sizeof(u32) &&
+        memory.IsFullyMappedRange(indirect_state.indirect_start_address, 5 * sizeof(u32))) {
+        static u64 gpu_nonempty{}, gpu_bad_rec{}, gpu_bad_idx{}, gpu_bad_vtx{}, gpu_shown{};
+        memory.FlushRegion(indirect_state.indirect_start_address, 5 * sizeof(u32),
+                           VideoCommon::CacheType::BufferCache);
+        std::array<u32, 5> rec{};
+        memory.ReadBlockUnsafe(indirect_state.indirect_start_address, rec.data(), sizeof(rec));
+        const u32 idx_count = rec[0];
+        const u32 inst_count = rec[1];
+        const u32 first_idx = rec[2];
+        const s32 base_vtx = static_cast<s32>(rec[3]);
+        const u32 base_inst = rec[4];
+        if (idx_count > 0 && inst_count > 0) {
+            ++gpu_nonempty;
+            const auto describe_writer = [&](std::string_view label, GPUVAddr addr, u64 sz) {
+                const auto dev = memory.GpuToCpuAddress(addr);
+                if (!dev) {
+                    return fmt::format("{}=unmapped", label);
+                }
+                Tegra::Nx2GpuWriter w{};
+                if (!Tegra::Nx2FindLastGpuWriter(*dev, sz, w)) {
+                    return fmt::format("{}=none(dev {:#x})", label, *dev);
+                }
+                if (w.kind == 1) {
+                    return fmt::format("{}=compute(key {:#x} start {:#x} dev {:#x}+{:#x})", label,
+                                       w.program, w.extra, w.address, w.size);
+                }
+                if (w.kind == 2) {
+                    return fmt::format("{}=draw(vs {:#x} gs {:#x} dev {:#x}+{:#x})", label,
+                                       w.program, w.extra, w.address, w.size);
+                }
+                return fmt::format("{}=other/dma(dev {:#x}+{:#x})", label, w.address, w.size);
+            };
+            const GPUVAddr vtx0_addr =
+                regs.vertex_streams[0].IsEnabled() ? regs.vertex_streams[0].Address() : 0;
+            const u32 vtx0_stride = regs.vertex_streams[0].stride;
+            const u64 vtx0_count = vtx0_stride > 0 ? vertex_sizes[0] / vtx0_stride : 0;
+            const auto writers_str = [&] {
+                return fmt::format("{} | {} | {}",
+                                   describe_writer("rec", indirect_state.indirect_start_address, 20),
+                                   describe_writer("idx", index.StartAddress(),
+                                                   (std::min<u64>)(index_size, 0x10000)),
+                                   describe_writer("vtx0", vtx0_addr, vertex_sizes[0]));
+            };
+            if (gpu_shown < 8) {
+                ++gpu_shown;
+                LOG_INFO(HW_GPU,
+                         "Goo GPU draw #{}: rec=[count={} inst={} first={} base_vtx={} base_inst={}] "
+                         "vtx0_count={} | {}",
+                         gpu_nonempty, idx_count, inst_count, first_idx, base_vtx, base_inst,
+                         vtx0_count, writers_str());
+            }
+            const u32 fmt_sz = index.FormatSizeInBytes();
+            const u64 idx_end = (u64{first_idx} + idx_count) * fmt_sz;
+            if (idx_end > index_size || idx_count > (1U << 20)) {
+                ++gpu_bad_rec;
+                failures += fmt::format(
+                    " GPU rec out of bounds: count={} inst={} first={} base_vtx={} base_inst={} "
+                    "(end {:#x} > {:#x}) [{}]",
+                    idx_count, inst_count, first_idx, base_vtx, base_inst, idx_end, index_size,
+                    writers_str());
+            } else {
+                const GPUVAddr idx_addr = index.StartAddress() + u64{first_idx} * fmt_sz;
+                const u64 idx_bytes = u64{idx_count} * fmt_sz;
+                if (memory.IsFullyMappedRange(idx_addr, idx_bytes)) {
+                    memory.FlushRegion(idx_addr, idx_bytes, VideoCommon::CacheType::BufferCache);
+                    std::vector<u8> idx_buf(idx_bytes);
+                    memory.ReadBlockUnsafe(idx_addr, idx_buf.data(), idx_bytes);
+                    u32 min_i = ~0U;
+                    u32 max_i = 0;
+                    for (u32 i = 0; i < idx_count; ++i) {
+                        u32 v = 0;
+                        std::memcpy(&v, idx_buf.data() + u64{i} * fmt_sz, fmt_sz);
+                        min_i = (std::min)(min_i, v);
+                        max_i = (std::max)(max_i, v);
+                    }
+                    const s64 lo = static_cast<s64>(min_i) + base_vtx;
+                    const s64 hi = static_cast<s64>(max_i) + base_vtx;
+                    if (vtx0_count > 0 && (lo < 0 || hi >= static_cast<s64>(vtx0_count))) {
+                        ++gpu_bad_idx;
+                        failures += fmt::format(
+                            " GPU index out of range: min={} max={} base_vtx={} (vtx0_count={}) "
+                            "rec=[{},{},{},{},{}] [{}]",
+                            min_i, max_i, base_vtx, vtx0_count, idx_count, inst_count, first_idx,
+                            base_vtx, base_inst, writers_str());
+                    } else if (vtx0_addr != 0 && vtx0_stride >= 12 && vertex_sizes[0] <= (256U << 10) &&
+                               memory.IsFullyMappedRange(vtx0_addr, vertex_sizes[0])) {
+                        memory.FlushRegion(vtx0_addr, vertex_sizes[0],
+                                           VideoCommon::CacheType::BufferCache);
+                        std::vector<u8> vtx_buf(vertex_sizes[0]);
+                        memory.ReadBlockUnsafe(vtx0_addr, vtx_buf.data(), vertex_sizes[0]);
+                        for (u32 i = 0; i < idx_count; ++i) {
+                            u32 v = 0;
+                            std::memcpy(&v, idx_buf.data() + u64{i} * fmt_sz, fmt_sz);
+                            const s64 vi = static_cast<s64>(v) + base_vtx;
+                            if (vi < 0 || static_cast<u64>(vi) >= vtx0_count) {
+                                continue;
+                            }
+                            std::array<float, 3> pos{};
+                            std::memcpy(pos.data(), vtx_buf.data() + static_cast<u64>(vi) * vtx0_stride,
+                                        sizeof(pos));
+                            if (!std::isfinite(pos[0]) || !std::isfinite(pos[1]) ||
+                                !std::isfinite(pos[2]) || std::fabs(pos[0]) > 1e5f ||
+                                std::fabs(pos[1]) > 1e5f || std::fabs(pos[2]) > 1e5f) {
+                                ++gpu_bad_vtx;
+                                failures += fmt::format(
+                                    " GPU bad vertex0[{}]: ({}, {}, {}) rec=[{},{},{},{},{}] [{}]",
+                                    vi, pos[0], pos[1], pos[2], idx_count, inst_count, first_idx,
+                                    base_vtx, base_inst, writers_str());
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            if ((gpu_nonempty % 500) == 0) {
+                LOG_INFO(HW_GPU,
+                         "Goo GPU trace totals: {} non-empty draws, {} bad records, {} bad indices, "
+                         "{} bad vertices",
+                         gpu_nonempty, gpu_bad_rec, gpu_bad_idx, gpu_bad_vtx);
             }
         }
     }

@@ -108,9 +108,95 @@ inline u32 Nx2WrittenAge() {
 /// (dma_pusher.cpp).
 void Nx2CheckMarkWord(u64 index, u64 mask, u64 pages);
 
+/// EDEN_NX2_TRACE_GOO_GPU=1: record recent GPU buffer writes (with the shader that issued them)
+/// and read back GPU-written indirect records, indices, and vertices for traced indirect draws.
+inline bool Nx2GooGpuTraceEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_TRACE_GOO_GPU");
+        return value != nullptr && value[0] != '0';
+    }();
+    return enabled;
+}
+
+struct Nx2GpuWriter {
+    u64 address{};
+    u64 size{};
+    u64 program{};
+    u64 extra{};
+    u32 kind{}; ///< 0: other/DMA, 1: compute (program=native_key, extra=program_start), 2: draw (vs, gs)
+};
+
+inline thread_local u32 t_nx2_gpu_writer_kind{0};
+inline thread_local u64 t_nx2_gpu_writer_program{0};
+inline thread_local u64 t_nx2_gpu_writer_extra{0};
+
+struct Nx2GpuWriteScope {
+    u32 prev_kind;
+    u64 prev_program;
+    u64 prev_extra;
+    bool active;
+
+    Nx2GpuWriteScope(u32 kind, u64 program, u64 extra)
+        : prev_kind{t_nx2_gpu_writer_kind}, prev_program{t_nx2_gpu_writer_program},
+          prev_extra{t_nx2_gpu_writer_extra}, active{Nx2GooGpuTraceEnabled()} {
+        if (active) {
+            t_nx2_gpu_writer_kind = kind;
+            t_nx2_gpu_writer_program = program;
+            t_nx2_gpu_writer_extra = extra;
+        }
+    }
+    ~Nx2GpuWriteScope() {
+        if (active) {
+            t_nx2_gpu_writer_kind = prev_kind;
+            t_nx2_gpu_writer_program = prev_program;
+            t_nx2_gpu_writer_extra = prev_extra;
+        }
+    }
+};
+
+inline constexpr size_t Nx2GpuWriterRingSize = 4096;
+inline std::mutex g_nx2_gpu_writers_mutex;
+inline std::array<Nx2GpuWriter, Nx2GpuWriterRingSize> g_nx2_gpu_writers{};
+inline u64 g_nx2_gpu_writer_seq{0};
+
+inline void Nx2RecordGpuWrite(u64 device_address, u64 size) {
+    if (!Nx2GooGpuTraceEnabled() || size == 0) {
+        return;
+    }
+    std::scoped_lock lock{g_nx2_gpu_writers_mutex};
+    const u64 seq = g_nx2_gpu_writer_seq++;
+    g_nx2_gpu_writers[seq % Nx2GpuWriterRingSize] = Nx2GpuWriter{
+        .address = device_address,
+        .size = size,
+        .program = t_nx2_gpu_writer_program,
+        .extra = t_nx2_gpu_writer_extra,
+        .kind = t_nx2_gpu_writer_kind,
+    };
+}
+
+inline bool Nx2FindLastGpuWriter(u64 device_address, u64 size, Nx2GpuWriter& out) {
+    if (size == 0) {
+        return false;
+    }
+    std::scoped_lock lock{g_nx2_gpu_writers_mutex};
+    const u64 total = g_nx2_gpu_writer_seq;
+    const u64 count = (std::min<u64>)(total, Nx2GpuWriterRingSize);
+    for (u64 i = 0; i < count; ++i) {
+        const auto& w = g_nx2_gpu_writers[(total - 1 - i) % Nx2GpuWriterRingSize];
+        if (w.address < device_address + size && device_address < w.address + w.size) {
+            out = w;
+            return true;
+        }
+    }
+    return false;
+}
+
 inline void Nx2MarkGpuWritten(u64 device_address, u64 size) {
     if (size == 0) {
         return;
+    }
+    if (Nx2GooGpuTraceEnabled()) {
+        Nx2RecordGpuWrite(device_address, size);
     }
     // EDEN_NX2_MARK_WORDS=0: the bits are set a page at a time. A written storage buffer is marked
     // whole on every draw that binds it (BufferCache::MarkWrittenBuffer; a native binding is a

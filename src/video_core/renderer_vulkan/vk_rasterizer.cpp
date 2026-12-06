@@ -768,6 +768,14 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
     }
     // update engine as channel may be different.
     pipeline->SetEngine(maxwell3d, gpu_memory);
+    const auto& draw_regs = maxwell3d->regs;
+    const u64 trace_vs_addr =
+        (u64{draw_regs.pipelines[1].reserved[0] & 0xff} << 32) | draw_regs.pipelines[1].reserved[1];
+    const u64 trace_gs_addr =
+        draw_regs.IsShaderConfigEnabled(4)
+            ? ((u64{draw_regs.pipelines[4].reserved[0] & 0xff} << 32) | draw_regs.pipelines[4].reserved[1])
+            : 0;
+    Tegra::Nx2GpuWriteScope write_scope{2, trace_vs_addr, trace_gs_addr};
     const u64 render_pass_begins = scheduler.RenderPassBegins();
     if (Profile::Scope scope{Profile::Zone::Configure}; !pipeline->Configure(is_indexed)) {
         report_failure("configure failed");
@@ -2007,6 +2015,7 @@ void RasterizerVulkan::DispatchCompute() {
     } else {
         buf_lock.lock();
     }
+    Tegra::Nx2GpuWriteScope write_scope{1, native_key, kepler_compute->launch_description.program_start};
     ComputePipeline::BindState bind_state{};
     const auto configured =
         pipeline->Configure(*kepler_compute, *gpu_memory, scheduler, buffer_cache, texture_cache,
