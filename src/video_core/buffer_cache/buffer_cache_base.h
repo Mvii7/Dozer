@@ -598,6 +598,7 @@ public:
         CheckTrapSetLock("ForgetReadTraps");
         if (Nx2Reactive::TrapRearm()) {
             read_trapped_ranges.Subtract(device_addr, size);
+            ++written_state_epoch;
         }
     }
 
@@ -1065,20 +1066,23 @@ private:
     void AgeCpuReads();
 
     /// Queues the parts of a GPU write to [addr, addr + size) that are copied back at the next
-    /// fence.
-    void QueueDownload(DAddr addr, u64 size, const char* from = "QueueDownload") {
+    /// fence. Returns true if any part of [addr, addr + size) overlapped cpu_read_ranges (or
+    /// AsyncBufferDownloads is active) so uncommitted_gpu_modified_ranges was touched.
+    bool QueueDownload(DAddr addr, u64 size, const char* from = "QueueDownload") {
         if (size == 0) {
             // A null written binding (MarkWrittenBuffer with 0+0, many per frame in Bananza).
-            return;
+            return false;
         }
         if (AsyncBufferDownloads()) {
             uncommitted_gpu_modified_ranges.Add(addr, size);
-            return;
+            return true;
         }
+        bool queued = false;
         if (!read_back_pages.empty() && SkipEarlyCopyBack()) [[unlikely]] {
             // EDEN_NX2_EARLY_SKIP_COPYBACK: early downloads bring these pages, and a read they
             // miss downloads on demand (read traps, or reactive flushing's RX_READBACK).
-            cpu_read_ranges.ForEachInRange(addr, size, [this](DAddr start, DAddr end) {
+            cpu_read_ranges.ForEachInRange(addr, size, [this, &queued](DAddr start, DAddr end) {
+                queued = true;
                 for (DAddr page = Common::AlignDown(start, Core::DEVICE_PAGESIZE); page < end;
                      page += Core::DEVICE_PAGESIZE) {
                     if (IsEarlyPage(page)) {
@@ -1090,14 +1094,30 @@ private:
                 }
             });
         } else {
-            cpu_read_ranges.ForEachInRange(addr, size, [this](DAddr start, DAddr end) {
+            cpu_read_ranges.ForEachInRange(addr, size, [this, &queued](DAddr start, DAddr end) {
+                queued = true;
                 uncommitted_gpu_modified_ranges.Add(start, end - start);
             });
         }
         if (ReadTrapsActive()) {
             ArmReadTraps(addr, size, from);
         }
+        return queued;
     }
+
+    struct WrittenMemoEntry {
+        DAddr begin{};
+        DAddr end{};
+        u64 state_epoch{};
+        u64 flush_epoch{};
+        u64 cpu_set_epoch{};
+        u32 recent_set{};
+        bool has_cpu_read{};
+    };
+    static constexpr size_t WRITTEN_MEMO_SIZE = 128;
+    std::array<WrittenMemoEntry, WRITTEN_MEMO_SIZE> written_memo{};
+    u64 written_state_epoch = 1;
+    u64 written_flush_epoch = 1;
 
     [[nodiscard]] bool SkipEarlyCopyBack() const {
         namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
