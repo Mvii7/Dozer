@@ -668,14 +668,16 @@ void TextureCache<P>::MarkModification(ImageId id) noexcept {
 
 template <class P>
 void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist) {
+    auto& table = compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
     bool has_blacklisted = false;
     do {
         has_deleted_images = false;
         if (blacklist) {
             has_blacklisted = false;
         }
+        const bool fast_ptrs = table.BeginRead(*gpu_memory);
         for (ImageViewInOut& view : views) {
-            view.id = VisitImageView(view.index, compute);
+            view.id = VisitImageView(view.index, compute, fast_ptrs);
             if (blacklist) {
                 if (view.blacklist && view.id != NULL_IMAGE_VIEW_ID) {
                     const ImageViewBase& image_view = slot_image_views[view.id];
@@ -795,9 +797,9 @@ SamplerId TextureCache<P>::GetSamplerId(u32 index, bool compute) {
         LOG_TRACE(HW_GPU, "Invalid sampler index={}", index);
         return NULL_SAMPLER_ID;
     }
-    auto const [descriptor, is_new] = table.Read(*gpu_memory, index);
-    if (is_new) {
-        const auto id = FindSampler(descriptor, compute);
+    const bool fast_ptrs = table.BeginRead(*gpu_memory);
+    if (const TSCEntry* const descriptor = table.ReadIfChanged(*gpu_memory, index, fast_ptrs)) {
+        const auto id = FindSampler(*descriptor, compute);
         table.bound_ids[index] = id;
         return id;
     }
@@ -1060,16 +1062,21 @@ typename P::Framebuffer* TextureCache<P>::GetFramebuffer() {
 template <class P>
 ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
     auto& table = compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
+    return VisitImageView(index, compute, table.BeginRead(*gpu_memory));
+}
+
+template <class P>
+ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute, bool fast_ptrs) {
+    auto& table = compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
     if (index > table.current_limit) {
         LOG_TRACE(HW_GPU, "Invalid image view index={}", index);
         return NULL_IMAGE_VIEW_ID;
     }
-    auto const [descriptor, is_new] = table.Read(*gpu_memory, index);
-    if (is_new) {
-        if (IsValidEntry(*gpu_memory, descriptor)) {
-            const auto [pair, is_new_tc] = channel_state->image_views.try_emplace(descriptor);
+    if (const TICEntry* const descriptor = table.ReadIfChanged(*gpu_memory, index, fast_ptrs)) {
+        if (IsValidEntry(*gpu_memory, *descriptor)) {
+            const auto [pair, is_new_tc] = channel_state->image_views.try_emplace(*descriptor);
             if (is_new_tc)
-                pair->second = CreateImageView(descriptor);
+                pair->second = CreateImageView(*descriptor);
             PrepareImageView(pair->second, false, false);
             table.bound_ids[index] = pair->second;
             return pair->second;
@@ -4094,7 +4101,9 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
             TrackImage(image, image_id);
         }
     } else {
-        RefreshContents(image, image_id);
+        if (True(image.flags & ImageFlagBits::CpuModified)) {
+            RefreshContents(image, image_id);
+        }
         if (!image.aliased_images.empty()) {
             SynchronizeAliases(image_id);
         }

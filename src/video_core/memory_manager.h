@@ -73,6 +73,18 @@ public:
         return mapping_epoch.load(std::memory_order_acquire);
     }
 
+    [[nodiscard]] u64 TranslationGeneration() const noexcept {
+        return memory.TranslationGeneration();
+    }
+
+    [[nodiscard]] bool HasPendingWrites() const noexcept {
+        return pending_write_count.load(std::memory_order_acquire) != 0;
+    }
+
+    [[nodiscard]] bool HasSmallPagePointers() const noexcept {
+        return page_bits >= cpu_page_bits && !HasPendingWrites();
+    }
+
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr) const;
 
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr, std::size_t size) const;
