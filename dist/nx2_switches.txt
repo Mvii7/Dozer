@@ -71,6 +71,7 @@
 #EDEN_NX2_VERTEX_SKIP=0
 #EDEN_NX2_VERTEX_FAST=0
 #EDEN_NX2_SYNC_MEMO=0
+#EDEN_NX2_WRITTEN_MEMO=0
 #EDEN_NX2_VERTEX_CLEAN=0
 #EDEN_NX2_LIGHT_SYNC_SKIP=0
 #EDEN_NX2_FAST_PRIORITY_SCAN=0
@@ -188,6 +189,9 @@
 # the back is idle, once per 8 ms while it runs other work, at once when memory meets the word.
 # With GPU_PROFILE=1 the "Acquires without a drain" line counts them ("suspended without a drain").
 #EDEN_NX2_ACQUIRE_SUSPEND=0
+# ACQUIRE_SUSPEND_GEQ=0: a NotMet greater-or-equal semaphore acquire drains the split's back first
+# (Safe). Default: suspends without draining, as ACQUIRE_SUSPEND does for equal acquires.
+#EDEN_NX2_ACQUIRE_SUSPEND_GEQ=0
 # HLE_INDIRECT=0: run NVN's indexed indirect draw macro as it is, reading its records on the
 # CPU (default: one host indirect draw from the GPU-written records).
 #EDEN_NX2_HLE_INDIRECT=0

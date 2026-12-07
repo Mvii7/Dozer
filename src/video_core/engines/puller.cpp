@@ -725,7 +725,7 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
         if ((queued->known || (!equal && queued->at_least)) && acquire.Matches(queued->payload)) {
             return AcquireCheck::MetByQueued;
         }
-        if (queued->known && !equal &&
+        if (queued->known && !equal && !queued->launch_after &&
             !acquire.Matches(dma_pusher.memory_manager.Read<u32>(acquire.address))) {
             return AcquireCheck::NotMet;
         }
