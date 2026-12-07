@@ -6,6 +6,28 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Dozer 0.2.7 (`v0.2.7`)
+
+- Mario Kart World's light uniform draws: on the Dandelion Depths peak, 19,573 draws/s fell
+  back to full draw setup in `LightUniformOk` and `LightUniformOkB`, more than the 18,263 light
+  uniform draws that ran. Two checks were too conservative. The write tracking held 8 ranges
+  (now 32, and overlapping or touching writes merge). The coarse sparse-backing hull rejected
+  any write inside it; it is now a comparison of the GPU mapping epoch and a new sparse
+  backing epoch, since a first backing of a sparse block does not move the GPU page table.
+  No after numbers yet.
+- `EDEN_NX2_WRITTEN_MEMO` (on; `=0` off): `MarkWrittenBuffer` remembers the last 128 written
+  buffers and skips the repeat marks until a CPU write, a rotation of the recent GPU-written
+  set, or (for some ranges) a fence flush invalidates the entry. On Mario Kart World's Race 2 compute peak it took
+  38 ms/s over 45,417 calls/s.
+- `EDEN_NX2_ACQUIRE_SUSPEND_GEQ` (on; `=0` drains as before): a greater-or-equal semaphore
+  acquire that is not met suspends without draining Stage B, as equal acquires already did.
+  On Dandelion Depths, Stage A spent 190-241 ms/s draining on these acquires, and none of the
+  sampled waits were met by Stage B or the fences; they waited on another channel or the guest
+  CPU. Stage A resumes on the same 1 ms or 8 ms valve as the equal acquires.
+- Both new switches are documented in `dist/nx2_switches.txt`; the Safe preset turns both off.
+- With `EDEN_NX2_FRONT_QMD=0`, a known short queued release followed by a compute launch still
+  drains, as before.
+
 ## Dozer 0.2.6 (`v0.2.6`)
 
 - Native shaders: `I2F.F32.U8` now lowers from any source byte, not only byte 0. Before, the
