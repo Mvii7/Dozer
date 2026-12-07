@@ -870,22 +870,22 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
                     const u32 index_offset{index << desc.size_shift};
                     const GPUVAddr addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset +
                                         index_offset};
-                    TexturePair handle{};
-                    if (desc.has_secondary) {
-                        const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +
-                                                     desc.secondary_cbuf_offset + index_offset};
-                        const u32 lhs_word{gpu_memory->Read<u32>(addr)};
-                        const u32 rhs_word{gpu_memory->Read<u32>(separate_addr)};
-                        *value_it++ = lhs_word;
-                        *value_it++ = rhs_word;
-                        const u32 raw{(lhs_word << desc.shift_left) |
-                                      (rhs_word << desc.secondary_shift_left)};
-                        handle = TexturePair(raw, via_header_index);
-                    } else {
+                    const auto handle = [&] {
+                        if (desc.has_secondary) {
+                            const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +
+                                                         desc.secondary_cbuf_offset + index_offset};
+                            const u32 lhs_word{gpu_memory->Read<u32>(addr)};
+                            const u32 rhs_word{gpu_memory->Read<u32>(separate_addr)};
+                            *value_it++ = lhs_word;
+                            *value_it++ = rhs_word;
+                            const u32 raw{(lhs_word << desc.shift_left) |
+                                          (rhs_word << desc.secondary_shift_left)};
+                            return TexturePair(raw, via_header_index);
+                        }
                         const u32 word{gpu_memory->Read<u32>(addr)};
                         *value_it++ = word;
-                        handle = TexturePair(word, via_header_index);
-                    }
+                        return TexturePair(word, via_header_index);
+                    }();
                     views.push_back({handle.first});
                     used_tscs.push_back(handle.second);
                     samplers.push_back(texture_cache.GetSamplerId(handle.second, false));
