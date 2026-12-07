@@ -3295,7 +3295,7 @@ public:
         u64 same_device{}; ///< Device address of the last same write counted (EDEN_NX2_SAME_SKIP)
         /// The GPU ranges they wrote since the last draw, adjacent ones merged; written_count
         /// past the array's size: more ranges than it keeps.
-        std::array<std::pair<GPUVAddr, u32>, 8> written{};
+        std::array<std::pair<GPUVAddr, u32>, 32> written{};
         u32 written_count{};
         /// Constant buffer slots bound since the last draw, per stage (ProcessCBBind).
         std::array<u32, Regs::MaxShaderStage> rebound{};

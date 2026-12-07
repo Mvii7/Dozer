@@ -475,6 +475,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         .maxwell3d = maxwell3d,
         .gpu_memory = gpu_memory,
         .epoch = light_epoch.load(std::memory_order_seq_cst),
+        .mapping_epoch = gpu_memory->MappingEpoch(),
         .cached_writes = gpu_memory->CachedWrites(),
         .same_writes = maxwell3d->light.same_writes,
         .cb_writes = maxwell3d->light.cb_writes,
@@ -915,21 +916,13 @@ bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidat
     const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
     const u32 ranges = light.written_count;
     if (cached_writes != light.cb_writes - last.cb_writes || ranges > light.written.size() ||
-        (invalidated && cached_writes == 0)) {
-        // Other writes (inline, DMA, query reports) or too many ranges to check.
+        (invalidated && cached_writes == 0) || gpu_memory->MappingEpoch() != last.mapping_epoch) {
+        // Other writes (inline, DMA, query reports), mapping changes (including sparse backing),
+        // or too many ranges to check.
         Profile::Add(Profile::Counter::LightUniformMemory, 1);
         return false;
     }
     const std::span<const std::pair<GPUVAddr, u32>> written{light.written.data(), ranges};
-    const u64 sparse_low = Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed);
-    const u64 sparse_high = Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed);
-    for (const auto& [address, size] : written) {
-        // A sparse region's first write gives it memory (Nx2BackSparseWrite): mappings change.
-        if (address + size > sparse_low && address < sparse_high) {
-            Profile::Add(Profile::Counter::LightUniformMemory, 1);
-            return false;
-        }
-    }
     // An image found in a written range is marked CPU-modified (uploaded at its next use); a
     // shader found there is removed and its pipelines looked up again. Checked before the
     // anchor's pipeline is used.
@@ -5002,19 +4995,11 @@ bool RasterizerVulkan::LightUniformOkB(GraphicsPipeline& pipeline, Tegra::Engine
     const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
     const u32 ranges = light.written_count;
     if (cached_writes != light.cb_writes - last.cb_writes || ranges > light.written.size() ||
-        (invalidated && cached_writes == 0)) {
+        (invalidated && cached_writes == 0) || gpu_memory->MappingEpoch() != last.mapping_epoch) {
         Profile::Add(Profile::Counter::LightUniformMemory, 1);
         return false;
     }
     const std::span<const std::pair<GPUVAddr, u32>> written{light.written.data(), ranges};
-    const u64 sparse_low = Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed);
-    const u64 sparse_high = Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed);
-    for (const auto& [address, size] : written) {
-        if (address + size > sparse_low && address < sparse_high) {
-            Profile::Add(Profile::Counter::LightUniformMemory, 1);
-            return false;
-        }
-    }
     if (pipeline_cache.InvalidationHits() != last.shader_hits) {
         Profile::Add(Profile::Counter::LightUniformCaches, 1);
         return false;
@@ -5090,6 +5075,7 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
         .maxwell3d = &mb,
         .gpu_memory = gpu_memory,
         .epoch = light_epoch_b.load(std::memory_order_seq_cst),
+        .mapping_epoch = gpu_memory->MappingEpoch(),
         .cached_writes = gpu_memory->CachedWrites(),
         .same_writes = mb.light.same_writes,
         .cb_writes = mb.light.cb_writes,
