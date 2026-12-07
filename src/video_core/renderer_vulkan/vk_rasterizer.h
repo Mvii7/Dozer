@@ -242,7 +242,8 @@ private:
     };
     void BeginLightDraw(bool indirect, bool shape_ok);
     template <typename Func>
-    bool TryLightDraw(bool is_indexed, bool indirect, bool invalidated, Func& draw_func);
+    bool TryLightDraw(bool is_indexed, bool indirect, bool invalidated, Func& draw_func,
+                      GraphicsPipeline*& resolved_pipeline, bool& pipeline_resolved);
     /// TryLightDraw: whether nothing a full setup reads changed but constant buffer data the
     /// uniform way sets up again (counts why not, profiling). rebind_storage: storage buffer
     /// descriptors hold other values too, which ConfigureUniforms then binds again
@@ -548,6 +549,7 @@ private:
     /// EDEN_NX2_LIGHT_UNIFORM=2: a draw decided light with uniforms, then set up in full.
     struct LightVerify {
         bool active{};
+        bool expect_dynamic{};
         GraphicsPipeline* pipeline{};
         std::vector<DescriptorUpdateEntry> payload; ///< What ConfigureUniforms built
         std::vector<u32> values; ///< The pipeline's descriptor word values it left

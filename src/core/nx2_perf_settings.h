@@ -429,9 +429,10 @@ struct Var {
 
 /// The per-draw shortcuts this fork keeps on by default; Safe turns them off (=0), as
 /// start-safe.bat does.
-inline constexpr std::array<std::string_view, 75> SafeOff{
+inline constexpr std::array<std::string_view, 76> SafeOff{
     "EDEN_NX2_LIGHT_DRAW",       "EDEN_NX2_LIGHT_UNIFORM",     "EDEN_NX2_LIGHT_UNIFORM_VALUES",
-    "EDEN_NX2_LIGHT_STORAGE",    "EDEN_NX2_UNIFORM_SYNC_SKIP", "EDEN_NX2_STORAGE_KEEP",
+    "EDEN_NX2_LIGHT_STORAGE",    "EDEN_NX2_LIGHT_PIPELINE",    "EDEN_NX2_UNIFORM_SYNC_SKIP",
+    "EDEN_NX2_STORAGE_KEEP",
     "EDEN_NX2_UBO_REUSE",        "EDEN_NX2_UBO_DIRECT",        "EDEN_NX2_UBO_STAGE",
     "EDEN_NX2_UBO_BIND_SKIP",    "EDEN_NX2_SSBO_FAST",         "EDEN_NX2_SSBO_MEMO",
     "EDEN_NX2_SYNC_SETS",        "EDEN_NX2_SYNC_SKIP",         "EDEN_NX2_SYNC_EXACT",

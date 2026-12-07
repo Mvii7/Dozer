@@ -266,6 +266,20 @@ u32 LightStorageMode() {
     return static_cast<u32>(value);
 }
 
+// EDEN_NX2_LIGHT_PIPELINE=0: fixed-function state changes always take the full setup. When on
+// (default), a draw whose state change keeps the anchor's pipeline and render targets runs the
+// uniform light path plus UpdateDynamicStates. =2 verifies against a full setup.
+u32 LightPipelineMode() {
+    static std::atomic<s8> mode{-1};
+    s8 value = mode.load(std::memory_order_relaxed);
+    if (value < 0) {
+        const char* env = std::getenv("EDEN_NX2_LIGHT_PIPELINE");
+        value = static_cast<s8>(env == nullptr ? 1 : env[0] == '0' ? 0 : env[0] == '2' ? 2 : 1);
+        mode.store(value, std::memory_order_relaxed);
+    }
+    return static_cast<u32>(value);
+}
+
 // Light draws bind index buffers as they are: no quad index pass (BindQuadIndexBuffer, quad
 // topologies) and no 8-bit index conversion.
 bool LightDrawShape(const Tegra::Engines::Maxwell3D::DrawManager::State& draw_state,
@@ -509,7 +523,11 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         // Same-value constant buffer writes matter to a plain light draw only.
         light.armed = light_follows == LightLevel::Full;
     };
-    if (LightDrawEnabled() && TryLightDraw(is_indexed, indirect, invalidated, draw_func)) {
+    GraphicsPipeline* resolved_pipeline = nullptr;
+    bool pipeline_resolved = false;
+    if (LightDrawEnabled() &&
+        TryLightDraw(is_indexed, indirect, invalidated, draw_func, resolved_pipeline,
+                     pipeline_resolved)) {
         // A light draw leaves the setup it followed: what may follow that may follow it.
         submitted = true;
         anchor.pipeline = light_anchor.pipeline;
@@ -527,7 +545,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
                         regs.rt[0].Address(), regs.rt[0].width, regs.rt[0].height);
         }
     };
-    GraphicsPipeline* const pipeline{[&] {
+    GraphicsPipeline* const pipeline{pipeline_resolved ? resolved_pipeline : [&] {
         Profile::Scope scope{Profile::Zone::PipelineLookup};
         return pipeline_cache.CurrentGraphicsPipeline();
     }()};
@@ -1090,7 +1108,7 @@ void RasterizerVulkan::CheckLightVerify(GraphicsPipeline& pipeline, u64 render_p
         mismatch += fmt::format("{}{} render passes begun", mismatch.empty() ? "" : "; ",
                                 render_pass_begins);
     }
-    if (dynamic_records != 0) {
+    if (dynamic_records != 0 && !light_verify.expect_dynamic) {
         mismatch += fmt::format("{}{} dynamic state records", mismatch.empty() ? "" : "; ",
                                 dynamic_records);
     }
@@ -1180,7 +1198,8 @@ void RasterizerVulkan::NoteLightPipeline(const GraphicsPipeline& pipeline, bool 
 
 template <typename Func>
 bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalidated,
-                                    Func& draw_func) {
+                                    Func& draw_func, GraphicsPipeline*& resolved_pipeline,
+                                    bool& pipeline_resolved) {
     // The last draw (the anchor) was set up in full, or light after one: its pipeline, image
     // and buffer descriptors, push constants, render pass and dynamic state are still what the
     // command buffer holds, as nothing was recorded since (Scheduler::RecordCount; a submission
@@ -1221,6 +1240,9 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     // state stay the anchor's, as above. EDEN_NX2_LIGHT_STORAGE: storage buffer descriptors may
     // have changed too; ConfigureUniforms binds those buffers again from them as the full setup
     // does (what else it sets up does not read them: same pipeline, layout, handles and images).
+    // EDEN_NX2_LIGHT_PIPELINE: fixed-function state may have changed too when shaders, render
+    // targets and the resolved GraphicsPipeline stay the anchor's; UpdateDynamicStates applies
+    // only the dirty dynamic state bits after ConfigureUniforms.
     namespace Profile = VideoCommon::Nx2Profile;
     using LightChange = Tegra::Engines::Maxwell3D::LightChange;
     const LightAnchor& last = light_anchor;
@@ -1230,7 +1252,12 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
         return false;
     }
     const u32 uniform_mode = LightUniformMode();
-    const u32 allowed = uniform_mode != 0 ? LightChange::Uniform : LightChange::Light;
+    const u32 pipeline_mode = LightPipelineMode();
+    const u32 allowed =
+        uniform_mode != 0
+            ? (pipeline_mode != 0 ? (LightChange::Uniform | LightChange::State)
+                                  : LightChange::Uniform)
+            : LightChange::Light;
     if ((light.changes & ~allowed) != 0) {
         Profile::Add((light.changes & LightChange::Command) != 0 ? Profile::Counter::LightOtherWork
                                                                  : Profile::Counter::LightStateChanged,
@@ -1257,6 +1284,7 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     }
     const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
     const u64 same_writes = light.same_writes - last.same_writes;
+    const bool state_changed = (light.changes & LightChange::State) != 0;
     const bool plain = last.level == LightLevel::Full &&
                        (light.changes & ~LightChange::Light) == 0 &&
                        cached_writes == same_writes && !(invalidated && cached_writes == 0);
@@ -1265,10 +1293,26 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
             Profile::Add(Profile::Counter::LightOtherWork, 1);
             return false;
         }
+        if (state_changed && (maxwell3d->dirty.flags[VideoCommon::Dirty::Shaders] ||
+                              maxwell3d->dirty.flags[VideoCommon::Dirty::RenderTargets])) {
+            Profile::Add(Profile::Counter::LightStateChanged, 1);
+            return false;
+        }
         GraphicsPipeline& pipeline = *last.pipeline;
         bool rebind_storage = false;
         if (!LightUniformOk(pipeline, invalidated, rebind_storage)) {
             return false;
+        }
+        if (state_changed) {
+            {
+                Profile::Scope lookup_scope{Profile::Zone::PipelineLookup};
+                resolved_pipeline = pipeline_cache.CurrentGraphicsPipeline();
+                pipeline_resolved = true;
+            }
+            if (resolved_pipeline != last.pipeline) {
+                Profile::Add(Profile::Counter::LightStateChanged, 1);
+                return false;
+            }
         }
         Profile::Scope scope{Profile::Zone::LightDraw};
         std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
@@ -1284,15 +1328,21 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
             }
             return false;
         }
-        if (uniform_mode == 2 || (rebind_storage && LightStorageMode() == 2)) {
+        if (uniform_mode == 2 || (rebind_storage && LightStorageMode() == 2) ||
+            (state_changed && pipeline_mode == 2)) {
             // Set up in full after all (PrepareDraw), then compared (CheckLightVerify).
             const DescriptorUpdateEntry* const payload = guest_descriptor_queue.UpdateData();
             light_verify.payload.assign(payload, payload + pipeline.DescriptorEntryCount());
             const std::span<const u32> left_values = pipeline.DescriptorValues();
             light_verify.values.assign(left_values.begin(), left_values.end());
             light_verify.pipeline = &pipeline;
+            light_verify.expect_dynamic = state_changed;
             light_verify.active = true;
             return false;
+        }
+        if (state_changed) {
+            Profile::Scope dyn_scope{Profile::Zone::DynamicState};
+            UpdateDynamicStates();
         }
         query_cache.NotifySegment(true);
         HandleTransformFeedback();
