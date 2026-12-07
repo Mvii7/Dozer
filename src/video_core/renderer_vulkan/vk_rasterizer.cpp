@@ -280,6 +280,20 @@ u32 LightPipelineMode() {
     return static_cast<u32>(value);
 }
 
+// EDEN_NX2_LIGHT_HANDLES=0: a light draw with uniforms refuses texture handles written with other
+// values (set up in full) instead of re-reading handles and filling image views in
+// ConfigureUniforms. =2 verifies against a full setup.
+u32 LightHandlesMode() {
+    static std::atomic<s8> mode{-1};
+    s8 value = mode.load(std::memory_order_relaxed);
+    if (value < 0) {
+        const char* env = std::getenv("EDEN_NX2_LIGHT_HANDLES");
+        value = static_cast<s8>(env == nullptr ? 1 : env[0] == '0' ? 0 : env[0] == '2' ? 2 : 1);
+        mode.store(value, std::memory_order_relaxed);
+    }
+    return static_cast<u32>(value);
+}
+
 // Light draws bind index buffers as they are: no quad index pass (BindQuadIndexBuffer, quad
 // topologies) and no 8-bit index conversion.
 bool LightDrawShape(const Tegra::Engines::Maxwell3D::DrawManager::State& draw_state,
@@ -920,7 +934,7 @@ RasterizerVulkan::LightLevel RasterizerVulkan::LightFollowable(const GraphicsPip
 }
 
 bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidated,
-                                      bool& rebind_storage) {
+                                      bool& rebind_storage, bool& rebind_handles) {
     // The full setup reads, besides what TryLightDraw checked: the shaders (their memory), the
     // texture header and sampler pools, texture handles and storage buffer descriptors in
     // constant buffers, the images it samples, stores to and renders to, and buffers through the
@@ -957,23 +971,28 @@ bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidat
     // (GraphicsPipeline::CheckDescriptorWords). EDEN_NX2_LIGHT_STORAGE: the storage buffer
     // descriptors may hold other values; ConfigureUniforms then binds those buffers again as the
     // full setup binds them (from the words at the bound constant buffers' addresses now, so a
-    // rebound slot is no different). With the profile on the scan goes past storage words that
-    // changed either way, and the refusals count a handle that changed first.
+    // rebound slot is no different). EDEN_NX2_LIGHT_HANDLES: texture handles may hold other
+    // values too; ConfigureUniforms re-reads handles, fills image views and pushes descriptors.
+    // With the profile on the scan goes past storage words that changed either way, and the
+    // refusals count a handle that changed first.
     const u32 storage_mode = LightStorageMode();
+    const u32 handles_mode = LightHandlesMode();
     const GraphicsPipeline::LightWords words = pipeline.CheckDescriptorWords(
-        written, light.rebound, LightUniformValues(), storage_mode != 0 || Profile::Enabled());
+        written, light.rebound, LightUniformValues(), storage_mode != 0 || Profile::Enabled(),
+        handles_mode != 0);
     const bool storage_changed = (words.changed & GraphicsPipeline::StorageWords) != 0;
+    const bool handles_changed = (words.changed & GraphicsPipeline::HandleWords) != 0;
     if (storage_changed && Profile::Enabled()) {
         Profile::Add(Profile::Counter::LightStorageChanged, 1);
         Profile::Add(Profile::Counter::LightStorageBuffers, words.storage_buffers);
         Profile::Add(Profile::Counter::LightStorageAddress, words.storage_address ? 1 : 0);
         Profile::Add(Profile::Counter::LightStorageWritten, words.storage_written ? 1 : 0);
-        Profile::Add(Profile::Counter::LightStorageWithHandles,
-                     (words.changed & GraphicsPipeline::HandleWords) != 0 ? 1 : 0);
+        Profile::Add(Profile::Counter::LightStorageWithHandles, handles_changed ? 1 : 0);
         Profile::Note(Profile::Histogram::LightStorageFirst, s64{words.storage_first});
     }
-    const u32 refusing =
-        storage_mode != 0 ? words.changed & GraphicsPipeline::HandleWords : words.changed;
+    const u32 allowed_words = (storage_mode != 0 ? GraphicsPipeline::StorageWords : 0U) |
+                              (handles_mode != 0 ? GraphicsPipeline::HandleWords : 0U);
+    const u32 refusing = words.changed & ~allowed_words;
     if (refusing != 0) {
         Profile::Add((words.rebound_changed & refusing) != 0 ? Profile::Counter::LightUniformBinds
                      : (refusing & GraphicsPipeline::HandleWords) != 0
@@ -983,7 +1002,8 @@ bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidat
         return false;
     }
     // The texture header and sampler pool entries those handles index (32 bytes each) must not
-    // have been written; other entries the full setup does not read.
+    // have been written; other entries the full setup does not read. When handles changed, refuse
+    // any write overlapping the pool since the new handles may reference those entries.
     const auto& regs = maxwell3d->regs;
     const auto overlaps = [&](GPUVAddr begin, GPUVAddr end) {
         for (const auto& [address, size] : written) {
@@ -996,6 +1016,9 @@ bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidat
     const auto entries_written = [&](GPUVAddr pool, u32 limit, std::span<const u32> used) {
         if (!overlaps(pool, pool + (u64{limit} + 1) * 32)) {
             return false;
+        }
+        if (handles_changed) {
+            return true;
         }
         for (const u32 index : used) {
             const GPUVAddr entry = pool + u64{index} * 32;
@@ -1021,13 +1044,14 @@ bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidat
         Profile::Add(Profile::Counter::LightUniformTsc, 1);
         return false;
     }
-    if ((words.rewritten & GraphicsPipeline::HandleWords) != 0) {
+    if ((words.rewritten & GraphicsPipeline::HandleWords) != 0 && !handles_changed) {
         Profile::Add(Profile::Counter::LightUniformSameHandles, 1);
     }
     if ((words.rewritten & GraphicsPipeline::StorageWords) != 0 && !storage_changed) {
         Profile::Add(Profile::Counter::LightUniformSameStorage, 1);
     }
     rebind_storage = storage_changed;
+    rebind_handles = handles_changed;
     return true;
 }
 
@@ -1300,7 +1324,8 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
         }
         GraphicsPipeline& pipeline = *last.pipeline;
         bool rebind_storage = false;
-        if (!LightUniformOk(pipeline, invalidated, rebind_storage)) {
+        bool rebind_handles = false;
+        if (!LightUniformOk(pipeline, invalidated, rebind_storage, rebind_handles)) {
             return false;
         }
         if (state_changed) {
@@ -1319,7 +1344,7 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
         bool configured;
         {
             Profile::FineScope uniform_scope{Profile::Zone::LightUniform};
-            configured = pipeline.ConfigureUniforms(is_indexed, rebind_storage);
+            configured = pipeline.ConfigureUniforms(is_indexed, rebind_storage, rebind_handles);
         }
         if (!configured) {
             Profile::Add(Profile::Counter::LightUniformFellBack, 1);
@@ -1329,6 +1354,7 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
             return false;
         }
         if (uniform_mode == 2 || (rebind_storage && LightStorageMode() == 2) ||
+            (rebind_handles && LightHandlesMode() == 2) ||
             (state_changed && pipeline_mode == 2)) {
             // Set up in full after all (PrepareDraw), then compared (CheckLightVerify).
             const DescriptorUpdateEntry* const payload = guest_descriptor_queue.UpdateData();

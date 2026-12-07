@@ -249,7 +249,7 @@ private:
     /// descriptors hold other values too, which ConfigureUniforms then binds again
     /// (EDEN_NX2_LIGHT_STORAGE).
     [[nodiscard]] bool LightUniformOk(GraphicsPipeline& pipeline, bool invalidated,
-                                      bool& rebind_storage);
+                                      bool& rebind_storage, bool& rebind_handles);
     [[nodiscard]] bool LightFeedbackOff() const;
     /// What may follow this fully set up draw (counts why not a plain light draw, profiling).
     [[nodiscard]] LightLevel LightFollowable(const GraphicsPipeline& pipeline);

@@ -143,8 +143,8 @@ public:
     /// follows and adds the barrier). rebind_storage (EDEN_NX2_LIGHT_STORAGE): storage buffer
     /// descriptors in constant buffers changed; each stage's storage buffers are bound again from
     /// them as Configure binds them, and the words read kept (descriptor_values).
-    bool ConfigureUniforms(bool is_indexed, bool rebind_storage) {
-        return configure_uniforms_func(this, is_indexed, rebind_storage);
+    bool ConfigureUniforms(bool is_indexed, bool rebind_storage, bool rebind_handles = false) {
+        return configure_uniforms_func(this, is_indexed, rebind_storage, rebind_handles);
     }
 
     /// Kinds of the constant buffer words Configure reads descriptors from (DescriptorWord).
@@ -168,10 +168,12 @@ public:
     /// and compares them with what the last Configure read (with compare off, or no values,
     /// such a word counts as changed). Stops at the first word that changed; with scan_storage
     /// (EDEN_NX2_LIGHT_STORAGE, or profiling) storage buffer descriptor words that changed do
-    /// not stop it, and what they were is noted (profiling).
+    /// not stop it, and what they were is noted (profiling); with scan_handles
+    /// (EDEN_NX2_LIGHT_HANDLES) handle words do not stop it either so storage words are checked.
     [[nodiscard]] LightWords CheckDescriptorWords(std::span<const std::pair<GPUVAddr, u32>> written,
                                                   std::span<const u32> rebound, bool compare,
-                                                  bool scan_storage) const;
+                                                  bool scan_storage,
+                                                  bool scan_handles = false) const;
 
     /// The descriptor words' values the bound descriptors were made of (descriptor_words'
     /// order): what the last Configure read, with storage buffer descriptors ConfigureUniforms
@@ -245,8 +247,8 @@ public:
 
     template <typename Spec>
     static auto MakeConfigureUniformsSpecFunc() {
-        return [](GraphicsPipeline* pl, bool is_indexed, bool rebind_storage) {
-            return pl->ConfigureUniformsImpl<Spec>(is_indexed, rebind_storage);
+        return [](GraphicsPipeline* pl, bool is_indexed, bool rebind_storage, bool rebind_handles) {
+            return pl->ConfigureUniformsImpl<Spec>(is_indexed, rebind_storage, rebind_handles);
         };
     }
 
@@ -401,7 +403,7 @@ private:
     bool ConfigureImpl(bool is_indexed);
 
     template <typename Spec>
-    bool ConfigureUniformsImpl(bool is_indexed, bool rebind_storage);
+    bool ConfigureUniformsImpl(bool is_indexed, bool rebind_storage, bool rebind_handles);
 
     // Cut c's halves (see ConfigureBuffers).
     template <typename Spec>
@@ -453,7 +455,7 @@ private:
     DescriptorBufferRing& descriptor_buffer_ring;
 
     bool (*configure_func)(GraphicsPipeline*, bool){};
-    bool (*configure_uniforms_func)(GraphicsPipeline*, bool, bool){};
+    bool (*configure_uniforms_func)(GraphicsPipeline*, bool, bool, bool){};
     SplitFuncs split_funcs{}; ///< Cut c (ConfigureBuffers ...)
 
     std::vector<GraphicsPipelineCacheKey> transition_keys;
@@ -487,6 +489,7 @@ private:
     /// Index of each stage's first storage buffer descriptor word in descriptor_words (its 4 words
     /// per descriptor follow in the order of storage_buffers_descriptors).
     std::array<u32, NUM_STAGES> storage_word_begin{};
+    std::array<u32, NUM_STAGES> handle_word_begin{};
     bool descriptor_values_valid{};
     std::vector<u32> used_tics;
     std::vector<u32> used_tscs;

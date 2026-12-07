@@ -196,7 +196,7 @@ bool Passes(const std::array<vk::ShaderModule, NUM_STAGES>& modules,
 }
 
 using ConfigureFuncPtr = bool (*)(GraphicsPipeline*, bool);
-using ConfigureUniformsFuncPtr = bool (*)(GraphicsPipeline*, bool, bool);
+using ConfigureUniformsFuncPtr = bool (*)(GraphicsPipeline*, bool, bool, bool);
 using VideoCommon::Nx2Stages::StageDrawReader;
 using VideoCommon::Nx2Stages::StageDrawWriter;
 
@@ -402,6 +402,7 @@ GraphicsPipeline::GraphicsPipeline(
                 add_word(desc.cbuf_index, desc.cbuf_offset + word * 4, StorageWords);
             }
         }
+        handle_word_begin[stage] = static_cast<u32>(descriptor_words.size());
         // A secondary handle's word right after its handle's, as read_handle reads them
         // (EDEN_NX2_DESC_SECONDARY=0 without them, as before HasSecondaryHandle).
         const auto add_handles = [&](const auto& descriptors) {
@@ -820,23 +821,106 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
 }
 
 template <typename Spec>
-bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storage) {
-    // The image descriptors each stage pushed last (the previous draw's: it used this pipeline)
-    // are what ConfigureImpl would push again: the caller checked that no handle, descriptor
-    // table or image changed, and they are kept while no image view was freed, no image changed
-    // its rescale state and no sampler made a variant (as in PushStageImageDescriptors).
-    const u64 texture_epoch = texture_cache.ImageViewEpoch();
-    const u64 sampler_generation = Sampler::VariantGeneration();
-    for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-        const Shader::Info& info{stage_infos[stage]};
-        if (!Spec::enabled_stages[stage] || Shader::NumDescriptors(info.texture_descriptors) +
-                                                    Shader::NumDescriptors(info.image_descriptors) ==
-                                                0) {
-            continue;
+bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storage,
+                                             bool rebind_handles) {
+    namespace Profile = VideoCommon::Nx2Profile;
+    boost::container::small_vector<VideoCommon::ImageViewInOut, 160> views;
+    boost::container::small_vector<VideoCommon::SamplerId, 96> samplers;
+    if (!rebind_handles) {
+        // The image descriptors each stage pushed last (the previous draw's: it used this pipeline)
+        // are what ConfigureImpl would push again: the caller checked that no handle, descriptor
+        // table or image changed, and they are kept while no image view was freed, no image changed
+        // its rescale state and no sampler made a variant (as in PushStageImageDescriptors).
+        const u64 texture_epoch = texture_cache.ImageViewEpoch();
+        const u64 sampler_generation = Sampler::VariantGeneration();
+        for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+            const Shader::Info& info{stage_infos[stage]};
+            if (!Spec::enabled_stages[stage] ||
+                Shader::NumDescriptors(info.texture_descriptors) +
+                        Shader::NumDescriptors(info.image_descriptors) ==
+                    0) {
+                continue;
+            }
+            const ImageDescriptorMemo& memo{image_descriptor_memos[stage]};
+            if (!DescriptorReuseEnabled() || !memo.valid || memo.texture_epoch != texture_epoch ||
+                memo.sampler_generation != sampler_generation) {
+                return false;
+            }
         }
-        const ImageDescriptorMemo& memo{image_descriptor_memos[stage]};
-        if (!DescriptorReuseEnabled() || !memo.valid || memo.texture_epoch != texture_epoch ||
-            memo.sampler_generation != sampler_generation) {
+    } else {
+        if constexpr (Spec::has_texture_buffers || Spec::has_image_buffers || Spec::has_images) {
+            return false;
+        }
+        if (!descriptor_values_valid || texture_cache.Nx2InPassFeedback() ||
+            Settings::values.use_reactive_flushing.GetValue()) {
+            return false;
+        }
+        views.reserve(num_image_elements);
+        samplers.reserve(num_textures);
+        const auto& regs{maxwell3d->regs};
+        const bool via_header_index{regs.sampler_binding ==
+                                    Maxwell::SamplerBinding::ViaHeaderBinding};
+        used_tscs.clear();
+        const auto read_stage_handles{[&](size_t stage) LAMBDA_FORCEINLINE {
+            const Shader::Info& info{stage_infos[stage]};
+            const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
+            u32* value_it = descriptor_values.data() + handle_word_begin[stage];
+            for (const auto& desc : info.texture_descriptors) {
+                for (u32 index = 0; index < desc.count; ++index) {
+                    const u32 index_offset{index << desc.size_shift};
+                    const GPUVAddr addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset +
+                                        index_offset};
+                    TexturePair handle{};
+                    if (desc.has_secondary) {
+                        const GPUVAddr separate_addr{cbufs[desc.secondary_cbuf_index].address +
+                                                     desc.secondary_cbuf_offset + index_offset};
+                        const u32 lhs_word{gpu_memory->Read<u32>(addr)};
+                        const u32 rhs_word{gpu_memory->Read<u32>(separate_addr)};
+                        *value_it++ = lhs_word;
+                        *value_it++ = rhs_word;
+                        const u32 raw{(lhs_word << desc.shift_left) |
+                                      (rhs_word << desc.secondary_shift_left)};
+                        handle = TexturePair(raw, via_header_index);
+                    } else {
+                        const u32 word{gpu_memory->Read<u32>(addr)};
+                        *value_it++ = word;
+                        handle = TexturePair(word, via_header_index);
+                    }
+                    views.push_back({handle.first});
+                    used_tscs.push_back(handle.second);
+                    samplers.push_back(texture_cache.GetSamplerId(handle.second, false));
+                }
+            }
+        }};
+        {
+            Profile::Scope scope{Profile::Zone::ReadHandles};
+            if constexpr (Spec::enabled_stages[0]) {
+                read_stage_handles(0);
+            }
+            if constexpr (Spec::enabled_stages[1]) {
+                read_stage_handles(1);
+            }
+            if constexpr (Spec::enabled_stages[2]) {
+                read_stage_handles(2);
+            }
+            if constexpr (Spec::enabled_stages[3]) {
+                read_stage_handles(3);
+            }
+            if constexpr (Spec::enabled_stages[4]) {
+                read_stage_handles(4);
+            }
+        }
+        used_tics.clear();
+        for (const VideoCommon::ImageViewInOut& view : views) {
+            used_tics.push_back(view.index);
+        }
+        {
+            Profile::Scope scope{Profile::Zone::FillImageViews};
+            texture_cache.FillImageViews(std::span(views.data(), views.size()), false, false);
+        }
+        if (!scheduler.IsRenderPassActive() ||
+            texture_cache.ViewsNeedRepeat(
+                std::span<const VideoCommon::ImageViewInOut>{views.data(), views.size()})) {
             return false;
         }
     }
@@ -851,7 +935,6 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
     // words read kept as config_stage keeps them (descriptor_values: later draws compare with
     // them). UpdateGraphicsBuffers below finds their buffers and segments, BindHostStageBuffers
     // synchronizes them, marks written ones and pushes their descriptors, as after ConfigureImpl.
-    namespace Profile = VideoCommon::Nx2Profile;
     if constexpr (Spec::has_storage_buffers) {
         if (rebind_storage) {
             Profile::FineScope storage_scope{Profile::Zone::UniformStorage};
@@ -899,9 +982,19 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
         Profile::FineScope record_scope{Profile::Zone::UniformRecord};
         guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
     }
+    RescalingPushConstant rescaling;
+    const VideoCommon::SamplerId* samplers_it{samplers.data()};
+    const VideoCommon::ImageViewInOut* views_it{views.data()};
     const auto prepare_stage{[&](size_t stage) LAMBDA_FORCEINLINE {
-        Profile::FineScope binds_scope{Profile::Zone::UniformBinds};
-        buffer_cache.BindHostStageBuffers(stage);
+        {
+            Profile::FineScope binds_scope{Profile::Zone::UniformBinds};
+            buffer_cache.BindHostStageBuffers(stage);
+        }
+        if (rebind_handles) {
+            Profile::Scope push_scope{Profile::Zone::PushDescriptors};
+            PushStageImageDescriptors(stage, rescaling, samplers_it, views_it);
+            return;
+        }
         const Shader::Info& info{stage_infos[stage]};
         const u32 stage_textures = Shader::NumDescriptors(info.texture_descriptors);
         if (stage_textures + Shader::NumDescriptors(info.image_descriptors) == 0) {
@@ -935,8 +1028,10 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
     if constexpr (Spec::enabled_stages[4]) {
         prepare_stage(4);
     }
-    // An upload needs ConfigureImpl's barrier, which ends the render pass.
-    if (buffer_cache.any_buffer_uploaded || !scheduler.IsRenderPassActive()) {
+    // An upload needs ConfigureImpl's barrier, which ends the render pass; changed rescaling
+    // needs ConfigureDraw's push constants.
+    if (buffer_cache.any_buffer_uploaded || !scheduler.IsRenderPassActive() ||
+        (rebind_handles && rescaling.Data() != last_rescaling)) {
         return false;
     }
     Profile::FineScope record_scope{Profile::Zone::UniformRecord};
@@ -1493,7 +1588,7 @@ bool GraphicsPipeline::RecordUniformsFromImpl(const StageDrawReader& in) {
 
 GraphicsPipeline::LightWords GraphicsPipeline::CheckDescriptorWords(
     std::span<const std::pair<GPUVAddr, u32>> written, std::span<const u32> rebound,
-    bool compare, bool scan_storage) const {
+    bool compare, bool scan_storage, bool scan_handles) const {
     // ConfigureImpl's descriptor setup is a function of these words' values (with registers,
     // pools and images unchanged): read_handle gives TexturePair(word) (or of the two words
     // shifted and or'ed), so the same pool indices, image views and samplers; a storage buffer
@@ -1526,11 +1621,18 @@ GraphicsPipeline::LightWords GraphicsPipeline::CheckDescriptorWords(
         if (moved) {
             result.rebound_changed |= word.kind;
         }
-        if (!scan_storage || word.kind != StorageWords) {
+        if (word.kind == HandleWords) {
+            if (!scan_handles) {
+                return true;
+            }
+            return !VideoCommon::Nx2Profile::Enabled() &&
+                   (result.changed & (HandleWords | StorageWords)) == (HandleWords | StorageWords);
+        }
+        if (!scan_storage) {
             return true;
         }
         if (!VideoCommon::Nx2Profile::Enabled()) {
-            return false;
+            return scan_handles && (result.changed & HandleWords) != 0;
         }
         // A descriptor's words 0-1 are its address, 2-3 its size (StorageBufferBinding).
         const u32 part = static_cast<u32>(i) - storage_word_begin[word.stage];
@@ -1967,10 +2069,10 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                                       render_area.words != last_render_area)
                                  ? 4U
                                  : 0U);
-        last_rescaling = rescaling.Data();
         last_render_area = render_area.words;
         last_uses_render_area = render_area.uses_render_area;
     }
+    last_rescaling = rescaling.Data();
     scheduler.Record([this, descriptor_data, bind_pipeline, update_descriptors,
                       descriptor_buffer_offset, descriptor_buffer_chunk, bind_descriptor_buffer,
                       rescaling_data = rescaling.Data(), is_rescaling, update_rescaling,
