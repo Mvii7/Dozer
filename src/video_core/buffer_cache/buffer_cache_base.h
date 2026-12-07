@@ -1121,7 +1121,7 @@ private:
 
     /// Fast pre-check before memory_tracker.IsRegionGpuModified on uniform buffer binds: if no
     /// 4 KiB page of a 1- or 2-page range has ever been GPU-written, skip the WordManager walk.
-    [[nodiscard]] bool IsUniformGpuModified(DAddr device_addr, u32 size) const noexcept {
+    [[nodiscard]] bool IsUniformGpuModified(DAddr device_addr, u32 size) noexcept {
         if (size == 0) {
             return false;
         }
