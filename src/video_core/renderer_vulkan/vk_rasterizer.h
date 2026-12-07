@@ -222,6 +222,8 @@ private:
         GraphicsPipeline* pipeline{}; ///< What it drew with (set up in full by it or before)
         u64 record_count{};  ///< Scheduler::RecordCount once it was recorded
         u64 epoch{};         ///< light_epoch when its setup began
+        u64 mapping_epoch{}; ///< gpu_memory->MappingEpoch() when its setup began
+        u64 sparse_epoch{};  ///< Tegra::Nx2SparseBackingEpoch() when its setup began
         u64 cached_writes{}; ///< gpu_memory->CachedWrites() when its setup began
         u64 same_writes{};   ///< maxwell3d->light.same_writes when its setup began
         u64 cb_writes{};     ///< maxwell3d->light.cb_writes when its setup began
@@ -566,6 +568,8 @@ private:
         Tegra::MemoryManager* gpu_memory{};
         GraphicsPipeline* pipeline{};
         u64 epoch{};
+        u64 mapping_epoch{};
+        u64 sparse_epoch{};
         u64 cached_writes{};
         u64 same_writes{};
         u64 cb_writes{};
