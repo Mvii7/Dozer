@@ -457,6 +457,17 @@ bool SuspendFirst() {
     return enabled;
 }
 
+// EDEN_NX2_ACQUIRE_SUSPEND_GEQ (on unless =0): also suspend a NotMet greater-or-equal acquire
+// without draining the back. With FrontQmd active, queued releases already satisfy intra-GPU
+// QMD waits; remaining NotMet acquires wait on another channel or the guest CPU.
+bool SuspendGequal() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_ACQUIRE_SUSPEND_GEQ");
+        return value == nullptr || value[0] != '0';
+    }();
+    return enabled;
+}
+
 // Whether the back writes a payload release to memory when it runs it: below High GPU accuracy,
 // with fences that run their operations at once (FenceManager::SignalFence).
 bool ReleasesLandAtOnce() {
@@ -941,7 +952,13 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
             return resumed(ResumeHow::Latched);
         }
         const auto now = std::chrono::steady_clock::now();
-        if (now - pending_acquire->last_drain < std::chrono::milliseconds{1}) {
+        const auto since_drain = now - pending_acquire->last_drain;
+        const bool keep_waiting =
+            undrained ? (since_drain < std::chrono::milliseconds{8} &&
+                         !(since_drain >= std::chrono::milliseconds{1} &&
+                           VideoCommon::GpuSplit::Get().BackCaughtUp()))
+                      : (since_drain < std::chrono::milliseconds{1});
+        if (keep_waiting) {
             CountNoDrain(&NoDrainStats::polls);
             VerifyWithoutDrain(dma_pusher, *pending_acquire, check);
             return false;
@@ -1237,7 +1254,9 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
         if (sync_diag) {
             SyncDiag::GetFront().NoteAcquire(false);
         }
-        if (SuspendFirst() && op == GpuSemaphoreOperation::AcquireEqual &&
+        if (SuspendFirst() &&
+            (op == GpuSemaphoreOperation::AcquireEqual ||
+             (SuspendGequal() && op == GpuSemaphoreOperation::AcquireGequal && not_met)) &&
             SuspendUndrainedFor(this, dma_pusher, acquire)) {
             CountNoDrain(&NoDrainStats::suspended);
             pending_acquire = acquire;
