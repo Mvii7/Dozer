@@ -90,23 +90,34 @@ public:
         return !any ? 0 : touching ? 2 : 3;
     }
 
-    /// Pages [first, end) are clean as of `epoch`. A way overlapping or touching them that still
-    /// holds (holds(begin_byte, size_bytes, way_epoch)) takes their union; one that no longer
-    /// holds is replaced by them; else an empty way, else the oldest.
+    /// Pages [first, end) are clean as of `epoch`. Every way overlapping or touching them that
+    /// still holds (holds(begin_byte, size_bytes, way_epoch)) is coalesced with them into one way;
+    /// overlapping ways that no longer hold are cleared. If no way merged, uses an empty way, else
+    /// the oldest.
     template <typename Holds>
     static void Store(Set& set, u32 first, u32 end, u64 epoch, Holds&& holds) {
+        u32 merged_first = first;
+        u32 merged_end = end;
         Way* target = nullptr;
-        for (Way& way : set.ways) {
-            if (way.epoch != 0 && way.begin_page <= end && first <= way.end_page) {
+        bool grew = true;
+        while (grew) {
+            grew = false;
+            for (Way& way : set.ways) {
+                if (way.epoch == 0 || way.begin_page > merged_end || merged_first > way.end_page) {
+                    continue;
+                }
                 if (holds(u64{way.begin_page} << PAGE_BITS,
                           u64{way.end_page - way.begin_page} << PAGE_BITS, way.epoch)) {
-                    way.begin_page = (std::min)(way.begin_page, first);
-                    way.end_page = (std::max)(way.end_page, end);
-                    way.epoch = epoch;
-                    return;
+                    const u32 next_first = (std::min)(merged_first, way.begin_page);
+                    const u32 next_end = (std::max)(merged_end, way.end_page);
+                    grew |= (next_first != merged_first || next_end != merged_end);
+                    merged_first = next_first;
+                    merged_end = next_end;
                 }
-                target = &way;
-                break;
+                if (target == nullptr) {
+                    target = &way;
+                }
+                way.epoch = 0;
             }
         }
         if (target == nullptr) {
@@ -117,7 +128,7 @@ public:
                 }
             }
         }
-        *target = Way{.begin_page = first, .end_page = end, .epoch = epoch};
+        *target = Way{.begin_page = merged_first, .end_page = merged_end, .epoch = epoch};
     }
 
 private:

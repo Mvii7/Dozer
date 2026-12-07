@@ -557,6 +557,43 @@ struct WordManager {
         return std::span<const u64>(heap.data() + num_words * size_t(type), num_words);
     }
 
+    /// Stamp the region and each 256 KiB word covered by [offset, offset + size) with 'epoch'.
+    void StampCpuSet(size_t offset, size_t size, u64 epoch) noexcept {
+        cpu_set_stamp = epoch;
+        if (size == 0 || offset >= size_bytes) {
+            return;
+        }
+        const size_t clamped_end = offset + (std::min)(size, size_bytes - offset);
+        const size_t first_word = offset / BYTES_PER_WORD;
+        const size_t last_word = (clamped_end - 1) / BYTES_PER_WORD;
+        for (size_t word = first_word; word <= last_word; ++word) {
+            word_cpu_set_stamps[word] = epoch;
+        }
+    }
+
+    /// Stamp the whole region and all of its 256 KiB words with 'epoch'.
+    void StampCpuSetAll(u64 epoch) noexcept {
+        cpu_set_stamp = epoch;
+        word_cpu_set_stamps.fill(epoch);
+    }
+
+    /// True when none of the 256 KiB words covered by [offset, offset + size) was stamped after
+    /// 'epoch'.
+    [[nodiscard]] bool WordsUnsetSince(size_t offset, size_t size, u64 epoch) const noexcept {
+        if (cpu_set_stamp <= epoch || size == 0 || offset >= size_bytes) {
+            return true;
+        }
+        const size_t clamped_end = offset + (std::min)(size, size_bytes - offset);
+        const size_t first_word = offset / BYTES_PER_WORD;
+        const size_t last_word = (clamped_end - 1) / BYTES_PER_WORD;
+        for (size_t word = first_word; word <= last_word; ++word) {
+            if (word_cpu_set_stamps[word] > epoch) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     std::array<u64, size_t(Type::Max) * num_words> heap = {};
     DeviceTracker* tracker = nullptr;
     VAddr cpu_addr = 0;
@@ -565,6 +602,9 @@ struct WordManager {
     /// MemoryTrackerBase's CPU-set epoch when a call that may set a CPU, CachedCPU or Untracked bit
     /// here last ran, or when the region was made with all of them set (EDEN_NX2_SYNC_MEMO).
     u64 cpu_set_stamp = 0;
+    /// Per-word (256 KiB) CPU-set epoch stamps so CPU writes to one word do not invalidate
+    /// UnsetSince for the rest of the 4 MiB region.
+    std::array<u64, num_words> word_cpu_set_stamps = {};
 };
 
 } // namespace VideoCommon

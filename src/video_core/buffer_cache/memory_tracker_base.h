@@ -80,9 +80,9 @@ public:
 
     /// EDEN_NX2_SYNC_MEMO: for a range whose pages held no CPU or Untracked bit when the epoch
     /// was 'epoch' (its regions existed then): true when no call could set one there since, as
-    /// the epoch is unchanged (one compare) or no region of the range was stamped later (one load
-    /// per 4 MiB region). Its pages then still hold none, and ForEachUploadRange over it would
-    /// pass nothing and change nothing.
+    /// the epoch is unchanged (one compare), no 4 MiB region of the range was stamped later, or
+    /// none of the range's 256 KiB words in a stamped region was stamped later. Its pages then
+    /// still hold none, and ForEachUploadRange over it would pass nothing and change nothing.
     [[nodiscard]] bool UnsetSince(VAddr query_cpu_addr, u64 query_size, u64 epoch) const noexcept {
         if (epoch == cpu_set_epoch || query_size == 0) {
             return true;
@@ -93,11 +93,32 @@ public:
         if (last >= NUM_HIGH_PAGES) {
             return false;
         }
-        for (size_t page_index = first; page_index <= last; ++page_index) {
-            const Manager* const manager = top_tier[page_index];
-            if (manager == nullptr || manager->cpu_set_stamp > epoch) {
+        if (first == last) {
+            const Manager* const manager = top_tier[first];
+            if (manager == nullptr) {
                 return false;
             }
+            if (manager->cpu_set_stamp <= epoch) {
+                return true;
+            }
+            return manager->WordsUnsetSince(static_cast<size_t>(query_cpu_addr & HIGHER_PAGE_MASK),
+                                            static_cast<size_t>(query_size), epoch);
+        }
+        VAddr addr = query_cpu_addr;
+        u64 remaining = query_size;
+        for (size_t page_index = first; page_index <= last; ++page_index) {
+            const Manager* const manager = top_tier[page_index];
+            if (manager == nullptr) {
+                return false;
+            }
+            const size_t offset = static_cast<size_t>(addr & HIGHER_PAGE_MASK);
+            const size_t chunk =
+                static_cast<size_t>((std::min)(u64{HIGHER_PAGE_SIZE} - offset, remaining));
+            if (manager->cpu_set_stamp > epoch && !manager->WordsUnsetSince(offset, chunk, epoch)) {
+                return false;
+            }
+            addr += chunk;
+            remaining -= chunk;
         }
         return true;
     }
@@ -106,7 +127,7 @@ public:
     void MarkRegionAsCpuModified(VAddr dirty_cpu_addr, u64 query_size) {
         ++cpu_set_epoch;
         IteratePages<true>(dirty_cpu_addr, query_size, [this](Manager* manager, u64 offset, size_t size) {
-            manager->cpu_set_stamp = cpu_set_epoch;
+            manager->StampCpuSet(offset, size, cpu_set_epoch);
             manager->ChangeRegionState(Type::CPU, true, manager->cpu_addr + offset, size);
         });
     }
@@ -117,7 +138,7 @@ public:
     void MarkRegionAsWrittenTracked(VAddr dirty_cpu_addr, u64 query_size) {
         ++cpu_set_epoch;
         IteratePages<true>(dirty_cpu_addr, query_size, [this](Manager* manager, u64 offset, size_t size) {
-            manager->cpu_set_stamp = cpu_set_epoch;
+            manager->StampCpuSet(offset, size, cpu_set_epoch);
             manager->MarkWrittenTracked(manager->cpu_addr + offset, size);
         });
     }
@@ -163,7 +184,7 @@ public:
         ++cpu_set_epoch;
         IteratePages<true>(dirty_cpu_addr, query_size, [this](Manager* manager, u64 offset, size_t size) {
             const VAddr cpu_address = manager->cpu_addr + offset;
-            manager->cpu_set_stamp = cpu_set_epoch;
+            manager->StampCpuSet(offset, size, cpu_set_epoch);
             manager->ChangeRegionState(Type::CachedCPU, true, cpu_address, size);
             cached_pages.insert(u32(cpu_address >> HIGHER_PAGE_BITS));
         });
@@ -173,7 +194,7 @@ public:
     void FlushCachedWrites(VAddr query_cpu_addr, u64 query_size) noexcept {
         ++cpu_set_epoch;
         IteratePages<false>(query_cpu_addr, query_size, [this](Manager* manager, [[maybe_unused]] u64 offset, [[maybe_unused]] size_t size) {
-            manager->cpu_set_stamp = cpu_set_epoch;
+            manager->StampCpuSetAll(cpu_set_epoch);
             manager->FlushCachedWrites();
         });
     }
@@ -181,7 +202,7 @@ public:
     void FlushCachedWrites() noexcept {
         ++cpu_set_epoch;
         for (auto id : cached_pages) {
-            top_tier[id]->cpu_set_stamp = cpu_set_epoch;
+            top_tier[id]->StampCpuSetAll(cpu_set_epoch);
             top_tier[id]->FlushCachedWrites();
         }
         cached_pages.clear();
@@ -292,7 +313,7 @@ private:
     void CreateRegion(std::size_t page_index) {
         const VAddr base_cpu_addr = page_index << HIGHER_PAGE_BITS;
         top_tier[page_index] = GetNewManager(base_cpu_addr);
-        top_tier[page_index]->cpu_set_stamp = ++cpu_set_epoch;
+        top_tier[page_index]->StampCpuSetAll(++cpu_set_epoch);
     }
 
     Manager* GetNewManager(VAddr base_cpu_address) {

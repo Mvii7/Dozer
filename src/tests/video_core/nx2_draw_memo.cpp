@@ -153,6 +153,19 @@ TEST_CASE("SyncMemoSets ways", "[video_core][nx2]") {
     REQUIRE(found(50, 60));
     // A way that covers but no longer holds is not found.
     REQUIRE(SyncMemoSets::Find(set, 22, 23, [](u64) { return false; }) == nullptr);
+    // Bridging two disjoint valid ways coalesces them into one way covering both.
+    SyncMemoSets::Set bridged{};
+    SyncMemoSets::Store(bridged, 100, 105, 1, holds);
+    SyncMemoSets::Store(bridged, 108, 112, 2, holds);
+    SyncMemoSets::Store(bridged, 105, 108, 3, holds);
+    REQUIRE(SyncMemoSets::Find(bridged, 100, 112, [](u64) { return true; }) != nullptr);
+    size_t non_empty = 0;
+    for (const SyncMemoSets::Way& way : bridged.ways) {
+        if (way.epoch != 0) {
+            ++non_empty;
+        }
+    }
+    REQUIRE(non_empty == 1);
 }
 
 TEST_CASE("SyncMemoSets random against the tracker model", "[video_core][nx2]") {

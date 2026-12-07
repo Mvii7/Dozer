@@ -3210,9 +3210,10 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
         const size_t slot = ((device_addr >> 6) ^ (device_addr >> 14)) & (WRITTEN_MEMO_SIZE - 1);
         memo_entry = &written_memo[slot];
         if (memo_entry->state_epoch == written_state_epoch &&
-            memo_entry->cpu_set_epoch == cpu_set_epoch && memo_entry->recent_set == recent_set &&
-            memo_entry->begin <= device_addr && end <= memo_entry->end &&
-            (!memo_entry->has_cpu_read || memo_entry->flush_epoch == written_flush_epoch)) {
+            memo_entry->recent_set == recent_set && memo_entry->begin <= device_addr &&
+            end <= memo_entry->end &&
+            (!memo_entry->has_cpu_read || memo_entry->flush_epoch == written_flush_epoch) &&
+            memory_tracker.UnsetSince(device_addr, size, memo_entry->cpu_set_epoch)) {
             written_since_indirect = true;
             return;
         }
