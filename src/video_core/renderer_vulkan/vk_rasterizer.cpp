@@ -476,6 +476,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         .gpu_memory = gpu_memory,
         .epoch = light_epoch.load(std::memory_order_seq_cst),
         .mapping_epoch = gpu_memory->MappingEpoch(),
+        .sparse_epoch = Tegra::Nx2SparseBackingEpoch(),
         .cached_writes = gpu_memory->CachedWrites(),
         .same_writes = maxwell3d->light.same_writes,
         .cb_writes = maxwell3d->light.cb_writes,
@@ -916,7 +917,8 @@ bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidat
     const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
     const u32 ranges = light.written_count;
     if (cached_writes != light.cb_writes - last.cb_writes || ranges > light.written.size() ||
-        (invalidated && cached_writes == 0) || gpu_memory->MappingEpoch() != last.mapping_epoch) {
+        (invalidated && cached_writes == 0) || gpu_memory->MappingEpoch() != last.mapping_epoch ||
+        Tegra::Nx2SparseBackingEpoch() != last.sparse_epoch) {
         // Other writes (inline, DMA, query reports), mapping changes (including sparse backing),
         // or too many ranges to check.
         Profile::Add(Profile::Counter::LightUniformMemory, 1);
@@ -4995,7 +4997,8 @@ bool RasterizerVulkan::LightUniformOkB(GraphicsPipeline& pipeline, Tegra::Engine
     const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
     const u32 ranges = light.written_count;
     if (cached_writes != light.cb_writes - last.cb_writes || ranges > light.written.size() ||
-        (invalidated && cached_writes == 0) || gpu_memory->MappingEpoch() != last.mapping_epoch) {
+        (invalidated && cached_writes == 0) || gpu_memory->MappingEpoch() != last.mapping_epoch ||
+        Tegra::Nx2SparseBackingEpoch() != last.sparse_epoch) {
         Profile::Add(Profile::Counter::LightUniformMemory, 1);
         return false;
     }
@@ -5076,6 +5079,7 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
         .gpu_memory = gpu_memory,
         .epoch = light_epoch_b.load(std::memory_order_seq_cst),
         .mapping_epoch = gpu_memory->MappingEpoch(),
+        .sparse_epoch = Tegra::Nx2SparseBackingEpoch(),
         .cached_writes = gpu_memory->CachedWrites(),
         .same_writes = mb.light.same_writes,
         .cb_writes = mb.light.cb_writes,
