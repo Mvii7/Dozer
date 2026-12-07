@@ -2252,12 +2252,12 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                 return false;
             }
             const u32 alignment = runtime.GetUniformBufferAlignment();
-            return alignment > 1 && (offset % alignment) != 0;
+            return IsOffsetMisaligned(offset, alignment);
         }
     }();
     const bool use_fast_buffer = needs_alignment_stream
         || (has_host_buffer && size <= channel_state->uniform_buffer_skip_cache_size
-            && !memory_tracker.IsRegionGpuModified(device_addr, size));
+            && !IsUniformGpuModified(device_addr, size));
     if (use_fast_buffer) {
         Nx2UniformCensus::Add(Nx2UniformCensus::UniformFast, 1);
         Nx2UniformCensus::Add(Nx2UniformCensus::UniformBytes, size);
@@ -2603,7 +2603,7 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
                     return false;
                 }
                 const u32 alignment = runtime.GetUniformBufferAlignment();
-                return alignment > 1 && (offset % alignment) != 0;
+                return IsOffsetMisaligned(offset, alignment);
             }
         }();
         // Small buffers the GPU has not written are streamed, as graphics ones are: synchronizing
@@ -2612,7 +2612,7 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
         const bool use_fast_buffer =
             needs_alignment_stream ||
             (has_host_buffer && size <= channel_state->uniform_buffer_skip_cache_size &&
-             !memory_tracker.IsRegionGpuModified(binding.device_addr, size));
+             !IsUniformGpuModified(binding.device_addr, size));
         if constexpr (!IS_OPENGL) {
             if (use_fast_buffer) {
                 const std::span<u8> span =

@@ -1119,6 +1119,39 @@ private:
     u64 written_state_epoch = 1;
     u64 written_flush_epoch = 1;
 
+    /// Fast pre-check before memory_tracker.IsRegionGpuModified on uniform buffer binds: if no
+    /// 4 KiB page of a 1- or 2-page range has ever been GPU-written, skip the WordManager walk.
+    [[nodiscard]] bool IsUniformGpuModified(DAddr device_addr, u32 size) const noexcept {
+        if (size == 0) {
+            return false;
+        }
+        if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
+            const DAddr first_page = device_addr >> Core::DEVICE_PAGEBITS;
+            const DAddr last_page = (device_addr + size - 1) >> Core::DEVICE_PAGEBITS;
+            if (first_page == last_page) {
+                if (!Tegra::Nx2IsGpuWritten(device_addr)) {
+                    return false;
+                }
+            } else if (last_page == first_page + 1) {
+                if (!Tegra::Nx2IsGpuWritten(device_addr) &&
+                    !Tegra::Nx2IsGpuWritten(last_page << Core::DEVICE_PAGEBITS)) {
+                    return false;
+                }
+            }
+        }
+        return memory_tracker.IsRegionGpuModified(device_addr, size);
+    }
+
+    [[nodiscard]] static bool IsOffsetMisaligned(u32 offset, u32 alignment) noexcept {
+        if (alignment <= 1) {
+            return false;
+        }
+        if ((alignment & (alignment - 1)) == 0) {
+            return (offset & (alignment - 1)) != 0;
+        }
+        return (offset % alignment) != 0;
+    }
+
     [[nodiscard]] bool SkipEarlyCopyBack() const {
         namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
         return AsyncReadback::EarlySkipCopyBack() &&
