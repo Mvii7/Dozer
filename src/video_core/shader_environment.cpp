@@ -550,6 +550,15 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
             program_base, lowered.error_offset, lowered.error, words[0] & 0xfff, words[0],
             words[1], words[2], words[3]);
     }
+    // Yoshi and the Mysterious Book's upscaler network smears with the HMMA emulation, and after a
+    // pause one of its pipelines never finished building (black screen). Take the upscale
+    // stand-in as with EDEN_NX2_TENSOR=off; setting EDEN_NX2_TENSOR runs the network.
+    if (lowered.matrix_multiply && std::getenv("EDEN_NX2_TENSOR") == nullptr &&
+        Settings::GetCurrentProgramID() == 0x0400245021D2C000ULL) {
+        throw Shader::RuntimeError("Native shader at {:#x}: native matrix multiply (upscale stand-in "
+                                   "for this title)",
+                                   program_base);
+    }
     VideoCommon::ApplyMkwZeroDepthFallback(native, lowered);
     auto result = std::make_shared<LoweredNativeCode>();
     result->native_program_key = Shader::Ampere::NativeProgramKey(native);
