@@ -766,7 +766,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
     const u64 records_before_dynamic = scheduler.RecordCount();
     {
         Profile::Scope scope{Profile::Zone::DynamicState};
-        UpdateDynamicStates();
+        UpdateDynamicStates(pipeline);
     }
     if (light_verify.active) {
         CheckLightVerify(*pipeline, scheduler.RenderPassBegins() - render_pass_begins,
@@ -3355,7 +3355,7 @@ bool AccelerateDMA::BufferToImage(const Tegra::DMA::ImageCopy& copy_info,
     return DmaBufferImageCopy<true>(copy_info, buffer_operand, image_operand);
 }
 
-void RasterizerVulkan::UpdateDynamicStates() {
+void RasterizerVulkan::UpdateDynamicStates(GraphicsPipeline* active_pipeline) {
     auto& regs = maxwell3d->regs;
     auto& flags = maxwell3d->dirty.flags;
     const auto topology = maxwell3d->draw_manager.draw_state.topology;
@@ -3363,26 +3363,32 @@ void RasterizerVulkan::UpdateDynamicStates() {
     if (topology_changed) {
         flags[Dirty::DepthBiasEnable] = true;
         flags[Dirty::PrimitiveRestartEnable] = true;
+    } else if (!state_tracker.HasAnyDynamicStateDirty()) {
+        return;
     }
 
-    UpdateViewportsState(regs);
-    UpdateScissorsState(regs);
-    UpdateDepthBias(regs);
-    UpdateBlendConstants(regs);
-    UpdateDepthBounds(regs);
-    UpdateStencilFaces(regs);
-    UpdateLineWidth(regs);
+    if (state_tracker.HasBasicDynamicDirty()) {
+        UpdateViewportsState(regs);
+        UpdateScissorsState(regs);
+        UpdateDepthBias(regs);
+        UpdateBlendConstants(regs);
+        UpdateDepthBounds(regs);
+        UpdateStencilFaces(regs);
+        UpdateLineWidth(regs);
+    }
 
     if (device.IsExtExtendedDynamicStateSupported()) {
-        UpdateCullMode(regs);
-        UpdateDepthCompareOp(regs);
-        UpdateFrontFace(regs);
-        UpdateStencilOp(regs);
-        if (state_tracker.TouchStateEnable()) {
-            UpdateDepthBoundsTestEnable(regs);
-            UpdateDepthTestEnable(regs);
-            UpdateDepthWriteEnable(regs);
-            UpdateStencilTestEnable(regs);
+        if (state_tracker.HasEds1DynamicDirty()) {
+            UpdateCullMode(regs);
+            UpdateDepthCompareOp(regs);
+            UpdateFrontFace(regs);
+            UpdateStencilOp(regs);
+            if (state_tracker.TouchStateEnable()) {
+                UpdateDepthBoundsTestEnable(regs);
+                UpdateDepthTestEnable(regs);
+                UpdateDepthWriteEnable(regs);
+                UpdateStencilTestEnable(regs);
+            }
         }
         if (topology_changed) {
             scheduler.Record([topology_vk = MaxwellToVK::PrimitiveTopology(device, topology)](
@@ -3392,48 +3398,53 @@ void RasterizerVulkan::UpdateDynamicStates() {
         }
     }
 
-    if (device.IsExtExtendedDynamicState2Supported()) {
-        UpdatePrimitiveRestartEnable(regs);
-        UpdateRasterizerDiscardEnable(regs);
-        UpdateDepthBiasEnable(regs);
-    }
-
-    if (device.IsExtExtendedDynamicState2ExtrasSupported()) {
-        UpdateLogicOp(regs);
-    }
-
-    if (device.IsExtExtendedDynamicState3EnablesSupported()) {
-        using namespace Tegra::Engines;
-        // AMD Workaround: LogicOp incompatible with float render targets
-        if (device.GetDriverID() == VkDriverIdKHR::VK_DRIVER_ID_AMD_OPEN_SOURCE ||
-            device.GetDriverID() == VkDriverIdKHR::VK_DRIVER_ID_AMD_PROPRIETARY) {
-            const auto has_float = std::any_of(
-                regs.vertex_attrib_format.begin(), regs.vertex_attrib_format.end(),
-                [](const auto& attrib) {
-                    return attrib.type == Maxwell3D::Regs::VertexAttribute::Type::Float;
-                }
-            );
-            if (regs.logic_op.enable) {
-                regs.logic_op.enable = static_cast<u32>(!has_float);
-            }
+    if (state_tracker.HasEds2DynamicDirty()) {
+        if (device.IsExtExtendedDynamicState2Supported()) {
+            UpdatePrimitiveRestartEnable(regs);
+            UpdateRasterizerDiscardEnable(regs);
+            UpdateDepthBiasEnable(regs);
         }
-        UpdateLogicOpEnable(regs);
-        UpdateDepthClampEnable(regs);
-        UpdateLineRasterizationMode(regs);
-        UpdateLineStippleEnable(regs);
-        UpdateConservativeRasterizationMode(regs);
-        UpdateAlphaToCoverageEnable(regs);
-        UpdateAlphaToOneEnable(regs);
+
+        if (device.IsExtExtendedDynamicState2ExtrasSupported()) {
+            UpdateLogicOp(regs);
+        }
     }
 
-    if (device.IsExtExtendedDynamicState3BlendingSupported()) {
-        UpdateBlending(regs);
-    } else if (device.IsExtColorWriteEnableSupported()) {
-        UpdateColorWriteEnable(regs);
+    if (state_tracker.HasEds3DynamicDirty()) {
+        if (device.IsExtExtendedDynamicState3EnablesSupported()) {
+            using namespace Tegra::Engines;
+            // AMD Workaround: LogicOp incompatible with float render targets
+            if (device.GetDriverID() == VkDriverIdKHR::VK_DRIVER_ID_AMD_OPEN_SOURCE ||
+                device.GetDriverID() == VkDriverIdKHR::VK_DRIVER_ID_AMD_PROPRIETARY) {
+                const auto has_float = std::any_of(
+                    regs.vertex_attrib_format.begin(), regs.vertex_attrib_format.end(),
+                    [](const auto& attrib) {
+                        return attrib.type == Maxwell3D::Regs::VertexAttribute::Type::Float;
+                    }
+                );
+                if (regs.logic_op.enable) {
+                    regs.logic_op.enable = static_cast<u32>(!has_float);
+                }
+            }
+            UpdateLogicOpEnable(regs);
+            UpdateDepthClampEnable(regs);
+            UpdateLineRasterizationMode(regs);
+            UpdateLineStippleEnable(regs);
+            UpdateConservativeRasterizationMode(regs);
+            UpdateAlphaToCoverageEnable(regs);
+            UpdateAlphaToOneEnable(regs);
+        }
+
+        if (device.IsExtExtendedDynamicState3BlendingSupported()) {
+            UpdateBlending(regs);
+        } else if (device.IsExtColorWriteEnableSupported()) {
+            UpdateColorWriteEnable(regs);
+        }
     }
 
-    if (device.IsExtVertexInputDynamicStateSupported()) {
-        if (auto* gp = DynamicStatePipeline(); gp && gp->HasDynamicVertexInput()) {
+    if (device.IsExtVertexInputDynamicStateSupported() && state_tracker.HasVertexInputDirty()) {
+        if (auto* gp = active_pipeline ? active_pipeline : DynamicStatePipeline();
+            gp && gp->HasDynamicVertexInput()) {
             UpdateVertexInput(regs);
         }
     }
