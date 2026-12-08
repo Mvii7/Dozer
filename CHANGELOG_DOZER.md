@@ -8,6 +8,11 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Native shader lowering: an unpredicated R2UR writes the broadcast value directly. The old
+  keep-the-previous-value select could never be taken, but texture and global memory tracking could
+  trace a handle or address through it to the wrong constant buffer word (from Lichii `77ea16e2f2`;
+  Orbitals' shader at `0x1b0c53e200` lowered differently from Lichii only here).
+
 - `nx2:IGraphicsScaleController`: the graphics scale reply is three words, not one (the other two
   were the message buffer's leftovers), and command 1050 (scale change notifications) is handled
   (from Lichii).
