@@ -14,6 +14,10 @@
 #include <tuple>
 #include <vector>
 
+#if defined(_M_X64) || defined(__x86_64__)
+#include <emmintrin.h>
+#endif
+
 #include "common/logging.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
@@ -540,13 +544,37 @@ u32 BufferCacheRuntime::GetUniformBufferAlignment() const {
     return static_cast<u32>(device.GetUniformBufferAlignment());
 }
 
+namespace {
+#if defined(_M_X64) || defined(__x86_64__)
+[[nodiscard]] inline bool SmallBytesEqual(const u8* a, const u8* b, u32 size) noexcept {
+    u32 offset = 0;
+    while (offset + 16 <= size) {
+        const __m128i va = _mm_loadu_si128(reinterpret_cast<const __m128i*>(a + offset));
+        const __m128i vb = _mm_loadu_si128(reinterpret_cast<const __m128i*>(b + offset));
+        if (_mm_movemask_epi8(_mm_cmpeq_epi8(va, vb)) != 0xFFFF) {
+            return false;
+        }
+        offset += 16;
+    }
+    if (offset < size) {
+        return std::memcmp(a + offset, b + offset, size - offset) == 0;
+    }
+    return true;
+}
+#else
+[[nodiscard]] inline bool SmallBytesEqual(const u8* a, const u8* b, u32 size) noexcept {
+    return std::memcmp(a, b, size) == 0;
+}
+#endif
+} // namespace
+
 const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
     size_t stage, u32 index, const UniformSlice& slice, DAddr device_addr, const u8* bytes,
     u32 size) {
     const u64 tick = scheduler.CurrentTick();
     if (!UniformStageEnabled()) {
         if (slice.tick == tick && slice.device_addr == device_addr && slice.size == size &&
-            std::memcmp(slice.bytes.data(), bytes, size) == 0) {
+            SmallBytesEqual(slice.bytes.data(), bytes, size)) {
             return &slice;
         }
         return nullptr;
@@ -559,7 +587,7 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
     // uniform_stage_reuses counts the binds EDEN_NX2_UBO_REUSE alone would have streamed.
     const auto plain_match = [&] {
         return slice.tick == tick && slice.device_addr == device_addr && slice.size == size &&
-               std::memcmp(slice.bytes.data(), bytes, size) == 0;
+               SmallBytesEqual(slice.bytes.data(), bytes, size);
     };
     // Set when the stage slot's slice is this range's and its bytes differ: the range's own
     // check would compare the same bytes again.
@@ -569,7 +597,7 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
         const UniformSlice& candidate = uniform_slices[last.slot];
         if (last.serial != 0 && candidate.serial == last.serial && candidate.tick == tick &&
             candidate.size >= size) {
-            if (std::memcmp(candidate.bytes.data(), bytes, size) == 0) {
+            if (SmallBytesEqual(candidate.bytes.data(), bytes, size)) {
                 if ((&candidate != &slice || candidate.device_addr != device_addr ||
                      candidate.size != size) &&
                     !plain_match()) {
@@ -583,7 +611,7 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
         }
     }
     if (!slice_differs && slice.tick == tick && slice.device_addr == device_addr &&
-        slice.size >= size && std::memcmp(slice.bytes.data(), bytes, size) == 0) {
+        slice.size >= size && SmallBytesEqual(slice.bytes.data(), bytes, size)) {
         if (slice.size != size) {
             ++uniform_stage_reuses;
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformStageReuses, 1);

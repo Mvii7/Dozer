@@ -3464,15 +3464,10 @@ void BufferCache<P>::TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
             return value == nullptr || value[0] != '0';
         }();
         if (touch_skip) {
-            const size_t index = buffer_id.index;
-            if (index < touch_ticks.size()) {
-                if (touch_ticks[index] == frame_tick) {
-                    return;
-                }
-            } else {
-                touch_ticks.resize(index + 1 + index / 2, ~u64{});
+            if (buffer.LruTick() == frame_tick) {
+                return;
             }
-            touch_ticks[index] = frame_tick;
+            buffer.SetLruTick(frame_tick);
         }
         lru_cache.Touch(buffer.getLRUID(), frame_tick);
     }

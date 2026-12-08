@@ -17,7 +17,7 @@ namespace Common {
 /// thousands of times a second by the GPU thread, the fencing thread and CPU write traps, and
 /// held for microseconds: std::recursive_mutex put a waiting thread to sleep at once, and its
 /// wake-up took longer than the critical section (title 1's GPU thread spent ~8% asleep there).
-class SpinRecursiveMutex {
+class alignas(64) SpinRecursiveMutex {
 public:
     void lock() {
         const std::thread::id self = std::this_thread::get_id();
