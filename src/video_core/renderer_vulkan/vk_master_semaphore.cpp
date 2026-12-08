@@ -14,6 +14,7 @@
 
 #include <ranges>
 #include "common/settings.h"
+#include "video_core/renderer_vulkan/vk_gpu_breadcrumbs.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -157,6 +158,7 @@ void MasterSemaphore::Wait(u64 tick) {
             static std::atomic<u64> reported{0};
             if (reported.exchange(counter + 1) != counter + 1) {
                 for (u64 next = counter + 1; next <= counter + 3; ++next) ReportTickWork(next);
+                Breadcrumbs::Report();
             }
         }
     } catch (const vk::Exception& exception) {

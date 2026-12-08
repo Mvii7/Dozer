@@ -684,3 +684,8 @@
 # COMPUTE_DRAW_BARRIER (default on; =0 only on AMD as before): a render pass after a compute
 # dispatch waits for what the dispatch wrote (Orbitals' objects popping in and out on NVIDIA).
 #EDEN_NX2_COMPUTE_DRAW_BARRIER=0
+
+# GPU_BREADCRUMBS=1 (diagnostic, slow): the GPU writes a marker before and after each render pass
+# and after each compute dispatch; a "GPU has not reached tick" stall then logs the last marker it
+# completed and the work recorded after it (what the GPU is stuck on).
+#EDEN_NX2_GPU_BREADCRUMBS=1

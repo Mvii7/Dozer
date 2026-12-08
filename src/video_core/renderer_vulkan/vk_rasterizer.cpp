@@ -52,6 +52,7 @@
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
+#include "video_core/renderer_vulkan/vk_gpu_breadcrumbs.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
@@ -444,6 +445,7 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
         VideoCommon::Nx2Stages::SetStageHooks(&BeginStagesHook, &EndStagesHook, this);
         VideoCommon::Nx2Stages::SetCbWriteCheck(&CbWriteCheckHook, this);
     }
+    Breadcrumbs::Init(memory_allocator);
 }
 
 RasterizerVulkan::~RasterizerVulkan() {
@@ -2141,7 +2143,9 @@ void RasterizerVulkan::DispatchCompute() {
         const bool bind_descriptor_buffer =
             pipeline->UsesDescriptorBuffer() &&
             scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
-        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, dst_stages,
+        const u32 crumb = Breadcrumbs::Note("indirect dispatch", program_address, native_key,
+                                            scheduler.CurrentTick());
+        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, dst_stages, crumb,
                           indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
             if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
@@ -2150,6 +2154,7 @@ void RasterizerVulkan::DispatchCompute() {
             cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
                                    READ_BARRIER);
             cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
+            Breadcrumbs::Write(cmdbuf, crumb);
         });
         publish_collision_map();
         return;
@@ -2166,14 +2171,17 @@ void RasterizerVulkan::DispatchCompute() {
     const bool bind_descriptor_buffer =
         pipeline->UsesDescriptorBuffer() &&
         scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
+    const u32 crumb =
+        Breadcrumbs::Note("dispatch", program_address, native_key, scheduler.CurrentTick());
     scheduler.Record(
-        [pipeline, bind_state, bind_descriptor_buffer, dst_stages, dim](vk::CommandBuffer cmdbuf) {
+        [pipeline, bind_state, bind_descriptor_buffer, dst_stages, dim, crumb](vk::CommandBuffer cmdbuf) {
             if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
                 return;
             }
             cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
                                    READ_BARRIER);
             cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
+            Breadcrumbs::Write(cmdbuf, crumb);
         });
     publish_collision_map();
 
