@@ -450,6 +450,10 @@ public:
     /// ran (after a dispatch, at fences and frames). dispatch: EDEN_NX2_EARLY_SUBMIT may submit.
     void NoteReadBackPoint(bool dispatch = false);
 
+    /// Lands read downloads the host GPU has already finished (non-blocking).
+    void WriteRunReadDownloads(
+        VideoCommon::Nx2AsyncReadback::Landing who = VideoCommon::Nx2AsyncReadback::Landing::Gpu);
+
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr device_addr, u64 size);
 
     bool InlineMemory(DAddr dest_address, size_t copy_size, std::span<const u8> inlined_buffer);
@@ -1261,8 +1265,6 @@ private:
     bool RecordReadDownload(std::span<const std::pair<DAddr, u64>> ranges, bool early);
     /// Writes the read downloads up to (and with) seq, oldest first; their copies have run.
     void WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::Landing who);
-    /// Writes those the host GPU already ran.
-    void WriteRunReadDownloads();
     /// Updates VideoCore::g_read_downloads after read_downloads changed.
     void PublishReadDownloads(DAddr begin, DAddr end, bool added);
 

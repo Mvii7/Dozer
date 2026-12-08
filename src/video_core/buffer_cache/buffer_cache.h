@@ -384,8 +384,15 @@ std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(DAddr 
         WriteRunReadDownloads();
         // Early downloads still to record are of older writes: they go first.
         RecordEarlyDownloads();
-        const std::array own{std::pair<DAddr, u64>{device_addr, size}};
-        RecordReadDownload(own, false);
+        boost::container::small_vector<std::pair<DAddr, u64>, 16> ranges{{device_addr, size}};
+        if (SkipFenceCopyBackForSwTraps()) {
+            cpu_read_ranges.ForEach([&](DAddr lower, DAddr upper) {
+                gpu_modified_ranges.ForEachInRange(
+                    lower, upper - lower,
+                    [&](DAddr start, DAddr end) { ranges.emplace_back(start, end - start); });
+            });
+        }
+        RecordReadDownload(ranges, false);
         std::optional<VideoCore::ReadPoint> point;
         for (const ReadDownload& download : read_downloads) {
             if (download.write_ranges.Intersects(device_addr, size)) {
@@ -591,11 +598,10 @@ void BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 size,
 }
 
 template <class P>
-void BufferCache<P>::WriteRunReadDownloads() {
+void BufferCache<P>::WriteRunReadDownloads(VideoCommon::Nx2AsyncReadback::Landing who) {
     if constexpr (!IS_OPENGL && USE_MEMORY_MAPS) {
         while (!read_downloads.empty() && runtime.IsFreeForRead(read_downloads.front().tick)) {
-            WriteReadDownloads(read_downloads.front().seq,
-                               VideoCommon::Nx2AsyncReadback::Landing::Gpu);
+            WriteReadDownloads(read_downloads.front().seq, who);
         }
     }
 }

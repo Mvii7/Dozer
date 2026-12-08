@@ -2436,6 +2436,10 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
             // read too, unless the fences' copies back bring all of it.
             flush_buffer = buffer_cache.IsRegionGpuModified(page_start, page_end - page_start);
             if (flush_buffer) {
+                buffer_cache.WriteRunReadDownloads(AsyncReadback::Landing::Reader);
+                flush_buffer = buffer_cache.IsRegionGpuModified(page_start, page_end - page_start);
+            }
+            if (flush_buffer) {
                 flush_buffer = !buffer_cache.WaitForCopyBack(lock, page_start, page_end - page_start);
             }
             if (buffer_cache.SoftwareReadTrapsActive()) {
