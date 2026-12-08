@@ -192,6 +192,7 @@ add_library(shader_recompiler STATIC
     ir_opt/texture_pass.cpp
     ir_opt/vendor_workaround_pass.cpp
     ir_opt/verification_pass.cpp
+    ir_opt/warp_shared_order_pass.cpp
     object_pool.h
     profile.h
     program_header.h

@@ -22,8 +22,9 @@ and `=0` brings back the 2.0.0 code path.
 
 - Orbitals' remaining rejected compute shaders: `ATOMS.POPC.INC` (`0xf8c`) with an immediate offset
   and `IADD3.X` with a constant buffer source (`0xa10`) with a register first source now lower.
-  Every guest shared store is followed by a subgroup memory barrier again (Lichii `42f94b8`, the
-  Orbitals GPU sort). Lock boost is on for Orbitals again, as for other Switch 2 titles.
+  A shared load that a shared store can reach with no barrier on the way gets a subgroup memory
+  barrier before it, in place of the barrier after every shared store (Lichii `42f94b8`, #2082,
+  which fixed Orbitals' split-screen flashing there). Lock boost is on for Orbitals again, as for other Switch 2 titles.
 
 - Compute output is ordered before the next render pass on every GPU, not only AMD
   (`EDEN_NX2_COMPUTE_DRAW_BARRIER`, `=0` for AMD only): Orbitals' draws read what its culling
