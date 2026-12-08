@@ -387,7 +387,6 @@ struct GPU::Impl {
         cpu_context->DoneCurrent();
     }
 
-    /// Push GPU command entries to be processed
     void RecordNx2VideoFrame() {
         last_video_frame.store(std::chrono::steady_clock::now().time_since_epoch().count(),
                                std::memory_order_relaxed);
@@ -401,6 +400,7 @@ struct GPU::Impl {
                    std::chrono::milliseconds{500};
     }
 
+    /// Push GPU command entries to be processed
     void PushGPUEntries(s32 channel, Tegra::CommandList&& entries) {
         Common::Nx2SyncSerial::Bump();
         // Yoshi's first movie color pass can read invalid TICs for the textures bound at cbuf 3

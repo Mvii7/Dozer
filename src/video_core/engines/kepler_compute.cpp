@@ -824,13 +824,16 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         return GetTICEntry(tic_index);
     };
     using RTFormat = Tegra::RenderTargetFormat;
-    // The blit format of one image of a pair, sRGB kept (the formats of a pair may differ).
+    // The blit format of one image of a converting pair: as ScannedBlitFormat, with sRGB A8B8G8R8
+    // kept as such.
     const auto pair_format = [](const Texture::TICEntry& tic) -> std::optional<RTFormat> {
-        if (tic.format == Texture::TextureFormat::A8B8G8R8 &&
-            tic.r_type == Texture::ComponentType::UNORM && tic.srgb_conversion) {
+        if (tic.format == Texture::TextureFormat::A8B8G8R8 && tic.srgb_conversion != 0 &&
+            tic.r_type == Texture::ComponentType::UNORM &&
+            tic.g_type == Texture::ComponentType::UNORM &&
+            tic.b_type == Texture::ComponentType::UNORM) {
             return RTFormat::A8B8G8R8_SRGB;
         }
-        return BlitFormat(tic.format);
+        return ScannedBlitFormat(tic);
     };
     std::optional<Texture::TICEntry> input = image(0x90), output = image(0xa0);
     std::optional<RTFormat> input_format, output_format;
@@ -848,10 +851,11 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         output.reset();
         for (const auto& [from, to] : {std::pair{0x90U, 0xa0U}, {0x328U, 0x348U}, {0x60U, 0x70U}}) {
             const auto in = image(from), out = image(to);
-            if (in && out && pair_format(*in) && pair_format(*out) && in->Address() != 0 &&
-                out->Address() != 0 && in->Address() != out->Address() && in->IsBlockLinear() &&
-                out->IsBlockLinear() && in->Width() >= 64 && out->Width() >= in->Width() &&
-                out->Height() >= in->Height() && out->Width() <= in->Width() * 4) {
+            if (in && out && in->format != out->format && pair_format(*in) && pair_format(*out) &&
+                in->Address() != 0 && out->Address() != 0 && in->Address() != out->Address() &&
+                in->IsBlockLinear() && out->IsBlockLinear() && in->Width() >= 64 &&
+                out->Width() >= in->Width() && out->Height() >= in->Height() &&
+                out->Width() <= in->Width() * 4) {
                 input = in;
                 output = out;
                 input_format = pair_format(*in);

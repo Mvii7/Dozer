@@ -246,7 +246,6 @@ u32 StoreBytes(Size size) {
     throw NotImplementedException("Invalid size {}", size);
 }
 
-
 } // Anonymous namespace
 
 void TranslatorVisitor::SULD(u64 insn) {
