@@ -15,7 +15,7 @@ namespace {
 struct Entry {
     u32 id;
     const char* what;
-    u64 a, b, tick;
+    u64 a, b, tick, c, d;
 };
 std::mutex mutex;
 std::array<Entry, 65536> entries{};
@@ -55,7 +55,7 @@ void Init(MemoryAllocator& allocator) {
     LOG_INFO(Render_Vulkan, "GPU breadcrumbs on (EDEN_NX2_GPU_BREADCRUMBS)");
 }
 
-u32 Note(const char* what, u64 a, u64 b, u64 tick) {
+u32 Note(const char* what, u64 a, u64 b, u64 tick, u64 c, u64 d) {
     if (!buffer) {
         return 0;
     }
@@ -63,7 +63,7 @@ u32 Note(const char* what, u64 a, u64 b, u64 tick) {
     if (++next_id == 0) {
         next_id = 1;
     }
-    entries[next_id % entries.size()] = {next_id, what, a, b, tick};
+    entries[next_id % entries.size()] = {next_id, what, a, b, tick, c, d};
     return next_id;
 }
 
@@ -97,8 +97,9 @@ void Report() {
         if (entry.id != id || entry.what == nullptr) {
             continue;
         }
-        LOG_ERROR(Render_Vulkan, "  {} #{} {} {:#x} {:#x} tick {}",
-                  id <= done ? "done   " : "pending", id, entry.what, entry.a, entry.b, entry.tick);
+        LOG_ERROR(Render_Vulkan, "  {} #{} {} {:#x} {:#x} tick {} | {:#x} {:#x}",
+                  id <= done ? "done   " : "pending", id, entry.what, entry.a, entry.b, entry.tick,
+                  entry.c, entry.d);
     }
 }
 

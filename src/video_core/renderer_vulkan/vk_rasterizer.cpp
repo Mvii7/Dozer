@@ -2023,6 +2023,20 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
     }
 }
 
+// Breadcrumb details of a dispatch: its grid (x | y << 21 | z << 42) and the first four words of
+// constant buffer 4 at 0x10 (Orbitals' copy loop count is c[4][0x10] / 2), 0 when not bound.
+static std::pair<u64, u64> DispatchCrumbDetails(const Tegra::Engines::KeplerCompute& kepler,
+                                                Tegra::MemoryManager& memory) {
+    const auto& qmd = kepler.launch_description;
+    const u64 grid = u64{qmd.grid_dim_x} | (u64{qmd.grid_dim_y} << 21) | (u64{qmd.grid_dim_z} << 42);
+    const auto& bank = qmd.const_buffer_config[4];
+    if (((qmd.const_buffer_enable_mask >> 4) & 1) == 0 || bank.size < 0x18) {
+        return {grid, 0};
+    }
+    return {grid, u64{memory.Read<u32>(bank.Address() + 0x10)} |
+                      (u64{memory.Read<u32>(bank.Address() + 0x14)} << 32)};
+}
+
 void RasterizerVulkan::DispatchCompute() {
     NoteLightWork();
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Compute};
@@ -2143,8 +2157,12 @@ void RasterizerVulkan::DispatchCompute() {
         const bool bind_descriptor_buffer =
             pipeline->UsesDescriptorBuffer() &&
             scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
-        const u32 crumb = Breadcrumbs::Note("indirect dispatch", program_address, native_key,
-                                            scheduler.CurrentTick());
+        u32 crumb = 0;
+        if (Breadcrumbs::Enabled()) {
+            const auto [grid, cbuf] = DispatchCrumbDetails(*kepler_compute, *gpu_memory);
+            crumb = Breadcrumbs::Note("indirect dispatch", program_address, native_key,
+                                      scheduler.CurrentTick(), grid, cbuf);
+        }
         scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, dst_stages, crumb,
                           indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
@@ -2171,8 +2189,12 @@ void RasterizerVulkan::DispatchCompute() {
     const bool bind_descriptor_buffer =
         pipeline->UsesDescriptorBuffer() &&
         scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
-    const u32 crumb =
-        Breadcrumbs::Note("dispatch", program_address, native_key, scheduler.CurrentTick());
+    u32 crumb = 0;
+    if (Breadcrumbs::Enabled()) {
+        const auto [grid, cbuf] = DispatchCrumbDetails(*kepler_compute, *gpu_memory);
+        crumb = Breadcrumbs::Note("dispatch", program_address, native_key, scheduler.CurrentTick(),
+                                  grid, cbuf);
+    }
     scheduler.Record(
         [pipeline, bind_state, bind_descriptor_buffer, dst_stages, dim, crumb](vk::CommandBuffer cmdbuf) {
             if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {

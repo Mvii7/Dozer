@@ -19,7 +19,7 @@ namespace Vulkan::Breadcrumbs {
 bool Enabled();
 void Init(MemoryAllocator& allocator);
 /// Names the work a marker follows; returns its number (0 when off).
-u32 Note(const char* what, u64 a, u64 b, u64 tick);
+u32 Note(const char* what, u64 a, u64 b, u64 tick, u64 c = 0, u64 d = 0);
 void Write(vk::CommandBuffer cmdbuf, u32 id);
 /// Logs the last marker the GPU wrote and the ones recorded after it.
 void Report();
