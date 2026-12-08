@@ -334,8 +334,10 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
         return true;
     case 0xae: case 0xaf: case 0xb0: {
         const GPUVAddr qmd_address = GPUVAddr{native_registers[0xad]} << 8;
-        VideoCommon::TraceNativeQuery(9, memory_manager.GetID(), qmd_address,
-            memory_manager.GpuToCpuAddress(qmd_address).value_or(0), method, argument, 0);
+        if (VideoCommon::TraceNativeQueryEnabled()) {
+            VideoCommon::TraceNativeQuery(9, memory_manager.GetID(), qmd_address,
+                memory_manager.GpuToCpuAddress(qmd_address).value_or(0), method, argument, 0);
+        }
         if (method == 0xae || (method == 0xaf && !(argument & 2)) ||
             (method == 0xb0 && ((argument & 15) == 0 || (argument & 15) == 1))) return true;
         static const bool qmd_diagnostics = std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") != nullptr;
@@ -361,13 +363,15 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                              fmt::join(std::span{descriptor}.subspan(28, 4), ","),
                              fmt::join(std::span{descriptor}.subspan(52, 4), ","));
                 }
-                for (u32 slot = 0; slot < 2; ++slot) {
-                    const u32 flags = descriptor[25 + slot * 4];
-                    if (!(flags & (1U << 23))) continue;
-                    const GPUVAddr destination = (GPUVAddr{flags & 0xff} << 32) | descriptor[24 + slot * 4];
-                    VideoCommon::TraceNativeQuery(7 + slot, memory_manager.GetID(), destination,
-                        memory_manager.GpuToCpuAddress(destination).value_or(0),
-                        descriptor[4], descriptor[26 + slot * 4], flags);
+                if (VideoCommon::TraceNativeQueryEnabled()) {
+                    for (u32 slot = 0; slot < 2; ++slot) {
+                        const u32 flags = descriptor[25 + slot * 4];
+                        if (!(flags & (1U << 23))) continue;
+                        const GPUVAddr destination = (GPUVAddr{flags & 0xff} << 32) | descriptor[24 + slot * 4];
+                        VideoCommon::TraceNativeQuery(7 + slot, memory_manager.GetID(), destination,
+                            memory_manager.GpuToCpuAddress(destination).value_or(0),
+                            descriptor[4], descriptor[26 + slot * 4], flags);
+                    }
                 }
                 return true;
             },
@@ -391,7 +395,8 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                         memory_manager.Write<u32>(address, value);
                         VideoCommon::Nx2AcquireWho::Note(address,
                                                          VideoCommon::Nx2AcquireWho::Kind::QmdAdd);
-                        if (const auto device = memory_manager.GpuToCpuAddress(address)) {
+                        const auto device = memory_manager.GpuToCpuAddress(address);
+                        if (device) {
                             Tegra::Nx2SemaphoreWaiters::Get().OnWrite(*device, value,
                                                                 Tegra::Nx2LatchSource::QmdAdd);
                         }
@@ -402,8 +407,10 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                         if (watch != 0 && (address & ~u64{0xf}) == watch) {
                             LOG_INFO(HW_GPU, "Semaphore watch: QMD release add {:#x} -> {:#x}", address, value);
                         }
-                        VideoCommon::TraceNativeQuery(1, memory_manager.GetID(), address,
-                            memory_manager.GpuToCpuAddress(address).value_or(0), 0, value, 1U << 26);
+                        if (VideoCommon::TraceNativeQueryEnabled()) {
+                            VideoCommon::TraceNativeQuery(1, memory_manager.GetID(), address,
+                                device.value_or(0), 0, value, 1U << 26);
+                        }
                     });
                 } else if (four_words) {
                     // A four-word release (payload and timestamp) stays a query, even with bit 19:
@@ -547,6 +554,16 @@ void KeplerCompute::CallMethod(Core::System& system, u32 method, u32 method_argu
 
 void KeplerCompute::CallMultiMethod(Core::System& system, u32 method, const u32* base_start, u32 amount, u32 methods_pending) {
     if (native_mode) {
+        if (method == KEPLER_COMPUTE_REG_INDEX(data_upload) && amount > 0 &&
+            regs.exec_upload.linear != 0 && regs.upload.line_count == 1) {
+            native_registers[method] = base_start[amount - 1];
+            regs.reg_array[method] = base_start[amount - 1];
+            upload_address = current_dma_segment;
+            upload_dirty = current_dirty;
+            current_dirty = false;
+            upload_state.ProcessData(base_start, amount);
+            return;
+        }
         for (u32 i = 0; i < amount; ++i) CallMethod(system, method, base_start[i], methods_pending - i <= 1);
         return;
     }
@@ -562,6 +579,40 @@ void KeplerCompute::CallMultiMethod(Core::System& system, u32 method, const u32*
             CallMethod(system, method, base_start[i], methods_pending - i <= 1);
         }
         break;
+    }
+}
+
+void KeplerCompute::CallMethodBatch(Core::System& system, const u64* writes, u32 count) {
+    constexpr u32 data_upload_method = KEPLER_COMPUTE_REG_INDEX(data_upload);
+    for (u32 i = 0; i < count;) {
+        const u32 method = static_cast<u32>(writes[i] & 0xffff);
+        const u32 argument = static_cast<u32>(writes[i] >> 32);
+        if (native_mode && method < native_plain_methods.size() && native_plain_methods[method]) {
+            native_registers[method] = argument;
+            if (method < Regs::NUM_REGS) {
+                regs.reg_array[method] = argument;
+            }
+            ++i;
+            continue;
+        }
+        if (native_mode && method == data_upload_method && regs.exec_upload.linear != 0 &&
+            regs.upload.line_count == 1) {
+            std::array<u32, 64> run{};
+            u32 n = 0;
+            while (i < count && n < run.size() &&
+                   static_cast<u32>(writes[i] & 0xffff) == data_upload_method) {
+                run[n++] = static_cast<u32>(writes[i++] >> 32);
+            }
+            native_registers[data_upload_method] = run[n - 1];
+            regs.reg_array[data_upload_method] = run[n - 1];
+            upload_address = current_dma_segment;
+            upload_dirty = current_dirty;
+            current_dirty = false;
+            upload_state.ProcessData(run.data(), n);
+            continue;
+        }
+        CallMethod(system, method, argument, true);
+        ++i;
     }
 }
 
@@ -1342,6 +1393,10 @@ void KeplerCompute::FrontCallMethod(Core::System& system, VideoCommon::GpuSplit&
     }
     FrontApply(fs, method, argument);
     split.Method(this, method, argument, is_last_call, segment);
+    if (static_cast<u32>(method - 0x60) <= 0xd) {
+        Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, method, argument,
+                                                is_last_call);
+    }
     if (method == 0x6c3) {
         FrontNoteReport(split, fs, argument);
     }
@@ -1418,6 +1473,15 @@ void KeplerCompute::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuS
         }
     }
     split.MultiMethod(this, method, base_start, amount, methods_pending, segment);
+    if (method == 0x6d) {
+        Tegra::FrontQmd::Get().NoteUploadMulti(split, memory_manager, this, method, base_start,
+                                               amount);
+    } else if (method >= 0x60 && method < 0x6d) {
+        for (u32 i = 0; i < amount; ++i) {
+            Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, method,
+                                                    base_start[i]);
+        }
+    }
     if (method == 0x6c3) {
         for (u32 i = 0; i < amount; ++i) {
             FrontNoteReport(split, fs, base_start[i]);
@@ -1454,6 +1518,10 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
             }
             FrontApply(fs, address, value);
             split.MacroWrite(this, address, value);
+            if (static_cast<u32>(address - 0x60) <= 0xd) {
+                Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, address,
+                                                        value, false);
+            }
             if (address == 0x6c3) {
                 FrontNoteReport(split, fs, value);
             }

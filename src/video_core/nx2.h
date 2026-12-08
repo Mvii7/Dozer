@@ -351,8 +351,14 @@ inline std::recursive_mutex g_nx2_sparse_backing_mutex;
 inline Nx2SparseBackingHandler g_nx2_sparse_backing;
 inline std::atomic<u64> g_nx2_sparse_low{~u64{0}};
 inline std::atomic<u64> g_nx2_sparse_high{0};
+/// Bumped each time a sparse block gets backing memory (or the backing handler is replaced).
+inline std::atomic<u64> g_nx2_sparse_backing_epoch{0};
 struct Nx2SparsePubTable;
 inline std::atomic<const Nx2SparsePubTable*> g_nx2_sparse_pub{nullptr};
+
+[[nodiscard]] inline u64 Nx2SparseBackingEpoch() noexcept {
+    return g_nx2_sparse_backing_epoch.load(std::memory_order_acquire);
+}
 
 /// Widens the span that writes are checked against (a new lazily backed region).
 inline void Nx2AddSparseSpan(u64 gpu_address, u64 size) {
@@ -405,6 +411,7 @@ inline void Nx2SetSparseBacking(Nx2SparseBackingHandler handler) {
         g_nx2_sparse_backing = std::move(handler);
         g_nx2_sparse_low.store(~u64{0});
         g_nx2_sparse_high.store(0);
+        g_nx2_sparse_backing_epoch.fetch_add(1, std::memory_order_release);
     }
     std::scoped_lock state_lk{g_nx2_sparse_state_mutex};
     const Nx2SparsePubTable* const old =
@@ -559,6 +566,7 @@ inline void Nx2BackSparseWrite(u64 gpu_address, u64 size) {
 }
 
 inline void Nx2SparseBlockWritten(u64 region_address, u64 block) {
+    g_nx2_sparse_backing_epoch.fetch_add(1, std::memory_order_release);
     std::scoped_lock lk{g_nx2_sparse_state_mutex};
     if (const auto it = g_nx2_sparse_state.find(region_address); it != g_nx2_sparse_state.end()) {
         it->second.written[block] = true;

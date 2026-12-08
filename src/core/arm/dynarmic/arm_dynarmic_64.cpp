@@ -375,14 +375,27 @@ int Mode(Function function) {
 }
 
 // memset: its first 32 instructions and its 32-byte loop through the RET (+0xC0..+0xD8).
-constexpr std::array<u32, 32> MemsetHead{
+constexpr std::array<u32, 32> MemsetHeadBananza{
     0xb40006c2, 0x8b000048, 0x39000001, 0x381ff101, 0xf1000c5f, 0x54000623, 0x39000401, 0x39000801,
     0x381fe101, 0x381fd101, 0xf1001c5f, 0x54000563, 0x8b000048, 0x39000c01, 0x381fc101, 0xf100245f,
     0x540004c3, 0x4b0003e8, 0x3200c3eb, 0x92400509, 0x8b090008, 0xcb090049, 0x927ef52a, 0x12001c29,
     0x1b0b7d29, 0x8b0a010b, 0xb9000109, 0xb81fc169, 0xf100255f, 0x54000323, 0x2900a509, 0x293ea569};
 constexpr u64 MemsetTailOffset = 0xC0;
-constexpr std::array<u32, 7> MemsetTail{0xa9002509, 0xd100814a, 0xa9012509, 0x91008108,
-                                        0xf1007d5f, 0x54ffff68, 0xd65f03c0};
+constexpr std::array<u32, 7> MemsetTailBananza{0xa9002509, 0xd100814a, 0xa9012509, 0x91008108,
+                                               0xf1007d5f, 0x54ffff68, 0xd65f03c0};
+// Mario Kart World's build of the same memset: no second `add x8, x0, x2`, so the code from +0x30
+// is one instruction earlier, and the two loop stores come before the counter update.
+constexpr std::array<u32, 32> MemsetHeadMkw{
+    0xb40006c2, 0x8b020008, 0x39000001, 0x381ff101, 0xf1000c5f, 0x54000623, 0x39000401, 0x39000801,
+    0x381fe101, 0x381fd101, 0xf1001c5f, 0x54000563, 0x39000c01, 0x381fc101, 0xf100245f, 0x540004e3,
+    0x4b0003e8, 0x3200c3eb, 0x92400509, 0x8b090008, 0xcb090049, 0x927ef52a, 0x12001c29, 0x1b0b7d29,
+    0x8b0a010b, 0xb9000109, 0xb81fc169, 0xf100255f, 0x54000343, 0x2900a509, 0x293ea569, 0xf100655f};
+constexpr u64 MemsetMiddleOffset = 0x80;
+constexpr std::array<u32, 16> MemsetMiddleMkw{
+    0x540002c3, 0x2901a509, 0x2902a509, 0x293ca569, 0x293da569, 0x927e010b, 0xb27d056b, 0xcb0b014a,
+    0xf100815f, 0x540001a3, 0xaa098129, 0x8b0b0108, 0xd503201f, 0xd503201f, 0xd503201f, 0xd503201f};
+constexpr std::array<u32, 7> MemsetTailMkw{0xa9002509, 0xa9012509, 0xd100814a, 0x91008108,
+                                           0xf1007d5f, 0x54ffff68, 0xd65f03c0};
 // memmove's first 24 instructions (the overlap checks, then the byte loop to align).
 constexpr std::array<u32, 24> MemmoveHead{
     0xeb01001f, 0x54000ba0, 0x8b020028, 0xeb00011f, 0x540002e9, 0x8b020009, 0xeb01013f, 0x54000289,
@@ -428,11 +441,41 @@ void LogFound(Core::Memory::Memory& memory, Function function, u64 pc, u64 code_
              Mode(function), code_pc, words);
 }
 
+// With =2 only, for titles whose memset differs: functions that start like a memset (cbz x2,
+// then strb w1, [x0] within the next two words) and match no signature, at most 16.
+void LogMemsetCandidate(Core::Memory::Memory& memory, u64 pc, u32 word) {
+    static std::atomic<u32> count{};
+    if ((word & 0xFF00001FU) != 0xB4000002U || count.load(std::memory_order_relaxed) >= 16 ||
+        !memory.IsValidVirtualAddressRange(pc, 0x100) ||
+        (memory.Read32(pc + 4) != 0x39000001U && memory.Read32(pc + 8) != 0x39000001U)) {
+        return;
+    }
+    static std::mutex mutex;
+    static std::unordered_set<u64> logged;
+    std::scoped_lock lock{mutex};
+    if (!logged.insert(pc).second || count.fetch_add(1, std::memory_order_relaxed) >= 16) {
+        return;
+    }
+    std::string words;
+    for (u64 offset = 0; offset < 0x100; offset += sizeof(u32)) {
+        words += fmt::format("{:08x}", memory.Read32(pc + offset));
+    }
+    LOG_INFO(Core_ARM, "memset candidate at {:#x}: {}", pc, words);
+}
+
 std::optional<Function> Identify(Core::Memory::Memory& memory, u64 pc, u32 word) {
-    if (word == MemsetHead[0] && Mode(Function::Memset) != 0 && WordsAt(memory, pc, MemsetHead) &&
-        WordsAt(memory, pc + MemsetTailOffset, MemsetTail)) {
-        LogFound(memory, Function::Memset, pc, pc, MemsetTailOffset + MemsetTail.size() * 4);
+    static_assert(MemsetHeadBananza[0] == MemsetHeadMkw[0]);
+    if (word == MemsetHeadBananza[0] && Mode(Function::Memset) != 0 &&
+        ((WordsAt(memory, pc, MemsetHeadBananza) &&
+          WordsAt(memory, pc + MemsetTailOffset, MemsetTailBananza)) ||
+         (WordsAt(memory, pc, MemsetHeadMkw) &&
+          WordsAt(memory, pc + MemsetMiddleOffset, MemsetMiddleMkw) &&
+          WordsAt(memory, pc + MemsetTailOffset, MemsetTailMkw)))) {
+        LogFound(memory, Function::Memset, pc, pc, MemsetTailOffset + MemsetTailBananza.size() * 4);
         return Function::Memset;
+    }
+    if (Mode(Function::Memset) == 2) {
+        LogMemsetCandidate(memory, pc, word);
     }
     if (Mode(Function::Memcpy) == 0) {
         return std::nullopt;

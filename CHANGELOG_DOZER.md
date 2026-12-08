@@ -20,6 +20,81 @@ and `=0` brings back the 2.0.0 code path.
 - Native QMD: a four-word release with bit 19 is a query again, as before #143's review fix;
   with it taken as a max release, Orbitals' gameplay hung the GPU (on main too).
 
+## Dozer 0.2.7 (`v0.2.7`)
+
+- Mario Kart World's light uniform draws: on the Dandelion Depths peak, 19,573 draws/s fell
+  back to full draw setup in `LightUniformOk` and `LightUniformOkB`, more than the 18,263 light
+  uniform draws that ran. Two checks were too conservative. The write tracking held 8 ranges
+  (now 32, and overlapping or touching writes merge). The coarse sparse-backing hull rejected
+  any write inside it; it is now a comparison of the GPU mapping epoch and a new sparse
+  backing epoch, since a first backing of a sparse block does not move the GPU page table.
+  No after numbers yet.
+- `EDEN_NX2_WRITTEN_MEMO` (on; `=0` off): `MarkWrittenBuffer` remembers the last 128 written
+  buffers and skips the repeat marks until a CPU write, a rotation of the recent GPU-written
+  set, or (for some ranges) a fence flush invalidates the entry. On Mario Kart World's Race 2 compute peak it took
+  38 ms/s over 45,417 calls/s.
+- `EDEN_NX2_ACQUIRE_SUSPEND_GEQ` (on; `=0` drains as before): a greater-or-equal semaphore
+  acquire that is not met suspends without draining Stage B, as equal acquires already did.
+  On Dandelion Depths, Stage A spent 190-241 ms/s draining on these acquires, and none of the
+  sampled waits were met by Stage B or the fences; they waited on another channel or the guest
+  CPU. Stage A resumes on the same 1 ms or 8 ms valve as the equal acquires.
+- Both new switches are documented in `dist/nx2_switches.txt`; the Safe preset turns both off.
+- With `EDEN_NX2_FRONT_QMD=0`, a known short queued release followed by a compute launch still
+  drains, as before.
+
+## Dozer 0.2.6 (`v0.2.6`)
+
+- Native shaders: `I2F.F32.U8` now lowers from any source byte, not only byte 0. Before, the
+  program was rejected and every draw using it was skipped; Donkey Kong Bananza's salt goo
+  vertex shader converts byte 3 and was not drawn.
+- Native shaders: the 64- and 128-bit zero stores (`STG.E.64/128 [URn + Ra], RZ`) no longer
+  overwrite their own zeroed data with the computed address. Donkey Kong Bananza's melting goo
+  got NaN normals from it.
+  The address pair also stays off R253, which a uniform-predicate guard uses to save its
+  predicate, so a guarded store no longer restores a wrong predicate.
+- Native shaders: 64- and 128-bit `STS` zero stores (0x388) zero scratch registers instead of
+  passing RZ, which the translator rejected as an unaligned source register.
+- `DMAClear` checks the full byte range when looking for registered buffers. It used a quarter
+  of it (the amount is in words), so buffers in the upper three quarters kept stale GPU data.
+- The DMA pusher's `dma_increment_once` flag can no longer be clobbered by the fence thread
+  writing `synced` (they shared one byte of bitfields; `synced` is now atomic).
+- Inline uploads: the word-by-word native upload flush now splits at 4 KiB GPU pages too, as the
+  bulk path already did, so an upload crossing into a non-contiguous page no longer misses the
+  second page's cache updates.
+
+## Dozer 0.2.5 (`v0.2.5`)
+
+- `EDEN_NX2_FRONT_QMD_UPLOAD` (on with `EDEN_NX2_FRONT_QMD`; `=0` off, `=2` shadow verify):
+  the front thread overlays still-queued inline uploads onto QMD reads, so a greater-or-equal
+  acquire on a QMD semaphore no longer drains the back thread while the descriptor is
+  patched in place. Mario Kart World's compute-heavy stretches were the case it targets.
+- Mario Kart World's compute path, aimed at its BC and compute time in the final stretch (no
+  before and after numbers yet): native compute inline uploads go in bulk transfers, a duplicate
+  QMD descriptor read is skipped, small unmodified compute uniform buffers skip the buffer
+  lookup, and repeat compute dispatches reuse a 4-entry pipeline cache and record their binds
+  and dispatch in one call.
+- `EDEN_NX2_MEMSET_HLE` also recognises Mario Kart World's SDK `memset`, so it runs as host
+  code in that title too (`EDEN_NX2_MEMSET_HLE=0` turns it off). Donkey Kong Bananza is
+  unchanged.
+- Mario Kart World's video decoder, for the rare abort (2162-0001) at the start of a video: the
+  submission-ready event stays clear while the decoder is stopped and after the end of a
+  stream, and is signalled right after a flush. Start is its own command. Submit with info
+  (command 400) reads the frame's position from its information block, and the initialize
+  variants (201, 202, 210) answer with success. Ported from Lichii and Orchid; a candidate fix,
+  not yet confirmed on the game.
+- The decoder logs each session's first 400 calls at info level with the queue state, to help
+  find that abort. `EDEN_NX2_VDEC_TRACE=1` still logs every call.
+- Switch 2 syncpoints (no switch): nx2:gsv's read-only page now mirrors each guest syncpoint
+  increment before a wait armed through nx2:syncpt is answered, so the woken client no longer
+  reads an old value from the page. `nn::movie` checks the frame's sync right then, which is the
+  likely cause of the rare abort (2162-0001) in Mario Kart World and Donkey Kong Bananza
+  mid-movie. Ported from Lichii; a candidate fix, not yet confirmed on the game.
+- Recorders for the next abort (2162-0001), on by default and logged when a guest thread breaks:
+  - `EDEN_NX2_VDEC_RECORDER` (`=0` off): the video decoder's last 2048 events, with the queue
+    state, each reply, and the syncpoint waits on the decoders' syncpoints.
+  - `EDEN_NX2_GUEST_RECORDER` (`=0` off): each guest thread's last 64 SVCs and service requests,
+    so the breaking thread's last waits and replies show up next to its backtrace.
+
 ## Dozer 0.2.4 (`v0.2.4`)
 
 - `EDEN_NX2_SPARSE_FAST` (on; `=0` off): a GPU write into a Switch 2 sparse block that already

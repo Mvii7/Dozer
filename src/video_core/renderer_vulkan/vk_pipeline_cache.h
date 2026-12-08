@@ -263,6 +263,20 @@ private:
     GraphicsPipelineCacheKey graphics_key{};
     GraphicsPipeline* current_pipeline{};
 
+    struct ComputePipelineMruEntry {
+        size_t owner{};
+        u64 map_epoch{};
+        u64 invalidation_hits{};
+        GPUVAddr shader_addr{};
+        u32 shared_memory_size{};
+        std::array<u32, 3> workgroup_size{};
+        ComputePipeline* pipeline{};
+        u64 native_key{};
+        u64 program_address{};
+    };
+    std::array<ComputePipelineMruEntry, 4> compute_mru{};
+    size_t compute_mru_next{};
+
     ::Common::unordered_map<ComputePipelineCacheKey, std::unique_ptr<ComputePipeline>> compute_cache;
     ::Common::unordered_map<GraphicsPipelineCacheKey, std::unique_ptr<GraphicsPipeline>> graphics_cache;
 

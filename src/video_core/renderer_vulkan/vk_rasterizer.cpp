@@ -523,6 +523,8 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         .maxwell3d = maxwell3d,
         .gpu_memory = gpu_memory,
         .epoch = light_epoch.load(std::memory_order_seq_cst),
+        .mapping_epoch = gpu_memory->MappingEpoch(),
+        .sparse_epoch = Tegra::Nx2SparseBackingEpoch(),
         .cached_writes = gpu_memory->CachedWrites(),
         .same_writes = maxwell3d->light.same_writes,
         .cb_writes = maxwell3d->light.cb_writes,
@@ -969,21 +971,14 @@ bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidat
     const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
     const u32 ranges = light.written_count;
     if (cached_writes != light.cb_writes - last.cb_writes || ranges > light.written.size() ||
-        (invalidated && cached_writes == 0)) {
-        // Other writes (inline, DMA, query reports) or too many ranges to check.
+        (invalidated && cached_writes == 0) || gpu_memory->MappingEpoch() != last.mapping_epoch ||
+        Tegra::Nx2SparseBackingEpoch() != last.sparse_epoch) {
+        // Other writes (inline, DMA, query reports), mapping changes (including sparse backing),
+        // or too many ranges to check.
         Profile::Add(Profile::Counter::LightUniformMemory, 1);
         return false;
     }
     const std::span<const std::pair<GPUVAddr, u32>> written{light.written.data(), ranges};
-    const u64 sparse_low = Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed);
-    const u64 sparse_high = Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed);
-    for (const auto& [address, size] : written) {
-        // A sparse region's first write gives it memory (Nx2BackSparseWrite): mappings change.
-        if (address + size > sparse_low && address < sparse_high) {
-            Profile::Add(Profile::Counter::LightUniformMemory, 1);
-            return false;
-        }
-    }
     // An image found in a written range is marked CPU-modified (uploaded at its next use); a
     // shader found there is removed and its pipelines looked up again. Checked before the
     // anchor's pipeline is used.
@@ -2068,10 +2063,19 @@ void RasterizerVulkan::DispatchCompute() {
         return;
     }
     CheckBufferLockOffB("RasterizerVulkan::DispatchCompute");
-    std::scoped_lock lock{texture_cache.mutex, buffer_cache.mutex};
+    const bool needs_texture_lock =
+        pipeline->UsesTextures() || native_key == 0x6e0ae200ee9aa220ULL;
+    std::unique_lock tex_lock{texture_cache.mutex, std::defer_lock};
+    std::unique_lock buf_lock{buffer_cache.mutex, std::defer_lock};
+    if (needs_texture_lock) {
+        std::lock(tex_lock, buf_lock);
+    } else {
+        buf_lock.lock();
+    }
+    ComputePipeline::BindState bind_state{};
     const auto configured =
         pipeline->Configure(*kepler_compute, *gpu_memory, scheduler, buffer_cache, texture_cache,
-                            kepler_compute->IsNativeMode() ? &pipeline_cache : nullptr);
+                            bind_state, kepler_compute->IsNativeMode() ? &pipeline_cache : nullptr);
     if (configured == ComputePipeline::ConfigureResult::Skipped) {
         return;
     }
@@ -2109,24 +2113,15 @@ void RasterizerVulkan::DispatchCompute() {
     const bool is_amd_dispatch = dispatch_driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
                                  dispatch_driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
                                  dispatch_driver_id == VK_DRIVER_ID_MESA_RADV;
-    const auto record_read_barrier = [this, is_amd_dispatch] {
-        static constexpr VkMemoryBarrier READ_BARRIER{
-            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-            .pNext = nullptr,
-            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
-            .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
-        };
-        const VkPipelineStageFlags dst_stages =
-            is_amd_dispatch ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-                            : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-        scheduler.Record([dst_stages](vk::CommandBuffer cmdbuf) {
-            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                                   READ_BARRIER);
-        });
-        if (is_amd_dispatch) {
-            scheduler.NoteComputeWrites();
-        }
+    static constexpr VkMemoryBarrier READ_BARRIER{
+        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+        .pNext = nullptr,
+        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
     };
+    const VkPipelineStageFlags dst_stages =
+        is_amd_dispatch ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
+                        : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     if (indirect_address) {
         // DispatchIndirect
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
@@ -2134,12 +2129,20 @@ void RasterizerVulkan::DispatchCompute() {
         const auto [buffer, offset] =
             buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
         scheduler.RequestOutsideRenderPassOperationContext();
-        record_read_barrier();
-        scheduler.Record([pipeline, indirect_buffer = buffer->Handle(),
+        if (is_amd_dispatch) {
+            scheduler.NoteComputeWrites();
+        }
+        const bool bind_descriptor_buffer =
+            pipeline->UsesDescriptorBuffer() &&
+            scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
+        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, dst_stages,
+                          indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
-            if (!pipeline->IsBound()) {
+            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
                 return;
             }
+            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                   READ_BARRIER);
             cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
         });
         publish_collision_map();
@@ -2151,13 +2154,21 @@ void RasterizerVulkan::DispatchCompute() {
         return;
     }
     scheduler.RequestOutsideRenderPassOperationContext();
-    record_read_barrier();
-    scheduler.Record([pipeline, dim](vk::CommandBuffer cmdbuf) {
-        if (!pipeline->IsBound()) {
-            return;
-        }
-        cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
-    });
+    if (is_amd_dispatch) {
+        scheduler.NoteComputeWrites();
+    }
+    const bool bind_descriptor_buffer =
+        pipeline->UsesDescriptorBuffer() &&
+        scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
+    scheduler.Record(
+        [pipeline, bind_state, bind_descriptor_buffer, dst_stages, dim](vk::CommandBuffer cmdbuf) {
+            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
+                return;
+            }
+            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                   READ_BARRIER);
+            cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
+        });
     publish_collision_map();
 
     // Log compute dispatch
@@ -5070,19 +5081,12 @@ bool RasterizerVulkan::LightUniformOkB(GraphicsPipeline& pipeline, Tegra::Engine
     const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
     const u32 ranges = light.written_count;
     if (cached_writes != light.cb_writes - last.cb_writes || ranges > light.written.size() ||
-        (invalidated && cached_writes == 0)) {
+        (invalidated && cached_writes == 0) || gpu_memory->MappingEpoch() != last.mapping_epoch ||
+        Tegra::Nx2SparseBackingEpoch() != last.sparse_epoch) {
         Profile::Add(Profile::Counter::LightUniformMemory, 1);
         return false;
     }
     const std::span<const std::pair<GPUVAddr, u32>> written{light.written.data(), ranges};
-    const u64 sparse_low = Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed);
-    const u64 sparse_high = Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed);
-    for (const auto& [address, size] : written) {
-        if (address + size > sparse_low && address < sparse_high) {
-            Profile::Add(Profile::Counter::LightUniformMemory, 1);
-            return false;
-        }
-    }
     if (pipeline_cache.InvalidationHits() != last.shader_hits) {
         Profile::Add(Profile::Counter::LightUniformCaches, 1);
         return false;
@@ -5158,6 +5162,8 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
         .maxwell3d = &mb,
         .gpu_memory = gpu_memory,
         .epoch = light_epoch_b.load(std::memory_order_seq_cst),
+        .mapping_epoch = gpu_memory->MappingEpoch(),
+        .sparse_epoch = Tegra::Nx2SparseBackingEpoch(),
         .cached_writes = gpu_memory->CachedWrites(),
         .same_writes = mb.light.same_writes,
         .cb_writes = mb.light.cb_writes,
