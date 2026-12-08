@@ -719,6 +719,12 @@ private:
     const bool track_read_latches =
         read_latch_age != 0 || ::Common::Nx2Reactive::StatsEnabled();
     Nx2Reactive::ReadLatchList<ImageId> read_latches;
+    /// Read traps on GPU-written images: a guest CPU read of one flushes it, as reactive flushing
+    /// would. EDEN_NX2_IMAGE_READ_TRAPS: 0 = off, other = on for all titles; unset = Yoshi and
+    /// the Mysterious Book only.
+    [[nodiscard]] bool ImageReadTraps() const;
+    void ArmImageReadTraps(ImageBase& image);
+    mutable int image_read_traps = -1;
     /// Clears the read latch of the images no CPU read saw for read_latch_age frames (TickFrame,
     /// every AgeStep frames).
     void AgeReadLatches();

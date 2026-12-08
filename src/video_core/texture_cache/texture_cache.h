@@ -1188,6 +1188,8 @@ std::optional<VideoCore::RasterizerDownloadArea> TextureCache<P>::GetFlushArea(D
         if (read_latch_age != 0) [[unlikely]] {
             image.nx2_last_cpu_read = frame_tick;
         }
+        // This read disarms its pages: the next GPU write arms them again.
+        image.nx2_read_armed = false;
         if (False(image.flags & ImageFlagBits::GpuModified)) {
             return;
         }
@@ -4000,6 +4002,9 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
         image.first_gpu_write_frame = frame_tick + 1;
     }
     image.modification_tick = ++modification_tick;
+    if (!image.nx2_read_armed) {
+        ArmImageReadTraps(image);
+    }
     if (Nx2Stages::GpuPages().Live() && !image.nx2_pages_set) [[unlikely]] {
         Nx2MarkImagePages(image, [&](auto&& func) { ForEachSparseSegment(image, func); });
     }
@@ -4011,6 +4016,43 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
             slot_images[alias.id].alias_check = true;
         }
     }
+}
+
+template <class P>
+bool TextureCache<P>::ImageReadTraps() const {
+    static const int forced = [] {
+        const char* value = std::getenv("EDEN_NX2_IMAGE_READ_TRAPS");
+        return value == nullptr ? -1 : value[0] != '0' ? 1 : 0;
+    }();
+    static const bool read_traps_off = [] {
+        const char* value = std::getenv("EDEN_NX2_READ_TRAPS");
+        return value != nullptr && value[0] == '0';
+    }();
+    if (read_traps_off || Settings::values.use_reactive_flushing.GetValue()) {
+        return false;
+    }
+    if (forced >= 0) {
+        return forced != 0;
+    }
+    if (image_read_traps >= 0) [[likely]] {
+        return image_read_traps != 0;
+    }
+    const u64 program_id = Settings::GetCurrentProgramID();
+    const bool enabled = program_id == 0x0400245021D2C000ULL;
+    if (program_id != 0) {
+        image_read_traps = enabled ? 1 : 0;
+    }
+    return enabled;
+}
+
+template <class P>
+void TextureCache<P>::ArmImageReadTraps(ImageBase& image) {
+    if (True(image.flags & ImageFlagBits::Sparse) || image.cpu_addr == 0 ||
+        image.cpu_addr_end <= image.cpu_addr || !ImageReadTraps()) {
+        return;
+    }
+    image.nx2_read_armed = true;
+    device_memory.ArmReadTraps(image.cpu_addr, image.cpu_addr_end - image.cpu_addr);
 }
 
 template <class P>
