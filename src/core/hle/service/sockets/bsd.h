@@ -51,6 +51,9 @@ private:
         std::shared_ptr<Network::SocketBase> socket;
         s32 flags = 0;
         bool is_connection_based = false;
+        /// An eventfd, backed by a host loopback datagram socket connected to itself: a write
+        /// queues its 8 bytes there, a read takes them all, and Poll sees it as any socket.
+        bool is_event_fd = false;
     };
 
     struct PollWork {
@@ -130,6 +133,40 @@ private:
         Errno bsd_errno{};
     };
 
+    struct ReadWork {
+        void Execute(BSD_USA* bsd);
+        void Response(HLERequestContext& ctx);
+
+        s32 fd;
+        std::vector<u8> message;
+        s32 ret{};
+        Errno bsd_errno{};
+    };
+
+    struct RecvMMsgWork {
+        void Execute(BSD_USA* bsd);
+        void Response(HLERequestContext& ctx);
+
+        s32 fd;
+        u32 vlen;
+        u32 flags;
+        std::vector<u8> messages;
+        s32 ret{};
+        Errno bsd_errno{};
+    };
+
+    struct SendMMsgWork {
+        void Execute(BSD_USA* bsd);
+        void Response(HLERequestContext& ctx);
+
+        s32 fd;
+        u32 vlen;
+        u32 flags;
+        std::vector<u8> messages;
+        s32 ret{};
+        Errno bsd_errno{};
+    };
+
     void RegisterClient(HLERequestContext& ctx);
     void StartMonitoring(HLERequestContext& ctx);
     void Unknown36(HLERequestContext& ctx);
@@ -151,6 +188,8 @@ private:
     void RecvFrom(HLERequestContext& ctx);
     void Send(HLERequestContext& ctx);
     void SendTo(HLERequestContext& ctx);
+    void RecvMMsg(HLERequestContext& ctx);
+    void SendMMsg(HLERequestContext& ctx);
     void Write(HLERequestContext& ctx);
     void Read(HLERequestContext& ctx);
     void Close(HLERequestContext& ctx);
@@ -178,6 +217,12 @@ private:
     std::pair<s32, Errno> SendImpl(s32 fd, u32 flags, std::span<const u8> message);
     std::pair<s32, Errno> SendToImpl(s32 fd, u32 flags, std::span<const u8> message,
                                      std::span<const u8> addr);
+    /// `messages` holds the serialized messages and takes the received ones (RecvMMsg) or each
+    /// sent message's length (SendMMsg) back.
+    std::pair<s32, Errno> ReadImpl(s32 fd, std::vector<u8>& message);
+    std::pair<s32, Errno> EventFdImpl(u64 initval, u32 flags);
+    std::pair<s32, Errno> RecvMMsgImpl(s32 fd, u32 vlen, u32 flags, std::vector<u8>& messages);
+    std::pair<s32, Errno> SendMMsgImpl(s32 fd, u32 vlen, u32 flags, std::vector<u8>& messages);
 
     s32 FindFreeFileDescriptorHandle() noexcept;
     bool IsFileDescriptorValid(s32 fd) const noexcept;
