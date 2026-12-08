@@ -2035,7 +2035,7 @@ void RasterizerVulkan::DispatchCompute() {
         .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
     };
-    constexpr VkPipelineStageFlags dst_stages =
+    const VkPipelineStageFlags dst_stages =
         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     if (indirect_address) {
         // DispatchIndirect
