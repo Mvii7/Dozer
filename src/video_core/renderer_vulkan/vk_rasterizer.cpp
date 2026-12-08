@@ -32,6 +32,7 @@
 
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
+#include "common/nx2_switch.h"
 #include "common/assert.h"
 #include "shader_recompiler/exception.h"
 #include "common/logging.h"
@@ -2119,6 +2120,11 @@ void RasterizerVulkan::DispatchCompute() {
         .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
     };
+    // EDEN_NX2_COMPUTE_DRAW_BARRIER (default on, =0 AMD only): order what a dispatch writes before
+    // the next render pass reads it. NVIDIA needs it too: Orbitals' GPU-driven draws read indirect
+    // arguments and instance data the culling dispatches write.
+    static const bool order_compute_for_draws =
+        is_amd_dispatch || Common::Nx2SwitchMode("EDEN_NX2_COMPUTE_DRAW_BARRIER", 1) != 0;
     const VkPipelineStageFlags dst_stages =
         is_amd_dispatch ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
                         : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
@@ -2129,7 +2135,7 @@ void RasterizerVulkan::DispatchCompute() {
         const auto [buffer, offset] =
             buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
         scheduler.RequestOutsideRenderPassOperationContext();
-        if (is_amd_dispatch) {
+        if (order_compute_for_draws) {
             scheduler.NoteComputeWrites();
         }
         const bool bind_descriptor_buffer =
@@ -2154,7 +2160,7 @@ void RasterizerVulkan::DispatchCompute() {
         return;
     }
     scheduler.RequestOutsideRenderPassOperationContext();
-    if (is_amd_dispatch) {
+    if (order_compute_for_draws) {
         scheduler.NoteComputeWrites();
     }
     const bool bind_descriptor_buffer =

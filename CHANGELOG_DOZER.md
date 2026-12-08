@@ -25,6 +25,10 @@ and `=0` brings back the 2.0.0 code path.
   Every guest shared store is followed by a subgroup memory barrier again (Lichii `42f94b8`, the
   Orbitals GPU sort). Lock boost is on for Orbitals again, as for other Switch 2 titles.
 
+- Compute output is ordered before the next render pass on every GPU, not only AMD
+  (`EDEN_NX2_COMPUTE_DRAW_BARRIER`, `=0` for AMD only): Orbitals' draws read what its culling
+  dispatches write, and on NVIDIA objects popped in and out.
+
 ## Dozer 0.2.7 (`v0.2.7`)
 
 - Mario Kart World's light uniform draws: on the Dandelion Depths peak, 19,573 draws/s fell

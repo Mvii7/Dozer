@@ -680,3 +680,7 @@
 
 # Reject only compute programs that use these opcodes (comma separated hex, no spaces).
 # EDEN_NX2_AMPERE_REJECT_COMPUTE=305
+
+# COMPUTE_DRAW_BARRIER (default on; =0 only on AMD as before): a render pass after a compute
+# dispatch waits for what the dispatch wrote (Orbitals' objects popping in and out on NVIDIA).
+#EDEN_NX2_COMPUTE_DRAW_BARRIER=0
