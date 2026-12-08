@@ -1120,14 +1120,28 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
     auto it{graphics_cache.find(graphics_key)};
     if (it == graphics_cache.end()) {
         if (translating_graphics.contains(graphics_key)) {
-            // Its translation is still running on a worker thread.
-            return nullptr;
+            // Its translation is still running on a worker thread. A draw that may build a
+            // texture used later waits for it (see BuildNewGraphicsPipeline).
+            if (CanSkipNativeDraw()) {
+                return nullptr;
+            }
+            const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+            while (translating_graphics.contains(graphics_key) &&
+                   std::chrono::steady_clock::now() < give_up) {
+                std::this_thread::sleep_for(std::chrono::microseconds{100});
+                AdoptTranslatedGraphicsPipelines();
+            }
+            it = graphics_cache.find(graphics_key);
+            if (it == graphics_cache.end()) {
+                return nullptr;
+            }
+        } else {
+            ReportNewPipelineKey(graphics_key);
+            if (!BuildNewGraphicsPipeline()) {
+                return nullptr;
+            }
+            it = graphics_cache.find(graphics_key);
         }
-        ReportNewPipelineKey(graphics_key);
-        if (!BuildNewGraphicsPipeline()) {
-            return nullptr;
-        }
-        it = graphics_cache.find(graphics_key);
     }
     auto& pipeline{it->second};
     if (!pipeline) {
@@ -1265,7 +1279,21 @@ bool PipelineCache::BuildNewGraphicsPipeline() {
             return true;
         }
         if (std::optional<std::future<void>> done{QueueGraphicsTranslation()}) {
-            return WaitForGraphicsTranslation(*done);
+            if (WaitForGraphicsTranslation(*done)) {
+                return true;
+            }
+            // Only scene geometry, redrawn every frame, is skipped (CanSkipNativeDraw). Another
+            // draw with a depth buffer bound can bake a texture the frame reads later, which left
+            // skipped is garbage (likely Yoshi and the Mysterious Book's passing exploded
+            // geometry): it waits for its pipeline.
+            if (CanSkipNativeDraw()) {
+                return false;
+            }
+            if (done->wait_for(std::chrono::seconds{5}) != std::future_status::ready) {
+                return false;
+            }
+            AdoptTranslatedGraphicsPipelines();
+            return graphics_cache.contains(graphics_key);
         }
     }
     graphics_cache.emplace(graphics_key, CreateGraphicsPipeline());
