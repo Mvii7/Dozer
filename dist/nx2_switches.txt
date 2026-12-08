@@ -270,6 +270,12 @@
 #EDEN_NX2_INLINE_FIX=0
 #EDEN_NX2_TOUCH_SKIP=0
 #EDEN_NX2_TEX_TOUCH_SKIP=0
+# ALIAS_LAZY=0: walk an image's aliases on every use instead of only when one may be newer.
+# Off by default for Yoshi and the Mysterious Book, whose book flashed white with it on; =1
+# turns it back on there. Try =0 in another game that flashes white or shows stale textures
+# where textures overlap in memory. The cause is a timing race not found yet: =2 (checks every
+# skip, real environment only) logged no missed alias and still hid it, and turning off
+# SPLIT, BACK_STAGES, ORDERED_READS, ACQUIRE_PEEK or RX_RT_FIT did not.
 #EDEN_NX2_ALIAS_LAZY=0
 #EDEN_NX2_USAGE_SKIP=0
 #EDEN_NX2_USAGE_RESET_SKIP=0

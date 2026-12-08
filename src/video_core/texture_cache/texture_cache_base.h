@@ -64,7 +64,8 @@ namespace VideoCommon {
 // (ImageBase::alias_check). EDEN_NX2_ALIAS_LAZY=0 walks them on every use (for comparisons),
 // EDEN_NX2_ALIAS_LAZY=2 also checks every skip against the full walk. Unset, Yoshi and the
 // Mysterious Book walks them on every use: its book flashed white with the lazy walk and not
-// without it (cause not found; =2 logged no miss).
+// without it. The cause is a timing race not found yet (=2 logged no miss and hid it too; see
+// dist/nx2_switches.txt for what was ruled out). Add a title here if it shows the same.
 inline bool Nx2AliasLazy() {
     const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
     if (value != nullptr) {
