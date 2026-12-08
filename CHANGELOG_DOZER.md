@@ -8,6 +8,9 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- A compute dispatch waits for earlier writes at the draw indirect stage on every GPU, not only AMD:
+  an indirect dispatch reads its grid there (as Lichii does). The log counts indirect dispatches.
+
 - A native compute program's storage pointer no longer takes the word after it as its size: there
   that word is another parameter, and a small one cut the binding short, so the reads past it came
   back zero and the writes were lost (as Lichii binds them; `EDEN_NX2_NATIVE_SSBO_SIZE=0` as before).
