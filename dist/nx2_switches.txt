@@ -265,6 +265,10 @@
 #EDEN_NX2_UBO_KEEP=0
 #EDEN_NX2_SSBO_FAST=0
 #EDEN_NX2_SSBO_MEMO=0
+# NATIVE_SSBO_SIZE (on): a native compute program's storage pointer is bound up to 8 MiB (to the
+# end of its mapping), not to the word after it, which is another parameter there, not a size.
+# =0 takes that word as the size again.
+#EDEN_NX2_NATIVE_SSBO_SIZE=0
 #EDEN_NX2_SYNC_SETS=0
 #EDEN_NX2_SYNC_SKIP=0
 #EDEN_NX2_SYNC_EXACT=0

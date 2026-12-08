@@ -8,6 +8,10 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- A native compute program's storage pointer no longer takes the word after it as its size: there
+  that word is another parameter, and a small one cut the binding short, so the reads past it came
+  back zero and the writes were lost (as Lichii binds them; `EDEN_NX2_NATIVE_SSBO_SIZE=0` as before).
+
 - Native shader lowering, from Lichii, for the compute dispatches Orbitals makes in gameplay (about
   40 distinct shaders were rejected and their dispatches skipped): surface loads on buffer and 3D
   surfaces (`0xb97`), TXD with a uniform handle (`0xf6c`), SURED (`0x59f`/`0x3a0`), REDUX with MIN,

@@ -93,6 +93,12 @@ inline int Nx2SsboFast() {
     static std::atomic<s8> mode{-1};
     return ReadNx2Mode(mode, "EDEN_NX2_SSBO_FAST");
 }
+/// EDEN_NX2_NATIVE_SSBO_SIZE=0: a native compute program's storage pointer takes the word after it
+/// as its size, as an NVN descriptor's (StorageBufferBindingAt).
+inline bool Nx2NativeSsboSize() {
+    static std::atomic<s8> mode{-1};
+    return ReadNx2Mode(mode, "EDEN_NX2_NATIVE_SSBO_SIZE") != 0;
+}
 /// EDEN_NX2_GPU_WRITTEN_FILTER: the GPU-written ranges and the download range sets answer queries
 /// far from their ranges from a summary instead of their trees (SummarizedRangeSet: hull, and for
 /// gpu_modified_ranges a 4 KiB page bitmap). =0 as before; =2 also asks the trees and counts any
@@ -843,15 +849,17 @@ private:
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
 
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                               bool is_written) const;
+                                               bool is_written, bool native = false) const;
 
     /// StorageBufferBinding from the two words already read at ssbo_addr (gpu_addr non-zero).
+    /// `native`: a native compute program's bare pointer, with no NVN size word after it.
     [[nodiscard]] Binding StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword,
-                                                 u32 cbuf_index, bool is_written) const;
+                                                 u32 cbuf_index, bool is_written,
+                                                 bool native = false) const;
 
     /// StorageBufferBinding through storage_binding_memo (EDEN_NX2_SSBO_MEMO).
     [[nodiscard]] Binding MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                   bool is_written);
+                                                   bool is_written, bool native = false);
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);
@@ -1016,6 +1024,7 @@ private:
         size_t owner;
         Binding binding;
         bool is_written;
+        bool native;
     };
     static constexpr size_t STORAGE_BINDING_MEMO_SIZE = 256;
     std::array<StorageBindingMemo, STORAGE_BINDING_MEMO_SIZE> storage_binding_memo{};
