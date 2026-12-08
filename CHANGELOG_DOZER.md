@@ -8,6 +8,10 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- `nx2:IGraphicsScaleController`: the graphics scale reply is three words, not one (the other two
+  were the message buffer's leftovers), and command 1050 (scale change notifications) is handled
+  (from Lichii).
+
 - A compute dispatch waits for earlier writes at the draw indirect stage on every GPU, not only AMD:
   an indirect dispatch reads its grid there (as Lichii does). The log counts indirect dispatches.
 
