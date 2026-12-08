@@ -186,8 +186,10 @@ VkBufferView Buffer::View(u32 offset, u32 size, VideoCore::Surface::PixelFormat 
     VkDeviceSize view_range = size;
     if (!is_null) {
         const VkDeviceSize block = (std::max)(VideoCore::Surface::BytesPerBlock(format), 1U);
-        const VkDeviceSize alignment = (std::max)(device->GetMinTexelBufferOffsetAlignment(),
-                                                  VkDeviceSize{1});
+        // Three-component formats align to one component.
+        const VkDeviceSize texel = block % 3 == 0 ? block / 3 : block;
+        const VkDeviceSize alignment =
+            (std::max)(device->GetTexelBufferOffsetAlignment(texel), VkDeviceSize{1});
         const VkDeviceSize buffer_size = SizeBytes();
         view_offset -= view_offset % alignment;
         if (view_offset >= buffer_size) {

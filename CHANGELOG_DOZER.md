@@ -36,6 +36,9 @@ and `=0` brings back the 2.0.0 code path.
   skipped if it is still that large, instead of keeping the host GPU busy for good: Orbitals'
   freeze was a copy shader launched with an 8717x3411x3412 grid.
 
+- Texel buffer views are aligned as Vulkan 1.3 allows (one texel where the driver supports it)
+  instead of to the legacy 16-byte limit, which shifted Orbitals' R32_FLOAT views by two texels.
+
 ## Dozer 0.2.7 (`v0.2.7`)
 
 - Mario Kart World's light uniform draws: on the Dandelion Depths peak, 19,573 draws/s fell
