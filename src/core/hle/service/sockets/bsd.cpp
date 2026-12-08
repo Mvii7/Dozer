@@ -57,6 +57,37 @@ void PutValue(std::span<u8> buffer, const T& t) {
     std::memcpy(buffer.data(), &t, (std::min)(sizeof(T), buffer.size()));
 }
 
+/// Opens a non-blocking host loopback UDP socket connected to its own address, so that it receives
+/// what it sends and a host poll sees it as readable once something is queued.
+Network::Errno OpenSignalSocket(Network::Socket& socket) {
+    Network::Errno host_errno =
+        socket.Initialize(Network::Domain::INET, Network::Type::DGRAM, Network::Protocol::UDP);
+    if (host_errno != Network::Errno::SUCCESS) {
+        return host_errno;
+    }
+    host_errno = socket.Bind(Network::SockAddrIn{
+        .family = Network::Domain::INET,
+        .ip = {127, 0, 0, 1},
+        .portno = 0,
+    });
+    if (host_errno != Network::Errno::SUCCESS) {
+        return host_errno;
+    }
+    const auto [address, name_errno] = socket.GetSockName();
+    if (name_errno != Network::Errno::SUCCESS) {
+        return name_errno;
+    }
+    host_errno = socket.Connect(address);
+    if (host_errno != Network::Errno::SUCCESS) {
+        return host_errno;
+    }
+    return socket.SetNonBlock(true);
+}
+
+/// nn::socket::EventFdFlags
+constexpr u32 EVENT_FD_FLAG_SEMAPHORE = 1;
+constexpr u32 EVENT_FD_FLAG_NONBLOCK = 4;
+
 /// recvmmsg flag: receive without waiting after the first message.
 constexpr u32 FLAG_MSG_WAITFORONE = 0x80000;
 /// sendmmsg flag: raise no SIGPIPE, which the host send never does here.
@@ -237,6 +268,21 @@ void BSD_USA::SendToWork::Execute(BSD_USA* bsd) {
 }
 
 void BSD_USA::SendToWork::Response(HLERequestContext& ctx) {
+    IPC::ResponseBuilder rb{ctx, 4};
+    rb.Push(ResultSuccess);
+    rb.Push<s32>(ret);
+    rb.PushEnum(bsd_errno);
+}
+
+void BSD_USA::ReadWork::Execute(BSD_USA* bsd) {
+    std::tie(ret, bsd_errno) = bsd->ReadImpl(fd, message);
+}
+
+void BSD_USA::ReadWork::Response(HLERequestContext& ctx) {
+    if (ret > 0) {
+        ctx.WriteBuffer(message);
+    }
+
     IPC::ResponseBuilder rb{ctx, 4};
     rb.Push(ResultSuccess);
     rb.Push<s32>(ret);
@@ -632,12 +678,12 @@ void BSD_USA::Read(HLERequestContext& ctx) {
     IPC::RequestParser rp{ctx};
     const s32 fd = rp.Pop<s32>();
 
-    LOG_WARNING(Service, "(STUBBED) called. fd={} len={}", fd, ctx.GetWriteBufferSize());
+    LOG_DEBUG(Service, "called. fd={} len={}", fd, ctx.GetWriteBufferSize());
 
-    IPC::ResponseBuilder rb{ctx, 4};
-    rb.Push(ResultSuccess);
-    rb.Push<u32>(0); // ret
-    rb.Push<u32>(0); // bsd errno
+    ExecuteWork(ctx, ReadWork{
+                         .fd = fd,
+                         .message = std::vector<u8>(ctx.GetWriteBufferSize()),
+                     });
 }
 
 void BSD_USA::Close(HLERequestContext& ctx) {
@@ -692,13 +738,24 @@ void BSD_USA::DuplicateSocket(HLERequestContext& ctx) {
 }
 
 void BSD_USA::EventFd(HLERequestContext& ctx) {
+    // The flags come first in the request; initval follows at its 8-byte alignment.
+    struct InputParameters {
+        u32 flags;
+        u64 initval;
+    };
+    static_assert(sizeof(InputParameters) == 0x10);
+
     IPC::RequestParser rp{ctx};
-    const u64 initval = rp.Pop<u64>();
-    const u32 flags = rp.Pop<u32>();
+    const auto input = rp.PopRaw<InputParameters>();
 
-    LOG_WARNING(Service, "(STUBBED) called. initval={}, flags={}", initval, flags);
+    LOG_DEBUG(Service, "called. initval={} flags={:#x}", input.initval, input.flags);
 
-    BuildErrnoResponse(ctx, Errno::SUCCESS);
+    const auto [fd, bsd_errno] = EventFdImpl(input.initval, input.flags);
+
+    IPC::ResponseBuilder rb{ctx, 4};
+    rb.Push(ResultSuccess);
+    rb.Push<s32>(fd);
+    rb.PushEnum(bsd_errno);
 }
 
 template <typename Work>
@@ -1398,6 +1455,108 @@ std::pair<s32, Errno> BSD_USA::RecvMMsgImpl(s32 fd, u32 vlen, u32 flags,
     }
     messages = std::move(reply);
     return {static_cast<s32>(received), Errno::SUCCESS};
+}
+
+std::pair<s32, Errno> BSD_USA::EventFdImpl(u64 initval, u32 flags) {
+    constexpr u32 known_flags = EVENT_FD_FLAG_SEMAPHORE | EVENT_FD_FLAG_NONBLOCK;
+    if ((flags & ~known_flags) != 0) {
+        LOG_WARNING(Service, "Ignoring unknown eventfd flags={:#x}", flags & ~known_flags);
+    }
+    if ((flags & EVENT_FD_FLAG_SEMAPHORE) != 0) {
+        LOG_WARNING(Service, "(STUBBED) eventfd semaphore mode, reads return the whole counter");
+    }
+
+    auto socket = std::make_shared<Network::Socket>();
+    if (const Network::Errno host_errno = OpenSignalSocket(*socket);
+        host_errno != Network::Errno::SUCCESS) {
+        return {-1, Translate(host_errno)};
+    }
+    if (initval != 0) {
+        if (const auto result = socket->Send(
+                std::span<const u8>{reinterpret_cast<const u8*>(&initval), sizeof(initval)}, 0);
+            result.first < 0) {
+            return {-1, Translate(result.second)};
+        }
+    }
+
+    std::scoped_lock lock{file_descriptors_mutex};
+    const s32 fd = FindFreeFileDescriptorHandle();
+    if (fd < 0) {
+        LOG_ERROR(Service, "No more file descriptors available");
+        return {-1, Errno::MFILE};
+    }
+    file_descriptors[fd] = FileDescriptor{
+        .socket = std::move(socket),
+        .flags = (flags & EVENT_FD_FLAG_NONBLOCK) != 0 ? static_cast<s32>(Network::FLAG_O_NONBLOCK)
+                                                       : 0,
+        .is_connection_based = false,
+        .is_event_fd = true,
+    };
+
+    LOG_INFO(Service, "New eventfd fd={}", fd);
+    return {fd, Errno::SUCCESS};
+}
+
+std::pair<s32, Errno> BSD_USA::ReadImpl(s32 fd, std::vector<u8>& message) {
+    const auto descriptor = CopyDescriptor(fd);
+    if (!descriptor) {
+        return {-1, Errno::BADF};
+    }
+    // On a socket, read is recv without flags.
+    if (!descriptor->is_event_fd) {
+        return RecvImpl(fd, 0, message);
+    }
+    if (message.size() < sizeof(u64)) {
+        return {-1, Errno::INVAL};
+    }
+
+    // An eventfd read takes the sum of what was written. Each write is one queued datagram, so
+    // take them all; with none queued a nonblocking eventfd fails with EAGAIN and a blocking one
+    // waits for the first.
+    u64 total = 0;
+    bool got = false;
+    for (;;) {
+        std::vector<u8> datagram(sizeof(u64));
+        const auto [ret, recv_errno] = Translate(descriptor->socket->Recv(0, datagram));
+        if (ret >= static_cast<s32>(sizeof(u64))) {
+            u64 value = 0;
+            std::memcpy(&value, datagram.data(), sizeof(value));
+            total += value;
+            got = true;
+            continue;
+        }
+        if (got) {
+            break;
+        }
+        if (recv_errno != Errno::AGAIN) {
+            return {-1, recv_errno};
+        }
+        // Read the flags now: fcntl may have changed them since the copy.
+        s32 current_flags = descriptor->flags;
+        {
+            std::scoped_lock lock{file_descriptors_mutex};
+            const auto& entry = file_descriptors[fd];
+            if (entry && entry->socket == descriptor->socket) {
+                current_flags = entry->flags;
+            }
+        }
+        if ((current_flags & Network::FLAG_O_NONBLOCK) != 0) {
+            return {-1, Errno::AGAIN};
+        }
+        std::vector<Network::PollFD> host_pollfds{Network::PollFD{
+            .socket = descriptor->socket.get(),
+            .events = Network::PollEvents::In,
+            .revents = Network::PollEvents{},
+        }};
+        const auto poll_result = Network::Poll(host_pollfds, -1);
+        if (poll_result.second != Network::Errno::SUCCESS) {
+            return {-1, Translate(poll_result.second)};
+        }
+    }
+
+    message.resize(sizeof(u64));
+    std::memcpy(message.data(), &total, sizeof(total));
+    return {static_cast<s32>(sizeof(u64)), Errno::SUCCESS};
 }
 
 Errno BSD_USA::CloseImpl(s32 fd) {
