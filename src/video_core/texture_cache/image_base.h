@@ -145,8 +145,6 @@ struct ImageBase {
     /// A guest CPU read (GetFlushArea) made this image forced_flushed, not its pitch linear
     /// layout at creation: it is downloaded at every render target bind since.
     bool nx2_read_latched = false;
-    /// ImageReadTraps: its pages were armed at a GPU write and no CPU read has reached it since.
-    bool nx2_read_armed = false;
     /// EDEN_NX2_REACTIVE_STATS: its first queued render target download was logged.
     bool nx2_rt_download_logged = false;
     /// EDEN_NX2_READ_LATCH_AGE: frame_tick of the last guest CPU read (GetFlushArea) here.
