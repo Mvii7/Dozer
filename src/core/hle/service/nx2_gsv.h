@@ -2276,6 +2276,10 @@ private:
             .height = layout.height,
             .stride = static_cast<u32>(
                 layout.pitch / (image_format == Nx2NativeImageFormat::Rgba16Float ? 8 : 4)),
+            .allocation_size = layout.size,
+            .block_height_log2 = layout.block_height_log2 >= 3
+                                     ? std::make_optional(layout.block_height_log2 - 3)
+                                     : std::nullopt,
             .pixel_format = image_format == Nx2NativeImageFormat::Rgba16Float
                                 ? android::PixelFormat::RgbaFp16
                             : image_format == Nx2NativeImageFormat::Rgb10A2

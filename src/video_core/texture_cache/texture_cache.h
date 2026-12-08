@@ -31,6 +31,7 @@
 #include "video_core/texture_cache/eviction_age.h"
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/texture_cache/samples_helper.h"
+#include "video_core/texture_cache/physical_alias.h"
 #include "video_core/texture_cache/texture_cache_base.h"
 #include "video_core/texture_cache/util.h"
 #include "video_core/nx2.h"
@@ -1374,11 +1375,6 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
 template <class P>
 std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImageView(
     const Tegra::FramebufferConfig& config, DAddr cpu_addr) {
-    // TODO: Properly implement this
-    const auto it = page_table.find(cpu_addr >> YUZU_PAGEBITS);
-    if (it == page_table.end()) {
-        return {};
-    }
     const auto view_format = [&]() {
         switch (config.pixel_format) {
         case Service::android::PixelFormat::Rgb565:
@@ -1394,26 +1390,64 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
         }
     }();
 
-    const auto& image_map_ids = it->second;
     boost::container::small_vector<ImageId, 4> valid_image_ids;
-    for (const ImageMapId map_id : image_map_ids) {
-        const ImageMapView& map = slot_map_views[map_id];
-        const ImageBase& image = slot_images[map.image_id];
-        if (image.cpu_addr != cpu_addr) {
-            continue;
+    u32 incompatible{};
+    // The game may render the present image through another GPU mapping of the same memory: an
+    // image at another device address counts when it covers exactly that memory (port from
+    // Orchid).
+    const auto add_candidates = [&](DAddr address, bool physical_alias) {
+        const auto it = page_table.find(address >> YUZU_PAGEBITS);
+        if (it == page_table.end()) {
+            return;
         }
-        if (image.image_view_ids.empty()) {
-            continue;
-        }
-        if (!VideoCore::Surface::IsViewCompatible(image.info.format, view_format, false, true)) {
-            static u32 rejected_alias_count{};
-            if (std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") && rejected_alias_count++ < 8) {
-                LOG_WARNING(HW_GPU, "Ignoring incompatible framebuffer alias: address={:#x}, image={}, view={}",
-                            cpu_addr, image.info.format, view_format);
+        for (const ImageMapId map_id : it->second) {
+            const ImageMapView& map = slot_map_views[map_id];
+            const ImageBase& image = slot_images[map.image_id];
+            if (image.cpu_addr != address || image.image_view_ids.empty()) {
+                continue;
             }
-            continue;
+            if (!VideoCore::Surface::IsViewCompatible(image.info.format, view_format, false, true)) {
+                ++incompatible;
+                continue;
+            }
+            if (physical_alias) {
+                if (image.info.type != ImageType::e2D || image.info.num_samples != 1 ||
+                    True(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::SparseLayers |
+                                        ImageFlagBits::Unbacked)) ||
+                    image.info.resources.levels != 1 || image.info.resources.layers != 1 ||
+                    image.info.block.width != 0 || image.info.block.depth != 0 ||
+                    !config.block_height_log2 ||
+                    image.info.block.height != *config.block_height_log2 ||
+                    image.info.tile_width_spacing != 0 || config.allocation_size == 0 ||
+                    image.guest_size_bytes != config.allocation_size ||
+                    u64{config.stride} * BytesPerBlock(view_format) !=
+                        Common::AlignUp(u64{config.width} * BytesPerBlock(view_format), u64{64}) ||
+                    image.info.size.width != config.width || image.info.size.height != config.height ||
+                    image.info.size.depth != 1 ||
+                    !IsSamePhysicalRange(cpu_addr, address, config.allocation_size, [&](DAddr value) {
+                        return value < (DAddr{1} << Tegra::MaxwellDeviceMemoryManager::AS_BITS)
+                                   ? device_memory.GetPhysicalRawAddressFromDAddr(value) : PAddr{0};
+                    })) {
+                    continue;
+                }
+            }
+            if (std::ranges::find(valid_image_ids, map.image_id) == valid_image_ids.end()) {
+                valid_image_ids.push_back(map.image_id);
+            }
         }
-        valid_image_ids.push_back(map.image_id);
+    };
+    add_candidates(cpu_addr, false);
+    const bool direct = !valid_image_ids.empty();
+    if (!direct && config.allocation_size != 0) {
+        if (const PAddr backing = device_memory.GetPhysicalRawAddressFromDAddr(cpu_addr);
+            backing != 0) {
+            Common::ScratchBuffer<u32> aliases;
+            device_memory.ApplyOpOnPAddr(backing, aliases, [&](DAddr alias) {
+                if (alias != cpu_addr) {
+                    add_candidates(alias, true);
+                }
+            });
+        }
     }
 
     const auto GetImageViewForFramebuffer = [&](ImageId image_id) {
@@ -1428,18 +1462,32 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
                               slot_images[image_id].IsRescaled());
     };
 
+    if (valid_image_ids.empty()) {
+        // The presenter then shows guest memory, which a render target the GPU keeps leaves black.
+        static std::atomic<u32> fallbacks{};
+        if (const u32 count = fallbacks.fetch_add(1, std::memory_order_relaxed);
+            count < 8 || (count & (count - 1)) == 0) {
+            LOG_WARNING(HW_GPU,
+                        "Present image at {:#x} ({}x{} {}) has no GPU image ({} incompatible), "
+                        "shown from guest memory (#{})",
+                        cpu_addr, config.width, config.height, view_format, incompatible,
+                        count + 1);
+        }
+        return {};
+    }
+    if (!direct) {
+        static std::atomic<u32> aliased{};
+        if (aliased.fetch_add(1, std::memory_order_relaxed) < 4) {
+            LOG_INFO(HW_GPU, "Present image at {:#x} found through a physical alias", cpu_addr);
+        }
+    }
     if (valid_image_ids.size() == 1) [[likely]] {
         return GetImageViewForFramebuffer(valid_image_ids.front());
     }
-
-    if (valid_image_ids.size() > 0) [[unlikely]] {
-        auto most_recent = std::ranges::max_element(valid_image_ids, [&](auto a, auto b) {
-            return slot_images[a].modification_tick < slot_images[b].modification_tick;
-        });
-        return GetImageViewForFramebuffer(*most_recent);
-    }
-
-    return {};
+    auto most_recent = std::ranges::max_element(valid_image_ids, [&](auto a, auto b) {
+        return slot_images[a].modification_tick < slot_images[b].modification_tick;
+    });
+    return GetImageViewForFramebuffer(*most_recent);
 }
 
 template <class P>
