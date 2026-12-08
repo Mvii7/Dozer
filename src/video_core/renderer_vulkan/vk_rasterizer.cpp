@@ -2141,7 +2141,7 @@ void RasterizerVulkan::DispatchCompute() {
     // arguments and instance data the culling dispatches write.
     static const bool order_compute_for_draws =
         is_amd_dispatch || Common::Nx2SwitchMode("EDEN_NX2_COMPUTE_DRAW_BARRIER", 1) != 0;
-    constexpr VkPipelineStageFlags dst_stages =
+    const VkPipelineStageFlags dst_stages =
         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     if (indirect_address) {
         static std::atomic<u64> indirect_dispatches{};
