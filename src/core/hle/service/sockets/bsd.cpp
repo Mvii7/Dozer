@@ -833,8 +833,7 @@ Errno BSD_USA::GetSockOptImpl(s32 fd, u32 level, OptName optname, std::vector<u8
         return Translate(getsockopt_err);
     }
     default:
-        UNIMPLEMENTED_MSG("Unimplemented optname={}", optname);
-        return Errno::SUCCESS;
+        return read_stored();
     }
 }
 
@@ -845,6 +844,7 @@ Errno BSD_USA::SetSockOptImpl(s32 fd, u32 level, OptName optname, std::span<cons
     }
 
     Network::SocketBase* const socket = descriptor->socket.get();
+    socket->StoreOption(level, static_cast<u32>(optname), optval);
 
     if (level == static_cast<u32>(SocketLevel::TCP) &&
         static_cast<u32>(optname) == TcpOptNoDelay) {
@@ -865,6 +865,21 @@ Errno BSD_USA::SetSockOptImpl(s32 fd, u32 level, OptName optname, std::span<cons
         ASSERT(linger.onoff == 0 || linger.onoff == 1);
 
         return Translate(socket->SetLinger(linger.onoff != 0, linger.linger));
+    }
+
+    switch (optname) {
+    case OptName::REUSEADDR:
+    case OptName::KEEPALIVE:
+    case OptName::BROADCAST:
+    case OptName::SNDBUF:
+    case OptName::RCVBUF:
+    case OptName::SNDTIMEO:
+    case OptName::RCVTIMEO:
+    case OptName::NOSIGPIPE:
+        break;
+    default:
+        // Not taken by the host: kept above so the guest can read it back.
+        return Errno::SUCCESS;
     }
 
     ASSERT(optval.size() == sizeof(u32));

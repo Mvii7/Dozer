@@ -6,10 +6,13 @@
 
 #pragma once
 
+#include <algorithm>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <utility>
+#include <vector>
 
 #include "common/common_types.h"
 #include "core/internal_network/network.h"
@@ -109,9 +112,31 @@ public:
         return {no_delay, Errno::SUCCESS};
     }
 
+    /// Remembers an option the guest set so it can read the same value back.
+    void StoreOption(u32 level, u32 name, std::span<const u8> value) {
+        std::scoped_lock lock{options_mutex};
+        options[{level, name}].assign(value.begin(), value.end());
+    }
+
+    /// Copies a remembered option into `out` (cut to its size); false if it was never set.
+    [[nodiscard]] bool LoadOption(u32 level, u32 name, std::vector<u8>& out) const {
+        std::scoped_lock lock{options_mutex};
+        const auto it = options.find({level, name});
+        if (it == options.end()) {
+            return false;
+        }
+        out.resize((std::min)(out.size(), it->second.size()));
+        std::copy_n(it->second.begin(), out.size(), out.begin());
+        return true;
+    }
+
 protected:
     SOCKET fd = INVALID_SOCKET;
     bool no_delay = false;
+
+private:
+    mutable std::mutex options_mutex;
+    std::map<std::pair<u32, u32>, std::vector<u8>> options;
 };
 
 class Socket : public SocketBase {
