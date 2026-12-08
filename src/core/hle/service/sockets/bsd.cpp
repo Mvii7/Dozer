@@ -1085,15 +1085,16 @@ Errno BSD_USA::SetSockOptImpl(s32 fd, u32 level, OptName optname, std::span<cons
     }
 
     Network::SocketBase* const socket = descriptor->socket.get();
-    socket->StoreOption(level, static_cast<u32>(optname), optval);
-
     if (level == static_cast<u32>(SocketLevel::TCP) &&
         static_cast<u32>(optname) == TcpOptNoDelay) {
         if (optval.size() < sizeof(u32)) {
             return Errno::INVAL;
         }
+        socket->StoreOption(level, static_cast<u32>(optname), optval);
         return Translate(socket->SetNoDelay(GetValue<u32>(optval) != 0));
     }
+
+    socket->StoreOption(level, static_cast<u32>(optname), optval);
 
     if (level != static_cast<u32>(SocketLevel::SOCKET)) {
         LOG_WARNING(Service, "(STUBBED) setsockopt with level={}, optname={}", level, optname);
@@ -1323,7 +1324,7 @@ std::pair<s32, Errno> BSD_USA::SendMMsgImpl(s32 fd, u32 vlen, u32 flags,
         SetDontWait(fd, *descriptor, false);
     }
     // As sendmmsg, a failure after the first message reports the messages already sent.
-    if (sent > 0 && result.first < 0 && result.second != Errno::INVAL) {
+    if (sent > 0 && result.first < 0) {
         return {static_cast<s32>(sent), Errno::SUCCESS};
     }
     if (result.first < 0) {
@@ -1516,8 +1517,19 @@ std::pair<s32, Errno> BSD_USA::ReadImpl(s32 fd, std::vector<u8>& message) {
     u64 total = 0;
     bool got = false;
     for (;;) {
+        // Poll first: fcntl may have made the host socket blocking, and the queue must not wait.
+        std::vector<Network::PollFD> ready{Network::PollFD{
+            .socket = descriptor->socket.get(),
+            .events = Network::PollEvents::In,
+            .revents = Network::PollEvents{},
+        }};
+        const auto poll_err = Network::Poll(ready, 0).second;
+        const bool readable = poll_err == Network::Errno::SUCCESS &&
+                              True(ready[0].revents & Network::PollEvents::In);
         std::vector<u8> datagram(sizeof(u64));
-        const auto [ret, recv_errno] = Translate(descriptor->socket->Recv(0, datagram));
+        const auto [ret, recv_errno] =
+            readable ? Translate(descriptor->socket->Recv(0, datagram))
+                     : std::pair<s32, Errno>{-1, Errno::AGAIN};
         if (ret >= static_cast<s32>(sizeof(u64))) {
             u64 value = 0;
             std::memcpy(&value, datagram.data(), sizeof(value));
