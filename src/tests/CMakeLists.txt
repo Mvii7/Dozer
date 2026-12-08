@@ -10,7 +10,9 @@ add_executable(tests
     common/container_hash.cpp
     common/fibers.cpp
     common/host_memory.cpp
+    common/nx2_guest_recorder.cpp
     common/nx2_rtss_osd.cpp
+    common/nx2_vdec_recorder.cpp
     common/page_table.cpp
     common/param_package.cpp
     common/range_map.cpp
@@ -45,6 +47,7 @@ add_executable(tests
     core/system_test_context.h
     frontend_common/nx_archive.cpp
     video_core/memory_tracker.cpp
+    video_core/syncpoint_mirror.cpp
     video_core/native_qmd.cpp
     video_core/ampere_returns.cpp
     video_core/nx2_present.cpp

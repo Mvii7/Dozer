@@ -34,6 +34,21 @@ void State::ProcessExec(const bool is_linear_) {
     is_linear = is_linear_;
 }
 
+// Writes [flushed_offset, +size) of a partial linear upload. AccelerateInlineToMemory translates
+// only its start address, so each call stays within one 4 KiB GPU page.
+void State::AcceleratePartial(const u8* src, size_t size) {
+    static constexpr size_t PAGE_SIZE = 0x1000;
+    GPUVAddr dst = regs.dest.Address() + flushed_offset;
+    while (size > 0) {
+        const size_t chunk =
+            (std::min)(size, PAGE_SIZE - static_cast<size_t>(dst & (PAGE_SIZE - 1)));
+        rasterizer->AccelerateInlineToMemory(dst, chunk, std::span<const u8>{src, chunk});
+        dst += chunk;
+        src += chunk;
+        size -= chunk;
+    }
+}
+
 void State::ProcessData(const u32 data, const bool is_last_call) {
     const u32 sub_copy_size = (std::min)(4U, copy_size - write_offset);
     std::memcpy(&inner_buffer[write_offset], &data, sub_copy_size);
@@ -42,12 +57,8 @@ void State::ProcessData(const u32 data, const bool is_last_call) {
         return;
     }
     if (native_partial && is_linear && regs.line_count == 1) {
-        const u32 count = write_offset - flushed_offset;
-        if (count) {
-            rasterizer->AccelerateInlineToMemory(regs.dest.Address() + flushed_offset, count,
-                std::span<const u8>{inner_buffer.data() + flushed_offset, count});
-            flushed_offset = write_offset;
-        }
+        AcceleratePartial(inner_buffer.data() + flushed_offset, write_offset - flushed_offset);
+        flushed_offset = write_offset;
         return;
     }
     ProcessData(inner_buffer);
@@ -55,13 +66,14 @@ void State::ProcessData(const u32 data, const bool is_last_call) {
 
 void State::ProcessData(const u32* data, size_t num_data) {
     if (native_partial && is_linear && regs.line_count == 1) {
-        const auto count = std::min<size_t>(num_data * sizeof(u32), copy_size - write_offset);
-        if (count) {
-            rasterizer->AccelerateInlineToMemory(regs.dest.Address() + write_offset, count,
-                std::span<const u8>{reinterpret_cast<const u8*>(data), count});
-            write_offset += static_cast<u32>(count);
+        if (write_offset > flushed_offset) {
+            AcceleratePartial(inner_buffer.data() + flushed_offset, write_offset - flushed_offset);
             flushed_offset = write_offset;
         }
+        const size_t count = std::min<size_t>(num_data * sizeof(u32), copy_size - write_offset);
+        AcceleratePartial(reinterpret_cast<const u8*>(data), count);
+        write_offset += static_cast<u32>(count);
+        flushed_offset = write_offset;
         return;
     }
     std::span<const u8> read_buffer(reinterpret_cast<const u8*>(data), num_data * sizeof(u32));

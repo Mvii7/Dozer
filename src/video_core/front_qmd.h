@@ -5,13 +5,19 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
+#include <deque>
 #include <limits>
+#include <memory>
 #include <span>
 #include <unordered_map>
+#include <vector>
 
+#include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/settings.h"
@@ -38,9 +44,120 @@ public:
         return enabled;
     }
 
+    /// EDEN_NX2_FRONT_QMD_UPLOAD: unset/1 = active overlay (default on with FRONT_QMD), 0 = off,
+    /// 2 = shadow verify (logs watermarks and compares overlaid bytes against BC without affecting
+    /// Signal behavior).
+    static u32 UploadOverlayMode() {
+        static const u32 mode = [] {
+            if (!Enabled()) {
+                return 0U;
+            }
+            const char* value = std::getenv("EDEN_NX2_FRONT_QMD_UPLOAD");
+            if (value == nullptr) {
+                return 1U;
+            }
+            if (value[0] == '0') {
+                return 0U;
+            }
+            if (value[0] == '2') {
+                return 2U;
+            }
+            return 1U;
+        }();
+        return mode;
+    }
+
+    static bool UploadOverlayEnabled() {
+        return UploadOverlayMode() != 0;
+    }
+
     static FrontQmd& Get() {
         static FrontQmd instance;
         return instance;
+    }
+
+    YUZU_NO_INLINE void NoteUploadMethod(VideoCommon::GpuSplit& split,
+                                         const MemoryManager& memory_manager, const void* engine,
+                                         u32 method, u32 argument, bool is_last_call = true) {
+        if (method < 0x60 || method > 0x6d || !UploadOverlayEnabled()) {
+            return;
+        }
+        SyncSession(split);
+        auto& cursor = CursorFor(engine);
+        switch (method) {
+        case 0x60:
+            cursor.line_length_in = argument;
+            return;
+        case 0x61:
+            cursor.line_count = argument;
+            return;
+        case 0x62:
+            cursor.dest_high = argument;
+            return;
+        case 0x63:
+            cursor.dest_low = argument;
+            return;
+        case 0x6c:
+            FlushStagedUpload(split, memory_manager, cursor);
+            cursor.linear = (argument & 1U) != 0 && cursor.line_count == 1;
+            cursor.copy_size = cursor.line_length_in * cursor.line_count;
+            cursor.write_offset = 0;
+            cursor.staging_offset = 0;
+            return;
+        case 0x6d:
+            StageSingleUploadWord(split, memory_manager, cursor, argument, is_last_call);
+            return;
+        default:
+            return;
+        }
+    }
+
+    YUZU_NO_INLINE void NoteUploadMulti(VideoCommon::GpuSplit& split,
+                                        const MemoryManager& memory_manager, const void* engine,
+                                        u32 method, const u32* words, u32 count) {
+        if (method != 0x6d || count == 0 || !UploadOverlayEnabled()) {
+            return;
+        }
+        SyncSession(split);
+        auto& cursor = CursorFor(engine);
+        FlushStagedUpload(split, memory_manager, cursor);
+        RecordUpload(split, memory_manager, cursor, words, count);
+    }
+
+    /// Returns true the first time `DmaPusher` reads an unseen 4 KiB device page while a compute
+    /// QMD launch is still queued on the back thread, so the compute shader can run and mark
+    /// `g_nx2_gpu_written_pages` before `DmaPusher` reads it.
+    bool NeedsFirstReadDrain(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                             GPUVAddr address, std::size_t size) {
+        if (size == 0 || !Enabled() || address + size < address) {
+            return false;
+        }
+        SyncSession(split);
+        if (last_launch_position <= split.DiagConsumed()) {
+            return false;
+        }
+        bool unseen = false;
+        const GPUVAddr end = address + size;
+        for (GPUVAddr page = address & ~GPUVAddr{0xfff}; page < end; page += 0x1000) {
+            const auto device = memory_manager.GpuToCpuAddress(page);
+            if (!device) {
+                continue;
+            }
+            const u64 pfn = *device >> 12;
+            const std::size_t word = static_cast<std::size_t>(pfn >> 6);
+            const u64 bit = u64{1} << (pfn & 63);
+            if (word >= seen_pb_bits.size()) {
+                if (word >= (1U << 18)) {
+                    continue;
+                }
+                seen_pb_bits.resize(word + 1, 0);
+            }
+            if ((seen_pb_bits[word] & bit) == 0) {
+                seen_pb_bits[word] |= bit;
+                unseen = true;
+            }
+        }
+        return unseen;
     }
 
     void NoteInlineQmd(VideoCommon::GpuSplit& split, MemoryManager& memory_manager,
@@ -63,6 +180,9 @@ public:
     void Signal(VideoCommon::GpuSplit& split, MemoryManager& memory_manager, GPUVAddr qmd_address,
                 u32 argument) {
         SyncSession(split);
+        if (has_staged_uploads) {
+            FlushStagedUploads(split);
+        }
         const bool profile = VideoCommon::Nx2Profile::Enabled();
         if (profile) {
             ++stats.signals;
@@ -83,9 +203,11 @@ public:
 
         const auto read_valid = [&](GPUVAddr address, Descriptor& qmd) -> bool {
             const u64 done = split.DiagConsumed();
+            u64 overlay_after = done;
             if (const auto it = inline_qmds.find(address); it != inline_qmds.end()) {
                 if (it->second.position > done) {
                     qmd = it->second.descriptor;
+                    overlay_after = it->second.position;
                 } else {
                     inline_qmds.erase(it);
                     if (!ReadGuestQmd(memory_manager, address, qmd)) {
@@ -94,6 +216,49 @@ public:
                 }
             } else if (!ReadGuestQmd(memory_manager, address, qmd)) {
                 return false;
+            }
+            const u32 upload_mode = UploadOverlayMode();
+            if (upload_mode == 1) {
+                if (!ApplyUploadOverlay(memory_manager, address, done, overlay_after, qmd,
+                                        profile)) {
+                    return false;
+                }
+            } else if (upload_mode == 2) {
+                Descriptor overlaid = qmd;
+                bool hit = false;
+                const bool ok = ApplyUploadOverlay(memory_manager, address, done, overlay_after,
+                                                   overlaid, true, &hit);
+                if (!ok) {
+                    ++verify_unknown_overlaps;
+                } else if (hit) {
+                    auto* const expected = new Descriptor(overlaid);
+                    auto* const mem = &memory_manager;
+                    split.DeferTo<VideoCommon::DeferTarget::Owner>([mem, address, expected] {
+                        const std::unique_ptr<Descriptor> guard{expected};
+                        if (!mem->IsFullyMappedRange(address, sizeof(Descriptor))) {
+                            return;
+                        }
+                        Descriptor actual{};
+                        mem->ReadBlockUnsafe(address, actual.data(), sizeof(Descriptor));
+                        if (actual == *expected) {
+                            verify_matches.fetch_add(1, std::memory_order_relaxed);
+                            return;
+                        }
+                        const u64 n = verify_mismatches.fetch_add(1, std::memory_order_relaxed);
+                        if (n < 16) {
+                            for (std::size_t w = 0; w < actual.size(); ++w) {
+                                if (actual[w] != (*expected)[w]) {
+                                    LOG_WARNING(HW_GPU,
+                                                "Front QMD upload verify mismatch #{}: qmd={:#x} "
+                                                "word[{}] overlay={:#x} actual={:#x}",
+                                                n + 1, address, w, (*expected)[w], actual[w]);
+                                    break;
+                                }
+                            }
+                        }
+                    });
+                }
+                MaybeLogVerify();
             }
             if ((qmd[18] & 0xff) == 0x30 || (qmd[24] & 0xff) != 0x30 || (qmd[10] & 0x100)) {
                 return true;
@@ -180,6 +345,7 @@ public:
                 return;
             }
             state.completed = true;
+            last_launch_position = split.PendingPosition();
             if (profile) {
                 ++stats.runs;
             }
@@ -239,17 +405,264 @@ private:
         Descriptor descriptor{};
     };
 
+    struct UploadCursor {
+        const MemoryManager* memory_manager{};
+        GPUVAddr staging_dest{};
+        u32 line_length_in{};
+        u32 line_count{};
+        u32 dest_high{};
+        u32 dest_low{};
+        u32 copy_size{};
+        u32 write_offset{};
+        u32 staging_offset{};
+        bool linear{};
+        bool staging_overflow{};
+        std::vector<u8> staging;
+    };
+
+    static constexpr u32 BlockSize = sizeof(Descriptor);
+    static constexpr u32 MaxBufferedUploadBytes = 4096;
+    static constexpr std::size_t MaxUploadSlabBytes = 1U << 20;
+
+    struct BlockSlice {
+        u64 position{};
+        const MemoryManager* memory_manager{};
+        u32 slab_offset{};
+        u16 offset{};
+        u16 length{};
+    };
+
+    struct LargeUpload {
+        u64 position{};
+        const MemoryManager* memory_manager{};
+        GPUVAddr address{};
+        u32 size{};
+    };
+
     struct Stats {
         u64 signals{};
         u64 runs{};
         u64 adds{};
         u64 maxes{};
         u64 queries{};
+        u64 upload_overlays{};
         u64 fallbacks{};
         u64 unreadable{};
         u64 errors{};
         std::chrono::steady_clock::time_point next{};
     };
+
+    UploadCursor& CursorFor(const void* engine) {
+        if (engine == last_upload_engine && last_upload_cursor != nullptr) {
+            return *last_upload_cursor;
+        }
+        auto& cursor = upload_cursors[engine];
+        last_upload_engine = engine;
+        last_upload_cursor = &cursor;
+        return cursor;
+    }
+
+    static void PruneSliceVec(std::vector<BlockSlice>& vec, u64 done) {
+        std::size_t first_live = 0;
+        while (first_live < vec.size() && vec[first_live].position <= done) {
+            ++first_live;
+        }
+        if (first_live != 0) {
+            vec.erase(vec.begin(), vec.begin() + static_cast<std::ptrdiff_t>(first_live));
+        }
+    }
+
+    void PruneUploadBlocks(u64 done) {
+        while (!large_uploads.empty() && large_uploads.front().position <= done) {
+            large_uploads.pop_front();
+        }
+        for (auto it = uploads_by_block.begin(); it != uploads_by_block.end();) {
+            PruneSliceVec(it->second, done);
+            if (it->second.empty()) {
+                it = uploads_by_block.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (uploads_by_block.empty()) {
+            upload_slab.clear();
+        } else if (upload_slab.size() >= upload_slab_limit / 2) {
+            std::vector<u8> compacted;
+            for (auto& [block, vec] : uploads_by_block) {
+                for (auto& slice : vec) {
+                    const u32 new_offset = static_cast<u32>(compacted.size());
+                    compacted.insert(compacted.end(), upload_slab.data() + slice.slab_offset,
+                                     upload_slab.data() + slice.slab_offset + slice.length);
+                    slice.slab_offset = new_offset;
+                }
+            }
+            upload_slab.swap(compacted);
+        }
+    }
+
+    void PushPendingUpload(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                           GPUVAddr dest, const u8* src, u32 bytes, bool unknown) {
+        if (bytes == 0 || dest + bytes < dest) {
+            return;
+        }
+        const u64 done = split.DiagConsumed();
+        const u64 position = split.PendingPosition();
+        if (unknown || bytes > MaxBufferedUploadBytes) {
+            while (!large_uploads.empty() && large_uploads.front().position <= done) {
+                large_uploads.pop_front();
+            }
+            large_uploads.push_back(LargeUpload{position, &memory_manager, dest, bytes});
+            return;
+        }
+        if (uploads_by_block.size() >= uploads_prune_limit ||
+            upload_slab.size() + bytes >= upload_slab_limit) {
+            PruneUploadBlocks(done);
+            uploads_prune_limit = (std::max)(std::size_t{1024}, uploads_by_block.size() * 2);
+            upload_slab_limit = (std::max)(MaxUploadSlabBytes, upload_slab.size() * 2);
+        }
+        const u32 base_slab = static_cast<u32>(upload_slab.size());
+        upload_slab.resize(base_slab + bytes);
+        std::memcpy(upload_slab.data() + base_slab, src, bytes);
+        if (upload_slab.size() > peak_slab_bytes) {
+            peak_slab_bytes = upload_slab.size();
+        }
+
+        const GPUVAddr end = dest + bytes;
+        GPUVAddr cur = dest;
+        while (cur < end) {
+            const u64 block = cur >> 8;
+            const u16 offset = static_cast<u16>(cur & (BlockSize - 1));
+            const u16 length = static_cast<u16>(
+                (std::min<u64>)(end - cur, static_cast<u64>(BlockSize - offset)));
+            auto& vec = uploads_by_block[block];
+            PruneSliceVec(vec, done);
+            vec.push_back(BlockSlice{position, &memory_manager,
+                                     base_slab + static_cast<u32>(cur - dest), offset, length});
+            cur += length;
+        }
+        if (uploads_by_block.size() > peak_blocks) {
+            peak_blocks = uploads_by_block.size();
+        }
+    }
+
+    void FlushStagedUpload(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                           UploadCursor& cursor) {
+        if (cursor.staging.empty() && !cursor.staging_overflow) {
+            return;
+        }
+        const u32 total = cursor.write_offset - cursor.staging_offset;
+        PushPendingUpload(split, memory_manager, cursor.staging_dest, cursor.staging.data(), total,
+                          cursor.staging_overflow);
+        cursor.staging.clear();
+        cursor.staging_overflow = false;
+    }
+
+    void FlushStagedUploads(VideoCommon::GpuSplit& split) {
+        has_staged_uploads = false;
+        for (auto& [engine, cursor] : upload_cursors) {
+            if (cursor.memory_manager != nullptr) {
+                FlushStagedUpload(split, *cursor.memory_manager, cursor);
+            }
+        }
+    }
+
+    void StageSingleUploadWord(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                               UploadCursor& cursor, u32 word, bool is_last_call) {
+        if (!cursor.linear || cursor.write_offset >= cursor.copy_size) {
+            return;
+        }
+        const u32 remaining = cursor.copy_size - cursor.write_offset;
+        const u32 bytes = (std::min)(u32{sizeof(u32)}, remaining);
+        if (cursor.staging.empty() && !cursor.staging_overflow) {
+            cursor.memory_manager = &memory_manager;
+            cursor.staging_offset = cursor.write_offset;
+            cursor.staging_dest =
+                ((GPUVAddr{cursor.dest_high} << 32) | cursor.dest_low) + cursor.write_offset;
+        }
+        cursor.write_offset += bytes;
+        if (!cursor.staging_overflow) {
+            if (cursor.staging.size() + bytes <= MaxBufferedUploadBytes) {
+                const std::size_t prev = cursor.staging.size();
+                cursor.staging.resize(prev + bytes);
+                std::memcpy(cursor.staging.data() + prev, &word, bytes);
+            } else {
+                cursor.staging.clear();
+                cursor.staging_overflow = true;
+            }
+        }
+        if (!is_last_call && cursor.write_offset < cursor.copy_size) {
+            has_staged_uploads = true;
+            return;
+        }
+        FlushStagedUpload(split, memory_manager, cursor);
+    }
+
+    void RecordUpload(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                      UploadCursor& cursor, const u32* words, u32 count) {
+        if (!cursor.linear || cursor.write_offset >= cursor.copy_size) {
+            return;
+        }
+        const u32 remaining = cursor.copy_size - cursor.write_offset;
+        const u32 bytes = static_cast<u32>(
+            (std::min<std::size_t>)(std::size_t{count} * sizeof(u32), remaining));
+        const GPUVAddr dest =
+            ((GPUVAddr{cursor.dest_high} << 32) | cursor.dest_low) + cursor.write_offset;
+        cursor.write_offset += bytes;
+        PushPendingUpload(split, memory_manager, dest, reinterpret_cast<const u8*>(words), bytes,
+                          false);
+    }
+
+    bool ApplyUploadOverlay(const MemoryManager& memory_manager, GPUVAddr address, u64 done,
+                            u64 after, Descriptor& qmd, bool profile,
+                            bool* out_overlaid = nullptr) {
+        if (!large_uploads.empty()) {
+            while (!large_uploads.empty() && large_uploads.front().position <= done) {
+                large_uploads.pop_front();
+            }
+            const GPUVAddr qmd_end = address + sizeof(Descriptor);
+            for (const auto& up : large_uploads) {
+                if (up.position <= after || up.memory_manager != &memory_manager) {
+                    continue;
+                }
+                if (up.address < qmd_end && up.address + up.size > address) {
+                    return false;
+                }
+            }
+        }
+        if (uploads_by_block.empty()) {
+            return true;
+        }
+        const auto it = uploads_by_block.find(address >> 8);
+        if (it == uploads_by_block.end()) {
+            return true;
+        }
+        auto& vec = it->second;
+        PruneSliceVec(vec, done);
+        if (vec.empty()) {
+            uploads_by_block.erase(it);
+            if (uploads_by_block.empty()) {
+                upload_slab.clear();
+            }
+            return true;
+        }
+        bool overlaid = false;
+        auto* const qmd_bytes = reinterpret_cast<u8*>(qmd.data());
+        for (const auto& slice : vec) {
+            if (slice.position <= after || slice.memory_manager != &memory_manager) {
+                continue;
+            }
+            std::memcpy(qmd_bytes + slice.offset, upload_slab.data() + slice.slab_offset,
+                        slice.length);
+            overlaid = true;
+        }
+        if (out_overlaid != nullptr) {
+            *out_overlaid = overlaid;
+        }
+        if (overlaid && profile) {
+            ++stats.upload_overlays;
+        }
+        return true;
+    }
 
     static bool ReleasesLandAtOnce() {
         const bool delay_fence =
@@ -334,6 +747,17 @@ private:
         session = current;
         states.clear();
         inline_qmds.clear();
+        upload_cursors.clear();
+        last_upload_engine = nullptr;
+        last_upload_cursor = nullptr;
+        has_staged_uploads = false;
+        uploads_by_block.clear();
+        uploads_prune_limit = 1024;
+        upload_slab.clear();
+        upload_slab_limit = MaxUploadSlabBytes;
+        large_uploads.clear();
+        seen_pb_bits.clear();
+        last_launch_position = 0;
     }
 
     void MaybeLog() {
@@ -346,17 +770,56 @@ private:
             return;
         }
         LOG_INFO(HW_GPU,
-                 "Front QMD in 10 s: {} signals, {} runs ({} add, {} max, {} query), {} fallbacks "
-                 "({} unreadable, {} error)",
+                 "Front QMD in 10 s: {} signals, {} runs ({} add, {} max, {} query, {} upload "
+                 "overlays), {} fallbacks ({} unreadable, {} error)",
                  stats.signals, stats.runs, stats.adds, stats.maxes, stats.queries,
-                 stats.fallbacks, stats.unreadable, stats.errors);
+                 stats.upload_overlays, stats.fallbacks, stats.unreadable, stats.errors);
         stats = Stats{};
         stats.next = now + std::chrono::seconds{10};
+    }
+
+    void MaybeLogVerify() {
+        const auto now = std::chrono::steady_clock::now();
+        if (verify_next == std::chrono::steady_clock::time_point{}) {
+            verify_next = now + std::chrono::seconds{10};
+            return;
+        }
+        if (now < verify_next) {
+            return;
+        }
+        LOG_INFO(HW_GPU,
+                 "Front QMD upload verify (10 s): {} matches, {} mismatches, {} large-overlaps | "
+                 "blocks={} (peak {}), slab={} KiB (peak {} KiB), large={}",
+                 verify_matches.exchange(0, std::memory_order_relaxed),
+                 verify_mismatches.load(std::memory_order_relaxed), verify_unknown_overlaps,
+                 uploads_by_block.size(), peak_blocks, upload_slab.size() / 1024,
+                 peak_slab_bytes / 1024, large_uploads.size());
+        verify_unknown_overlaps = 0;
+        peak_blocks = uploads_by_block.size();
+        peak_slab_bytes = upload_slab.size();
+        verify_next = now + std::chrono::seconds{10};
     }
 
     u64 session{~u64{0}};
     std::unordered_map<GPUVAddr, State> states;
     std::unordered_map<GPUVAddr, InlineEntry> inline_qmds;
+    std::unordered_map<const void*, UploadCursor> upload_cursors;
+    const void* last_upload_engine{};
+    UploadCursor* last_upload_cursor{};
+    bool has_staged_uploads{};
+    std::unordered_map<u64, std::vector<BlockSlice>> uploads_by_block;
+    std::size_t uploads_prune_limit{1024};
+    std::vector<u8> upload_slab;
+    std::size_t upload_slab_limit{MaxUploadSlabBytes};
+    std::deque<LargeUpload> large_uploads;
+    u64 last_launch_position{};
+    std::vector<u64> seen_pb_bits;
+    std::size_t peak_blocks{};
+    std::size_t peak_slab_bytes{};
+    u64 verify_unknown_overlaps{};
+    std::chrono::steady_clock::time_point verify_next{};
+    static inline std::atomic<u64> verify_matches{};
+    static inline std::atomic<u64> verify_mismatches{};
     Stats stats{};
 };
 

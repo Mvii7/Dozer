@@ -75,9 +75,11 @@ public:
                 if (states.size() >= 4096) return "QMD cache limit";
             }
             auto& state = states[request.address];
+            bool just_read = false;
             if (request.action == 3 || request.action == 2) {
                 if (request.action == 3 || !state.loaded) {
                     if (!read_valid(request.address, state.descriptor)) return "unmapped QMD";
+                    just_read = true;
                     const auto& qmd = state.descriptor;
                     if ((qmd[18] & 0xff) != 0x30 || (qmd[4] & 0x100)) return "unsupported QMD version or queue";
                     if constexpr (std::is_same_v<Dispatch, RejectShaderDispatch>) {
@@ -110,9 +112,13 @@ public:
             if (state.dependencies < 0) return "QMD dependency underflow";
             // The SDK patches release payloads while a scheduled QMD is
             // waiting for its remaining dependencies. Fetch them at execution.
-            if (!read_valid(request.address, state.descriptor)) return "unmapped QMD";
+            if (!just_read) {
+                if (!read_valid(request.address, state.descriptor)) return "unmapped QMD";
+                const auto& reloaded = state.descriptor;
+                if ((reloaded[18] & 0xff) != 0x30 || (reloaded[4] & 0x100))
+                    return "unsupported QMD version or queue";
+            }
             const auto qmd = state.descriptor;
-            if ((qmd[18] & 0xff) != 0x30 || (qmd[4] & 0x100)) return "unsupported QMD version or queue";
             // A program Eden can't run is skipped, but the QMD still completes: its releases
             // are what other queues and the CPU wait on (the console never fails a launch).
             const bool dispatched = !(qmd[12] && (qmd[13] & 0xffff) && (qmd[14] & 0xffff)) || dispatch(qmd);

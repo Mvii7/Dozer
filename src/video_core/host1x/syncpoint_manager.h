@@ -56,9 +56,13 @@ public:
     /// Called with a syncpoint's new guest value on every guest increment, before the value is
     /// published and the actions it meets run (empty to stop). Switch 2 clients read syncpoint
     /// values from a page the gsv service fills, and an action may wake a client that reads it
-    /// right away.
+    /// right away. Runs under the manager's lock, so it must not reach anything that waits on a
+    /// syncpoint.
     using GuestMirror = std::function<void(u32 syncpoint_id, u32 value)>;
-    void SetGuestMirror(GuestMirror mirror);
+    void SetGuestMirror(const void* owner, GuestMirror mirror);
+
+    /// Stops the mirror, if owner still set it: a newer session may have replaced it.
+    void ClearGuestMirror(const void* owner);
 
     /// Bits of the guest syncpoints 64 * word .. 64 * word + 63 incremented since the last call.
     /// The page the mirror fills cannot say: it is current before the poll looks at it.
@@ -110,7 +114,8 @@ private:
     std::array<std::list<RegisteredAction>, NUM_MAX_SYNCPOINTS> host_action_storage;
 
     std::mutex guard;
-    GuestMirror guest_mirror; ///< Guarded by `guard`.
+    GuestMirror guest_mirror;           ///< Guarded by `guard`.
+    const void* guest_mirror_owner{}; ///< Guarded by `guard`.
     std::array<std::atomic<u64>, (NUM_MAX_SYNCPOINTS + 63) / 64> guest_moved{};
     std::condition_variable wait_guest_cv;
     std::condition_variable wait_host_cv;

@@ -21,6 +21,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/gpu.h"
+#include "video_core/front_qmd.h"
 #include "video_core/gpu_split.h"
 #include "video_core/guest_memory.h"
 #include "video_core/memory_manager.h"
@@ -191,6 +192,12 @@ bool DmaPusher::Step() {
                 bool back_idle = false;
                 const GPUVAddr address = dma_state.dma_get;
                 const size_t bytes = words * sizeof(u32);
+                if (auto& split = VideoCommon::GpuSplit::Get();
+                    split.Active() &&
+                    FrontQmd::Get().NeedsFirstReadDrain(split, memory_manager, address, bytes)) {
+                    VideoCommon::Nx2FrontDiag::CountDrain(
+                        split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
+                }
                 // NVN's indexed indirect draw macro, continued by a record the GPU wrote: the
                 // host GPU reads the record itself (Maxwell3D::FrontTakeIndirectRecord).
                 if (macro_payload && words == 5 && dma_state.method_count == 5 &&
@@ -665,9 +672,16 @@ void DmaPusher::CallMethod(u32 argument) {
             }
             split.Method(subchannel, dma_state.method, argument, dma_state.is_last_call,
                          WantsSegment() ? &segment : nullptr);
-            NoteBackSemaphore(subchannel_type[dma_state.subchannel], dma_state.method, argument);
-            DiagNoteEngine(memory_manager, subchannel, subchannel_type[dma_state.subchannel],
-                           dma_state.method, &argument, 1);
+            const auto type = subchannel_type[dma_state.subchannel];
+            if (static_cast<u32>(dma_state.method - 0x60) <= 0xd &&
+                (type == Engines::EngineTypes::KeplerMemory ||
+                 type == Engines::EngineTypes::KeplerCompute)) {
+                FrontQmd::Get().NoteUploadMethod(split, memory_manager, subchannel,
+                                                 dma_state.method, argument,
+                                                 dma_state.is_last_call);
+            }
+            NoteBackSemaphore(type, dma_state.method, argument);
+            DiagNoteEngine(memory_manager, subchannel, type, dma_state.method, &argument, 1);
             return;
         }
         Diag::SetSendKind(Diag::SendKind::Direct);
@@ -725,13 +739,33 @@ void DmaPusher::CallMultiMethod(const u32* base_start, u32 num_methods) {
             }
             split.MultiMethod(subchannel, dma_state.method, base_start, num_methods,
                               dma_state.method_count, WantsSegment() ? &segment : nullptr);
+            const auto type = subchannel_type[dma_state.subchannel];
+            if (type == Engines::EngineTypes::KeplerMemory ||
+                type == Engines::EngineTypes::KeplerCompute) {
+                if (dma_state.non_incrementing && dma_state.method == 0x6d) {
+                    FrontQmd::Get().NoteUploadMulti(split, memory_manager, subchannel,
+                                                    dma_state.method, base_start, num_methods);
+                } else if (dma_state.method <= 0x6d &&
+                           (dma_state.non_incrementing
+                                ? dma_state.method >= 0x60
+                                : dma_state.method + num_methods > 0x60)) {
+                    for (u32 i = 0; i < num_methods; ++i) {
+                        const u32 step =
+                            dma_state.non_incrementing ? 0 : dma_increment_once ? (i != 0) : i;
+                        const u32 m = dma_state.method + step;
+                        if (static_cast<u32>(m - 0x60) <= 0xd) {
+                            FrontQmd::Get().NoteUploadMethod(split, memory_manager, subchannel, m,
+                                                             base_start[i], i + 1 == num_methods);
+                        }
+                    }
+                }
+            }
             for (u32 i = 0; i < num_methods; ++i) {
                 const u32 step = dma_state.non_incrementing ? 0 : dma_increment_once ? (i != 0) : i;
-                NoteBackSemaphore(subchannel_type[dma_state.subchannel], dma_state.method + step,
-                                  base_start[i]);
+                NoteBackSemaphore(type, dma_state.method + step, base_start[i]);
             }
-            DiagNoteEngine(memory_manager, subchannel, subchannel_type[dma_state.subchannel],
-                           dma_state.method, base_start, num_methods);
+            DiagNoteEngine(memory_manager, subchannel, type, dma_state.method, base_start,
+                           num_methods);
             return;
         }
         Diag::SetSendKind(Diag::SendKind::Direct);
@@ -833,14 +867,18 @@ void DmaPusher::FlushGpuWrittenCommands(GPUVAddr address, size_t size) {
     if (!Tegra::g_nx2_ampere.load(std::memory_order_relaxed) || size == 0) {
         return;
     }
-    if (!IsGpuWrittenRange(address, size)) {
+    auto& split = VideoCommon::GpuSplit::Get();
+    const bool first_read_drain =
+        split.Active() &&
+        FrontQmd::Get().NeedsFirstReadDrain(split, memory_manager, address, size);
+    if (!first_read_drain && !IsGpuWrittenRange(address, size)) {
         return;
     }
     // The caches belong to the split's back: it first runs what the front queued (the dispatch
-    // that writes these words among it).
+    // or inline upload that writes these words among it).
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CommandListChecks, 1);
     if (VideoCommon::Nx2FrontDiag::CountDrain(
-            VideoCommon::GpuSplit::Get(), VideoCommon::Nx2Profile::DrainSite::PusherCommandList)) {
+            split, VideoCommon::Nx2Profile::DrainSite::PusherCommandList)) {
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CommandListDrainWaits, 1);
     }
     if (memory_manager.IsMemoryDirty(address, size, VideoCommon::CacheType::BufferCache)) {

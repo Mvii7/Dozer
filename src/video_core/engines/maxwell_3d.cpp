@@ -1274,8 +1274,13 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::NoteLightWrite(GPUVAddr address, u32 size
     auto& written = light.written;
     if (light.written_count != 0 && light.written_count <= written.size()) {
         auto& [last_address, last_size] = written[light.written_count - 1];
-        if (last_address + last_size == address) {
-            last_size += size;
+        const GPUVAddr last_end = last_address + last_size;
+        const GPUVAddr new_end = address + size;
+        if (address <= last_end && last_address <= new_end) {
+            const GPUVAddr merged_begin = (std::min)(last_address, address);
+            const GPUVAddr merged_end = (std::max)(last_end, new_end);
+            last_address = merged_begin;
+            last_size = static_cast<u32>(merged_end - merged_begin);
             return;
         }
     }

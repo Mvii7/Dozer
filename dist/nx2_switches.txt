@@ -71,6 +71,7 @@
 #EDEN_NX2_VERTEX_SKIP=0
 #EDEN_NX2_VERTEX_FAST=0
 #EDEN_NX2_SYNC_MEMO=0
+#EDEN_NX2_WRITTEN_MEMO=0
 #EDEN_NX2_VERTEX_CLEAN=0
 #EDEN_NX2_LIGHT_SYNC_SKIP=0
 #EDEN_NX2_FAST_PRIORITY_SCAN=0
@@ -188,6 +189,9 @@
 # the back is idle, once per 8 ms while it runs other work, at once when memory meets the word.
 # With GPU_PROFILE=1 the "Acquires without a drain" line counts them ("suspended without a drain").
 #EDEN_NX2_ACQUIRE_SUSPEND=0
+# ACQUIRE_SUSPEND_GEQ=0: a NotMet greater-or-equal semaphore acquire drains the split's back first
+# (Safe). Default: suspends without draining, as ACQUIRE_SUSPEND does for equal acquires.
+#EDEN_NX2_ACQUIRE_SUSPEND_GEQ=0
 # HLE_INDIRECT=0: run NVN's indexed indirect draw macro as it is, reading its records on the
 # CPU (default: one host indirect draw from the GPU-written records).
 #EDEN_NX2_HLE_INDIRECT=0
@@ -601,6 +605,12 @@
 #EDEN_NX2_MODE_DIAG_MAX=48
 #EDEN_NX2_VI2_DIAG=1
 #EDEN_NX2_VDEC_TRACE=1
+# VDEC_RECORDER=0: no in-memory record of the video decoder's last events, which is logged when
+# the game breaks (on by default; it costs microseconds per event while a video plays).
+#EDEN_NX2_VDEC_RECORDER=0
+# GUEST_RECORDER=0: no in-memory record of each guest thread's last SVCs and service requests,
+# which is logged for a thread that breaks (on by default; well under a microsecond per SVC).
+#EDEN_NX2_GUEST_RECORDER=0
 #EDEN_NX2_HID_DIAG=1
 #EDEN_NX2_INDIRECT_DIAG=1
 #EDEN_NX2_FRONT_DIAG=0
@@ -641,7 +651,10 @@
 #EDEN_NX2_STAGE_COMPUTE=0
 # FRONT_QMD (split front): mirrors QMD semaphore releases on the front thread so greater-or-equal
 # acquires can be satisfied without draining the back thread. Default: on (0: off).
+# FRONT_QMD_UPLOAD: overlays still-queued inline uploads onto QMD reads. Default: 1 (on), 0: off,
+# 2: shadow verify (logs mismatches against BC and buffer watermarks without affecting Signal).
 #EDEN_NX2_FRONT_QMD=0
+#EDEN_NX2_FRONT_QMD_UPLOAD=0
 # MACRO_DUMP=<n>: log the code of the macros called most and <n> of their calls (parameters, data
 # RAM, every write), for writing hand-made versions of them. Logging only.
 #EDEN_NX2_MACRO_DUMP=16

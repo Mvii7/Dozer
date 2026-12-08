@@ -340,6 +340,7 @@ jobs:
           -DVulkanUtilityLibraries_FORCE_BUNDLED=ON
           -DENABLE_UPDATE_CHECKER=ON
           -DUSE_DISCORD_PRESENCE=OFF
+          -Dzstd_FORCE_BUNDLED=ON
 
       - name: Build
         shell: bash
