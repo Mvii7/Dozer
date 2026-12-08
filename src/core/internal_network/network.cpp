@@ -32,7 +32,6 @@
 #include "common/settings.h"
 #include "core/internal_network/network.h"
 #include "core/internal_network/network_interface.h"
-#include "core/internal_network/nx2_online.h"
 #include "core/internal_network/sockets.h"
 #include "network/network.h"
 
@@ -750,21 +749,9 @@ std::variant<std::vector<AddrInfo>, GetAddrInfoError> GetAddressInfo(
     addrinfo hints{};
     hints.ai_family = AF_INET; // Switch only supports IPv4.
     addrinfo* addrinfo;
-    const bool online_host = Nx2Online::IsOnlineHost(host);
-    const char* const node = online_host ? "127.0.0.1" : host.c_str();
-    s32 gai_err = getaddrinfo(node, service.has_value() ? service->c_str() : nullptr, &hints, &addrinfo);
+    s32 gai_err = getaddrinfo(host.c_str(), service.has_value() ? service->c_str() : nullptr, &hints, &addrinfo);
     if (gai_err != 0) {
         return TranslateGetAddrInfoErrorFromNative(gai_err);
-    }
-    if (Nx2Online::LoopbackOnly()) {
-        for (auto* current = addrinfo; current; current = current->ai_next) {
-            const auto* in = reinterpret_cast<sockaddr_in*>(current->ai_addr);
-            if (!Nx2Online::IsLoopback(TranslateIPv4(in->sin_addr))) {
-                freeaddrinfo(addrinfo);
-                LOG_WARNING(Network, "Blocked lookup of {} (loopback only)", host);
-                return GetAddrInfoError::NONAME;
-            }
-        }
     }
     std::vector<AddrInfo> ret;
     for (auto* current = addrinfo; current; current = current->ai_next) {
@@ -908,15 +895,6 @@ std::pair<SocketBase::AcceptResult, Errno> Socket::Accept() {
 }
 
 Errno Socket::Connect(SockAddrIn addr_in) {
-    if (const auto server = Nx2Online::RedirectServer();
-        server && addr_in.ip == IPv4Address{127, 0, 0, 1} && addr_in.portno == 443) {
-        addr_in.ip = server->first;
-        addr_in.portno = server->second;
-    }
-    if (Nx2Online::LoopbackOnly() && !Nx2Online::IsLoopback(addr_in.ip)) {
-        LOG_WARNING(Network, "Refused connect to a non-loopback address (loopback only)");
-        return Errno::CONNREFUSED;
-    }
     const sockaddr host_addr_in = TranslateFromSockAddrIn(addr_in);
     if (connect(fd, &host_addr_in, sizeof(host_addr_in)) != SOCKET_ERROR) {
         return Errno::SUCCESS;
@@ -1039,10 +1017,6 @@ std::pair<s32, Errno> Socket::Send(std::span<const u8> message, int flags) {
 std::pair<s32, Errno> Socket::SendTo(u32 flags, std::span<const u8> message,
                                      const SockAddrIn* addr) {
     ASSERT(flags == 0);
-
-    if (addr && Nx2Online::LoopbackOnly() && !Nx2Online::IsLoopback(addr->ip)) {
-        return {-1, Errno::NETUNREACH};
-    }
 
     const sockaddr* to = nullptr;
     const int to_len = addr ? sizeof(sockaddr) : 0;

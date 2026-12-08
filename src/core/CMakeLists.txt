@@ -1148,8 +1148,6 @@ add_library(core STATIC
     internal_network/emu_net_state.h
     internal_network/network.cpp
     internal_network/network.h
-    internal_network/nx2_online.cpp
-    internal_network/nx2_online.h
     internal_network/network_interface.cpp
     internal_network/network_interface.h
     internal_network/socket_proxy.cpp

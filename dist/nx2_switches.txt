@@ -664,12 +664,3 @@
 #EDEN_NX2_PROBE_FRONT_US=100
 # AUTO_INPUT_FILE=<file>: timed presses on a virtual pad. AUTO_EXIT=<s>[@boot|@present|@album]:
 # close the window that many seconds later (dozer-cli, for unattended measuring).
-# ONLINE_HOSTS=a.net,b.com: these names (and subdomains) resolve to 127.0.0.1 and skip the console-name
-# block list. ONLINE_SERVER=<ip>:<port>: guest TCP connects to 127.0.0.1:443 go there instead.
-# ONLINE_CA=<file>: DER or PEM certificate trusted for TLS and put in the guest certificate store.
-# LOOPBACK_ONLY=1: other names fail to resolve and non-loopback connects/sends are refused.
-# Without ONLINE_HOSTS none of these change anything. Set by the playDB-CNT launcher.
-#EDEN_NX2_ONLINE_HOSTS=npln.srv.nintendo.net
-#EDEN_NX2_ONLINE_SERVER=127.0.0.1:18443
-#EDEN_NX2_ONLINE_CA=ca.der
-#EDEN_NX2_LOOPBACK_ONLY=1

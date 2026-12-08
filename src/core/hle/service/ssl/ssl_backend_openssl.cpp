@@ -17,7 +17,6 @@
 
 #include "core/hle/service/ssl/ssl_backend.h"
 #include "core/internal_network/network.h"
-#include "core/internal_network/nx2_online.h"
 #include "core/internal_network/sockets.h"
 
 #ifdef YUZU_BUNDLED_OPENSSL
@@ -45,22 +44,6 @@ Result CheckOpenSSLErrors();
 void OneTimeInit();
 void OneTimeInitLogFile();
 bool OneTimeInitBIO();
-
-// Trusts the certificate named by EDEN_NX2_ONLINE_CA (the launcher's local server).
-inline void AddOnlineCa(SSL_CTX* ctx) {
-    const auto& der = Network::Nx2Online::CaCertificateDer();
-    if (der.empty()) {
-        return;
-    }
-    const unsigned char* data = der.data();
-    X509* cert = d2i_X509(nullptr, &data, static_cast<long>(der.size()));
-    if (cert == nullptr) {
-        LOG_WARNING(Service_SSL, "EDEN_NX2_ONLINE_CA is not a valid certificate");
-        return;
-    }
-    X509_STORE_add_cert(SSL_CTX_get_cert_store(ctx), cert);
-    X509_free(cert);
-}
 
 #ifdef YUZU_BUNDLED_OPENSSL
 // This is ported from httplib
@@ -142,9 +125,6 @@ public:
         LoadCaCertStore(ssl_ctx, kCert, sizeof(kCert));
 #endif
         std::call_once(one_time_init_flag, OneTimeInit);
-        if (one_time_init_success) {
-            AddOnlineCa(ssl_ctx);
-        }
 
         if (!one_time_init_success) {
             LOG_ERROR(Service_SSL,
