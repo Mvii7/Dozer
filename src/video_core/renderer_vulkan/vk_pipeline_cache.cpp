@@ -473,8 +473,7 @@ std::chrono::microseconds GetTranslationWaitBudget() {
 
 // EDEN_NX2_ASYNC_SKIP: what a native (Switch 2) draw does when its pipeline is still compiling.
 // Unset: waits for it within a per-frame budget, then is skipped. =0 waits in full (before 0.1.7);
-// =1 is skipped at once (Selevet 8b076b167f). Yoshi and the Mysterious Book waits in full by
-// default: its book renders each page into a texture once, and a skipped draw left it black.
+// =1 is skipped at once (Selevet 8b076b167f).
 PipelineCache::NativeDrawWait GetNativeDrawWait() {
     const char* const value = std::getenv("EDEN_NX2_ASYNC_SKIP");
     if (value != nullptr && value[0] == '0') {
@@ -482,9 +481,6 @@ PipelineCache::NativeDrawWait GetNativeDrawWait() {
     }
     if (value != nullptr && value[0] == '1') {
         return PipelineCache::NativeDrawWait::Skip;
-    }
-    if (value == nullptr && Settings::GetCurrentProgramID() == 0x0400245021D2C000ULL) {
-        return PipelineCache::NativeDrawWait::Full;
     }
     return PipelineCache::NativeDrawWait::Bounded;
 }
@@ -1235,8 +1231,7 @@ bool PipelineCache::CanSkipNativeDraw() {
     // every frame. Others can build a texture used later: Mario Kart World bakes its terrain once
     // with depth-tested draws (Lichii b7980efd7), so a target first written this frame waits.
     const auto& regs = maxwell3d->regs;
-    if (native_draw_wait == NativeDrawWait::Full || regs.zeta_enable == 0 ||
-        regs.depth_test_enable == 0) {
+    if (regs.zeta_enable == 0 || regs.depth_test_enable == 0) {
         return false;
     }
     const u32 count = std::min<u32>(regs.rt_control.count, Maxwell::NumRenderTargets);
