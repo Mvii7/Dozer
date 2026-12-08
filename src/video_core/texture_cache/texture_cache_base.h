@@ -25,14 +25,19 @@
 #include <boost/container/static_vector.hpp>
 #include <queue>
 
+#include "common/alignment.h"
 #include "common/common_types.h"
 #include "common/spin_recursive_mutex.h"
 #include "common/hash.h"
 #include "common/literals.h"
 #include "common/lru_cache.h"
+#include "common/range_sets.h"
+#include "common/range_sets.inc"
+#include "common/settings.h"
 #include <ranges>
 #include "common/scratch_buffer.h"
 #include "common/slot_vector.h"
+#include "core/device_memory_manager.h"
 #include "video_core/texture_cache/pending_download.h"
 #include "common/thread_worker.h"
 #include "video_core/compatible_formats.h"
@@ -684,6 +689,62 @@ private:
     Common::ScratchBuffer<u8> swizzle_data_buffer;
     Common::ScratchBuffer<u8> unswizzle_data_buffer;
 
+    /// Lock-free software read traps when reactive flushing is enabled.
+    [[nodiscard]] static bool SoftwareReadTrapsActive() noexcept {
+        static const bool disabled = [] {
+            const char* value = ::Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_TRAPS");
+            return value != nullptr && value[0] == '0';
+        }();
+        return !disabled && Settings::values.use_reactive_flushing.GetValue();
+    }
+
+    void ForgetReadTraps(DAddr cpu_addr, u64 size) {
+        if (!SoftwareReadTrapsActive() || size == 0 || cpu_addr >= ~(1ULL << 40)) {
+            return;
+        }
+        const DAddr begin = Common::AlignDown(cpu_addr, Core::DEVICE_PAGESIZE);
+        const DAddr end = Common::AlignUp(cpu_addr + size, Core::DEVICE_PAGESIZE);
+        read_trapped_ranges.Subtract(begin, end - begin);
+    }
+
+    void ArmReadTraps(DAddr cpu_addr, u64 size) {
+        if (!SoftwareReadTrapsActive() || size == 0 || cpu_addr >= ~(1ULL << 40)) {
+            return;
+        }
+        const DAddr begin = Common::AlignDown(cpu_addr, Core::DEVICE_PAGESIZE);
+        const DAddr end = Common::AlignUp(cpu_addr + size, Core::DEVICE_PAGESIZE);
+        DAddr next = begin;
+        bool any = false;
+        read_trapped_ranges.ForEachInRange(begin, end - begin, [&](DAddr lower, DAddr upper) {
+            if (lower > next) {
+                device_memory.ArmReadTraps(next, lower - next);
+                any = true;
+            }
+            next = (std::max)(next, upper);
+        });
+        if (next < end) {
+            device_memory.ArmReadTraps(next, end - next);
+            any = true;
+        }
+        if (any) {
+            read_trapped_ranges.Add(begin, end - begin);
+        }
+    }
+
+    void ArmImageReadTraps(ImageBase& image) {
+        if (!SoftwareReadTrapsActive() || False(image.flags & ImageFlagBits::Tracked)) {
+            return;
+        }
+        if (False(image.flags & ImageFlagBits::Sparse)) {
+            ArmReadTraps(image.cpu_addr, image.guest_size_bytes);
+            return;
+        }
+        ForEachSparseSegment(image,
+                             [this]([[maybe_unused]] GPUVAddr gpu_addr, DAddr cpu_addr,
+                                    size_t size) { ArmReadTraps(cpu_addr, size); });
+    }
+
+    Common::RangeSet<DAddr> read_trapped_ranges;
     u64 modification_tick = 0;
     u64 frame_tick = 0;
     /// EDEN_NX2_READ_LATCH_AGE (0: off; nx2_reactive_flush.h)

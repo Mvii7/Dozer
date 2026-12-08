@@ -582,6 +582,29 @@ public:
                !AsyncBufferDownloads();
     }
 
+    /// Lock-free software read traps when reactive flushing is enabled: filters cached CPU reads
+    /// to GPU-written pages without VirtualProtect syscalls or hardware page faults.
+    [[nodiscard]] bool SoftwareReadTrapsActive() const {
+        static const bool disabled = [] {
+            const char* value = std::getenv("EDEN_NX2_READ_TRAPS");
+            return value != nullptr && value[0] == '0';
+        }();
+        return !disabled && Settings::values.use_reactive_flushing.GetValue() &&
+               !AsyncBufferDownloads();
+    }
+
+    /// On Switch 2 with software read traps active, skip eager fence copy-backs and flush
+    /// GPU-written buffer pages on demand via async read-back (EDEN_NX2_SW_TRAP_COPYBACK=1
+    /// re-enables eager fence copy-backs).
+    [[nodiscard]] bool SkipFenceCopyBackForSwTraps() const {
+        static const bool force_copyback = [] {
+            const char* value = std::getenv("EDEN_NX2_SW_TRAP_COPYBACK");
+            return value != nullptr && value[0] == '1';
+        }();
+        return !force_copyback && SoftwareReadTrapsActive() &&
+               Tegra::g_nx2_ampere.load(std::memory_order_relaxed);
+    }
+
     /// EDEN_NX2_RX_COALESCE: a fence leaves the copies back pending so far for a later one; they
     /// are kept apart, so reads that fetch them count (NoteDeferredRead).
     void DeferCopyBacks();
@@ -1077,6 +1100,10 @@ private:
             uncommitted_gpu_modified_ranges.Add(addr, size);
             return true;
         }
+        if (SkipFenceCopyBackForSwTraps()) {
+            ArmReadTraps(addr, size, from);
+            return false;
+        }
         bool queued = false;
         if (!read_back_pages.empty() && SkipEarlyCopyBack()) [[unlikely]] {
             // EDEN_NX2_EARLY_SKIP_COPYBACK: early downloads bring these pages, and a read they
@@ -1099,7 +1126,7 @@ private:
                 uncommitted_gpu_modified_ranges.Add(start, end - start);
             });
         }
-        if (ReadTrapsActive()) {
+        if (ReadTrapsActive() || SoftwareReadTrapsActive()) {
             ArmReadTraps(addr, size, from);
         }
         return queued;
