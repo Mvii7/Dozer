@@ -1923,6 +1923,19 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         return;
     }
     Common::Nx2SlowFrame::Timer slow_timer{Common::Nx2SlowFrame::Counter::UploadNs};
+    if (True(image.flags & ImageFlagBits::GpuModified)) [[unlikely]] {
+        // Guest memory may not hold what the GPU drew here: this upload can replace it.
+        static u64 overwrites = 0;
+        ++overwrites;
+        if (overwrites <= 32 || (overwrites & (overwrites - 1)) == 0) {
+            LOG_INFO(HW_GPU,
+                     "GPU-drawn image {:#x} {}x{} format {} re-uploaded from guest memory "
+                     "(frame {}, {} aliases, partial {}, {} so far)",
+                     image.gpu_addr, image.info.size.width, image.info.size.height,
+                     static_cast<u32>(image.info.format), frame_tick, image.aliased_images.size(),
+                     !image.partial_dirty_pages.empty(), overwrites);
+        }
+    }
     image.first_gpu_write_frame = 0;
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::TextureUpload};
 
