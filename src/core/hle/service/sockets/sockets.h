@@ -22,6 +22,7 @@ enum class Errno : u32 {
     INVAL = 22,
     MFILE = 24,
     PIPE = 32,
+    OPNOTSUPP = 45,
     MSGSIZE = 90,
     AFNOSUPPORT = 97,
     CONNABORTED = 103,
