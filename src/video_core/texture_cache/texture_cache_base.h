@@ -302,9 +302,11 @@ public:
     /// Remove images in a region
     void UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size);
 
-    bool CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& dst,
-                         const Tegra::Engines::Fermi2D::Surface& src,
-                         const Tegra::Engines::Fermi2D::Config& copy);
+    /// nullopt: not a slice copy between volumes. false: the volumes are not cached, the 2D
+    /// engine copies it in guest memory.
+    std::optional<bool> CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& dst,
+                                        const Tegra::Engines::Fermi2D::Surface& src,
+                                        const Tegra::Engines::Fermi2D::Config& copy);
 
     /// Blit an image with the given parameters
     bool BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,

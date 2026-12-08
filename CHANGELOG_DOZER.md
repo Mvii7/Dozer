@@ -31,6 +31,10 @@ and `=0` brings back the 2.0.0 code path.
 
 - 2D-engine blits between 3D surfaces copy the addressed depth slice instead of asserting
   `Source depth is not one` (Orchid `87af602bd1`, Lichii `e911b4b29`; Orbitals' opening cutscene).
+  When the texture cache holds no volumes for them, the slice's GOBs are copied in guest memory.
+- A native QMD whose grid exceeds 2^24 workgroups is skipped and logged (captured words and what
+  memory holds now) instead of keeping the host GPU busy for good: Orbitals' freeze was a copy
+  shader launched with an 8717x3411x3412 grid.
 
 ## Dozer 0.2.7 (`v0.2.7`)
 
