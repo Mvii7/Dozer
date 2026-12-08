@@ -3228,8 +3228,14 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             }
             // The return PC is moved into the link register before the call, not always right
             // before it: find that MOV with no write to its register in between.
+            // EDEN_NX2_HOISTED_CALL=1 looks past the instruction before the CALL (off: the
+            // device was lost after this landed, under investigation).
+            static const bool hoisted_call = [] {
+                const char* value = std::getenv("EDEN_NX2_HOISTED_CALL");
+                return value != nullptr && value[0] == '1';
+            }();
             std::optional<u32> link_reg;
-            for (u32 prior = index; prior-- > 0;) {
+            for (u32 prior = index; prior-- > 0 && (hoisted_call || prior + 1 == index);) {
                 const Instruction& candidate = code[prior];
                 if ((candidate.words[0] & ~0x00ff0000U) == 0x00007802 &&
                     candidate.words[1] == (index + 1) * 16 && candidate.words[2] == 0xf00) {
