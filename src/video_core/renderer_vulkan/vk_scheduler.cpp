@@ -108,9 +108,13 @@ void Scheduler::WaitWorker() {
         std::unique_lock ql{queue_mutex};
         // DispatchWork may have left chunks queued for the sleeping worker (EDEN_NX2_NOTIFY_LAZY).
         if (worker_waiting && !work_queue.empty()) {
-            event_cv.notify_all();
+            work_cv.notify_one();
         }
-        event_cv.wait(ql, [this] { return work_queue.empty(); });
+        if (!work_queue.empty()) {
+            ++waiters_waiting;
+            empty_cv.wait(ql, [this] { return work_queue.empty(); });
+            --waiters_waiting;
+        }
     }
 
     // Now wait for execution to finish.
@@ -140,7 +144,7 @@ void Scheduler::DispatchWork() {
             wake = worker_waiting && (urgent || work_queue.size() >= lazy_depth);
         }
         if (wake) {
-            event_cv.notify_all();
+            work_cv.notify_one();
         }
         ++dispatch_count;
         wake_count += wake ? 1 : 0;
@@ -353,7 +357,9 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
 
         work = std::move(work_queue.front());
         work_queue.pop();
-        event_cv.notify_all();
+        if (waiters_waiting != 0 && work_queue.empty()) {
+            empty_cv.notify_all();
+        }
         return true;
     }};
 
@@ -364,7 +370,7 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
             std::unique_lock lk{queue_mutex};
 
             // Wait for work.
-            event_cv.wait(lk, stop_token, [&] {
+            work_cv.wait(lk, stop_token, [&] {
                 worker_waiting = !TryPopQueue(work);
                 return !worker_waiting;
             });

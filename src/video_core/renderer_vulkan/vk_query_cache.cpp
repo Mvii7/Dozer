@@ -13,6 +13,7 @@
 #include "common/container/unordered_map.h"
 #include <utility>
 #include <vector>
+#include <boost/container/small_vector.hpp>
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "common/bit_util.h"
 #include "common/common_types.h"
@@ -1693,6 +1694,48 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
     // EDEN_NX2_ASYNC_READBACK: the copies below are GPU writes the buffer cache doesn't record.
     for (const auto& value : values) {
         impl->buffer_cache.OutdateReadDownloads(value.address, value.size);
+    }
+
+    if constexpr (SyncValuesType::GeneratesBaseBuffer) {
+        bool can_inline = true;
+        for (size_t i = 0; i < values.size(); i++) {
+            const size_t which_copy = impl->redirect_cache[i];
+            const VkDeviceSize dst_offset = impl->buffers_to_upload_to[which_copy].second +
+                                            values[i].address -
+                                            impl->little_cache[which_copy].first;
+            if (values[i].size == 0 || values[i].size > 8 || (values[i].size & 3) != 0 ||
+                (dst_offset & 3) != 0) {
+                can_inline = false;
+                break;
+            }
+        }
+        if (can_inline) {
+            struct InlineUpdate {
+                VkBuffer buffer;
+                VkDeviceSize offset;
+                u32 size;
+                u64 value;
+            };
+            boost::container::small_vector<InlineUpdate, 8> updates;
+            updates.reserve(values.size());
+            for (size_t i = 0; i < values.size(); i++) {
+                const size_t which_copy = impl->redirect_cache[i];
+                const VkDeviceSize dst_offset = impl->buffers_to_upload_to[which_copy].second +
+                                                values[i].address -
+                                                impl->little_cache[which_copy].first;
+                u64 val{};
+                std::memcpy(&val, &values[i].value, values[i].size);
+                updates.push_back({impl->buffers_to_upload_to[which_copy].first, dst_offset,
+                                   static_cast<u32>(values[i].size), val});
+            }
+            impl->scheduler.RequestOutsideRenderPassOperationContext();
+            impl->scheduler.Record([updates = std::move(updates)](vk::CommandBuffer cmdbuf) {
+                for (const auto& upd : updates) {
+                    cmdbuf.UpdateBuffer(upd.buffer, upd.offset, upd.size, &upd.value);
+                }
+            });
+            return;
+        }
     }
 
     VkBuffer src_buffer;

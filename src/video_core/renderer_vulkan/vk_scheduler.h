@@ -437,9 +437,11 @@ private:
     std::mutex execution_mutex;
     std::mutex reserve_mutex;
     std::mutex queue_mutex;
-    std::condition_variable_any event_cv;
+    std::condition_variable_any work_cv;
+    std::condition_variable empty_cv;
     bool compute_writes_pending{};
     bool worker_waiting{}; ///< The worker is waiting for work (guarded by queue_mutex)
+    u32 waiters_waiting{}; ///< Threads waiting in WaitWorker (guarded by queue_mutex)
     bool wake_next_dispatch{}; ///< The last dispatched chunk was a submission (recording thread)
     u32 dispatch_count{};      ///< Dispatched chunks (recording thread, for the wake log)
     u32 wake_count{};          ///< Worker wakes since the last wake log (recording thread)
