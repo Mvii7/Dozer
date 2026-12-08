@@ -22,6 +22,7 @@ enum class Errno : u32 {
     INVAL = 22,
     MFILE = 24,
     PIPE = 32,
+    OPNOTSUPP = 45,
     MSGSIZE = 90,
     AFNOSUPPORT = 97,
     CONNABORTED = 103,
@@ -188,6 +189,9 @@ enum class SocketLevel : u32 {
     TCP = 6,
     SOCKET = 0xffff, // i.e. SOL_SOCKET
 };
+
+/// TCP_NODELAY at SocketLevel::TCP.
+constexpr u32 TcpOptNoDelay = 0x1;
 
 enum class OptName : u32 {
     REUSEADDR = 0x4,

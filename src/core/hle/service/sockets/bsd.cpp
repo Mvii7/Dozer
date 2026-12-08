@@ -6,6 +6,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
+#include <optional>
+#include <span>
 #include <memory>
 #include <utility>
 #include <vector>
@@ -53,6 +56,127 @@ template <typename T>
 void PutValue(std::span<u8> buffer, const T& t) {
     std::memcpy(buffer.data(), &t, (std::min)(sizeof(T), buffer.size()));
 }
+
+/// Opens a non-blocking host loopback UDP socket connected to its own address, so that it receives
+/// what it sends and a host poll sees it as readable once something is queued.
+Network::Errno OpenSignalSocket(Network::Socket& socket) {
+    Network::Errno host_errno =
+        socket.Initialize(Network::Domain::INET, Network::Type::DGRAM, Network::Protocol::UDP);
+    if (host_errno != Network::Errno::SUCCESS) {
+        return host_errno;
+    }
+    host_errno = socket.Bind(Network::SockAddrIn{
+        .family = Network::Domain::INET,
+        .ip = {127, 0, 0, 1},
+        .portno = 0,
+    });
+    if (host_errno != Network::Errno::SUCCESS) {
+        return host_errno;
+    }
+    const auto [address, name_errno] = socket.GetSockName();
+    if (name_errno != Network::Errno::SUCCESS) {
+        return name_errno;
+    }
+    host_errno = socket.Connect(address);
+    if (host_errno != Network::Errno::SUCCESS) {
+        return host_errno;
+    }
+    return socket.SetNonBlock(true);
+}
+
+/// nn::socket::EventFdFlags
+constexpr u32 EVENT_FD_FLAG_SEMAPHORE = 1;
+constexpr u32 EVENT_FD_FLAG_NONBLOCK = 4;
+
+/// recvmmsg flag: receive without waiting after the first message.
+constexpr u32 FLAG_MSG_WAITFORONE = 0x80000;
+/// sendmmsg flag: raise no SIGPIPE, which the host send never does here.
+constexpr u32 FLAG_MSG_NOSIGNAL = 0x20000;
+
+/// The serialized messages of RecvMMsg or SendMMsg, from their in/out buffer; empty if unreadable.
+std::vector<u8> ReadMessages(HLERequestContext& ctx) {
+    std::vector<u8> messages;
+    if (!ctx.BufferDescriptorB().empty()) {
+        const auto& buffer = ctx.BufferDescriptorB()[0];
+        messages.resize(buffer.Size());
+        if (!ctx.GetMemory().ReadBlock(buffer.Address(), messages.data(), messages.size())) {
+            messages.clear();
+        }
+    }
+    return messages;
+}
+
+/// The fields of a message serialized for RecvMMsg or SendMMsg, in its buffer.
+struct SerializedMessage {
+    std::span<u8> name;
+    std::span<u8> control;
+    std::span<u8> msg_flags;
+    std::span<u8> msg_len;
+};
+
+/// Takes the fields of the messages serialized for RecvMMsg or SendMMsg, in order.
+class MessageParser {
+public:
+    explicit MessageParser(std::span<u8> buffer_) : buffer{buffer_} {}
+
+    /// The next size bytes; nullopt, taking nothing, if fewer are left.
+    std::optional<std::span<u8>> Take(u64 size) {
+        if (buffer.size() - offset < size) {
+            return std::nullopt;
+        }
+        const std::span<u8> field = buffer.subspan(offset, static_cast<size_t>(size));
+        offset += static_cast<size_t>(size);
+        return field;
+    }
+
+    /// The next field after its size, a u64 for size_width 8 and a u32 otherwise.
+    std::optional<std::span<u8>> TakeSized(size_t size_width) {
+        const auto size_field = Take(size_width);
+        if (!size_field) {
+            return std::nullopt;
+        }
+        return Take(size_width == sizeof(u64) ? GetValue<u64>(*size_field)
+                                              : GetValue<u32>(*size_field));
+    }
+
+    /// The next message, with its iovs put in iovs; nullopt if the buffer ends first. Its layout:
+    /// a u32 name size and the name, a u32 iov count and each iov as a u64 size and its data, a
+    /// u32 control size and the control data, then u32 msg_flags and u32 msg_len.
+    std::optional<SerializedMessage> TakeMessage(std::vector<std::span<u8>>& iovs) {
+        iovs.clear();
+        const auto name = TakeSized(sizeof(u32));
+        const auto iov_count = name ? Take(sizeof(u32)) : std::nullopt;
+        if (!iov_count) {
+            return std::nullopt;
+        }
+        // Each iov takes at least its size field, so a count past what the buffer holds fails
+        // the parse instead of growing iovs past the buffer's size.
+        const u32 count = GetValue<u32>(*iov_count);
+        for (u32 index = 0; index < count; ++index) {
+            const auto iov = TakeSized(sizeof(u64));
+            if (!iov) {
+                return std::nullopt;
+            }
+            iovs.push_back(*iov);
+        }
+        const auto control = TakeSized(sizeof(u32));
+        const auto msg_flags = control ? Take(sizeof(u32)) : std::nullopt;
+        const auto msg_len = msg_flags ? Take(sizeof(u32)) : std::nullopt;
+        if (!msg_len) {
+            return std::nullopt;
+        }
+        return SerializedMessage{
+            .name = *name,
+            .control = *control,
+            .msg_flags = *msg_flags,
+            .msg_len = *msg_len,
+        };
+    }
+
+private:
+    std::span<u8> buffer;
+    size_t offset = 0;
+};
 
 } // Anonymous namespace
 
@@ -144,6 +268,53 @@ void BSD_USA::SendToWork::Execute(BSD_USA* bsd) {
 }
 
 void BSD_USA::SendToWork::Response(HLERequestContext& ctx) {
+    IPC::ResponseBuilder rb{ctx, 4};
+    rb.Push(ResultSuccess);
+    rb.Push<s32>(ret);
+    rb.PushEnum(bsd_errno);
+}
+
+void BSD_USA::ReadWork::Execute(BSD_USA* bsd) {
+    std::tie(ret, bsd_errno) = bsd->ReadImpl(fd, message);
+}
+
+void BSD_USA::ReadWork::Response(HLERequestContext& ctx) {
+    if (ret > 0) {
+        ctx.WriteBuffer(message);
+    }
+
+    IPC::ResponseBuilder rb{ctx, 4};
+    rb.Push(ResultSuccess);
+    rb.Push<s32>(ret);
+    rb.PushEnum(bsd_errno);
+}
+
+void BSD_USA::RecvMMsgWork::Execute(BSD_USA* bsd) {
+    std::tie(ret, bsd_errno) = bsd->RecvMMsgImpl(fd, vlen, flags, messages);
+}
+
+void BSD_USA::RecvMMsgWork::Response(HLERequestContext& ctx) {
+    // The reply carries the received messages.
+    if (ret > 0) {
+        ctx.WriteBuffer(messages);
+    }
+
+    IPC::ResponseBuilder rb{ctx, 4};
+    rb.Push(ResultSuccess);
+    rb.Push<s32>(ret);
+    rb.PushEnum(bsd_errno);
+}
+
+void BSD_USA::SendMMsgWork::Execute(BSD_USA* bsd) {
+    std::tie(ret, bsd_errno) = bsd->SendMMsgImpl(fd, vlen, flags, messages);
+}
+
+void BSD_USA::SendMMsgWork::Response(HLERequestContext& ctx) {
+    // msg_len of each sent message was filled in.
+    if (ret > 0) {
+        ctx.WriteBuffer(messages);
+    }
+
     IPC::ResponseBuilder rb{ctx, 4};
     rb.Push(ResultSuccess);
     rb.Push<s32>(ret);
@@ -440,6 +611,56 @@ void BSD_USA::SendTo(HLERequestContext& ctx) {
                      });
 }
 
+void BSD_USA::RecvMMsg(HLERequestContext& ctx) {
+    // The timeout is a timespec at its 8-byte alignment.
+    struct InputParameters {
+        s32 fd;
+        u32 vlen;
+        u32 flags;
+        u32 reserved;
+        s64 timeout_seconds;
+        s64 timeout_nanoseconds;
+    };
+    static_assert(sizeof(InputParameters) == 0x20);
+
+    IPC::RequestParser rp{ctx};
+    const auto input = rp.PopRaw<InputParameters>();
+
+    // The messages arrive serialized in the in/out buffer, which takes the received ones back.
+    std::vector<u8> messages = ReadMessages(ctx);
+
+    LOG_DEBUG(Service, "called. fd={} vlen={} flags={:#x} timeout={}s+{}ns len={}", input.fd,
+              input.vlen, input.flags, input.timeout_seconds, input.timeout_nanoseconds,
+              messages.size());
+
+    ExecuteWork(ctx, RecvMMsgWork{
+                         .fd = input.fd,
+                         .vlen = input.vlen,
+                         .flags = input.flags,
+                         .messages = std::move(messages),
+                     });
+}
+
+void BSD_USA::SendMMsg(HLERequestContext& ctx) {
+    IPC::RequestParser rp{ctx};
+    const s32 fd = rp.Pop<s32>();
+    const u32 vlen = rp.Pop<u32>();
+    const u32 flags = rp.Pop<u32>();
+
+    // The messages arrive serialized in the in/out buffer, which takes their msg_len back.
+    std::vector<u8> messages = ReadMessages(ctx);
+
+    LOG_DEBUG(Service, "called. fd={} vlen={} flags={:#x} len={}", fd, vlen, flags,
+              messages.size());
+
+    ExecuteWork(ctx, SendMMsgWork{
+                         .fd = fd,
+                         .vlen = vlen,
+                         .flags = flags,
+                         .messages = std::move(messages),
+                     });
+}
+
 void BSD_USA::Write(HLERequestContext& ctx) {
     IPC::RequestParser rp{ctx};
     const s32 fd = rp.Pop<s32>();
@@ -457,12 +678,12 @@ void BSD_USA::Read(HLERequestContext& ctx) {
     IPC::RequestParser rp{ctx};
     const s32 fd = rp.Pop<s32>();
 
-    LOG_WARNING(Service, "(STUBBED) called. fd={} len={}", fd, ctx.GetWriteBufferSize());
+    LOG_DEBUG(Service, "called. fd={} len={}", fd, ctx.GetWriteBufferSize());
 
-    IPC::ResponseBuilder rb{ctx, 4};
-    rb.Push(ResultSuccess);
-    rb.Push<u32>(0); // ret
-    rb.Push<u32>(0); // bsd errno
+    ExecuteWork(ctx, ReadWork{
+                         .fd = fd,
+                         .message = std::vector<u8>(ctx.GetWriteBufferSize()),
+                     });
 }
 
 void BSD_USA::Close(HLERequestContext& ctx) {
@@ -517,13 +738,24 @@ void BSD_USA::DuplicateSocket(HLERequestContext& ctx) {
 }
 
 void BSD_USA::EventFd(HLERequestContext& ctx) {
+    // The flags come first in the request; initval follows at its 8-byte alignment.
+    struct InputParameters {
+        u32 flags;
+        u64 initval;
+    };
+    static_assert(sizeof(InputParameters) == 0x10);
+
     IPC::RequestParser rp{ctx};
-    const u64 initval = rp.Pop<u64>();
-    const u32 flags = rp.Pop<u32>();
+    const auto input = rp.PopRaw<InputParameters>();
 
-    LOG_WARNING(Service, "(STUBBED) called. initval={}, flags={}", initval, flags);
+    LOG_DEBUG(Service, "called. initval={} flags={:#x}", input.initval, input.flags);
 
-    BuildErrnoResponse(ctx, Errno::SUCCESS);
+    const auto [fd, bsd_errno] = EventFdImpl(input.initval, input.flags);
+
+    IPC::ResponseBuilder rb{ctx, 4};
+    rb.Push(ResultSuccess);
+    rb.Push<s32>(fd);
+    rb.PushEnum(bsd_errno);
 }
 
 template <typename Work>
@@ -803,12 +1035,30 @@ Errno BSD_USA::GetSockOptImpl(s32 fd, u32 level, OptName optname, std::vector<u8
         return Errno::BADF;
     }
 
-    if (level != static_cast<u32>(SocketLevel::SOCKET)) {
-        UNIMPLEMENTED_MSG("Unknown getsockopt level");
-        return Errno::SUCCESS;
+    Network::SocketBase* const socket = descriptor->socket.get();
+
+    // gRPC sets TCP_NODELAY on each connection and closes the socket unless it reads back as set.
+    if (level == static_cast<u32>(SocketLevel::TCP) &&
+        static_cast<u32>(optname) == TcpOptNoDelay) {
+        const auto [enabled, getsockopt_err] = socket->GetNoDelay();
+        optval.resize((std::min)(optval.size(), sizeof(u32)));
+        PutValue(optval, u32{enabled ? 1U : 0U});
+        return Translate(getsockopt_err);
     }
 
-    Network::SocketBase* const socket = descriptor->socket.get();
+    // An option the host does not report reads back what the guest set (gRPC also reads back
+    // SO_REUSEADDR, and Splatoon 3 an 8-byte 0x80000001), or is left empty if never set.
+    const auto read_stored = [&] {
+        if (!socket->LoadOption(level, static_cast<u32>(optname), optval)) {
+            LOG_WARNING(Service, "(STUBBED) getsockopt level={:#x} optname={:#x} was never set",
+                        level, static_cast<u32>(optname));
+        }
+        return Errno::SUCCESS;
+    };
+
+    if (level != static_cast<u32>(SocketLevel::SOCKET)) {
+        return read_stored();
+    }
 
     switch (optname) {
     case OptName::ERROR_: {
@@ -824,8 +1074,7 @@ Errno BSD_USA::GetSockOptImpl(s32 fd, u32 level, OptName optname, std::vector<u8
         return Translate(getsockopt_err);
     }
     default:
-        UNIMPLEMENTED_MSG("Unimplemented optname={}", optname);
-        return Errno::SUCCESS;
+        return read_stored();
     }
 }
 
@@ -835,12 +1084,22 @@ Errno BSD_USA::SetSockOptImpl(s32 fd, u32 level, OptName optname, std::span<cons
         return Errno::BADF;
     }
 
+    Network::SocketBase* const socket = descriptor->socket.get();
+    if (level == static_cast<u32>(SocketLevel::TCP) &&
+        static_cast<u32>(optname) == TcpOptNoDelay) {
+        if (optval.size() < sizeof(u32)) {
+            return Errno::INVAL;
+        }
+        socket->StoreOption(level, static_cast<u32>(optname), optval);
+        return Translate(socket->SetNoDelay(GetValue<u32>(optval) != 0));
+    }
+
+    socket->StoreOption(level, static_cast<u32>(optname), optval);
+
     if (level != static_cast<u32>(SocketLevel::SOCKET)) {
         LOG_WARNING(Service, "(STUBBED) setsockopt with level={}, optname={}", level, optname);
         return Errno::SUCCESS;
     }
-
-    Network::SocketBase* const socket = descriptor->socket.get();
 
     if (optname == OptName::LINGER) {
         ASSERT(optval.size() == sizeof(Linger));
@@ -848,6 +1107,21 @@ Errno BSD_USA::SetSockOptImpl(s32 fd, u32 level, OptName optname, std::span<cons
         ASSERT(linger.onoff == 0 || linger.onoff == 1);
 
         return Translate(socket->SetLinger(linger.onoff != 0, linger.linger));
+    }
+
+    switch (optname) {
+    case OptName::REUSEADDR:
+    case OptName::KEEPALIVE:
+    case OptName::BROADCAST:
+    case OptName::SNDBUF:
+    case OptName::RCVBUF:
+    case OptName::SNDTIMEO:
+    case OptName::RCVTIMEO:
+    case OptName::NOSIGPIPE:
+        break;
+    default:
+        // Not taken by the host: kept above so the guest can read it back.
+        return Errno::SUCCESS;
     }
 
     ASSERT(optval.size() == sizeof(u32));
@@ -977,6 +1251,324 @@ std::pair<s32, Errno> BSD_USA::SendToImpl(s32 fd, u32 flags, std::span<const u8>
     }
 
     return Translate(descriptor->socket->SendTo(flags, message, p_addr_in));
+}
+
+std::pair<s32, Errno> BSD_USA::SendMMsgImpl(s32 fd, u32 vlen, u32 flags,
+                                            std::vector<u8>& messages) {
+    if (vlen == 0) {
+        return {0, Errno::SUCCESS};
+    }
+    const auto descriptor = CopyDescriptor(fd);
+    if (!descriptor) {
+        return {-1, Errno::BADF};
+    }
+
+    // MSG_DONTWAIT is applied by switching the socket for the call; MSG_NOSIGNAL asks for nothing.
+    // Any other flag would change what is sent, so it fails the call before any.
+    using Network::FLAG_MSG_DONTWAIT;
+    if ((flags & ~(FLAG_MSG_DONTWAIT | FLAG_MSG_NOSIGNAL)) != 0) {
+        LOG_WARNING(Service, "SendMMsg flags={:#x} are not supported, fd={}", flags, fd);
+        return {-1, Errno::OPNOTSUPP};
+    }
+    const bool dont_wait = (flags & FLAG_MSG_DONTWAIT) != 0 && SetDontWait(fd, *descriptor, true);
+
+    // Layout: a header byte the system ignores, then the messages (see MessageParser).
+    MessageParser parser{messages};
+    std::pair<s32, Errno> result{0, Errno::SUCCESS};
+    u32 sent = 0;
+    if (!parser.Take(1)) {
+        result = {-1, Errno::INVAL};
+    }
+    std::vector<std::span<u8>> iovs;
+    std::vector<u8> gathered;
+    for (; result.first == 0 && sent < vlen; ++sent) {
+        const auto fields = parser.TakeMessage(iovs);
+        if (!fields) {
+            result = {-1, Errno::INVAL};
+            break;
+        }
+        if (!fields->control.empty()) {
+            LOG_WARNING(Service, "SendMMsg control data is not supported, fd={}", fd);
+            result = {-1, Errno::OPNOTSUPP};
+            break;
+        }
+
+        // A single iov is sent in place; several are gathered into one buffer.
+        std::span<const u8> data;
+        if (iovs.size() == 1) {
+            data = iovs.front();
+        } else {
+            gathered.clear();
+            for (const std::span<u8> iov : iovs) {
+                gathered.insert(gathered.end(), iov.begin(), iov.end());
+            }
+            data = gathered;
+        }
+
+        const auto [ret, send_errno] = fields->name.empty()
+                                           ? SendImpl(fd, 0, data)
+                                           : SendToImpl(fd, 0, data, fields->name);
+        if (ret < 0) {
+            result = {-1, send_errno};
+            break;
+        }
+        PutValue(fields->msg_len, static_cast<u32>(ret));
+        // A stream that took only part of a message ends the batch, as sendmmsg does.
+        if (static_cast<size_t>(ret) < data.size()) {
+            ++sent;
+            break;
+        }
+    }
+
+    if (dont_wait) {
+        SetDontWait(fd, *descriptor, false);
+    }
+    // As sendmmsg, a failure after the first message reports the messages already sent.
+    if (sent > 0 && result.first < 0) {
+        return {static_cast<s32>(sent), Errno::SUCCESS};
+    }
+    if (result.first < 0) {
+        return result;
+    }
+    return {static_cast<s32>(sent), Errno::SUCCESS};
+}
+
+std::pair<s32, Errno> BSD_USA::RecvMMsgImpl(s32 fd, u32 vlen, u32 flags,
+                                            std::vector<u8>& messages) {
+    if (vlen == 0) {
+        return {0, Errno::SUCCESS};
+    }
+    const auto descriptor = CopyDescriptor(fd);
+    if (!descriptor) {
+        return {-1, Errno::BADF};
+    }
+
+    // MSG_PEEK goes to the receives, and MSG_DONTWAIT and MSG_WAITFORONE decide which of them may
+    // wait. Any other flag would change what is received, so it fails the call before any.
+    using Network::FLAG_MSG_DONTWAIT;
+    using Network::FLAG_MSG_PEEK;
+    if ((flags & ~(FLAG_MSG_PEEK | FLAG_MSG_DONTWAIT | FLAG_MSG_WAITFORONE)) != 0) {
+        LOG_WARNING(Service, "RecvMMsg flags={:#x} are not supported, fd={}", flags, fd);
+        return {-1, Errno::OPNOTSUPP};
+    }
+
+    // The request has SendMMsg's layout. Each message's iovs are the buffers its data is received
+    // into; the name, control data, msg_flags and msg_len are written by the reply.
+    struct Message {
+        SerializedMessage fields;
+        std::vector<std::span<u8>> iovs;
+        size_t capacity = 0;
+    };
+    MessageParser parser{messages};
+    if (!parser.Take(1)) {
+        return {-1, Errno::INVAL};
+    }
+    // Each message takes at least its size fields from the buffer, so a vlen past what the buffer
+    // holds fails the parse instead of growing this past the buffer's size.
+    std::vector<Message> parsed;
+    for (u32 index = 0; index < vlen; ++index) {
+        Message& message = parsed.emplace_back();
+        const auto fields = parser.TakeMessage(message.iovs);
+        if (!fields) {
+            return {-1, Errno::INVAL};
+        }
+        message.fields = *fields;
+        for (const std::span<u8> iov : message.iovs) {
+            message.capacity += iov.size();
+        }
+    }
+
+    // The reply serializes the received messages in the request's layout, with the name cut to
+    // the source address and no control data.
+    std::vector<u8> reply;
+    reply.reserve(messages.size());
+    reply.push_back(messages.front());
+    const auto append = [&reply](const void* bytes, size_t size) {
+        const u8* const begin = static_cast<const u8*>(bytes);
+        reply.insert(reply.end(), begin, begin + size);
+    };
+
+    u32 received = 0;
+    Errno error = Errno::SUCCESS;
+    for (; received < vlen; ++received) {
+        const Message& message = parsed[received];
+        // The first receive follows the caller's flags; later ones return what has arrived
+        // without waiting, so a batch ends at the first empty receive.
+        u32 receive_flags = flags & (FLAG_MSG_PEEK | FLAG_MSG_DONTWAIT);
+        if (received > 0) {
+            receive_flags |= FLAG_MSG_DONTWAIT;
+        }
+
+        std::vector<u8> data(message.capacity);
+        std::vector<u8> source;
+        std::pair<s32, Errno> result;
+        if (descriptor->is_connection_based) {
+            result = RecvImpl(fd, receive_flags, data);
+        } else {
+            source.resize(sizeof(SockAddrIn));
+            result = RecvFromImpl(fd, receive_flags, data, source);
+        }
+        if (result.first < 0) {
+            error = result.second;
+            break;
+        }
+        data.resize((std::min)(data.size(), static_cast<size_t>(result.first)));
+
+        // Scatter the data over the message's iovs.
+        size_t copied = 0;
+        for (const std::span<u8> iov : message.iovs) {
+            const size_t count = (std::min)(iov.size(), data.size() - copied);
+            std::memcpy(iov.data(), data.data() + copied, count);
+            copied += count;
+        }
+
+        // The source address as the kernel puts it, cut to the name buffer; none for a stream.
+        u32 name_size = 0;
+        if (!source.empty()) {
+            // A host IPv4 source takes 16 bytes, as in a sockaddr_in.
+            name_size = static_cast<u32>((std::min)(message.fields.name.size(), size_t{16}));
+        }
+        append(&name_size, sizeof(name_size));
+        append(source.data(), name_size);
+
+        const u32 iov_count = static_cast<u32>(message.iovs.size());
+        append(&iov_count, sizeof(iov_count));
+        for (const std::span<u8> iov : message.iovs) {
+            const u64 iov_size = iov.size();
+            append(&iov_size, sizeof(iov_size));
+            append(iov.data(), iov.size());
+        }
+
+        // Control size, msg_flags and msg_len.
+        const std::array<u32, 3> trailer{0, 0, static_cast<u32>(result.first)};
+        append(trailer.data(), sizeof(trailer));
+
+        // A receive that got nothing from a closed stream ends the batch.
+        if (result.first == 0) {
+            ++received;
+            break;
+        }
+    }
+
+    // As recvmmsg, a failure after the first message reports the messages already received.
+    if (received == 0) {
+        return {-1, error != Errno::SUCCESS ? error : Errno::AGAIN};
+    }
+    messages = std::move(reply);
+    return {static_cast<s32>(received), Errno::SUCCESS};
+}
+
+std::pair<s32, Errno> BSD_USA::EventFdImpl(u64 initval, u32 flags) {
+    constexpr u32 known_flags = EVENT_FD_FLAG_SEMAPHORE | EVENT_FD_FLAG_NONBLOCK;
+    if ((flags & ~known_flags) != 0) {
+        LOG_WARNING(Service, "Ignoring unknown eventfd flags={:#x}", flags & ~known_flags);
+    }
+    if ((flags & EVENT_FD_FLAG_SEMAPHORE) != 0) {
+        LOG_WARNING(Service, "(STUBBED) eventfd semaphore mode, reads return the whole counter");
+    }
+
+    auto socket = std::make_shared<Network::Socket>();
+    if (const Network::Errno host_errno = OpenSignalSocket(*socket);
+        host_errno != Network::Errno::SUCCESS) {
+        return {-1, Translate(host_errno)};
+    }
+    if (initval != 0) {
+        if (const auto result = socket->Send(
+                std::span<const u8>{reinterpret_cast<const u8*>(&initval), sizeof(initval)}, 0);
+            result.first < 0) {
+            return {-1, Translate(result.second)};
+        }
+    }
+
+    std::scoped_lock lock{file_descriptors_mutex};
+    const s32 fd = FindFreeFileDescriptorHandle();
+    if (fd < 0) {
+        LOG_ERROR(Service, "No more file descriptors available");
+        return {-1, Errno::MFILE};
+    }
+    file_descriptors[fd] = FileDescriptor{
+        .socket = std::move(socket),
+        .flags = (flags & EVENT_FD_FLAG_NONBLOCK) != 0 ? static_cast<s32>(Network::FLAG_O_NONBLOCK)
+                                                       : 0,
+        .is_connection_based = false,
+        .is_event_fd = true,
+    };
+
+    LOG_INFO(Service, "New eventfd fd={}", fd);
+    return {fd, Errno::SUCCESS};
+}
+
+std::pair<s32, Errno> BSD_USA::ReadImpl(s32 fd, std::vector<u8>& message) {
+    const auto descriptor = CopyDescriptor(fd);
+    if (!descriptor) {
+        return {-1, Errno::BADF};
+    }
+    // On a socket, read is recv without flags.
+    if (!descriptor->is_event_fd) {
+        return RecvImpl(fd, 0, message);
+    }
+    if (message.size() < sizeof(u64)) {
+        return {-1, Errno::INVAL};
+    }
+
+    // An eventfd read takes the sum of what was written. Each write is one queued datagram, so
+    // take them all; with none queued a nonblocking eventfd fails with EAGAIN and a blocking one
+    // waits for the first.
+    u64 total = 0;
+    bool got = false;
+    for (;;) {
+        // Poll first: fcntl may have made the host socket blocking, and the queue must not wait.
+        std::vector<Network::PollFD> ready{Network::PollFD{
+            .socket = descriptor->socket.get(),
+            .events = Network::PollEvents::In,
+            .revents = Network::PollEvents{},
+        }};
+        const auto poll_err = Network::Poll(ready, 0).second;
+        const bool readable = poll_err == Network::Errno::SUCCESS &&
+                              True(ready[0].revents & Network::PollEvents::In);
+        std::vector<u8> datagram(sizeof(u64));
+        const auto [ret, recv_errno] =
+            readable ? Translate(descriptor->socket->Recv(0, datagram))
+                     : std::pair<s32, Errno>{-1, Errno::AGAIN};
+        if (ret >= static_cast<s32>(sizeof(u64))) {
+            u64 value = 0;
+            std::memcpy(&value, datagram.data(), sizeof(value));
+            total += value;
+            got = true;
+            continue;
+        }
+        if (got) {
+            break;
+        }
+        if (recv_errno != Errno::AGAIN) {
+            return {-1, recv_errno};
+        }
+        // Read the flags now: fcntl may have changed them since the copy.
+        s32 current_flags = descriptor->flags;
+        {
+            std::scoped_lock lock{file_descriptors_mutex};
+            const auto& entry = file_descriptors[fd];
+            if (entry && entry->socket == descriptor->socket) {
+                current_flags = entry->flags;
+            }
+        }
+        if ((current_flags & Network::FLAG_O_NONBLOCK) != 0) {
+            return {-1, Errno::AGAIN};
+        }
+        std::vector<Network::PollFD> host_pollfds{Network::PollFD{
+            .socket = descriptor->socket.get(),
+            .events = Network::PollEvents::In,
+            .revents = Network::PollEvents{},
+        }};
+        const auto poll_result = Network::Poll(host_pollfds, -1);
+        if (poll_result.second != Network::Errno::SUCCESS) {
+            return {-1, Translate(poll_result.second)};
+        }
+    }
+
+    message.resize(sizeof(u64));
+    std::memcpy(message.data(), &total, sizeof(total));
+    return {static_cast<s32>(sizeof(u64)), Errno::SUCCESS};
 }
 
 Errno BSD_USA::CloseImpl(s32 fd) {
@@ -1160,8 +1752,8 @@ BSD_USA::BSD_USA(Core::System& system_, const char* name, bool is_user_)
         {26, &BSD_USA::Close, "Close"},
         {27, &BSD_USA::DuplicateSocket, "DuplicateSocket"},
         {28, nullptr, "GetResourceStatistics"},
-        {29, nullptr, "RecvMMsg"}, //3.0.0+
-        {30, nullptr, "SendMMsg"}, //3.0.0+
+        {29, &BSD_USA::RecvMMsg, "RecvMMsg"}, //3.0.0+
+        {30, &BSD_USA::SendMMsg, "SendMMsg"}, //3.0.0+
         {31, &BSD_USA::EventFd, "EventFd"}, //7.0.0+
         {32, nullptr, "RegisterResourceStatisticsName"}, //7.0.0+
         {33, nullptr, "RegisterClientShared"}, //10.0.0+

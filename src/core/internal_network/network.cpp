@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <netdb.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -1057,6 +1058,17 @@ Errno Socket::SetLinger(bool enable, u32 linger) {
 
 Errno Socket::SetReuseAddr(bool enable) {
     return SetSockOpt<u32>(fd, SO_REUSEADDR, enable ? 1 : 0);
+}
+
+Errno Socket::SetNoDelay(bool enable) {
+    no_delay = enable;
+    const u32 value = enable ? 1 : 0;
+    if (setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&value),
+                   sizeof(value)) == SOCKET_ERROR) {
+        // The guest reads the value back, so a host socket without TCP (UDP) still accepts it.
+        LOG_DEBUG(Network, "TCP_NODELAY not applied to the host socket");
+    }
+    return Errno::SUCCESS;
 }
 
 Errno Socket::SetKeepAlive(bool enable) {
