@@ -803,12 +803,21 @@ Errno BSD_USA::GetSockOptImpl(s32 fd, u32 level, OptName optname, std::vector<u8
         return Errno::BADF;
     }
 
+    Network::SocketBase* const socket = descriptor->socket.get();
+
+    // gRPC sets TCP_NODELAY on each connection and closes the socket unless it reads back as set.
+    if (level == static_cast<u32>(SocketLevel::TCP) &&
+        static_cast<u32>(optname) == TcpOptNoDelay) {
+        const auto [enabled, getsockopt_err] = socket->GetNoDelay();
+        optval.resize((std::min)(optval.size(), sizeof(u32)));
+        PutValue(optval, u32{enabled ? 1U : 0U});
+        return Translate(getsockopt_err);
+    }
+
     if (level != static_cast<u32>(SocketLevel::SOCKET)) {
         UNIMPLEMENTED_MSG("Unknown getsockopt level");
         return Errno::SUCCESS;
     }
-
-    Network::SocketBase* const socket = descriptor->socket.get();
 
     switch (optname) {
     case OptName::ERROR_: {
@@ -835,12 +844,20 @@ Errno BSD_USA::SetSockOptImpl(s32 fd, u32 level, OptName optname, std::span<cons
         return Errno::BADF;
     }
 
+    Network::SocketBase* const socket = descriptor->socket.get();
+
+    if (level == static_cast<u32>(SocketLevel::TCP) &&
+        static_cast<u32>(optname) == TcpOptNoDelay) {
+        if (optval.size() < sizeof(u32)) {
+            return Errno::INVAL;
+        }
+        return Translate(socket->SetNoDelay(GetValue<u32>(optval) != 0));
+    }
+
     if (level != static_cast<u32>(SocketLevel::SOCKET)) {
         LOG_WARNING(Service, "(STUBBED) setsockopt with level={}, optname={}", level, optname);
         return Errno::SUCCESS;
     }
-
-    Network::SocketBase* const socket = descriptor->socket.get();
 
     if (optname == OptName::LINGER) {
         ASSERT(optval.size() == sizeof(Linger));

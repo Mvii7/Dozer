@@ -99,8 +99,19 @@ public:
         return fd;
     }
 
+    /// TCP_NODELAY. Remembered so the guest can read back what it set.
+    virtual Errno SetNoDelay(bool enable) {
+        no_delay = enable;
+        return Errno::SUCCESS;
+    }
+
+    [[nodiscard]] std::pair<bool, Errno> GetNoDelay() const {
+        return {no_delay, Errno::SUCCESS};
+    }
+
 protected:
     SOCKET fd = INVALID_SOCKET;
+    bool no_delay = false;
 };
 
 class Socket : public SocketBase {
@@ -144,6 +155,8 @@ public:
     Errno SetReuseAddr(bool enable) override;
 
     Errno SetKeepAlive(bool enable) override;
+
+    Errno SetNoDelay(bool enable) override;
 
     Errno SetBroadcast(bool enable) override;
 

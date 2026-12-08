@@ -189,6 +189,9 @@ enum class SocketLevel : u32 {
     SOCKET = 0xffff, // i.e. SOL_SOCKET
 };
 
+/// TCP_NODELAY at SocketLevel::TCP.
+constexpr u32 TcpOptNoDelay = 0x1;
+
 enum class OptName : u32 {
     REUSEADDR = 0x4,
     KEEPALIVE = 0x8,
