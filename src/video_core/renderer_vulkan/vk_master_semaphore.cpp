@@ -107,26 +107,35 @@ void MasterSemaphore::Wait(u64 tick) {
     // If none of the above is hit, fallback to a regular wait
     try {
         constexpr u64 StallTimeoutNs = 5'000'000'000ULL;
+        if (const u64 known = gpu_tick.load(std::memory_order_relaxed); known != ~u64{0}) {
+            last_good_counter = known;
+        }
+        u64 dumped = 0;
         for (u32 stalls = 0; !semaphore.Wait(tick, StallTimeoutNs);) {
+            const u64 counter = semaphore.GetCounter();
+            last_good_counter = counter;
             // A tick the host never submitted waits forever: name it.
-            if (++stalls <= 4) {
+            if (++stalls <= 8) {
                 LOG_WARNING(Render_Vulkan,
                             "GPU tick {} not reached after {} s (counter {}, current {}, "
                             "submitting {}, submitted {})",
-                            tick, stalls * 5, semaphore.GetCounter(), CurrentTick(),
-                            submitting_tick.load(), submitted_tick.load());
-                if (stalls == 1) {
-                    const u64 stuck = semaphore.GetCounter() + 1;
-                    LOG_WARNING(Render_Vulkan,
-                                "Work recorded on stuck tick {} (D draw vs ps w h fmt, C dispatch "
-                                "key 0 grid):{}",
-                                stuck, GpuWorkRing::Get().DumpTick(stuck));
-                }
+                            tick, stalls * 5, counter, CurrentTick(), submitting_tick.load(),
+                            submitted_tick.load());
+            }
+            // Only a submitted tick can be the one the GPU is stuck on.
+            const u64 stuck = counter + 1;
+            if (stuck != dumped && stuck <= submitted_tick.load()) {
+                dumped = stuck;
+                LOG_WARNING(Render_Vulkan,
+                            "Work recorded on stuck tick {} (D draw vs ps w h fmt, C dispatch "
+                            "key 0 grid):{}",
+                            stuck, GpuWorkRing::Get().DumpTick(stuck));
             }
         }
     } catch (const vk::Exception& exception) {
         // The throw ends the process; say why first (a device loss reached nothing else here).
-        const u64 stuck = gpu_tick.load(std::memory_order_relaxed) + 1;
+        // The counter reads as all ones once the device is lost.
+        const u64 stuck = last_good_counter + 1;
         LOG_CRITICAL(Render_Vulkan,
                      "Waiting for GPU tick {} failed: {} (last completed {}, submitted {})", tick,
                      exception.what(), stuck - 1, submitted_tick.load(std::memory_order_relaxed));

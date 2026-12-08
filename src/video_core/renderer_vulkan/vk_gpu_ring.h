@@ -104,7 +104,7 @@ private:
         u32 d{};
         u32 e{};
     };
-    std::array<Entry, 16384> entries{};
+    std::array<Entry, 1 << 18> entries{};
     std::atomic<u64> next{};
 };
 
