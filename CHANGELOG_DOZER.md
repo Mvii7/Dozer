@@ -20,6 +20,11 @@ and `=0` brings back the 2.0.0 code path.
 - Native QMD: a four-word release with bit 19 is a query again, as before #143's review fix;
   with it taken as a max release, Orbitals' gameplay hung the GPU (on main too).
 
+- Orbitals' remaining rejected compute shaders: `ATOMS.POPC.INC` (`0xf8c`) with an immediate offset
+  and `IADD3.X` with a constant buffer source (`0xa10`) with a register first source now lower.
+  Every guest shared store is followed by a subgroup memory barrier again (Lichii `42f94b8`, the
+  Orbitals GPU sort). Lock boost is on for Orbitals again, as for other Switch 2 titles.
+
 ## Dozer 0.2.7 (`v0.2.7`)
 
 - Mario Kart World's light uniform draws: on the Dandelion Depths peak, 19,573 draws/s fell
