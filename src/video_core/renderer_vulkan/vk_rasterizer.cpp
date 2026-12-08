@@ -2387,7 +2387,10 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
             Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::BufferLockUs,
                                      Common::Nx2Reactive::MicrosecondsSince(lock_ns));
         }
-        const bool newly_noted = buffer_cache.NoteCpuRead(page_start, page_end - page_start);
+        const bool sw_skip_copyback = buffer_cache.SkipFenceCopyBackForSwTraps();
+        const bool newly_noted =
+            sw_skip_copyback ? false
+                             : buffer_cache.NoteCpuRead(page_start, page_end - page_start);
         namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
         if (AsyncReadback::EarlyDownloads()) {
             buffer_cache.NoteCpuReadBack(
@@ -2441,6 +2444,9 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
             }
             if (flush_buffer) {
                 flush_buffer = !buffer_cache.WaitForCopyBack(lock, page_start, page_end - page_start);
+            }
+            if (flush_buffer && sw_skip_copyback) {
+                buffer_cache.NoteCpuRead(page_start, page_end - page_start);
             }
             if (buffer_cache.SoftwareReadTrapsActive()) {
                 buffer_cache.ForgetReadTraps(page_start, page_end - page_start);
