@@ -6,6 +6,11 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Unreleased (Dozer)
+
+- A compute dispatch waits for earlier writes at the draw indirect stage on every GPU, not only AMD:
+  an indirect dispatch reads its grid there.
+
 ## Dozer 0.2.7 (`v0.2.7`)
 
 - Mario Kart World's light uniform draws: on the Dandelion Depths peak, 19,573 draws/s fell
