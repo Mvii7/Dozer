@@ -15,6 +15,7 @@
 #include "core/hle/service/sockets/sfdnsres.h"
 #include "core/hle/service/sockets/sockets.h"
 #include "core/hle/service/sockets/sockets_translate.h"
+#include "core/internal_network/nx2_online.h"
 #include "core/internal_network/network.h"
 #include "core/memory.h"
 
@@ -97,6 +98,9 @@ static const constexpr std::array blockedDomains = {
 };
 
 static bool IsBlockedHost(const std::string& host) {
+    if (Network::Nx2Online::IsOnlineHost(host)) {
+        return false;
+    }
     return std::any_of(
         blockedDomains.begin(), blockedDomains.end(),
         [&host](const std::string& domain) { return host.find(domain) != std::string::npos; });

@@ -12,6 +12,7 @@
 #include "core/file_sys/romfs.h"
 #include "core/hle/service/filesystem/filesystem.h"
 #include "core/hle/service/ssl/cert_store.h"
+#include "core/internal_network/nx2_online.h"
 
 namespace Service::SSL {
 
@@ -19,6 +20,28 @@ namespace Service::SSL {
 
 CertStore::CertStore(Core::System& system) {
     constexpr u64 CertStoreDataId = 0x0100000000000800ULL;
+
+    // EDEN_NX2_ONLINE_CA: the launcher's local-server CA replaces the built-in certificates.
+    const auto add_online_ca = [this] {
+        const auto& der = Network::Nx2Online::CaCertificateDer();
+        if (der.empty()) {
+            return;
+        }
+        const auto add = [&](s32 id) {
+            m_certs.insert_or_assign(static_cast<CaCertificateId>(id),
+                                     Certificate{TrustedCertStatus::EnabledTrusted, der});
+        };
+        for (s32 id : {1, 2, 3, 65536}) {
+            add(id);
+        }
+        for (s32 id = 1000; id < 1060; id++) {
+            add(id);
+        }
+    };
+    struct Finally {
+        decltype(add_online_ca)& fn;
+        ~Finally() { fn(); }
+    } finally{add_online_ca};
 
     auto& fsc = system.GetFileSystemController();
 
