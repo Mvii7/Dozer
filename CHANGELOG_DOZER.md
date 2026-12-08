@@ -29,6 +29,9 @@ and `=0` brings back the 2.0.0 code path.
   (`EDEN_NX2_COMPUTE_DRAW_BARRIER`, `=0` for AMD only): Orbitals' draws read what its culling
   dispatches write, and on NVIDIA objects popped in and out.
 
+- 2D-engine blits between 3D surfaces copy the addressed depth slice instead of asserting
+  `Source depth is not one` (Orchid `87af602bd1`, Lichii `e911b4b29`; Orbitals' opening cutscene).
+
 ## Dozer 0.2.7 (`v0.2.7`)
 
 - Mario Kart World's light uniform draws: on the Dandelion Depths peak, 19,573 draws/s fell
