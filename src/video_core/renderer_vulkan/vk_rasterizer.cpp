@@ -3286,8 +3286,13 @@ void RasterizerVulkan::FlushWork(bool ends_pass) {
     }
     // The GPU has finished the previous submission and commands are waiting outside a pass.
     // Not before half the budget: a draw-heavy scene keeps the GPU idle because each draw is
-    // cheap, and submitting then only adds rebinds.
-    if (draw_counter >= native_budget / 2 && scheduler.IdleGpuAwaitsWork()) {
+    // cheap, and submitting then only adds rebinds. EDEN_NX2_IDLE_SUBMIT=0 (diagnostic): never,
+    // so where submissions split no longer depends on timing.
+    static const bool idle_submit = [] {
+        const char* value = std::getenv("EDEN_NX2_IDLE_SUBMIT");
+        return value == nullptr || value[0] != '0';
+    }();
+    if (idle_submit && draw_counter >= native_budget / 2 && scheduler.IdleGpuAwaitsWork()) {
         draw_counter = 0;
         scheduler.Flush();
         return;
