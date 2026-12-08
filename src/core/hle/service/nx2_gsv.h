@@ -3852,6 +3852,9 @@ private:
             if (input.end) {
                 decoder->Drain(pictures);
             }
+            if (!pictures.empty()) {
+                system.GPU().RecordNx2VideoFrame();
+            }
             lk.lock();
             Common::Nx2VdecRecorder::Record("vdec#{} input pts {} us ({} bytes{}): {} pictures{}",
                                             m_id, input.pts, input.data.size(),

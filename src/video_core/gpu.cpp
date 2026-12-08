@@ -388,9 +388,31 @@ struct GPU::Impl {
     }
 
     /// Push GPU command entries to be processed
+    void RecordNx2VideoFrame() {
+        last_video_frame.store(std::chrono::steady_clock::now().time_since_epoch().count(),
+                               std::memory_order_relaxed);
+    }
+
+    bool IsNx2VideoPlaying() const {
+        const auto last_frame = last_video_frame.load(std::memory_order_relaxed);
+        return last_frame != 0 &&
+               std::chrono::steady_clock::now().time_since_epoch() -
+                       std::chrono::steady_clock::duration{last_frame} <
+                   std::chrono::milliseconds{500};
+    }
+
     void PushGPUEntries(s32 channel, Tegra::CommandList&& entries) {
         Common::Nx2SyncSerial::Bump();
-        gpu_thread.SubmitList(channel, std::move(entries), is_async);
+        // Yoshi's first movie color pass can read invalid TICs for the textures bound at cbuf 3
+        // offsets 0x0 and 0x8 when submissions run ahead (port of Eglantine 0e46e498a).
+        // EDEN_NX2_SYNC_MOVIE_SUBMITS=0: off.
+        static const bool sync_movie_submits = [] {
+            const char* value = std::getenv("EDEN_NX2_SYNC_MOVIE_SUBMITS");
+            return value == nullptr || value[0] != '0';
+        }();
+        const bool sync_movie = is_async && sync_movie_submits && IsNx2VideoPlaying() &&
+                                system.GetApplicationProcessProgramID() == 0x0400245021D2C000ULL;
+        gpu_thread.SubmitList(channel, std::move(entries), is_async && !sync_movie);
     }
 
     void RunInOrder(std::function<void()>&& func, bool front_waits) {
@@ -406,13 +428,26 @@ struct GPU::Impl {
     /// commands that write them yet, and report and semaphore values stay in the query cache
     /// until it is flushed. Yoshi and the Mysterious Book read such stale values, corrupted its
     /// own heap and drew with garbage state. Reads run behind the queued work (port from
-    /// Eglantine). EDEN_NX2_ORDERED_READS=0: off.
-    static bool OrderedReads() {
-        static const bool ordered_reads = [] {
+    /// Eglantine). Only for Yoshi: every such read waits for the GPU thread, which cost Ocarina of
+    /// Time about a fifth of its frame time in Eglantine. EDEN_NX2_ORDERED_READS=0 turns it off,
+    /// any other value on for every game.
+    bool OrderedReads() const {
+        static const int forced = [] {
             const char* value = std::getenv("EDEN_NX2_ORDERED_READS");
-            return value == nullptr || value[0] != '0';
+            return value == nullptr ? -1 : value[0] != '0' ? 1 : 0;
         }();
-        return ordered_reads;
+        if (forced >= 0) {
+            return forced == 1;
+        }
+        int ordered = ordered_reads.load(std::memory_order_relaxed);
+        if (ordered < 0) {
+            const u64 program_id = system.GetApplicationProcessProgramID();
+            ordered = program_id == 0x0400245021D2C000ULL ? 1 : 0;
+            if (program_id != 0) {
+                ordered_reads.store(ordered, std::memory_order_relaxed);
+            }
+        }
+        return ordered == 1;
     }
 
     /// Runs a read's flush on the GPU thread and waits for it. Ordered, it runs after every
@@ -620,6 +655,9 @@ struct GPU::Impl {
     }
 
     Core::System& system;
+    std::atomic<std::chrono::steady_clock::rep> last_video_frame{};
+    /// OrderedReads for the running title: -1 until known.
+    mutable std::atomic<int> ordered_reads{-1};
 
     // Destruction of thread must be done before all (non trivial)
     // previous members has been destroyed
@@ -815,6 +853,14 @@ bool GPU::UseNvdec() const {
 
 void GPU::RendererFrameEndNotify() {
     impl->RendererFrameEndNotify();
+}
+
+void GPU::RecordNx2VideoFrame() {
+    impl->RecordNx2VideoFrame();
+}
+
+bool GPU::IsNx2VideoPlaying() const {
+    return impl->IsNx2VideoPlaying();
 }
 
 void GPU::Start() {
