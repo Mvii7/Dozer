@@ -129,7 +129,7 @@ void MasterSemaphore::Wait(u64 tick) {
                 LOG_WARNING(Render_Vulkan,
                             "Work recorded on stuck tick {} (D draw vs ps w h fmt, C dispatch "
                             "key 0 grid):{}",
-                            stuck, GpuWorkRing::Get().DumpTick(stuck));
+                            stuck, GpuWorkRing::DumpTickIfEnabled(stuck));
             }
         }
     } catch (const vk::Exception& exception) {
@@ -142,7 +142,7 @@ void MasterSemaphore::Wait(u64 tick) {
         LOG_CRITICAL(Render_Vulkan,
                      "Work recorded on stuck tick {} (D draw vs ps w h fmt, C dispatch "
                      "key 0 grid):{}",
-                     stuck, GpuWorkRing::Get().DumpTick(stuck));
+                     stuck, GpuWorkRing::DumpTickIfEnabled(stuck));
         throw;
     }
 

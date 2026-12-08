@@ -1577,7 +1577,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
         if (std::find(skip_list.begin(), skip_list.end(), vs) != skip_list.end()) return;
     }
-    {
+    if (GpuWorkRing::Enabled()) [[unlikely]] {
         const auto& regs = maxwell3d->regs;
         const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
         const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
@@ -2026,8 +2026,10 @@ void RasterizerVulkan::DispatchCompute() {
     };
 
     const auto& qmd{kepler_compute->launch_description};
-    GpuWorkRing::Get().Push('C', scheduler.CurrentTick(), native_key, 0, qmd.grid_dim_x,
-                            qmd.grid_dim_y, qmd.grid_dim_z);
+    if (GpuWorkRing::Enabled()) [[unlikely]] {
+        GpuWorkRing::Get().Push('C', scheduler.CurrentTick(), native_key, 0, qmd.grid_dim_x,
+                                qmd.grid_dim_y, qmd.grid_dim_z);
+    }
     // WaterSurfaceCollisionHeightMap publishes a pitch-linear image. Queue it for the next fence
     // instead of idling the GPU (Lichii, no runtime.Finish).
     const auto publish_collision_map = [&] {

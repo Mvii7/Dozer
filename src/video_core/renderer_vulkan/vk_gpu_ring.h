@@ -5,6 +5,7 @@
 
 #include <array>
 #include <atomic>
+#include <cstdlib>
 #include <string>
 
 #include <fmt/format.h>
@@ -14,12 +15,30 @@
 namespace Vulkan {
 
 /// The last draws and dispatches the rasterizer recorded, printed when a GPU tick stalls: the
-/// work of the stuck submission is among them.
+/// work of the stuck submission is among them. EDEN_NX2_WORK_RING=1 records them (off by
+/// default: a write on every draw and dispatch, and 12 MiB).
 class GpuWorkRing {
 public:
+    static bool Enabled() {
+        static const bool enabled = [] {
+            const char* value = std::getenv("EDEN_NX2_WORK_RING");
+            return value != nullptr && value[0] == '1';
+        }();
+        return enabled;
+    }
+
     static GpuWorkRing& Get() {
         static GpuWorkRing ring;
         return ring;
+    }
+
+    /// What a stall or device loss report shows of the recorded work.
+    static std::string DumpTickIfEnabled(u64 tick) {
+        return Enabled() ? Get().DumpTick(tick) : std::string{" (EDEN_NX2_WORK_RING=1 records it)"};
+    }
+
+    static std::string DumpRecentIfEnabled() {
+        return Enabled() ? Get().DumpRecent() : std::string{" (EDEN_NX2_WORK_RING=1 records it)"};
     }
 
     void Push(char kind, u64 tick, u64 a, u64 b, u32 c, u32 d, u32 e) noexcept {
