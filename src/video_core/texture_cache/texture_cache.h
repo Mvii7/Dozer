@@ -1310,6 +1310,21 @@ std::optional<bool> TextureCache<P>::CopyVolumeSlice(const Tegra::Engines::Fermi
                         src.Address(), dst.Address(), src.width, src.height, src.depth,
                         static_cast<u32>(src.format), src.block_height.Value(),
                         src.block_depth.Value(), src_slice.has_value(), dst_slice.has_value());
+            for (const Fermi2D::Surface* surface : {&src, &dst}) {
+                ForEachImageInRegionGPU(channel_state->gpu_memory.GetID(), surface->Address(), 1,
+                                        [&](ImageId, Image& image) {
+                    LOG_WARNING(HW_GPU,
+                                "  {:#x} overlaps image {:#x} type {} format {} {}x{}x{} "
+                                "layers {} levels {} gpu-modified {}",
+                                surface->Address(), image.gpu_addr,
+                                static_cast<u32>(image.info.type),
+                                static_cast<u32>(image.info.format), image.info.size.width,
+                                image.info.size.height, image.info.size.depth,
+                                image.info.resources.layers, image.info.resources.levels,
+                                True(image.flags & ImageFlagBits::GpuModified));
+                    return false;
+                });
+            }
         }
         return false;
     }

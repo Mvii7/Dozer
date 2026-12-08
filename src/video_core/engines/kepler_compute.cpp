@@ -616,7 +616,37 @@ void KeplerCompute::CallMethodBatch(Core::System& system, const u64* writes, u32
     }
 }
 
-bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& qmd) {
+bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& captured) {
+    // A grid no program here launches (Orbitals: 8717x3411x3412 on a copy shader; guest memory
+    // holds it too) may be one the GPU rewrites and the write has not reached guest memory: read
+    // it again with GPU writes flushed. One still that large keeps the host GPU busy for good and
+    // is skipped.
+    const auto groups = [](const NativeQmdScheduler::Descriptor& words) {
+        return u64{words[12]} * (words[13] & 0xffff) * (words[14] & 0xffff);
+    };
+    NativeQmdScheduler::Descriptor flushed;
+    const NativeQmdScheduler::Descriptor* source = &captured;
+    if (groups(captured) > (u64{1} << 24)) {
+        const GPUVAddr address = native_qmd.running;
+        flushed = captured;
+        if (memory_manager.IsFullyMappedRange(address, sizeof(flushed))) {
+            memory_manager.ReadBlock(address, flushed.data(), sizeof(flushed));
+        }
+        static std::atomic<u32> logged{};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
+            LOG_ERROR(HW_GPU,
+                      "Native QMD {:#x} grid {}x{}x{} ({} at execution); after a flush {}x{}x{}{}",
+                      address, captured[12], captured[13] & 0xffff, captured[14] & 0xffff,
+                      native_qmd.running_reread ? "read" : "not read again", flushed[12],
+                      flushed[13] & 0xffff, flushed[14] & 0xffff,
+                      groups(flushed) > (u64{1} << 24) ? ", skipped" : "");
+        }
+        if (groups(flushed) > (u64{1} << 24)) {
+            return true;
+        }
+        source = &flushed;
+    }
+    const NativeQmdScheduler::Descriptor& qmd = *source;
     // A native launch consumes the uploads made for it (the register launch does the same).
     uploads.clear();
     launch_description = {};
@@ -645,26 +675,6 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
     }
     if (!launch_description.block_dim_x || !launch_description.block_dim_y || !launch_description.block_dim_z)
         return false;
-    // A grid no program here launches (Orbitals: 8717x3411x3412 on a copy shader) keeps the host
-    // GPU busy for good. Log the QMD as captured and as memory holds it now, and skip it.
-    const u64 groups = u64{qmd[12]} * (qmd[13] & 0xffff) * (qmd[14] & 0xffff);
-    if (groups > (u64{1} << 24)) {
-        static std::atomic<u32> logged{};
-        if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
-            NativeQmdScheduler::Descriptor now{};
-            const GPUVAddr address = native_qmd.running;
-            if (memory_manager.IsFullyMappedRange(address, sizeof(now))) {
-                memory_manager.ReadBlockUnsafe(address, now.data(), sizeof(now));
-            }
-            LOG_ERROR(HW_GPU,
-                      "Native QMD {:#x} grid {}x{}x{} skipped ({} at execution), program {:#x}: "
-                      "captured {:08x} | memory now {:08x}",
-                      address, qmd[12], qmd[13] & 0xffff, qmd[14] & 0xffff,
-                      native_qmd.running_reread ? "read" : "not read again",
-                      regs.code_loc.Address(), fmt::join(qmd, ","), fmt::join(now, ","));
-        }
-        return true;
-    }
     try {
         rasterizer->DispatchCompute();
     } catch (const Shader::Exception& error) {
