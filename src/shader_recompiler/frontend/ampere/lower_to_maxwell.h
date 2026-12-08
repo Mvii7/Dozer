@@ -2769,7 +2769,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 break;
             }
             if (opcode == 0xa10 && insn.Bits(74, 1)) {
-                if ((insn.words[2] & ~0x07800000U) != 0x007fe4ffU)
+                // Bits 77-80: a second carry-in predicate (!PT when unused).
+                if ((insn.words[2] & ~0x0781e000U) != 0x007e04ffU)
                     return fail(index, "native extended constant add mode");
                 const u32 b = operand(1, false);
                 const u32 a = insn.Bits(24, 8);
@@ -2779,6 +2780,12 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 // A register first source (Rd = a + c[b] + carry) adds into the carry first.
                 if (a != 255)
                     emit(0x5c10000000000000ULL | predicate | 250 | (u64{250} << 8) | (u64{a} << 20));
+                if (insn.Bits(77, 4) != 15) {
+                    mov_imm(252, 1);
+                    emit(0x5ca0000000000000ULL | predicate | 252 | (u64{252} << 8) | (u64{255} << 20) |
+                        (u64{insn.Bits(77, 3)} << 39) | (u64{insn.Bits(80, 1)} << 42));
+                    emit(0x5c10000000000000ULL | predicate | 250 | (u64{250} << 8) | (u64{252} << 20));
+                }
                 emit(base(0x5c10000000000000ULL) | (u64{b} << 8) | (u64{250} << 20));
                 break;
             }
