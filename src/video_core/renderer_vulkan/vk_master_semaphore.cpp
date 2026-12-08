@@ -9,6 +9,7 @@
 #include <map>
 #include <mutex>
 #include <tuple>
+#include <vector>
 #include <atomic>
 
 #include <ranges>
@@ -86,7 +87,8 @@ struct TickWork {
     u64 tick, compute, vertex, pixel;
 };
 std::mutex tick_work_mutex;
-std::array<TickWork, 8192> tick_work{};
+// Large enough to still hold the stuck tick with dozens of heavy ticks queued behind it.
+std::vector<TickWork> tick_work(262144);
 size_t tick_work_next = 0;
 
 void ReportTickWork(u64 tick) {
