@@ -554,7 +554,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
     // pause one of its pipelines never finished building (black screen). Take the upscale
     // stand-in as with EDEN_NX2_TENSOR=off; setting EDEN_NX2_TENSOR runs the network.
     if (lowered.matrix_multiply && std::getenv("EDEN_NX2_TENSOR") == nullptr &&
-        Settings::GetCurrentProgramID() == 0x0400245021D2C000ULL) {
+        Settings::GetCurrentProgramID() == Settings::YoshiMysteriousBookProgramID) {
         throw Shader::RuntimeError("Native shader at {:#x}: native matrix multiply (upscale stand-in "
                                    "for this title)",
                                    program_base);

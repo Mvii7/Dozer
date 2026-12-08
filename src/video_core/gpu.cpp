@@ -410,8 +410,9 @@ struct GPU::Impl {
             const char* value = std::getenv("EDEN_NX2_SYNC_MOVIE_SUBMITS");
             return value == nullptr || value[0] != '0';
         }();
-        const bool sync_movie = is_async && sync_movie_submits && IsNx2VideoPlaying() &&
-                                system.GetApplicationProcessProgramID() == 0x0400245021D2C000ULL;
+        const bool sync_movie =
+            is_async && sync_movie_submits && IsNx2VideoPlaying() &&
+            system.GetApplicationProcessProgramID() == Settings::YoshiMysteriousBookProgramID;
         gpu_thread.SubmitList(channel, std::move(entries), is_async && !sync_movie);
     }
 
@@ -442,7 +443,7 @@ struct GPU::Impl {
         int ordered = ordered_reads.load(std::memory_order_relaxed);
         if (ordered < 0) {
             const u64 program_id = system.GetApplicationProcessProgramID();
-            ordered = program_id == 0x0400245021D2C000ULL ? 1 : 0;
+            ordered = program_id == Settings::YoshiMysteriousBookProgramID ? 1 : 0;
             if (program_id != 0) {
                 ordered_reads.store(ordered, std::memory_order_relaxed);
             }

@@ -71,7 +71,7 @@ inline bool Nx2AliasLazy() {
     if (value != nullptr) {
         return value[0] != '0';
     }
-    return Settings::GetCurrentProgramID() != 0x0400245021D2C000ULL;
+    return Settings::GetCurrentProgramID() != Settings::YoshiMysteriousBookProgramID;
 }
 
 using Tegra::Texture::TICEntry;
