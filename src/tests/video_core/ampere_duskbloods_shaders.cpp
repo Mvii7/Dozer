@@ -43,3 +43,28 @@ TEST_CASE("Ampere uniform immediate high-word shift lowers to MOV32I and SHL", "
     REQUIRE(words.size() == 2);
     REQUIRE((words[1] >> 52) == 0x5c4);
 }
+
+TEST_CASE("Ampere texel fetch from a second descriptor buffer lowers to a bindless TLD", "[video_core][ampere]") {
+    // Two TLD.LZ fetches whose descriptors sit in buffers 8 and 9: the second can't share the
+    // program's descriptor buffer, so it loads its handle and fetches through TLD (b).
+    const std::array<Instruction, 3> code{{
+        {{0x0c037b66, 0x3200020d, 0x049e01ff, 0x000f4200}},
+        {{0x03127b66, 0x32400006, 0x049e070f, 0x000fc200}},
+        EXIT,
+    }};
+    const auto lowered = LowerToMaxwell(code);
+    REQUIRE(static_cast<bool>(lowered));
+    REQUIRE(lowered.required_texture_buffer == 8);
+    // TLDS for the first fetch; the second is its copies, an LDC of the handle, a TLD (b) and
+    // the result copies.
+    REQUIRE((lowered.instructions[0] >> 56) == 0xda);
+    bool bindless = false;
+    for (const u64 word : lowered.instructions) bindless |= (word >> 56) == 0xdd;
+    REQUIRE(bindless);
+}
+
+TEST_CASE("Ampere texel fetch with a texel offset lowers to TLDS", "[video_core][ampere]") {
+    const auto words = Lower({{0x06087b66, 0x30c0040b, 0x009e12ff, 0x000fc200}});
+    REQUIRE(words.size() == 1);
+    REQUIRE((words[0] >> 56) == 0xda);
+}
