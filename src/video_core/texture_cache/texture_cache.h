@@ -4037,9 +4037,9 @@ bool TextureCache<P>::ImageReadTraps() const {
     if (image_read_traps >= 0) [[likely]] {
         return image_read_traps != 0;
     }
-    const u64 program_id = Settings::GetCurrentProgramID();
-    const bool enabled = program_id == 0x0400245021D2C000ULL;
-    if (program_id != 0) {
+    const u64 title_id = Settings::GetCurrentProgramID();
+    const bool enabled = title_id == 0x0400245021D2C000ULL;
+    if (title_id != 0) {
         image_read_traps = enabled ? 1 : 0;
     }
     return enabled;
