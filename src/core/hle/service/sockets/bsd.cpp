@@ -814,9 +814,18 @@ Errno BSD_USA::GetSockOptImpl(s32 fd, u32 level, OptName optname, std::vector<u8
         return Translate(getsockopt_err);
     }
 
-    if (level != static_cast<u32>(SocketLevel::SOCKET)) {
-        UNIMPLEMENTED_MSG("Unknown getsockopt level");
+    // An option the host does not report reads back what the guest set (gRPC also reads back
+    // SO_REUSEADDR, and Splatoon 3 an 8-byte 0x80000001), or is left empty if never set.
+    const auto read_stored = [&] {
+        if (!socket->LoadOption(level, static_cast<u32>(optname), optval)) {
+            LOG_WARNING(Service, "(STUBBED) getsockopt level={:#x} optname={:#x} was never set",
+                        level, static_cast<u32>(optname));
+        }
         return Errno::SUCCESS;
+    };
+
+    if (level != static_cast<u32>(SocketLevel::SOCKET)) {
+        return read_stored();
     }
 
     switch (optname) {
