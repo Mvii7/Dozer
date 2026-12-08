@@ -985,9 +985,13 @@ struct Memory::Impl {
         };
         const u64 generation = read_traps.Generation();
         auto& current_area = rasterizer_read_areas[core];
-        if (read_area_generations[core] != generation) {
+        // An area holds until a trap is armed and, with ordered reads, until GPU work is queued
+        // (the area was flushed behind the work queued before it).
+        const u64 work_epoch = system.GPU().ReadAreaEpoch();
+        if (read_area_generations[core] != generation || read_area_work_epochs[core] != work_epoch) {
             current_area = {};
             read_area_generations[core] = generation;
+            read_area_work_epochs[core] = work_epoch;
         }
         // EDEN_NX2_READ_LATCH_AGE: the cached area is forgotten at each aging step, so this
         // core's reads reach GetFlushArea again (the epoch stays 0 without the switch).
@@ -1101,6 +1105,7 @@ struct Memory::Impl {
 
     std::array<VideoCore::RasterizerDownloadArea, Core::Hardware::NUM_CPU_CORES> rasterizer_read_areas{};
     std::array<u32, Core::Hardware::NUM_CPU_CORES> rasterizer_read_epochs{};
+    std::array<u64, Core::Hardware::NUM_CPU_CORES> read_area_work_epochs{};
     std::array<u64, Core::Hardware::NUM_CPU_CORES> read_area_generations{};
     ReadTraps read_traps;
     std::mutex read_trap_mutex;

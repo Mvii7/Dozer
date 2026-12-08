@@ -402,6 +402,36 @@ struct GPU::Impl {
         gpu_thread.FlushRegion(addr, size, is_async);
     }
 
+    /// Preemptive areas are written back at fences, but the GPU thread may not have run the
+    /// commands that write them yet, and report and semaphore values stay in the query cache
+    /// until it is flushed. Yoshi and the Mysterious Book read such stale values, corrupted its
+    /// own heap and drew with garbage state. Reads run behind the queued work (port from
+    /// Eglantine). EDEN_NX2_ORDERED_READS=0: off.
+    static bool OrderedReads() {
+        static const bool ordered_reads = [] {
+            const char* value = std::getenv("EDEN_NX2_ORDERED_READS");
+            return value == nullptr || value[0] != '0';
+        }();
+        return ordered_reads;
+    }
+
+    /// Runs a read's flush on the GPU thread and waits for it. Ordered, it runs after every
+    /// command queued before the read: a sync operation runs at the next TickWork, which draws
+    /// reach in the middle of a command list.
+    void RunReadFlush(std::function<void()>&& flush) {
+        if (OrderedReads()) {
+            gpu_thread.RunOrdered(std::move(flush), is_async);
+            return;
+        }
+        const u64 fence = RequestSyncOperation(std::move(flush));
+        gpu_thread.TickGPU(is_async);
+        WaitForSyncOperation(fence);
+    }
+
+    u64 ReadAreaEpoch() const {
+        return OrderedReads() ? gpu_thread.WorkPushed() : 0;
+    }
+
     VideoCore::RasterizerDownloadArea OnCPURead(DAddr addr, u64 size) {
         // EDEN_NX2_REACTIVE_STATS (common/nx2_reactive.h)
         const bool stats = Common::Nx2Reactive::StatsEnabled();
@@ -418,6 +448,15 @@ struct GPU::Impl {
             }
         }
         if (raster_area.preemtive) {
+            if (OrderedReads()) {
+                RunReadFlush([this, raster_area]() {
+                    InvalidateGPUCache();
+                    renderer->ReadRasterizer()->FlushRegion(
+                        raster_area.start_address,
+                        raster_area.end_address - raster_area.start_address,
+                        VideoCommon::CacheType::BufferCache | VideoCommon::CacheType::QueryCache);
+                });
+            }
             return raster_area;
         }
         raster_area.preemtive = true;
@@ -441,7 +480,7 @@ struct GPU::Impl {
         // =0: the GPU thread does, in a second request).
         namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
         std::optional<VideoCore::ReadPoint> read_point;
-        const u64 fence = RequestSyncOperation([this, &raster_area, area_size, &read_point]() {
+        RunReadFlush([this, &raster_area, area_size, &read_point]() {
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkFlushes, 1);
             if (AsyncReadback::Enabled()) {
                 read_point = renderer->ReadRasterizer()->FlushRegionForRead(
@@ -450,8 +489,6 @@ struct GPU::Impl {
                 renderer->ReadRasterizer()->FlushRegion(raster_area.start_address, area_size);
             }
         });
-        gpu_thread.TickGPU(is_async);
-        WaitForSyncOperation(fence);
         if (read_point) {
             const s64 wait_ns = Common::Nx2Reactive::NowNs();
             LOG_DEBUG(HW_GPU, "CPU read waits for host GPU tick {:#x}", read_point->tick);
@@ -802,6 +839,10 @@ void GPU::ReleaseContext() {
 
 void GPU::PushGPUEntries(s32 channel, Tegra::CommandList&& entries) {
     impl->PushGPUEntries(channel, std::move(entries));
+}
+
+u64 GPU::ReadAreaEpoch() const {
+    return impl->ReadAreaEpoch();
 }
 
 VideoCore::RasterizerDownloadArea GPU::OnCPURead(PAddr addr, u64 size) {
