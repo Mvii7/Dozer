@@ -2988,6 +2988,16 @@ bool RasterizerVulkan::AccelerateConditionalRendering() {
     NoteLightWork();
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ConditionalRenderings, 1);
     gpu_memory->FlushCaching();
+    // EDEN_NX2_IGNORE_RENDER_ENABLE=1 (draw_manager.cpp): the condition is evaluated on the CPU,
+    // where draws it turns off still run.
+    static const bool ignore_render_enable = [] {
+        const char* value = std::getenv("EDEN_NX2_IGNORE_RENDER_ENABLE");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (ignore_render_enable) {
+        query_cache.EndHostConditionalRendering();
+        return false;
+    }
     return query_cache.AccelerateHostConditionalRendering();
 }
 
