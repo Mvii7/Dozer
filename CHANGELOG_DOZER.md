@@ -8,6 +8,11 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Query reports written into guest memory now reach the buffer cache: it took them for unchanged
+  pages and kept older words in its host buffers, so conditional rendering and anything else
+  reading the reports through a buffer could use stale counts (the sync audit found every one of
+  its misses in Orbitals on report pages). Target: Orbitals' leftover flashes.
+
 - Shader registers read before any write are zero on every GPU, not only AMD: NVIDIA's compiler
   may fold an undefined value into anything. Lichii and Orchid do this on every GPU. With the
   previous entry, fixes Orbitals' black ship. `EDEN_NX2_UNDEF_ZERO=0` restores the old behaviour.

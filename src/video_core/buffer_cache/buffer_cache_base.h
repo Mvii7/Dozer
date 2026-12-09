@@ -37,6 +37,7 @@
 #include "common/slot_vector.h"
 #include "video_core/buffer_cache/buffer_base.h"
 #include "video_core/buffer_cache/nx2_draw_memo.h"
+#include "video_core/buffer_cache/report_writes.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
@@ -385,6 +386,9 @@ public:
     /// `engine_write`: the GPU's own engines wrote it (inline constant buffer data,
     /// MemoryManager::FlushCaching), not the guest CPU.
     void WriteMemory(DAddr device_addr, u64 size, bool engine_write = false);
+
+    /// Takes the query reports written into guest memory since the last call as engine writes.
+    void TakeReportWrites();
 
     /// WriteMemory for each range, in order (the pre-draw invalidation of engine writes).
     void WriteMemoryRanges(std::span<const std::pair<DAddr, std::size_t>> ranges);
