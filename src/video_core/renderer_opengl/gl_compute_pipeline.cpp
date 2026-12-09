@@ -122,6 +122,14 @@ void ComputePipeline::Configure() {
                 return TexturePair(lhs_raw | rhs_raw, via_header_index);
             }
         }
+        if constexpr (std::is_same_v<decltype(desc), const Shader::ImageDescriptor&>) {
+            if (desc.memory_offset != ~0U) {
+                // The handle is in GPU memory, at the pointer the constant buffer holds.
+                const GPUVAddr pointer{gpu_memory->Read<u64>(addr)};
+                return TexturePair(gpu_memory->Read<u32>(pointer + desc.memory_offset + index_offset),
+                                   via_header_index);
+            }
+        }
         return TexturePair(gpu_memory->Read<u32>(addr), via_header_index);
     }};
     const auto add_image{[&](const auto& desc, bool blacklist) {

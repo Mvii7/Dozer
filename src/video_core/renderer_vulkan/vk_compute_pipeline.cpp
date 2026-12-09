@@ -5,11 +5,14 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <optional>
 #include <vector>
 
 #include <boost/container/small_vector.hpp>
 #include <fmt/format.h>
+
+#include "common/logging.h"
 
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
@@ -221,6 +224,21 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
                     const u32 rhs_raw{gpu_memory.Read<u32>(separate_addr)
                                       << desc.secondary_shift_left};
                     return TexturePair(lhs_raw | rhs_raw, via_header_index);
+                }
+            }
+            if constexpr (std::is_same_v<decltype(desc), const Shader::ImageDescriptor&>) {
+                if (desc.memory_offset != ~0U) {
+                    // The handle is in GPU memory, at the pointer the constant buffer holds.
+                    const GPUVAddr pointer{gpu_memory.Read<u64>(addr)};
+                    const u32 handle{gpu_memory.Read<u32>(pointer + desc.memory_offset +
+                                                           index_offset)};
+                    static std::atomic<int> logged{};
+                    if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
+                        LOG_INFO(Render_Vulkan,
+                                 "Compute image handle from memory: cbuf{}+{:#x} -> {:#x}+{:#x} = {:#x}",
+                                 desc.cbuf_index, offset, pointer, desc.memory_offset, handle);
+                    }
+                    return TexturePair(handle, via_header_index);
                 }
             }
             return TexturePair(gpu_memory.Read<u32>(addr), via_header_index);

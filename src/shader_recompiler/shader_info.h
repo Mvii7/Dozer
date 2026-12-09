@@ -234,6 +234,8 @@ struct ImageDescriptor {
     u32 cbuf_offset;
     u32 count;
     u32 size_shift;
+    /// Not ~0U: the handle is the word this far past the 64-bit pointer at cbuf_index/cbuf_offset
+    u32 memory_offset{~0U};
 
     auto operator<=>(const ImageDescriptor&) const = default;
 };
