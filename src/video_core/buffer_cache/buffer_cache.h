@@ -3397,6 +3397,10 @@ BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u32 wanted_size,
     wanted_size = static_cast<u32>(device_addr_end - device_addr);
     const OverlapResult overlap = ResolveOverlaps(device_addr, wanted_size);
     const u32 size = static_cast<u32>(overlap.end - overlap.begin);
+    if (size >= 64_MiB) {
+        LOG_INFO(HW_GPU, "Buffer cache: creating a {} MiB buffer at 0x{:x} for 0x{:x} + {} KiB, joining {} buffers",
+                 size >> 20, overlap.begin, device_addr, wanted_size >> 10, overlap.ids.size());
+    }
     const BufferId new_buffer_id =
         slot_buffers.insert(runtime, overlap.begin, size, sparse_compatible);
     auto& new_buffer = slot_buffers[new_buffer_id];
