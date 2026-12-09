@@ -137,3 +137,46 @@ TEST_CASE("Ampere I2F of an immediate lowers to a constant", "[video_core][amper
     REQUIRE((words[0] & 0xff) == 7);
     REQUIRE(((words[0] >> 20) & 0xffffffffULL) == 0x42000000);
 }
+
+TEST_CASE("Ampere patch attribute access lowers in tessellation stages only", "[video_core][ampere]") {
+    using Shader::Ampere::TessellationStage;
+    // ALD.P.O R4, a[0x10] (control stage patch output read) and ALD.P R4, a[0x10] (patch input).
+    const Instruction output_read{{0xff047321, 0x000010ff, 0x00009000, 0}};
+    const Instruction input_read{{0xff047321, 0x000010ff, 0x00001000, 0}};
+    const auto lower = [](const Instruction& insn, TessellationStage stage) {
+        const std::array<Instruction, 2> code{insn, EXIT};
+        return LowerToMaxwell(code, stage);
+    };
+    REQUIRE(!static_cast<bool>(lower(output_read, TessellationStage::None)));
+    REQUIRE(!static_cast<bool>(lower(output_read, TessellationStage::Evaluation)));
+    REQUIRE(!static_cast<bool>(lower(input_read, TessellationStage::Control)));
+    const auto control = lower(output_read, TessellationStage::Control);
+    REQUIRE(static_cast<bool>(control));
+    REQUIRE((control.instructions[0] >> 51) == (0xefd8U >> 3));
+    REQUIRE(((control.instructions[0] >> 31) & 3) == 3); // patch and output
+    const auto evaluation = lower(input_read, TessellationStage::Evaluation);
+    REQUIRE(static_cast<bool>(evaluation));
+    REQUIRE(((evaluation.instructions[0] >> 31) & 3) == 1);
+}
+
+TEST_CASE("Ampere packed half comparison lowers to HSET2", "[video_core][ampere]") {
+    const auto words = Lower({{0x10157433, 0x7c007c00, 0x0380a200, 0x000fe200}});
+    REQUIRE(std::any_of(words.begin(), words.end(),
+                        [](u64 word) { return (word >> 51) == (0x5d18U >> 3); }));
+}
+
+TEST_CASE("Ampere registers above the uniform bank are shadowed", "[video_core][ampere]") {
+    // S2UR UR4, SR_CTAID.X puts the uniform bank in R216 and up; MOV R216, c[0x0][0x19c] then
+    // runs on a borrowed low register, its value kept in the second register bank.
+    const std::array<Instruction, 3> code{{
+        {{0x000479c3, 0, 0x00002100, 0}},
+        {{0x00d87a02, 0x00006700, 0x00000f00, 0x000fc800}},
+        EXIT,
+    }};
+    const auto lowered = LowerToMaxwell(code);
+    REQUIRE(static_cast<bool>(lowered));
+    const auto is_bank_copy = [](u64 word) {
+        return (word >> 48) == 0x5c98 && ((word >> 44) & 15) == 10 && ((word >> 39) & 15) == 0;
+    };
+    REQUIRE(std::count_if(lowered.instructions.begin(), lowered.instructions.end(), is_bank_copy) == 16);
+}
