@@ -1013,6 +1013,7 @@ private:
         u64 map_epoch;
         size_t owner;
         Binding binding;
+        u32 cbuf_index;
         bool is_written;
     };
     static constexpr size_t STORAGE_BINDING_MEMO_SIZE = 256;

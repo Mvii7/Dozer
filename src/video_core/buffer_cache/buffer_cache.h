@@ -4092,7 +4092,8 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
         LOG_INFO(HW_GPU, "Storage binding memo: {} of {} bindings reused", reused, bindings);
     }
     if (memo.gpu_addr == gpu_addr && memo.next_qword == next_qword &&
-        memo.map_epoch == map_epoch && memo.owner == owner && memo.is_written == is_written) {
+        memo.map_epoch == map_epoch && memo.owner == owner && memo.cbuf_index == cbuf_index &&
+        memo.is_written == is_written) {
         ++reused;
         return memo.binding;
     }
@@ -4104,6 +4105,7 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
             .map_epoch = map_epoch,
             .owner = owner,
             .binding = binding,
+            .cbuf_index = cbuf_index,
             .is_written = is_written,
         };
     }
@@ -4145,9 +4147,23 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
     const auto size = [&]() {
         const u32 memory_layout_size = static_cast<u32>(layout_size());
         const u32 packed_size = static_cast<u32>(next_qword);
-        const bool next_qword_is_size = static_cast<u32>(next_qword >> 32) == 0 &&
+        // Only the NVN driver's constant buffer (index 0) packs the size after the address, as
+        // upstream yuzu assumes. Elsewhere the next word can be anything: The Duskbloods Network
+        // Test binds a storage buffer whose next word, 0x3f810000, looks like the float 1.0078125
+        // and was taken as a 1 GiB size.
+        const bool next_qword_is_size = cbuf_index == 0 &&
+                                        static_cast<u32>(next_qword >> 32) == 0 &&
                                         packed_size != 0 &&
                                         packed_size <= memory_layout_size;
+        if (packed_size >= 64_MiB) {
+            static u32 reported{};
+            if (reported++ < 16) {
+                LOG_INFO(HW_GPU,
+                         "Storage buffer at 0x{:x} in cbuf {}: next qword 0x{:x} {} as its size",
+                         gpu_addr, cbuf_index, next_qword,
+                         next_qword_is_size ? "taken" : "not taken");
+            }
+        }
         if (next_qword_is_size) {
             return packed_size;
         }
