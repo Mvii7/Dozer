@@ -450,6 +450,15 @@ public:
     /// ran (after a dispatch, at fences and frames). dispatch: EDEN_NX2_EARLY_SUBMIT may submit.
     void NoteReadBackPoint(bool dispatch = false);
 
+    /// Lands read downloads the host GPU has already finished (non-blocking).
+    void WriteRunReadDownloads(
+        VideoCommon::Nx2AsyncReadback::Landing who = VideoCommon::Nx2AsyncReadback::Landing::Gpu);
+
+    /// Returns the newest covering ReadPoint if already-submitted read downloads cover all
+    /// GPU-modified bytes in [device_addr, device_addr + size).
+    [[nodiscard]] std::optional<VideoCore::ReadPoint> FindSubmittedReadDownload(
+        DAddr device_addr, u64 size) const;
+
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr device_addr, u64 size);
 
     bool InlineMemory(DAddr dest_address, size_t copy_size, std::span<const u8> inlined_buffer);
@@ -570,6 +579,17 @@ public:
     /// Returns whether part of it was not noted before.
     bool NoteCpuRead(DAddr addr, size_t size);
 
+    /// Refreshes read_page_ages for pages already in cpu_read_ranges (so pages served by a
+    /// batched read-back stay hot and do not expire while actively read).
+    void RefreshCpuReadAge(DAddr addr, size_t size) {
+        if (EffectiveReadLatchAge() == 0) {
+            return;
+        }
+        cpu_read_ranges.ForEachInRange(addr, size, [this](DAddr start, DAddr end) {
+            read_page_ages.Note(start, end - start, frame_tick);
+        });
+    }
+
     /// Read traps (ZendNevs): with reactive flushing off, GPU writes the CPU has not read yet are
     /// trapped instead (QueueDownload), and a trapped read flushes them (GetFlushArea in the
     /// rasterizer). EDEN_NX2_READ_TRAPS=0 turns them off.
@@ -580,6 +600,29 @@ public:
         }();
         return !disabled && !Settings::values.use_reactive_flushing.GetValue() &&
                !AsyncBufferDownloads();
+    }
+
+    /// Lock-free software read traps when reactive flushing is enabled: filters cached CPU reads
+    /// to GPU-written pages without VirtualProtect syscalls or hardware page faults.
+    [[nodiscard]] bool SoftwareReadTrapsActive() const {
+        static const bool disabled = [] {
+            const char* value = std::getenv("EDEN_NX2_READ_TRAPS");
+            return value != nullptr && value[0] == '0';
+        }();
+        return !disabled && Settings::values.use_reactive_flushing.GetValue() &&
+               !AsyncBufferDownloads();
+    }
+
+    /// On Switch 2 with software read traps active, skip eager fence copy-backs and flush
+    /// GPU-written buffer pages on demand via async read-back (EDEN_NX2_SW_TRAP_COPYBACK=1
+    /// re-enables eager fence copy-backs).
+    [[nodiscard]] bool SkipFenceCopyBackForSwTraps() const {
+        static const bool force_copyback = [] {
+            const char* value = std::getenv("EDEN_NX2_SW_TRAP_COPYBACK");
+            return value != nullptr && value[0] == '1';
+        }();
+        return !force_copyback && SoftwareReadTrapsActive() &&
+               Tegra::g_nx2_ampere.load(std::memory_order_relaxed);
     }
 
     /// EDEN_NX2_RX_COALESCE: a fence leaves the copies back pending so far for a later one; they
@@ -1058,6 +1101,14 @@ private:
     SummarizedRangeSet<false> cpu_read_ranges;
     /// EDEN_NX2_READ_LATCH_AGE (0: off): the frame each of cpu_read_ranges' pages was last read in
     const u64 read_latch_age = Nx2Reactive::ReadLatchAge();
+    /// Under software read traps without fence copy-backs, expire pages not read for 120 frames
+    /// so batched on-demand read-backs stay small instead of accumulating stale pages.
+    [[nodiscard]] u64 EffectiveReadLatchAge() const noexcept {
+        if (read_latch_age != 0) {
+            return read_latch_age;
+        }
+        return SkipFenceCopyBackForSwTraps() ? u64{120} : u64{0};
+    }
     /// EDEN_NX2_RX_NO_COPYBACK (diagnostic: no CPU-read page, no copy back)
     const bool no_copy_back = Nx2Reactive::NoCopyBack();
     Nx2Reactive::ReadPageAges read_page_ages;
@@ -1076,6 +1127,10 @@ private:
         if (AsyncBufferDownloads()) {
             uncommitted_gpu_modified_ranges.Add(addr, size);
             return true;
+        }
+        if (SkipFenceCopyBackForSwTraps()) {
+            ArmReadTraps(addr, size, from);
+            return false;
         }
         bool queued = false;
         if (!read_back_pages.empty() && SkipEarlyCopyBack()) [[unlikely]] {
@@ -1099,7 +1154,7 @@ private:
                 uncommitted_gpu_modified_ranges.Add(start, end - start);
             });
         }
-        if (ReadTrapsActive()) {
+        if (ReadTrapsActive() || SoftwareReadTrapsActive()) {
             ArmReadTraps(addr, size, from);
         }
         return queued;
@@ -1234,8 +1289,6 @@ private:
     bool RecordReadDownload(std::span<const std::pair<DAddr, u64>> ranges, bool early);
     /// Writes the read downloads up to (and with) seq, oldest first; their copies have run.
     void WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::Landing who);
-    /// Writes those the host GPU already ran.
-    void WriteRunReadDownloads();
     /// Updates VideoCore::g_read_downloads after read_downloads changed.
     void PublishReadDownloads(DAddr begin, DAddr end, bool added);
 
@@ -1278,16 +1331,14 @@ private:
     struct ReadBackPage {
         DAddr page{};
         u64 last_read{};        ///< read_back_reads at its last read of a write (eviction)
-        u64 last_write_frame{};
         u16 reads{};            ///< Writes in a row the guest read, up to EarlyAfterReads
-        u16 unread_frames{};    ///< Frames with GPU writes since its last read
+        u16 unread_writes{};    ///< GPU writes since its last read
         bool written{};         ///< A GPU write since its last read
         bool queued{};          ///< In early_pages
     };
     static constexpr u16 EarlyAfterReads = 2;
-    /// Frames with writes and no read that stop them (Lichii counts 256 writes; Switch 2 storage
-    /// windows are marked written at every draw, so frames here).
-    static constexpr u16 MaxUnreadFrames = 240;
+    /// Writes in a row without a read that stop early downloads (matches Lichii).
+    static constexpr u16 MaxUnreadWrites = 256;
     static constexpr size_t MaxReadBackPages = 512;
     static constexpr u64 EarlyBytesPerFrame = 8ULL << 20;
     static constexpr u32 MaxPendingEarlyDownloads = 512;
