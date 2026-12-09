@@ -522,7 +522,8 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         const auto& regs = maxwell3d->regs;
         const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
         const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
-        if (seen.size() < 64 && seen.emplace(vs, ps, reason).second) {
+        if ((seen.size() < 64 && seen.emplace(vs, ps, reason).second) ||
+            Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
             LOG_WARNING(HW_GPU, "Draw skipped ({}): vs={:#x} ps={:#x} rt0={:#x} {}x{}", reason, vs, ps,
                         regs.rt[0].Address(), regs.rt[0].width, regs.rt[0].height);
         }
@@ -1529,42 +1530,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         }
     }
     if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
-        --Tegra::Engines::g_nx2_trace_draws_after_upscale;
-        const auto& regs = maxwell3d->regs;
-        const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
-        const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
-        for (u32 rt = 0; rt < std::min<u32>(regs.rt_control.count.Value(), 8); ++rt) {
-            Tegra::Engines::Nx2RecordTracedTarget(regs.rt[rt].Address(), regs.rt[rt].width,
-                                                  regs.rt[rt].height,
-                                                  static_cast<u32>(regs.rt[rt].format));
-        }
-        LOG_INFO(HW_GPU, "after upscale: draw rt0 {:#x} {}x{} fmt {:#x} block {}/{}/{} pitch_linear {} depth {} array_pitch {:#x} ctrl {:#x} vs {:#x} ps {:#x}",
-                 regs.rt[0].Address(), regs.rt[0].width, regs.rt[0].height,
-                 static_cast<u32>(regs.rt[0].format), regs.rt[0].tile_mode.block_width.Value(),
-                 regs.rt[0].tile_mode.block_height.Value(), regs.rt[0].tile_mode.block_depth.Value(),
-                 regs.rt[0].tile_mode.is_pitch_linear.Value(), regs.rt[0].depth.Value(),
-                 regs.rt[0].array_pitch, regs.rt_control.count.Value(), vs, ps);
-        // Fragment-stage texture handles (bound buffer 2) and the images they name.
-        const auto& handles = maxwell3d->state.shader_stages[4].const_buffers[2];
-        if (handles.enabled) {
-            for (u32 i = 0; i < 24; ++i) {
-                const u32 handle = gpu_memory->Read<u32>(handles.address + i * 4);
-                if (handle == 0 || handle == 0xffffffff) continue;
-                Tegra::Texture::TICEntry tic{};
-                gpu_memory->ReadBlockUnsafe(regs.tex_header.Address() + u64{handle & 0xfffff} * sizeof(tic),
-                                            &tic, sizeof(tic));
-                LOG_INFO(HW_GPU, "  fs handle[{}] = {:#x}: {:#x} {}x{} format {:#x}", i, handle,
-                         tic.Address(), tic.Width(), tic.Height(), static_cast<u32>(tic.format.Value()));
-            }
-        }
-        const auto& bt = regs.blend_per_target[0];
-        LOG_INFO(HW_GPU, "  blend enable {} per-target {} global op {} src {:#x} dst {:#x} | rt0 op {} src {:#x} dst {:#x} alpha {:#x}/{:#x} mask {:#x}",
-                 regs.blend.enable[0], regs.blend_per_target_enabled,
-                 static_cast<u32>(regs.blend.color_op), static_cast<u32>(regs.blend.color_source),
-                 static_cast<u32>(regs.blend.color_dest), static_cast<u32>(bt.color_op),
-                 static_cast<u32>(bt.color_source), static_cast<u32>(bt.color_dest),
-                 static_cast<u32>(bt.alpha_source), static_cast<u32>(bt.alpha_dest),
-                 regs.color_mask[0].raw);
+        TraceDraw(false, is_indexed, instance_count);
     }
     // EDEN_NX2_SKIP_VS=<address>[,<address>...]: drop draws using those vertex shaders (debug aid).
     static const std::vector<u64> skip_list = [] {
@@ -1628,7 +1594,72 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
     });
 }
 
+void RasterizerVulkan::TraceDraw(bool indirect, bool is_indexed, u32 instance_count) {
+    --Tegra::Engines::g_nx2_trace_draws_after_upscale;
+    const auto& regs = maxwell3d->regs;
+    const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
+    const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
+    for (u32 rt = 0; rt < std::min<u32>(regs.rt_control.count.Value(), 8); ++rt) {
+        Tegra::Engines::Nx2RecordTracedTarget(regs.rt[rt].Address(), regs.rt[rt].width,
+                                              regs.rt[rt].height,
+                                              static_cast<u32>(regs.rt[rt].format));
+    }
+    LOG_INFO(HW_GPU, "after upscale: draw rt0 {:#x} {}x{} fmt {:#x} block {}/{}/{} pitch_linear {} depth {} array_pitch {:#x} ctrl {:#x} vs {:#x} ps {:#x}",
+             regs.rt[0].Address(), regs.rt[0].width, regs.rt[0].height,
+             static_cast<u32>(regs.rt[0].format), regs.rt[0].tile_mode.block_width.Value(),
+             regs.rt[0].tile_mode.block_height.Value(), regs.rt[0].tile_mode.block_depth.Value(),
+             regs.rt[0].tile_mode.is_pitch_linear.Value(), regs.rt[0].depth.Value(),
+             regs.rt[0].array_pitch, regs.rt_control.count.Value(), vs, ps);
+    // Fragment-stage texture handles (bound buffer 2) and the images they name.
+    const auto& handles = maxwell3d->state.shader_stages[4].const_buffers[2];
+    if (handles.enabled) {
+        for (u32 i = 0; i < 24; ++i) {
+            const u32 handle = gpu_memory->Read<u32>(handles.address + i * 4);
+            if (handle == 0 || handle == 0xffffffff) continue;
+            Tegra::Texture::TICEntry tic{};
+            gpu_memory->ReadBlockUnsafe(regs.tex_header.Address() + u64{handle & 0xfffff} * sizeof(tic),
+                                        &tic, sizeof(tic));
+            LOG_INFO(HW_GPU, "  fs handle[{}] = {:#x}: {:#x} {}x{} format {:#x}", i, handle,
+                     tic.Address(), tic.Width(), tic.Height(), static_cast<u32>(tic.format.Value()));
+        }
+    }
+    const auto& bt = regs.blend_per_target[0];
+    LOG_INFO(HW_GPU, "  blend enable {} per-target {} global op {} src {:#x} dst {:#x} | rt0 op {} src {:#x} dst {:#x} alpha {:#x}/{:#x} mask {:#x}",
+             regs.blend.enable[0], regs.blend_per_target_enabled,
+             static_cast<u32>(regs.blend.color_op), static_cast<u32>(regs.blend.color_source),
+             static_cast<u32>(regs.blend.color_dest), static_cast<u32>(bt.color_op),
+             static_cast<u32>(bt.color_source), static_cast<u32>(bt.color_dest),
+             static_cast<u32>(bt.alpha_source), static_cast<u32>(bt.alpha_dest),
+             regs.color_mask[0].raw);
+    const auto& draw_state = maxwell3d->draw_manager.draw_state;
+    LOG_INFO(HW_GPU, "  {} {} topology {} count {} instances {} | tess {} gs {} | zeta {} {:#x} fmt {:#x} "
+                     "test {} write {} func {:#x} | cull {} face {:#x} front {:#x} | viewport0 scale {} {} {}",
+             indirect ? "indirect" : "direct", is_indexed ? "indexed" : "arrays",
+             static_cast<u32>(draw_state.topology),
+             is_indexed ? draw_state.index_buffer.count : draw_state.vertex_buffer.count,
+             instance_count, regs.IsShaderConfigEnabled(Maxwell::ShaderType::Tessellation),
+             regs.IsShaderConfigEnabled(Maxwell::ShaderType::Geometry), regs.zeta_enable,
+             regs.zeta.Address(), static_cast<u32>(regs.zeta.format), regs.depth_test_enable,
+             regs.depth_write_enabled, static_cast<u32>(regs.depth_test_func),
+             regs.gl_cull_test_enabled, static_cast<u32>(regs.gl_cull_face),
+             static_cast<u32>(regs.gl_front_face), regs.viewport_transform[0].scale_x,
+             regs.viewport_transform[0].scale_y, regs.viewport_transform[0].scale_z);
+    if (indirect) {
+        const auto& params = maxwell3d->draw_manager.indirect_state;
+        std::array<u32, 5> record{};
+        gpu_memory->ReadBlockUnsafe(params.indirect_start_address, record.data(), sizeof(record));
+        const u32 count = params.include_count ? gpu_memory->Read<u32>(params.count_start_address)
+                                               : static_cast<u32>(params.max_draw_counts);
+        LOG_INFO(HW_GPU, "  indirect {:#x} stride {} max {} count {} (from memory {}) first record {:08x}",
+                 params.indirect_start_address, params.stride, params.max_draw_counts, count,
+                 params.include_count, fmt::join(record, " "));
+    }
+}
+
 void RasterizerVulkan::DrawIndirect() {
+    if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
+        TraceDraw(true, maxwell3d->draw_manager.indirect_state.is_indexed, 0);
+    }
     VideoCommon::Nx2UniformCensus::NoteDraw();
     if (Common::Nx2Reactive::StatsEnabled()) [[unlikely]] {
         Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::Draws, 1);

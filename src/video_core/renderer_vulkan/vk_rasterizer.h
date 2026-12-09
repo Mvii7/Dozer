@@ -75,6 +75,9 @@ public:
                        const Tegra::DMA::ImageOperand& dst) override;
 
 private:
+    /// Logs the draw for the frame trace after an upscale (EDEN_NX2_TRACE_DRAWS).
+    void TraceDraw(bool indirect, bool is_indexed, u32 instance_count);
+
     template <bool IS_IMAGE_UPLOAD>
     bool DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
                             const Tegra::DMA::BufferOperand& src,
