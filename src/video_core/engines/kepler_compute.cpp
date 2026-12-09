@@ -861,6 +861,26 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     // formats, then any two handles in bank 0 bytes 0x80-0x11c that form a pair.
     std::optional<Texture::TICEntry> input = image(0x90), output = image(0xa0);
     bool have_pair = upscale_pair(input, output, true);
+    // The Duskbloods (from Lichii and Eglantine's catalog): colour at +0x328, output at +0x348,
+    // both the output's size. The game renders a varying region of the colour, whose last column
+    // and row are at +0x39c and +0x394.
+    std::optional<std::pair<u32, u32>> region;
+    if (!have_pair && cbuf.size.Value() >= 0x3a0) {
+        const auto in = image(0x328), out = image(0x348);
+        if (in && out && in->Address() != 0 && out->Address() != 0 &&
+            in->Address() != out->Address() && in->IsBlockLinear() && out->IsBlockLinear() &&
+            BlitFormat(in->format) && BlitFormat(out->format) && in->Width() == out->Width() &&
+            in->Height() == out->Height()) {
+            const u32 width = memory_manager.Read<u32>(cbuf_address + 0x39c) + 1;
+            const u32 height = memory_manager.Read<u32>(cbuf_address + 0x394) + 1;
+            if (width >= 64 && height >= 64 && width <= in->Width() && height <= in->Height()) {
+                input = in;
+                output = out;
+                region = std::pair{width, height};
+                have_pair = true;
+            }
+        }
+    }
     const auto& [reads, stores] = NativeImageHandles(regs.code_loc.Address());
     if (!have_pair) {
         input.reset();
@@ -924,8 +944,8 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             for (const u32 store : stores) stores_text += describe(store);
             for (u32 offset = 0x60; offset < 0x120; offset += 0x10) slots_text += describe(offset);
             slots_text += describe(0x328) + describe(0x348);
-            LOG_INFO(HW_GPU, "Upscale fallback candidates for {:#x}: reads[{} ] stores[{} ] slots[{} ]",
-                     regs.code_loc.Address(), reads_text, stores_text, slots_text);
+            LOG_INFO(HW_GPU, "Upscale fallback candidates for {:#x} (bank 0 {:#x} bytes): reads[{} ] stores[{} ] slots[{} ]",
+                     regs.code_loc.Address(), cbuf.size.Value(), reads_text, stores_text, slots_text);
         }
         return UpscaleBySizes(qmd);
     }
@@ -943,8 +963,8 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         .dst_y1 = static_cast<s32>(output->Height()),
         .src_x0 = 0,
         .src_y0 = 0,
-        .src_x1 = static_cast<s32>(input->Width()),
-        .src_y1 = static_cast<s32>(input->Height()),
+        .src_x1 = static_cast<s32>(region ? region->first : input->Width()),
+        .src_y1 = static_cast<s32>(region ? region->second : input->Height()),
     };
     // Debug: does the input hold anything? Download it once and count non-zero words.
     static const u32 sample_at = [] {
@@ -1009,7 +1029,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     if (static std::unordered_set<GPUVAddr> reported;
         reported.insert(regs.code_loc.Address()).second && reported.size() <= 32) {
         LOG_INFO(HW_GPU, "Upscale fallback for {:#x}: {:#x} {}x{} f{:#x} to {:#x} {}x{} f{:#x}, {}",
-                 regs.code_loc.Address(), input->Address(), input->Width(), input->Height(),
+                 regs.code_loc.Address(), input->Address(), config.src_x1, config.src_y1,
                  static_cast<u32>(input->format.Value()), output->Address(), output->Width(),
                  output->Height(), static_cast<u32>(output->format.Value()),
                  done ? "blitted" : "blit failed");
