@@ -27,11 +27,11 @@ inline State& Get() {
     return state;
 }
 
-/// EDEN_NX2_REPORT_WRITES=0: report writes stay unseen by the buffer cache, as before.
+/// EDEN_NX2_REPORT_WRITES=1: report writes reach the buffer cache (off by default: under test).
 inline bool Enabled() {
     static const bool enabled = [] {
         const char* value = std::getenv("EDEN_NX2_REPORT_WRITES");
-        return value == nullptr || value[0] != '0';
+        return value != nullptr && value[0] == '1';
     }();
     return enabled;
 }
