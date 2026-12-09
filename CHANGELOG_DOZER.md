@@ -8,6 +8,10 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Shader float min, max and clamp return the non-NaN operand, as Maxwell's FMNMX and .SAT do;
+  they left NaN undefined (black or saturated pixels). Candidate for Orbitals' black ship in the
+  opening cutscene (from Lichii `d3697a8fb` via Orchid `cccdb97f13`).
+
 - Below GPU accuracy High, occlusion counts read by macros (NVN's render enable checks) wait for
   the host's results, a submission pauses the samples counter instead of resetting it, a counter
   left running is reset only after 1024 slots, and the query sum shader no longer drops its last
