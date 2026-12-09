@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 #include "common/bit_field.h"
 #include "common/common_funcs.h"
@@ -275,6 +276,7 @@ private:
     void DescribeNativeResources(const NativeQmdScheduler::Descriptor& qmd);
     void DescribeUpscaleInputs(const NativeQmdScheduler::Descriptor& qmd);
     bool UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Descriptor& qmd);
+    const std::pair<std::vector<u32>, std::vector<u32>>& NativeImageHandles(GPUVAddr program);
     bool UpscaleBySizes(const NativeQmdScheduler::Descriptor& qmd);
     /// The words of a bound constant bank of the current launch, at most max_bytes of them.
     std::vector<u32> ReadNativeBank(u32 slot, u32 max_bytes);

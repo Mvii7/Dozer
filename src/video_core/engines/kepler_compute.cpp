@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bitset>
 #include <chrono>
@@ -779,6 +780,46 @@ constexpr std::array<u32, 4> UpscaleFormats{
 };
 } // Anonymous namespace
 
+// The bank 0 byte offsets of the texture handles a native program reads (TEX, TLD, TLD4, TXD)
+// and the surface handles it stores to (SUST.P), from its code up to the first unconditional EXIT
+// (from Eglantine).
+const std::pair<std::vector<u32>, std::vector<u32>>& KeplerCompute::NativeImageHandles(
+    GPUVAddr program) {
+    static std::unordered_map<GPUVAddr, std::pair<std::vector<u32>, std::vector<u32>>> cache;
+    if (const auto it = cache.find(program); it != cache.end()) {
+        return it->second;
+    }
+    std::pair<std::vector<u32>, std::vector<u32>> handles;
+    const auto add = [](std::vector<u32>& list, u32 offset) {
+        if (std::find(list.begin(), list.end(), offset) == list.end()) list.push_back(offset);
+    };
+    std::array<u32, 0x400> block{};
+    bool exited = false;
+    for (u64 offset = 0; offset < 0x40000 && !exited; offset += sizeof(block)) {
+        if (!memory_manager.IsFullyMappedRange(program + offset, sizeof(block))) break;
+        memory_manager.ReadBlock(program + offset, block.data(), sizeof(block));
+        for (size_t word = 0; word < block.size() && !exited; word += 4) {
+            const u32 opcode = block[word] & 0xfff;
+            const u32 binding = (block[word + 1] >> 22) & 0x1f;
+            const u32 handle = ((block[word + 1] >> 8) & 0x3fff) * 4;
+            switch (opcode) {
+            case 0xb60: case 0xb63: case 0xb66: case 0xb6d:
+                if (binding == 0) add(handles.first, handle);
+                break;
+            case 0xb9b:
+                if (binding == 0) add(handles.second, handle);
+                break;
+            case 0x94d: // EXIT, unconditional when guarded by PT
+                exited = ((block[word] >> 12) & 0xf) == 7;
+                break;
+            default:
+                break;
+            }
+        }
+    }
+    return cache.emplace(program, std::move(handles)).first->second;
+}
+
 // Title 4's upscaler reads the tonemapped frame through the texture handle at cbuf0+0x90 and
 // writes the output resolution image through the surface handle at cbuf0+0xa0 (from its
 // TLD/SUST operands). Blit one to the other with bilinear filtering when both are plain 2D images
@@ -795,21 +836,103 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     const auto& cbuf = launch_description.const_buffer_config[0];
     const GPUVAddr cbuf_address = (GPUVAddr{cbuf.address_high} << 32) | cbuf.address_low;
     const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
+        if (offset + sizeof(u32) > cbuf.size.Value()) return std::nullopt;
         const u32 tic_index = memory_manager.Read<u32>(cbuf_address + offset) & 0xfffff;
         if (tic_index > regs.tic.limit) return std::nullopt;
         return GetTICEntry(tic_index);
     };
-    const auto input = image(0x90), output = image(0xa0);
-    if (!input || !output || input->format != output->format || input->Address() == 0 ||
-        output->Address() == 0 || output->Width() <= input->Width() || !input->IsBlockLinear() ||
-        !output->IsBlockLinear())
-        return UpscaleBySizes(qmd);
-    using RTFormat = Tegra::RenderTargetFormat;
-    const std::optional<RTFormat> format = BlitFormat(input->format);
-    if (!format) {
-        return false;
+    // An upscale keeps the aspect ratio and scales by at most 4: anything else (a lookup table, a
+    // small luminance image) is another image the program happens to use.
+    const auto upscale_pair = [](const std::optional<Texture::TICEntry>& from,
+                                 const std::optional<Texture::TICEntry>& to, bool same_format) {
+        if (!from || !to || (same_format && from->format != to->format) || from->Address() == 0 ||
+            to->Address() == 0 || from->Address() == to->Address() || !from->IsBlockLinear() ||
+            !to->IsBlockLinear() || !BlitFormat(from->format) || !BlitFormat(to->format))
+            return false;
+        const u64 from_width = from->Width(), from_height = from->Height();
+        const u64 to_width = to->Width(), to_height = to->Height();
+        const u64 cross_a = to_width * from_height, cross_b = to_height * from_width;
+        return from_width >= 64 && to_width > from_width && to_width <= from_width * 4 &&
+               (cross_a > cross_b ? cross_a - cross_b : cross_b - cross_a) * 32 <= cross_a;
+    };
+    // Title 4's slots first. Then, as Eglantine does for Yoshi and the Mysterious Book, the
+    // images the program itself reads and stores to through bank 0 handles (the largest read
+    // image the stored one upscales, same format first), then named slot pairs of different
+    // formats, then any two handles in bank 0 bytes 0x80-0x11c that form a pair.
+    std::optional<Texture::TICEntry> input = image(0x90), output = image(0xa0);
+    bool have_pair = upscale_pair(input, output, true);
+    const auto& [reads, stores] = NativeImageHandles(regs.code_loc.Address());
+    if (!have_pair) {
+        input.reset();
+        output.reset();
+        for (const u32 store : stores) {
+            const auto to = image(store);
+            for (const bool same_format : {true, false}) {
+                for (const u32 read : reads) {
+                    const auto from = image(read);
+                    if (upscale_pair(from, to, same_format) &&
+                        (!input || u64{from->Width()} * from->Height() >
+                                       u64{input->Width()} * input->Height())) {
+                        input = from;
+                        output = to;
+                    }
+                }
+                if (input) break;
+            }
+            if (input) break;
+        }
+        have_pair = input.has_value();
     }
-    const auto surface = [&](const Texture::TICEntry& tic) { return BlitSurface(tic, *format); };
+    for (const auto& [from, to] : {std::pair{0x90U, 0xa0U}, std::pair{0x328U, 0x348U}, std::pair{0x60U, 0x70U}}) {
+        if (have_pair) break;
+        const auto in = image(from), out = image(to);
+        if (upscale_pair(in, out, false)) {
+            input = in;
+            output = out;
+            have_pair = true;
+        }
+    }
+    for (u32 first = 0x80; first < 0x120 && !have_pair; first += 4) {
+        const auto from = memory_manager.Read<u32>(cbuf_address + first) != 0 ? image(first)
+                                                                                : std::nullopt;
+        for (u32 second = first + 4; from && second < 0x120; second += 4) {
+            if (memory_manager.Read<u32>(cbuf_address + second) == 0) continue;
+            const auto to = image(second);
+            if (to && to->Width() >= 1024 && upscale_pair(from, to, true)) {
+                input = from;
+                output = to;
+                have_pair = true;
+                break;
+            }
+        }
+    }
+    if (!have_pair) {
+        // Describe what was there, so a new game's pair can be told apart from its other images.
+        static std::unordered_set<GPUVAddr> described;
+        if (described.insert(regs.code_loc.Address()).second && described.size() <= 32) {
+            const auto describe = [&](u32 offset) {
+                const auto tic = image(offset);
+                return tic && tic->Address() != 0
+                           ? fmt::format(" +{:#x}:{:#x} {}x{} f{:#x}{}", offset, tic->Address(),
+                                         tic->Width(), tic->Height(),
+                                         static_cast<u32>(tic->format.Value()),
+                                         tic->IsBlockLinear() ? "" : " pitch")
+                           : std::string{};
+            };
+            std::string reads_text, stores_text, slots_text;
+            for (const u32 read : reads) reads_text += describe(read);
+            for (const u32 store : stores) stores_text += describe(store);
+            for (u32 offset = 0x60; offset < 0x120; offset += 0x10) slots_text += describe(offset);
+            slots_text += describe(0x328) + describe(0x348);
+            LOG_INFO(HW_GPU, "Upscale fallback candidates for {:#x}: reads[{} ] stores[{} ] slots[{} ]",
+                     regs.code_loc.Address(), reads_text, stores_text, slots_text);
+        }
+        return UpscaleBySizes(qmd);
+    }
+    using RTFormat = Tegra::RenderTargetFormat;
+    const auto surface = [&](const Texture::TICEntry& tic) {
+        return BlitSurface(tic, *BlitFormat(tic.format));
+    };
     const Fermi2D::Config config{
         .operation = Fermi2D::Operation::SrcCopy,
         .filter = Fermi2D::Filter::Bilinear,
@@ -883,6 +1006,14 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         }
     }
     const bool done = rasterizer->AccelerateSurfaceCopy(source, surface(*output), config);
+    if (static std::unordered_set<GPUVAddr> reported;
+        reported.insert(regs.code_loc.Address()).second && reported.size() <= 32) {
+        LOG_INFO(HW_GPU, "Upscale fallback for {:#x}: {:#x} {}x{} f{:#x} to {:#x} {}x{} f{:#x}, {}",
+                 regs.code_loc.Address(), input->Address(), input->Width(), input->Height(),
+                 static_cast<u32>(input->format.Value()), output->Address(), output->Width(),
+                 output->Height(), static_cast<u32>(output->format.Value()),
+                 done ? "blitted" : "blit failed");
+    }
     if (static u32 checked{}; checked++ == sample_at) {
         const u64 size = u64{output->Width()} * output->Height() * 4;
         if (const auto device = memory_manager.GpuToCpuAddress(output->Address())) {
