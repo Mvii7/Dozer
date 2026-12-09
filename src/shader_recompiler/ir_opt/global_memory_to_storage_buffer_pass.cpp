@@ -379,7 +379,10 @@ std::optional<StorageBufferAddr> Track(const IR::Value& value, const Bias* bias,
         }
         return storage_buffer;
     }};
-    return BreadthFirstSearchPruned(value, pred, exhausted);
+    // A pointer loaded from memory is a new address, not an offset into the buffer that supplied
+    // it: do not follow that load back to its own constant-buffer descriptor. From Lichii.
+    const auto expand = [](const IR::Inst& inst) { return !IsGlobalMemory(inst); };
+    return BreadthFirstSearchPruned(value, pred, exhausted, expand);
 }
 
 /// Collects the storage buffer used by a global memory instruction and the instruction itself
