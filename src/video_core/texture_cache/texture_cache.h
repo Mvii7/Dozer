@@ -1120,14 +1120,19 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
         return marked;
     };
     if (!flags[Dirty::RenderTargets]) {
-        for (size_t index = 0; index < NUM_RT; ++index) {
+        u32 color_mask = rt_active_mask & ((1u << NUM_RT) - 1u);
+        while (color_mask != 0) {
+            const size_t index = static_cast<size_t>(std::countr_zero(color_mask));
+            color_mask &= color_mask - 1;
             ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
             PrepareImageView(color_buffer_id, color_marked(index),
                              is_clear && IsFullClear(color_buffer_id));
         }
-        const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
-        PrepareImageView(depth_buffer_id, depth_marked(),
-                         is_clear && IsFullClear(depth_buffer_id));
+        if ((rt_active_mask & (1u << NUM_RT)) != 0) {
+            const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
+            PrepareImageView(depth_buffer_id, depth_marked(),
+                             is_clear && IsFullClear(depth_buffer_id));
+        }
         return;
     }
 

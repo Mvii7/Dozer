@@ -280,6 +280,30 @@ public:
         return Exchange(Dirty::LineRasterizationMode, false);
     }
 
+    [[nodiscard]] bool HasAnyDynamicStateDirty() const noexcept {
+        return ((*flags) & dynamic_state_flags).any();
+    }
+
+    [[nodiscard]] bool HasBasicDynamicDirty() const noexcept {
+        return ((*flags) & basic_dynamic_flags).any();
+    }
+
+    [[nodiscard]] bool HasEds1DynamicDirty() const noexcept {
+        return ((*flags) & eds1_dynamic_flags).any();
+    }
+
+    [[nodiscard]] bool HasEds2DynamicDirty() const noexcept {
+        return ((*flags) & eds2_dynamic_flags).any();
+    }
+
+    [[nodiscard]] bool HasEds3DynamicDirty() const noexcept {
+        return ((*flags) & eds3_dynamic_flags).any();
+    }
+
+    [[nodiscard]] bool HasVertexInputDirty() const noexcept {
+        return (*flags)[Dirty::VertexInput] || (*flags)[VideoCommon::Dirty::VertexBuffers];
+    }
+
     bool ChangePrimitiveTopology(Maxwell::PrimitiveTopology new_topology) {
         const bool has_changed = current_topology != new_topology;
         current_topology = new_topology;
@@ -310,6 +334,11 @@ private:
     Tegra::Engines::Maxwell3D::DirtyState::Flags* flags;
     Tegra::Engines::Maxwell3D::DirtyState::Flags default_flags;
     Tegra::Engines::Maxwell3D::DirtyState::Flags invalidation_flags;
+    Tegra::Engines::Maxwell3D::DirtyState::Flags basic_dynamic_flags;
+    Tegra::Engines::Maxwell3D::DirtyState::Flags eds1_dynamic_flags;
+    Tegra::Engines::Maxwell3D::DirtyState::Flags eds2_dynamic_flags;
+    Tegra::Engines::Maxwell3D::DirtyState::Flags eds3_dynamic_flags;
+    Tegra::Engines::Maxwell3D::DirtyState::Flags dynamic_state_flags;
     Maxwell::PrimitiveTopology current_topology = INVALID_TOPOLOGY;
     bool two_sided_stencil = false;
     StencilProperties front{};

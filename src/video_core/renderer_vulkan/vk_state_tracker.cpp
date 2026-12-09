@@ -271,7 +271,87 @@ void StateTracker::InvalidateState() {
     stencil_reset = true;
 }
 
+namespace {
+template <size_t N>
+Maxwell3D::DirtyState::Flags MakeFlags(const int (&list)[N]) {
+    Maxwell3D::DirtyState::Flags cur{};
+    for (const int flag : list) {
+        cur[flag] = true;
+    }
+    return cur;
+}
+
+Maxwell3D::DirtyState::Flags MakeBasicDynamicFlags() {
+    static constexpr int FLAGS[]{
+        Viewports,
+        RescaleViewports,
+        Scissors,
+        RescaleScissors,
+        DepthBias,
+        DepthBiasGlobal,
+        BlendConstants,
+        DepthBounds,
+        StencilProperties,
+        StencilReference,
+        StencilWriteMask,
+        StencilCompare,
+        LineWidth,
+    };
+    return MakeFlags(FLAGS);
+}
+
+Maxwell3D::DirtyState::Flags MakeEds1DynamicFlags() {
+    static constexpr int FLAGS[]{
+        CullMode,
+        DepthCompareOp,
+        FrontFace,
+        StencilOp,
+        StateEnable,
+        DepthBoundsEnable,
+        DepthTestEnable,
+        DepthWriteEnable,
+        StencilTestEnable,
+    };
+    return MakeFlags(FLAGS);
+}
+
+Maxwell3D::DirtyState::Flags MakeEds2DynamicFlags() {
+    static constexpr int FLAGS[]{
+        PrimitiveRestartEnable,
+        RasterizerDiscardEnable,
+        DepthBiasEnable,
+        LogicOp,
+    };
+    return MakeFlags(FLAGS);
+}
+
+Maxwell3D::DirtyState::Flags MakeEds3DynamicFlags() {
+    static constexpr int FLAGS[]{
+        LogicOpEnable,
+        DepthClampEnable,
+        LineRasterizationMode,
+        LineStippleEnable,
+        LineStippleParams,
+        ConservativeRasterizationMode,
+        AlphaToCoverageEnable,
+        AlphaToOneEnable,
+        Blending,
+        BlendEnable,
+        BlendEquations,
+        ColorMask,
+    };
+    return MakeFlags(FLAGS);
+}
+} // Anonymous namespace
+
 StateTracker::StateTracker()
-    : flags{&default_flags}, default_flags{}, invalidation_flags{MakeInvalidationFlags()} {}
+    : flags{&default_flags}, default_flags{}, invalidation_flags{MakeInvalidationFlags()},
+      basic_dynamic_flags{MakeBasicDynamicFlags()}, eds1_dynamic_flags{MakeEds1DynamicFlags()},
+      eds2_dynamic_flags{MakeEds2DynamicFlags()}, eds3_dynamic_flags{MakeEds3DynamicFlags()},
+      dynamic_state_flags{basic_dynamic_flags | eds1_dynamic_flags | eds2_dynamic_flags |
+                          eds3_dynamic_flags} {
+    dynamic_state_flags[VertexInput] = true;
+    dynamic_state_flags[VertexBuffers] = true;
+}
 
 } // namespace Vulkan

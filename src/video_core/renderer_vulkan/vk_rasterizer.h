@@ -464,7 +464,7 @@ private:
     void AccelerateInlineRuns(std::span<const std::pair<GPUVAddr, u32>> runs,
                               std::span<const u8> data);
 
-    void UpdateDynamicStates();
+    void UpdateDynamicStates(GraphicsPipeline* active_pipeline = nullptr);
     /// UpdateDynamicStates' pipeline: the pipeline cache's current one, with cut c stage_dynamic's.
     [[nodiscard]] GraphicsPipeline* DynamicStatePipeline() {
         if (stage_dynamic.active) [[unlikely]] {
