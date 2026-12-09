@@ -2807,7 +2807,13 @@ void RasterizerVulkan::ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) {
 void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
     // The puller's deferred fences come here on B without the proxy (T9c, R2 F3): FenceJoinsB.
     if (SplitOnB() && FenceJoins(FenceCall::Signal, true)) [[unlikely]] {
-        JoinB([&] { SignalFence(std::move(func)); });
+        // A query report's fence flag is per thread: carry it to the thread that signals.
+        const bool report_fence = VideoCore::g_signaling_query_report_fence;
+        JoinB([&, report_fence] {
+            VideoCore::g_signaling_query_report_fence = report_fence;
+            SignalFence(std::move(func));
+            VideoCore::g_signaling_query_report_fence = false;
+        });
         return;
     }
     NoteLightWork();

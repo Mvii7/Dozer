@@ -8,6 +8,12 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- At GPU accuracy Low, a query report the game asked to be written after the GPU's work (a
+  fence-flagged report) waits for the host GPU, as at High: it was written at once and its query
+  freed, so the game reused buffers and read results for work that had not run. Orbitals' split
+  screen flickered (objects and characters vanishing, poses jumping) until GPU accuracy High
+  (from Lichii `673783fa6b`, which fixed Ocarina of Time's white flashes the same way).
+
 - `EDEN_NX2_SYNC_AUDIT=1` (diagnostic): finds guest CPU writes the buffer cache missed, which leave
   draws reading older vertex, index, storage or uniform data.
 
