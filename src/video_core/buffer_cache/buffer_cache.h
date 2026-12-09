@@ -982,7 +982,7 @@ bool BufferCache<P>::RecordEarlyDownloads() {
 }
 
 template <class P>
-void BufferCache<P>::AuditSync(DAddr device_addr, u32 size) {
+void BufferCache<P>::AuditSync(DAddr device_addr, u32 size, u32 caller_line) {
     namespace Audit = Common::Nx2SyncAudit;
     auto& state = Audit::Get();
     const u64 first = device_addr >> Audit::PageBits;
@@ -1018,13 +1018,35 @@ void BufferCache<P>::AuditSync(DAddr device_addr, u32 size) {
                 ++state.changed;
             } else {
                 ++state.misses;
-                static u32 logged{};
-                if (logged < 64) {
-                    ++logged;
+                // A page that missed before keeps a copy, so its next miss names the words.
+                auto [copy, first_miss] = state.copies.try_emplace(page);
+                std::string words;
+                if (!first_miss) {
+                    u32 shown = 0, differ = 0;
+                    for (u32 offset = 0; offset < page_size; offset += 4) {
+                        u32 before, after;
+                        std::memcpy(&before, copy->second.data() + offset, 4);
+                        std::memcpy(&after, bytes.data() + offset, 4);
+                        if (before != after) {
+                            ++differ;
+                            if (shown++ < 6) {
+                                words += fmt::format(" +{:#x}: {:#x}->{:#x}", offset, before, after);
+                            }
+                        }
+                    }
+                    words = fmt::format("; {} words changed:{}", differ, words);
+                }
+                copy->second.assign(bytes.begin(), bytes.end());
+                u32& page_logs = state.logs[page];
+                if (page_logs < 4 && state.logged < 256) {
+                    ++page_logs;
+                    ++state.logged;
                     LOG_WARNING(HW_GPU,
                                 "Sync audit: page {:#x} changed with no CPU-modified bit seen; the "
-                                "host buffer keeps older bytes (sync of {:#x}, {} bytes)",
-                                page_addr, device_addr, size);
+                                "host buffer keeps older bytes (sync of {:#x}, {} bytes, from "
+                                "buffer_cache.h:{}; report words written there: {}){}",
+                                page_addr, device_addr, size, caller_line,
+                                state.reports.contains(page) ? "yes" : "no", words);
                 }
             }
         }
@@ -3551,9 +3573,10 @@ void BufferCache<P>::TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
 }
 
 template <class P>
-bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size) {
+bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size,
+                                       std::source_location caller) {
     if (Common::Nx2SyncAudit::Enabled() && size != 0) [[unlikely]] {
-        AuditSync(device_addr, size);
+        AuditSync(device_addr, size, caller.line());
     }
 #ifdef __ANDROID__
     const bool use_optimized_vertex_buffers = Settings::values.use_optimized_vertex_buffers.GetValue();

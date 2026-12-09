@@ -17,6 +17,7 @@
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_sync_audit.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/engines/maxwell_3d.h"
@@ -311,6 +312,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             VideoCore::g_read_checks.load(std::memory_order_relaxed)) [[unlikely]] {
             impl->rasterizer.FinishGpuSideWrite(cpu_addr, 2 * sizeof(u64));
         }
+        Common::Nx2SyncAudit::NoteReport(cpu_addr, 2 * sizeof(u64));
         if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
             u64 timestamp = impl->gpu.GetTicks();
             std::memcpy(pointer_timestamp, &timestamp, sizeof(timestamp));
@@ -352,6 +354,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
                 VideoCore::g_read_checks.load(std::memory_order_relaxed)) [[unlikely]] {
                 impl->rasterizer.FinishGpuSideWrite(cpu_addr, 2 * sizeof(u64));
             }
+            Common::Nx2SyncAudit::NoteReport(cpu_addr, 2 * sizeof(u64));
             if (has_timestamp) {
                 u64 timestamp = impl->gpu.GetTicks();
                 u64 value = static_cast<u64>(payload);
@@ -659,6 +662,7 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
     if (True(query_base->flags & QueryFlagBits::IsFinalValueSynced) &&
         False(query_base->flags & QueryFlagBits::IsGuestSynced)) {
         auto* ptr = impl->device_memory.template GetPointer<u8>(query_base->guest_address);
+        Common::Nx2SyncAudit::NoteReport(query_base->guest_address, sizeof(u64));
         if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
             std::memcpy(ptr, &query_base->value, sizeof(query_base->value));
             return false;

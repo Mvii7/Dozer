@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <array>
+#include <source_location>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -829,7 +830,8 @@ private:
 
     void TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept;
 
-    bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size);
+    bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size,
+                           std::source_location caller = std::source_location::current());
 
     void UploadMemory(Buffer& buffer, u64 total_size_bytes, u64 largest_copy,
                       std::span<BufferCopy> copies);
@@ -879,7 +881,7 @@ private:
     void ClearDownload(DAddr base_addr, u64 size);
 
     /// EDEN_NX2_SYNC_AUDIT: hashes the pages a sync reads to find CPU writes it missed.
-    void AuditSync(DAddr device_addr, u32 size);
+    void AuditSync(DAddr device_addr, u32 size, u32 caller_line);
 
     void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                     std::span<const u8> inlined_buffer);

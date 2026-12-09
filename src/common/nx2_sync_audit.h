@@ -7,6 +7,7 @@
 #include <mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include "common/common_types.h"
 #include "common/logging.h"
@@ -37,6 +38,10 @@ struct State {
     std::mutex mutex;
     std::unordered_map<u64, Page> pages;
     std::unordered_set<u64> tainted;
+    std::unordered_set<u64> reports;
+    std::unordered_map<u64, std::vector<u8>> copies;
+    std::unordered_map<u64, u32> logs;
+    u32 logged{};
     u64 frame{1};
     u64 audits{};
     u64 misses{};
@@ -58,6 +63,18 @@ inline void Taint(u64 address, u64 size) {
     for (u64 page = address >> PageBits; page <= (address + size - 1) >> PageBits; ++page) {
         state.tainted.insert(page);
         state.pages.erase(page);
+    }
+}
+
+/// Query and semaphore results written straight into guest memory: still audited, but named.
+inline void NoteReport(u64 address, u64 size) {
+    if (!Enabled() || size == 0) {
+        return;
+    }
+    State& state = Get();
+    std::scoped_lock lock{state.mutex};
+    for (u64 page = address >> PageBits; page <= (address + size - 1) >> PageBits; ++page) {
+        state.reports.insert(page);
     }
 }
 
