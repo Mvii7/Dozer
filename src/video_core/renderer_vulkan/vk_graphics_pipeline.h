@@ -527,6 +527,8 @@ private:
     /// its first call).
     mutable std::vector<VideoCommon::DescriptorWordRun> descriptor_word_runs;
 
+    VideoCommon::SampledTextureMemo texture_memo;
+    bool can_memo_textures{false};
     std::condition_variable build_condvar;
     std::mutex build_mutex;
     std::atomic_bool is_built{false};
