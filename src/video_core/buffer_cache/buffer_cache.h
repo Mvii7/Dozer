@@ -608,6 +608,40 @@ void BufferCache<P>::WriteRunReadDownloads(VideoCommon::Nx2AsyncReadback::Landin
 }
 
 template <class P>
+std::optional<VideoCore::ReadPoint> BufferCache<P>::FindSubmittedReadDownload(
+    DAddr device_addr, u64 size) const {
+    if constexpr (!IS_OPENGL && USE_MEMORY_MAPS) {
+        if (read_downloads.empty()) {
+            return std::nullopt;
+        }
+        bool covered = true;
+        gpu_modified_ranges.ForEachInRange(device_addr, size, [&](DAddr start, DAddr end) {
+            DAddr next = start;
+            read_download_ranges.ForEachInRange(start, end - start, [&](DAddr lower, DAddr upper) {
+                covered = covered && lower <= next;
+                next = (std::max)(next, upper);
+            });
+            covered = covered && next >= end;
+        });
+        if (!covered) {
+            return std::nullopt;
+        }
+        std::optional<VideoCore::ReadPoint> point;
+        for (const ReadDownload& download : read_downloads) {
+            if (!download.write_ranges.Intersects(device_addr, size)) {
+                continue;
+            }
+            if (!runtime.IsSubmittedForRead(download.tick)) {
+                return std::nullopt;
+            }
+            point = VideoCore::ReadPoint{download.tick, download.seq};
+        }
+        return point;
+    }
+    return std::nullopt;
+}
+
+template <class P>
 void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::Landing who) {
     namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
     if constexpr (!IS_OPENGL && USE_MEMORY_MAPS) {
@@ -916,7 +950,7 @@ void BufferCache<P>::NoteReadBack(DAddr begin, DAddr end, bool gpu_modified) {
                     VideoCommon::Nx2AsyncReadback::g_stats.early_served, 1);
             }
             it->written = false;
-            it->unread_frames = 0;
+            it->unread_writes = 0;
             it->reads = (std::min)(static_cast<u16>(it->reads + 1), EarlyAfterReads);
             it->last_read = ++read_back_reads;
         }
@@ -935,14 +969,11 @@ void BufferCache<P>::NoteReadBackWrite(DAddr device_addr, u64 size) {
                                                 {}, &ReadBackPage::page);
              it != read_back_pages.end() && it->page < end; ++it) {
             it->written = true;
-            if (it->last_write_frame != frame_tick) {
-                it->last_write_frame = frame_tick;
-                if (it->unread_frames < MaxUnreadFrames) {
-                    ++it->unread_frames;
-                } else {
-                    // The guest no longer reads it after its writes.
-                    it->reads = 0;
-                }
+            if (it->unread_writes < MaxUnreadWrites) {
+                ++it->unread_writes;
+            } else {
+                // The guest no longer reads it after its writes.
+                it->reads = 0;
             }
             if (it->reads >= EarlyAfterReads && !it->queued) {
                 it->queued = true;

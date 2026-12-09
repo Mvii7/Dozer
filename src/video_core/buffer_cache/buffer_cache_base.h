@@ -454,6 +454,11 @@ public:
     void WriteRunReadDownloads(
         VideoCommon::Nx2AsyncReadback::Landing who = VideoCommon::Nx2AsyncReadback::Landing::Gpu);
 
+    /// Returns the newest covering ReadPoint if already-submitted read downloads cover all
+    /// GPU-modified bytes in [device_addr, device_addr + size).
+    [[nodiscard]] std::optional<VideoCore::ReadPoint> FindSubmittedReadDownload(
+        DAddr device_addr, u64 size) const;
+
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr device_addr, u64 size);
 
     bool InlineMemory(DAddr dest_address, size_t copy_size, std::span<const u8> inlined_buffer);
@@ -1326,16 +1331,14 @@ private:
     struct ReadBackPage {
         DAddr page{};
         u64 last_read{};        ///< read_back_reads at its last read of a write (eviction)
-        u64 last_write_frame{};
         u16 reads{};            ///< Writes in a row the guest read, up to EarlyAfterReads
-        u16 unread_frames{};    ///< Frames with GPU writes since its last read
+        u16 unread_writes{};    ///< GPU writes since its last read
         bool written{};         ///< A GPU write since its last read
         bool queued{};          ///< In early_pages
     };
     static constexpr u16 EarlyAfterReads = 2;
-    /// Frames with writes and no read that stop them (Lichii counts 256 writes; Switch 2 storage
-    /// windows are marked written at every draw, so frames here).
-    static constexpr u16 MaxUnreadFrames = 240;
+    /// Writes in a row without a read that stop early downloads (matches Lichii).
+    static constexpr u16 MaxUnreadWrites = 256;
     static constexpr size_t MaxReadBackPages = 512;
     static constexpr u64 EarlyBytesPerFrame = 8ULL << 20;
     static constexpr u32 MaxPendingEarlyDownloads = 512;

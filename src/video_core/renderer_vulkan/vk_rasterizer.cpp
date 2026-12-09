@@ -2377,6 +2377,7 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
     // EDEN_NX2_FLUSH_FIRST_READ: newly noted pages the GPU wrote are flushed once (nx2_reactive_flush.h)
     bool flush_buffer = false;
     bool read_trap = false;
+    std::optional<VideoCore::ReadPoint> in_flight_point;
     {
         // Guest CPU reads of buffer memory decide which GPU-written buffer data is copied back.
         CheckBufferLockOffB("RasterizerVulkan::GetFlushArea");
@@ -2444,6 +2445,10 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
             if (flush_buffer) {
                 flush_buffer = !buffer_cache.WaitForCopyBack(lock, page_start, page_end - page_start);
             }
+            if (flush_buffer && !AsyncReadback::Verify()) {
+                in_flight_point =
+                    buffer_cache.FindSubmittedReadDownload(page_start, page_end - page_start);
+            }
             if (sw_skip_copyback) {
                 if (flush_buffer) {
                     buffer_cache.NoteCpuRead(page_start, page_end - page_start);
@@ -2468,6 +2473,10 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
         auto area = VideoCommon::Nx2Reactive::CombineFlushArea(std::nullopt, page_start,
                                                                page_end, flush_buffer);
         area.read_trap = read_trap;
+        if (in_flight_point) {
+            area.in_flight = true;
+            area.read_point = *in_flight_point;
+        }
         return area;
     }
     {
@@ -2481,6 +2490,10 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
         auto area = VideoCommon::Nx2Reactive::CombineFlushArea(texture_area, page_start,
                                                                page_end, flush_buffer);
         area.read_trap = read_trap;
+        if (in_flight_point && (!texture_area || texture_area->preemtive)) {
+            area.in_flight = true;
+            area.read_point = *in_flight_point;
+        }
         return area;
     }
 }
