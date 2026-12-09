@@ -299,9 +299,10 @@
 # ALIAS_LAZY=0: walk an image's aliases on every use instead of only when one may be newer.
 # Off by default for Yoshi and the Mysterious Book, whose book flashed white with it on; =1
 # turns it back on there. Try =0 in another game that flashes white or shows stale textures
-# where textures overlap in memory. The cause is a timing race not found yet: =2 (checks every
-# skip, real environment only) logged no missed alias and still hid it, and turning off
-# SPLIT, BACK_STAGES, ORDERED_READS, ACQUIRE_PEEK or RX_RT_FIT did not.
+# where textures overlap in memory. With reactive flushing it fixes Yoshi; with read traps it
+# did not on its own (see IMAGE_READ_TRAPS). The cause is a timing race not found yet: =2
+# (checks every skip, real environment only) logged no missed alias and still hid it, and
+# turning off SPLIT, BACK_STAGES, ORDERED_READS, ACQUIRE_PEEK or RX_RT_FIT did not.
 #EDEN_NX2_ALIAS_LAZY=0
 #EDEN_NX2_USAGE_SKIP=0
 #EDEN_NX2_USAGE_RESET_SKIP=0
@@ -468,6 +469,11 @@
 # Performance and Quality leave this unset; Experimental and Safe set 0
 # (start-reactive-experimental.bat, start-safe.bat). With Bananza's foliage off, on is faster.
 #EDEN_NX2_READ_TRAPS=0
+# IMAGE_READ_TRAPS=0|1: with read traps, an image the GPU draws into is read-protected too, until
+# the guest CPU's next read, which flushes it as reactive flushing would (read traps alone only
+# cover buffers, so such a read found older data). Unset: on for Yoshi and the Mysterious Book
+# only, where textures flashed with read traps and not with reactive flushing. 1: every game.
+#EDEN_NX2_IMAGE_READ_TRAPS=0
 # READ_TRAP_BUDGET_US=<n> (test switch; unset or 0: off): with read traps, reads of GPU-written
 # buffer memory wait for its data at most n microseconds in each 1/60 s; past that a read goes on
 # with what memory holds, as with read traps off, and a copy back on its way still lands (one is

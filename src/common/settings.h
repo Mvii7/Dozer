@@ -1011,7 +1011,7 @@ void SetCurrentProgramID(u64 program_id);
 u64 GetCurrentProgramID();
 
 // Yoshi and the Mysterious Book, which has its own defaults (ordered reads, movie sync submits,
-// tensor stand-in, alias walk).
+// tensor stand-in, alias walk, image read traps).
 constexpr u64 YoshiMysteriousBookProgramID = 0x0400245021D2C000ULL;
 
 // Whether the program being loaded is a Switch 2 one (set by the core before the GPU starts).

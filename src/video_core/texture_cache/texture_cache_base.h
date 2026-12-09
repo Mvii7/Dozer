@@ -64,7 +64,7 @@ namespace VideoCommon {
 // (ImageBase::alias_check). EDEN_NX2_ALIAS_LAZY=0 walks them on every use (for comparisons),
 // EDEN_NX2_ALIAS_LAZY=2 also checks every skip against the full walk. Unset, Yoshi and the
 // Mysterious Book walks them on every use: its book flashed white with the lazy walk and not
-// without it. The cause is a timing race not found yet (=2 logged no miss and hid it too; see
+// without it (with read traps, ImageReadTraps is needed as well). The cause is a timing race not found yet (=2 logged no miss and hid it too; see
 // dist/nx2_switches.txt for what was ruled out). Add a title here if it shows the same.
 inline bool Nx2AliasLazy() {
     const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
@@ -737,6 +737,12 @@ private:
     const bool track_read_latches =
         read_latch_age != 0 || ::Common::Nx2Reactive::StatsEnabled();
     Nx2Reactive::ReadLatchList<ImageId> read_latches;
+    /// Read traps on GPU-written images: a guest CPU read of one flushes it, as reactive flushing
+    /// would. EDEN_NX2_IMAGE_READ_TRAPS: 0 = off, other = on for all titles; unset = Yoshi and
+    /// the Mysterious Book only.
+    [[nodiscard]] bool ImageReadTraps() const;
+    void ArmImageReadTraps(ImageBase& image);
+    mutable int image_read_traps = -1;
     /// Clears the read latch of the images no CPU read saw for read_latch_age frames (TickFrame,
     /// every AgeStep frames).
     void AgeReadLatches();
