@@ -74,6 +74,40 @@ struct ImageViewInOut {
     ImageViewId id{};
 };
 
+/// A texture handle word a draw read, and where.
+struct TextureHandleRead {
+    GPUVAddr address{};
+    u32 raw{};
+};
+
+/// Per-pipeline cache of resolved sampled texture views and samplers. Reused across draws while
+/// the handle words, TIC/TSC descriptors, descriptor tables, and GPU mappings are unchanged.
+struct SampledTextureMemo {
+    struct Entry {
+        GPUVAddr handle_address{};
+        const u8* handle_host{};
+        const u8* tic_host{};
+        const u8* tsc_host{};
+        TICEntry tic{};
+        TSCEntry tsc{};
+        u32 raw{};
+        u32 view_index{};
+        u32 sampler_index{};
+        ImageViewId view{};
+        SamplerId sampler{};
+    };
+    std::vector<Entry> entries;
+    const void* memory{};
+    const void* image_table{};
+    u64 mapping_epoch{};
+    u64 sparse_epoch{};
+    u64 image_changes{};
+    u64 sampler_changes{};
+    bool via_header_index{};
+    bool valid{};
+    u32 misses{};
+};
+
 struct AsyncDecodeContext {
     ImageId image_id;
     Common::ScratchBuffer<u8> decoded_data;
@@ -254,6 +288,18 @@ public:
 
     /// Fill image_view_ids with the graphics/compute images in indices
     void FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist = true);
+
+    [[nodiscard]] bool TextureMemoStillHolds(const SampledTextureMemo& memo,
+                                             std::span<const GPUVAddr> handle_addresses) const;
+
+    [[nodiscard]] bool ResolveMemoizedTextures(SampledTextureMemo& memo,
+                                               std::span<const GPUVAddr> handle_addresses,
+                                               std::span<ImageViewInOut> views,
+                                               std::span<SamplerId> samplers);
+
+    void MemoizeTextures(SampledTextureMemo& memo, std::span<const TextureHandleRead> reads,
+                         std::span<const ImageViewInOut> views,
+                         std::span<const SamplerId> samplers);
 
     /// Handle feedback loops during draws. `first_fragment_view`: the index of the fragment
     /// stage's first view (views are in stage order; EDEN_NX2_RX_RT_FIT=3 orders those alone
