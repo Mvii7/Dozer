@@ -76,7 +76,7 @@ TEST_CASE("Ampere in-game shader instructions of The Duskbloods lower", "[video_
     // carried constant buffer sources (0xa10), IMNMX with a negative immediate (0x817), LEA with a
     // constant buffer and carry (0xa11) or a high effective address (0x211), TLD4.B (0x364) and
     // TLD.SCR.LZ with a uniform handle (0xf66).
-    constexpr std::array<Instruction, 13> cases{{
+    constexpr std::array<Instruction, 23> cases{{
         {{0x00007625, 0x01000000, 0x078e0001, 0x004fcc00}},
         {{0x192a7625, 0x01c00200, 0x078e022a, 0x002fe200}},
         {{0x16007825, 0x00000020, 0x078e0000, 0x004fca00}},
@@ -90,6 +90,20 @@ TEST_CASE("Ampere in-game shader instructions of The Duskbloods lower", "[video_
         {{0x00027211, 0x00000002, 0x000f2c01, 0x000fe200}},
         {{0x08087364, 0x3800000a, 0x041e0f04, 0x000f4200}},
         {{0x04087f66, 0x30000405, 0x089e0705, 0x001f4200}},
+        // Second round: IDP.2A (0x226), local spills (0x387, 0x983), shared atomics (0x38c),
+        // SHF.HI (0x819), IMAD with an immediate one (0x824), a global store with a uniform
+        // address (0x986), BAR.SYNC.DEFER_BLOCKING (0xb1d), TLD.SCR with a uniform handle (0xf6c)
+        // and LDGSTS (0xfae).
+        {{0x3f367226, 0x00000036, 0x000010ff, 0x000fe400}},
+        {{0xff007387, 0x00006020, 0x00100c00, 0x000fe800}},
+        {{0xff387983, 0x00000000, 0x00100800, 0x000ee600}},
+        {{0x18ffc38c, 0x00000001, 0x03000000, 0x0011e200}},
+        {{0x03017819, 0x00000004, 0x00010202, 0x000fe400}},
+        {{0x924b7824, 0x00000001, 0x000e0603, 0x000fc600}},
+        {{0x02007986, 0x00000005, 0x0c101904, 0x000fe200}},
+        {{0x00007b1d, 0x00000000, 0x00010000, 0x000fe200}},
+        {{0x0c1d7f6c, 0x20000a00, 0x081e01ff, 0x000f4200}},
+        {{0x020d7fae, 0x00000000, 0x0e101c48, 0x0003e200}},
     }};
     for (const Instruction& insn : cases) {
         const std::array<Instruction, 2> code{insn, EXIT};
