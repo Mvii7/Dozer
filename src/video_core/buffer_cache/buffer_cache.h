@@ -172,7 +172,8 @@ void BufferCache<P>::TickFrame() {
     if (gpu_modified_ranges.WantsRebuild()) {
         gpu_modified_ranges.Rebuild();
     }
-    if (read_latch_age != 0 && frame_tick % Nx2Reactive::AgeStep(read_latch_age) == 0) [[unlikely]] {
+    if (const u64 age = EffectiveReadLatchAge();
+        age != 0 && frame_tick % Nx2Reactive::AgeStep(age) == 0) {
         AgeCpuReads();
     }
     if (VideoCommon::Nx2AsyncReadback::Enabled()) [[unlikely]] {
@@ -1810,7 +1811,7 @@ bool BufferCache<P>::NoteCpuRead(DAddr addr, size_t size) {
     if (no_copy_back) [[unlikely]] {
         return false;
     }
-    if (read_latch_age != 0) [[unlikely]] {
+    if (EffectiveReadLatchAge() != 0) {
         read_page_ages.Note(addr, size, frame_tick);
     }
     size_t covered = 0;
@@ -1832,13 +1833,22 @@ bool BufferCache<P>::NoteCpuRead(DAddr addr, size_t size) {
 
 template <class P>
 void BufferCache<P>::AgeCpuReads() {
-    const u64 dropped = read_page_ages.Expire(frame_tick, read_latch_age, [this](DAddr page) {
+    const u64 age = EffectiveReadLatchAge();
+    if (age == 0) {
+        return;
+    }
+    const bool sw_skip = SkipFenceCopyBackForSwTraps();
+    const u64 dropped = read_page_ages.Expire(frame_tick, age, [this, sw_skip](DAddr page) {
         cpu_read_ranges.Subtract(page, DEVICE_PAGESIZE);
-        // Neither copied back nor trapped any more: the next GPU write traps it again.
-        CheckTrapSetLock("AgeCpuReads");
-        read_trapped_ranges.Subtract(page, DEVICE_PAGESIZE);
+        if (!sw_skip) {
+            // Neither copied back nor trapped any more: the next GPU write traps it again.
+            CheckTrapSetLock("AgeCpuReads");
+            read_trapped_ranges.Subtract(page, DEVICE_PAGESIZE);
+        }
     });
-    Common::Nx2Reactive::BumpReadAreaEpoch();
+    if (!sw_skip) {
+        Common::Nx2Reactive::BumpReadAreaEpoch();
+    }
     if (dropped != 0) {
         ++written_state_epoch;
         if (Common::Nx2Reactive::StatsEnabled()) {

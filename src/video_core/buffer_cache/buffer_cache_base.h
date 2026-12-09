@@ -1085,6 +1085,14 @@ private:
     SummarizedRangeSet<false> cpu_read_ranges;
     /// EDEN_NX2_READ_LATCH_AGE (0: off): the frame each of cpu_read_ranges' pages was last read in
     const u64 read_latch_age = Nx2Reactive::ReadLatchAge();
+    /// Under software read traps without fence copy-backs, expire pages not read for 120 frames
+    /// so batched on-demand read-backs stay small instead of accumulating stale pages.
+    [[nodiscard]] u64 EffectiveReadLatchAge() const noexcept {
+        if (read_latch_age != 0) {
+            return read_latch_age;
+        }
+        return SkipFenceCopyBackForSwTraps() ? u64{120} : u64{0};
+    }
     /// EDEN_NX2_RX_NO_COPYBACK (diagnostic: no CPU-read page, no copy back)
     const bool no_copy_back = Nx2Reactive::NoCopyBack();
     Nx2Reactive::ReadPageAges read_page_ages;

@@ -1177,9 +1177,6 @@ struct Memory::Impl {
         const bool sw_trapped =
             SoftwareReadTrapsEnabled() && SoftwareReadTrapArmed(v_address, size);
         const bool trapped = sw_trapped || (!read_traps.Empty() && ReadTrapArmed(v_address, size));
-        if (sw_trapped) {
-            DisarmSoftwareReadTraps(v_address, size);
-        }
         const u32 check = TrapCheckMode();
         const bool check_open = check != 0 && TrapCheckOpen(v_address, size);
         if (check_open && !trapped) [[unlikely]] {
@@ -1204,6 +1201,9 @@ struct Memory::Impl {
         });
         // Only once every device alias is flushed (or inside an area flushed after this
         // generation's traps were armed): a disarmed page is read through fastmem without trapping.
+        if (sw_trapped && read_traps.Generation() == generation) {
+            DisarmSoftwareReadTraps(v_address, size);
+        }
         DisarmReadTraps(v_address, size, generation);
     }
 
