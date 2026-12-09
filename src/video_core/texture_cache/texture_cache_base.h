@@ -477,7 +477,7 @@ private:
     void RunGarbageCollector();
 
     /// Find or create an image view in the guest descriptor table
-    ImageViewId VisitImageView(u32 index, bool compute);
+    ImageViewId VisitImageView(u32 index, bool compute, bool prepared = false);
 
     /// Find or create a framebuffer with the given render target parameters
     FramebufferId GetFramebufferId(const RenderTargets& key);
