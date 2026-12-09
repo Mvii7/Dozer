@@ -1147,20 +1147,9 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         }
     }
     const bool done = rasterizer->AccelerateSurfaceCopy(source, surface(*output), config);
-    // The Duskbloods' output pass writes a second image of the output's size at +0x350 (from
-    // Eglantine's catalog). Fill it with the same frame, in case it is the one read afterwards.
-    std::optional<Texture::TICEntry> second_output;
-    bool second_done = false;
-    if (region) {
-        second_output = image(0x350);
-        if (second_output && second_output->Address() != 0 &&
-            second_output->Address() != output->Address() &&
-            second_output->Address() != input->Address() && second_output->IsBlockLinear() &&
-            BlitFormat(second_output->format) && second_output->Width() == output->Width() &&
-            second_output->Height() == output->Height()) {
-            second_done = rasterizer->AccelerateSurfaceCopy(source, surface(*second_output), config);
-        }
-    }
+    // The Duskbloods' output pass writes a second image at +0x350 (Eglantine's catalog): an
+    // RGBA16F image, not the frame, which Lichii leaves alone too. Only described.
+    const auto second_output = region ? image(0x350) : std::nullopt;
     if (static std::unordered_set<GPUVAddr> reported;
         reported.insert(regs.code_loc.Address()).second && reported.size() <= 32) {
         LOG_INFO(HW_GPU, "Upscale fallback for {:#x}: {:#x} {}x{} f{:#x} to {:#x} {}x{} f{:#x}, {}",
@@ -1172,8 +1161,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             LOG_INFO(HW_GPU, "Upscale fallback second output +0x350: {:#x} {}x{} f{:#x} {}, {}",
                      second_output->Address(), second_output->Width(), second_output->Height(),
                      static_cast<u32>(second_output->format.Value()),
-                     second_output->IsBlockLinear() ? "block linear" : "pitch",
-                     second_done ? "blitted" : "not blitted");
+                     second_output->IsBlockLinear() ? "block linear" : "pitch", "not written");
         }
     }
     if (static u32 checked{}; checked++ == sample_at) {
