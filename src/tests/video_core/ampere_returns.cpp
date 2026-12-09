@@ -66,4 +66,21 @@ TEST_CASE("Ampere calls find a return address set ahead of them", "[video_core][
     REQUIRE(!static_cast<bool>(lowered));
     REQUIRE(lowered.error == "native call linkage mode");
 }
+
+TEST_CASE("Ampere programs go on past an EXIT that a branch jumps over", "[video_core][ampere]") {
+    // A call, then a branch over an EXIT to more of the program, with another call there.
+    const std::array<Instruction, 8> code{{
+        {{0x00047802, 0x20, 0x00000f00, 0}},
+        {{0x00007944, 0x50, 0x03c00000, 0}},
+        {{0x00007947, 0x10, 0x03800000, 0}},
+        {{0x0000794d, 0, 0x03800000, 0}},
+        {{0x00047802, 0x60, 0x00000f00, 0}},
+        {{0x00007944, 0x10, 0x03c00000, 0}},
+        {{0x0000794d, 0, 0x03800000, 0}},
+        {{0x04007950, 0xffffff80, 0x03c3ffff, 0}},
+    }};
+    const auto lowered = LowerToMaxwell(code);
+    REQUIRE(static_cast<bool>(lowered));
+    REQUIRE(lowered.source_size == sizeof(code));
+}
 } // namespace

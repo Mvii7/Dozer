@@ -991,8 +991,15 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             emit(0x5c30000000070000ULL | 250 | (u64{250} << 20));
             emit(0xef10000000070000ULL | 251 | (u64{insn.Bits(24, 8)} << 8) |
                  (u64{250} << 20) | (u64{1} << 29) | (u64{31} << 34) | (u64{7} << 48));
-            emit(0x5ca0000000070000ULL | target | (u64{251} << 8) |
-                 (u64{target} << 20) | (u64{6} << 39));
+            if (native_predicate == 7) {
+                // Every lane executing it is in the ballot, so no lane-less fallback can be taken.
+                // Leaving the old value selectable would make it a source of the result for the
+                // texture and global memory tracking (a handle traced to the uniform's last load).
+                emit(0x5c98000000070000ULL | target | (u64{15} << 39) | (u64{251} << 20));
+            } else {
+                emit(0x5ca0000000070000ULL | target | (u64{251} << 8) |
+                     (u64{target} << 20) | (u64{6} << 39));
+            }
             restore_predicate();
             break;
         }
@@ -2801,6 +2808,38 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             mov_imm(static_cast<u32>(dest) + 1, 0);
             break;
         }
+        case 0x845: case 0x906: {
+            const bool round_up = opcode == 0x906;
+            if (opcode == 0x906 && !insn.Bits(24, 8) && !(insn.words[3] & 0xc00001ffU) &&
+                (insn.words[2] & ~0x1c00U) == 0x00200000U && insn.Bits(75, 2) == 1) {
+                // I2F.F16.U32/S32 immediate (from Orchid), format at 75-76. Only round to nearest:
+                // the half conversion is emitted without a rounding mode.
+                mov_imm(250, insn.words[1]);
+                emit(base(0x5cb8000000000000ULL) | (u64{1} << 8) | (u64{2} << 10) |
+                     (u64{insn.Bits(74, 1)} << 13) | (u64{250} << 20));
+                break;
+            }
+            if (insn.Bits(24, 8) || (insn.words[3] & 0xc00001ffU) ||
+                (insn.words[2] & ~0xc400U) != 0x00201000U)
+                return fail(index, "native immediate integer-to-float conversion mode");
+            if (insn.words[2] != (round_up ? 0x00209000U : 0x0020d000U)) {
+                mov_imm(250, insn.words[1]);
+                emit(base(0x5cb8000000000000ULL) | (u64{2} << 8) | (u64{2} << 10) |
+                     (u64{insn.Bits(74, 1)} << 13) | (u64{250} << 20) |
+                     (u64{insn.Bits(78, 2)} << 39));
+                break;
+            }
+            const u32 value = insn.words[1];
+            u32 converted = 0;
+            if (value) {
+                const u32 shift = std::countl_zero(value);
+                const u32 normalized = value << shift;
+                converted = ((127U + 31U - shift) << 23) | ((normalized >> 8) & 0x7fffffU);
+                converted += round_up && (normalized & 255U) != 0;
+            }
+            mov_imm(static_cast<u32>(dest), converted);
+            break;
+        }
         case 0x306: case 0xd06: { // I2F.F32.U8, round-to-nearest (0xd06: uniform source)
             const u32 source = opcode == 0xd06 ? uniform_register(insn.Bits(32, 8)) : insn.Bits(32, 8);
             if (opcode == 0x306 && insn.words[2] == 0x00101000 && !(insn.words[1] & 0xcfffff00U)) {
@@ -3351,7 +3390,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 code[index - 1].Bits(16, 8) < 250 &&
                 code[index - 1].words[1] == (index + 1) * 16 &&
                 code[index - 1].words[2] == 0xf00;
-            if (main_exited || index == 0 || insn.words[0] != 0x7944 ||
+            // A call can follow the main EXIT when a branch jumps over it to more of the program.
+            if (index == 0 || insn.words[0] != 0x7944 ||
                 (insn.words[2] & ~0x3ffffU) != 0x03c00000 || (!adjacent && !bounded_control))
                 return fail(index, "native call linkage mode");
             const u64 raw = insn.words[1] | (u64{insn.words[2] & 0x3ffff} << 32);

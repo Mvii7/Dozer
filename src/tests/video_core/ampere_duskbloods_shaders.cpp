@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
@@ -117,4 +118,22 @@ TEST_CASE("Ampere in-game shader instructions of The Duskbloods lower", "[video_
         const std::array<Instruction, 2> code{insn, EXIT};
         REQUIRE(static_cast<bool>(LowerToMaxwell(code)));
     }
+}
+
+TEST_CASE("Ampere unpredicated R2UR moves the broadcast lane", "[video_core][ampere]") {
+    // R2UR UR4, R6 of The Duskbloods' bloom blur: a select keeping UR4's old value made the
+    // texture handle tracking follow that value to the wrong load.
+    const auto words = Lower({{0x060473c2, 0x00000000, 0x000e0000, 0x000e2200}});
+    REQUIRE(std::none_of(words.begin(), words.end(), [](u64 word) { return (word >> 52) == 0x5ca; }));
+    REQUIRE(std::any_of(words.begin(), words.end(), [](u64 word) {
+        return (word >> 52) == 0x5c9 && (word & 0xff) == 216 + 4;
+    }));
+}
+
+TEST_CASE("Ampere I2F of an immediate lowers to a constant", "[video_core][ampere]") {
+    // I2F.U32 R7, 0x20 (round up), from The Duskbloods' compute programs: 32.0f.
+    const auto words = Lower({{0x00077906, 0x00000020, 0x00209000, 0x000e2200}});
+    REQUIRE(words.size() == 1);
+    REQUIRE((words[0] & 0xff) == 7);
+    REQUIRE(((words[0] >> 20) & 0xffffffffULL) == 0x42000000);
 }
