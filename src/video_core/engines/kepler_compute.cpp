@@ -782,7 +782,7 @@ void KeplerCompute::SampleTracedTargets() {
             rasterizer->FlushRegion(*device, pixels * bpp, VideoCommon::CacheType::All);
         }
         const u64 step = std::max<u64>(1, pixels / 1024);
-        u64 samples{}, nonzero{}, invalid{}, finite{};
+        u64 samples{}, nonzero{}, invalid{}, finite{}, dark{};
         double sums[2]{};
         std::string values;
         for (u64 pixel = 0; pixel < pixels; pixel += step) {
@@ -835,16 +835,17 @@ void KeplerCompute::SampleTracedTargets() {
                 ++invalid;
             } else {
                 ++finite;
+                dark += channel[0] < 1e-3f && channel[1] < 1e-3f;
                 sums[0] += channel[0];
                 sums[1] += channel[1];
             }
             if (pixels <= 16) values += fmt::format(" ({},{})", channel[0], channel[1]);
         }
         LOG_INFO(HW_GPU,
-                 "Traced {} {:#x} {}x{} fmt {:#x}: {}/{} sampled non-zero, {} NaN/inf, mean {} {}{}",
+                 "Traced {} {:#x} {}x{} fmt {:#x}: {}/{} sampled non-zero, {} NaN/inf, {} dark, mean {} {}{}",
                  target.is_image ? "image" : "target", target.address, target.width,
                  target.height, target.format, nonzero, samples,
-                 invalid, finite ? sums[0] / finite : 0.0, finite ? sums[1] / finite : 0.0, values);
+                 invalid, dark, finite ? sums[0] / finite : 0.0, finite ? sums[1] / finite : 0.0, values);
     }
 }
 
@@ -1226,6 +1227,13 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         g_nx2_trace_draws_after_upscale = trace_draws;
     } else if (upscale_count == trace_at + 1) {
         g_nx2_trace_draws_after_upscale = 0;
+        // This upscale's input and output (B10G11R11 or as the blit wrote them).
+        if (const auto format = BlitFormat(output->format.Value())) {
+            Nx2RecordTracedTarget(output->Address(), output->Width(), output->Height(),
+                                  static_cast<u32>(*format));
+        }
+        LOG_INFO(HW_GPU, "Traced upscale: {:#x} region {}x{} -> {:#x}", input->Address(),
+                 config.src_x1, config.src_y1, output->Address());
         SampleTracedTargets();
     }
     static u32 logged{};
