@@ -1532,6 +1532,11 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const auto& regs = maxwell3d->regs;
         const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
         const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
+        for (u32 rt = 0; rt < std::min<u32>(regs.rt_control.count.Value(), 8); ++rt) {
+            Tegra::Engines::Nx2RecordTracedTarget(regs.rt[rt].Address(), regs.rt[rt].width,
+                                                  regs.rt[rt].height,
+                                                  static_cast<u32>(regs.rt[rt].format));
+        }
         LOG_INFO(HW_GPU, "after upscale: draw rt0 {:#x} {}x{} fmt {:#x} block {}/{}/{} pitch_linear {} depth {} array_pitch {:#x} ctrl {:#x} vs {:#x} ps {:#x}",
                  regs.rt[0].Address(), regs.rt[0].width, regs.rt[0].height,
                  static_cast<u32>(regs.rt[0].format), regs.rt[0].tile_mode.block_width.Value(),

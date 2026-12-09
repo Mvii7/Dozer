@@ -44,6 +44,9 @@ namespace Tegra::Engines {
 /// Draws left to trace after an upscale fallback (debug aid).
 extern std::atomic<u32> g_nx2_trace_draws_after_upscale;
 
+/// Records a render target drawn while tracing after an upscale, to be read back one frame later.
+void Nx2RecordTracedTarget(GPUVAddr address, u32 width, u32 height, u32 format);
+
 /**
  * This Engine is known as GK104_Compute. Documentation can be found in:
  * https://github.com/envytools/envytools/blob/master/rnndb/graph/gk104_compute.xml
@@ -278,6 +281,7 @@ private:
     bool UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Descriptor& qmd);
     const std::pair<std::vector<u32>, std::vector<u32>>& NativeImageHandles(GPUVAddr program);
     bool UpscaleBySizes(const NativeQmdScheduler::Descriptor& qmd);
+    void SampleTracedTargets();
     /// The words of a bound constant bank of the current launch, at most max_bytes of them.
     std::vector<u32> ReadNativeBank(u32 slot, u32 max_bytes);
     bool ProcessNativeMethod(Core::System& system, u32 method, u32 argument, bool is_last_call);

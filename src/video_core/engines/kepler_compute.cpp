@@ -7,15 +7,20 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <bitset>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 #include "common/assert.h"
 #include "common/logging.h"
 #include "shader_recompiler/exception.h"
@@ -36,6 +41,7 @@
 #include "video_core/macro_turing_jit.h"
 #endif
 #include "video_core/rasterizer_interface.h"
+#include "video_core/surface.h"
 #include "video_core/textures/decoders.h"
 
 namespace Tegra::Engines {
@@ -633,6 +639,10 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
     launch_description.local_crs_alloc.Assign(qmd[50] & 0xffffff);
     regs.code_loc.address_low = qmd[48];
     regs.code_loc.address_high = qmd[49] & 0x1ffff;
+    if (g_nx2_trace_draws_after_upscale > 0) {
+        LOG_INFO(HW_GPU, "after upscale: dispatch {:#x} grid {}x{}x{}", regs.code_loc.Address(), qmd[12],
+                 qmd[13] & 0xffff, qmd[14] & 0xffff);
+    }
     for (u32 slot = 0; slot < NumConstBuffers; ++slot) {
         const u32 high = qmd[33 + slot * 2];
         if (high & 0x1ff00) {
@@ -699,6 +709,117 @@ void KeplerCompute::DescribeNativeResources(const NativeQmdScheduler::Descriptor
 }
 
 std::atomic<u32> g_nx2_trace_draws_after_upscale{};
+
+namespace {
+struct TracedTarget {
+    GPUVAddr address;
+    u32 width, height, format;
+};
+std::mutex traced_targets_mutex;
+std::vector<TracedTarget> traced_targets;
+
+float HalfToFloat(u32 bits) {
+    const u32 exponent = (bits >> 10) & 0x1f, mantissa = bits & 0x3ff;
+    const float sign = (bits & 0x8000) ? -1.0f : 1.0f;
+    if (exponent == 0) return sign * std::ldexp(static_cast<float>(mantissa), -24);
+    if (exponent == 31) return mantissa ? std::numeric_limits<float>::quiet_NaN()
+                                        : sign * std::numeric_limits<float>::infinity();
+    return sign * std::ldexp(static_cast<float>(mantissa | 0x400), static_cast<int>(exponent) - 25);
+}
+
+// An unsigned float with a 5-bit exponent and a mantissa of the given width (B10G11R11).
+float SmallFloatToFloat(u32 bits, u32 mantissa_bits) {
+    const u32 exponent = bits >> mantissa_bits, mantissa = bits & ((1U << mantissa_bits) - 1);
+    if (exponent == 31) return mantissa ? std::numeric_limits<float>::quiet_NaN()
+                                        : std::numeric_limits<float>::infinity();
+    if (exponent == 0) return std::ldexp(static_cast<float>(mantissa), -14 - static_cast<int>(mantissa_bits));
+    return std::ldexp(static_cast<float>(mantissa | (1U << mantissa_bits)),
+                      static_cast<int>(exponent) - 15 - static_cast<int>(mantissa_bits));
+}
+} // Anonymous namespace
+
+void Nx2RecordTracedTarget(GPUVAddr address, u32 width, u32 height, u32 format) {
+    if (address == 0 || width == 0 || height == 0) return;
+    std::scoped_lock lock{traced_targets_mutex};
+    for (const auto& target : traced_targets)
+        if (target.address == address) return;
+    if (traced_targets.size() < 64) traced_targets.push_back({address, width, height, format});
+}
+
+// Reads back the render targets the traced draws wrote, a frame later (before this frame's
+// post-processing overwrites them): how much of each is non-zero, NaN or infinite, the mean of
+// its first channels, and the values of a small one (exposure and luminance reductions).
+void KeplerCompute::SampleTracedTargets() {
+    std::vector<TracedTarget> targets;
+    {
+        std::scoped_lock lock{traced_targets_mutex};
+        targets.swap(traced_targets);
+    }
+    using RTFormat = Tegra::RenderTargetFormat;
+    for (const auto& target : targets) {
+        const auto format = static_cast<RTFormat>(target.format);
+        const u32 bpp = VideoCore::Surface::BytesPerBlock(
+            VideoCore::Surface::PixelFormatFromRenderTargetFormat(format));
+        if (bpp == 0 || bpp > 16) continue;
+        const u64 pixels = u64{target.width} * target.height;
+        if (const auto device = memory_manager.GpuToCpuAddress(target.address)) {
+            rasterizer->FlushRegion(*device, pixels * bpp, VideoCommon::CacheType::All);
+        }
+        const u64 step = std::max<u64>(1, pixels / 1024);
+        u64 samples{}, nonzero{}, invalid{}, finite{};
+        double sums[2]{};
+        std::string values;
+        for (u64 pixel = 0; pixel < pixels; pixel += step) {
+            std::array<u32, 4> words{};
+            memory_manager.ReadBlockUnsafe(target.address + pixel * bpp, words.data(), bpp);
+            ++samples;
+            nonzero += std::any_of(words.begin(), words.begin() + (bpp + 3) / 4, [](u32 w) { return w != 0; });
+            std::array<float, 2> channel{};
+            bool decoded = true;
+            switch (format) {
+            case RTFormat::B10G11R11_FLOAT:
+                channel = {SmallFloatToFloat(words[0] & 0x7ff, 6), SmallFloatToFloat((words[0] >> 11) & 0x7ff, 6)};
+                break;
+            case RTFormat::R32G32B32A32_FLOAT:
+            case RTFormat::R32G32_FLOAT:
+                channel = {std::bit_cast<float>(words[0]), std::bit_cast<float>(words[1])};
+                break;
+            case RTFormat::R32_FLOAT:
+                channel = {std::bit_cast<float>(words[0]), 0.0f};
+                break;
+            case RTFormat::R16G16B16A16_FLOAT:
+            case RTFormat::R16G16_FLOAT:
+                channel = {HalfToFloat(words[0] & 0xffff), HalfToFloat(words[0] >> 16)};
+                break;
+            case RTFormat::R16_FLOAT:
+                channel = {HalfToFloat(words[0] & 0xffff), 0.0f};
+                break;
+            case RTFormat::A2B10G10R10_UNORM:
+                channel = {(words[0] & 0x3ff) / 1023.0f, ((words[0] >> 10) & 0x3ff) / 1023.0f};
+                break;
+            case RTFormat::A8B8G8R8_UNORM:
+                channel = {(words[0] & 0xff) / 255.0f, ((words[0] >> 8) & 0xff) / 255.0f};
+                break;
+            default:
+                decoded = false;
+                break;
+            }
+            if (!decoded) continue;
+            if (!std::isfinite(channel[0]) || !std::isfinite(channel[1])) {
+                ++invalid;
+            } else {
+                ++finite;
+                sums[0] += channel[0];
+                sums[1] += channel[1];
+            }
+            if (pixels <= 16) values += fmt::format(" ({},{})", channel[0], channel[1]);
+        }
+        LOG_INFO(HW_GPU,
+                 "Traced target {:#x} {}x{} fmt {:#x}: {}/{} sampled non-zero, {} NaN/inf, mean {} {}{}",
+                 target.address, target.width, target.height, target.format, nonzero, samples,
+                 invalid, finite ? sums[0] / finite : 0.0, finite ? sums[1] / finite : 0.0, values);
+    }
+}
 
 namespace {
 /// The render target format the upscale blit uses for a texture format, if it takes it.
@@ -1055,7 +1176,22 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         const char* value = std::getenv("EDEN_NX2_TRACE_AFTER_UPSCALE");
         return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 30U;
     }();
-    if (static u32 count{}; ++count == trace_at) g_nx2_trace_draws_after_upscale = 40;
+    static const u32 trace_draws = [] {
+        const char* value = std::getenv("EDEN_NX2_TRACE_DRAWS");
+        return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 160U;
+    }();
+    static u32 upscale_count{};
+    ++upscale_count;
+    if (upscale_count == trace_at) {
+        {
+            std::scoped_lock lock{traced_targets_mutex};
+            traced_targets.clear();
+        }
+        g_nx2_trace_draws_after_upscale = trace_draws;
+    } else if (upscale_count == trace_at + 1) {
+        g_nx2_trace_draws_after_upscale = 0;
+        SampleTracedTargets();
+    }
     static u32 logged{};
     if (logged++ < 4) {
         LOG_INFO(HW_GPU, "Upscale fallback {:#x} {}x{} block {}/{}/{} -> {:#x} {}x{} block {}/{}/{} levels {}: {}",
