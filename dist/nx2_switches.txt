@@ -469,6 +469,9 @@
 # reactive flushing are both off. With reactive flushing on they do nothing. 0 turns them off.
 # Performance and Quality leave this unset; Experimental and Safe set 0
 # (start-reactive-experimental.bat, start-safe.bat). With Bananza's foliage off, on is faster.
+# With this on and reactive flushing on (Default), only the games that need reactive flushing
+# keep it (Yoshi and the Mysterious Book, core/nx2_perf_settings.h ReactiveFlushingGames); the
+# others run with read traps. Set 0 for reactive flushing in every game.
 #EDEN_NX2_READ_TRAPS=0
 # READ_TRAP_BUDGET_US=<n> (test switch; unset or 0: off): with read traps, reads of GPU-written
 # buffer memory wait for its data at most n microseconds in each 1/60 s; past that a read goes on

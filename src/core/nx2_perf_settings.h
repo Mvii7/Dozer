@@ -3,12 +3,14 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <optional>
 #include <string_view>
 #include <vector>
 
 #include "common/common_types.h"
+#include "common/settings.h"
 #include "core/loader/nx2_dk_dynamic_fps.h"
 #include "core/loader/nx2_mkw_dynamic_fps.h"
 
@@ -31,7 +33,7 @@ namespace Core::Nx2PerfSettings {
 
 /// What the Tuning tab's "Apply" fills the global settings in with. Nothing of it is stored.
 enum class Setup : u8 {
-    Default,      ///< start-default.bat: all on, read traps on, Reactive Flushing off
+    Default,      ///< start-default.bat: all on, read traps on, Reactive Flushing on (ReactiveFlushingFor)
     Experimental, ///< start-reactive-experimental.bat: read traps off, Reactive Flushing on, RX_RT_FIT=3
     Safe,         ///< start-safe.bat: all off, and the shortcuts Dozer keeps on set to 0
 };
@@ -289,11 +291,12 @@ constexpr std::optional<bool> BarrierFeedbackLoops(Setup setup) {
 }
 
 /// The Reactive Flushing setting (Graphics > Advanced) a setup asks for; none for Safe (the
-/// launchers' safe one leaves the .ini as it is).
+/// launchers' safe one leaves the .ini as it is). On for Default too: with read traps on, only the
+/// games in ReactiveFlushingGames keep it (ReactiveFlushingFor).
 constexpr std::optional<bool> ReactiveFlushing(Setup setup) {
     switch (setup) {
     case Setup::Default:
-        return false;
+        return true;
     case Setup::Experimental:
         return true;
     case Setup::Safe:
@@ -368,6 +371,21 @@ constexpr Game GameOf(u64 program_id) {
         return Game::MarioKartWorld;
     }
     return Game::Other;
+}
+
+/// Games that need Reactive Flushing: Yoshi and the Mysterious Book's textures flash and pop with
+/// read traps (not from stale CPU reads: TRAP_CHECK=3 found none while they did).
+inline constexpr std::array<u64, 1> ReactiveFlushingGames{Settings::YoshiMysteriousBookProgramID};
+
+/// Whether a game runs with Reactive Flushing: the setting allows it, and the game is in
+/// ReactiveFlushingGames or read traps are off. The others use read traps, which Bananza and Mario
+/// Kart World are tuned for.
+constexpr bool ReactiveFlushingFor(u64 program_id, bool reactive_flushing, bool read_traps) {
+    if (!reactive_flushing) {
+        return false;
+    }
+    return !read_traps || std::ranges::find(ReactiveFlushingGames, program_id) !=
+                              ReactiveFlushingGames.end();
 }
 
 /// What a game's older "preset" was stored as: a LegacyPreset number, FollowGlobal (it follows the
