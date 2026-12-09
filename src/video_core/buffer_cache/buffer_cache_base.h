@@ -574,6 +574,17 @@ public:
     /// Returns whether part of it was not noted before.
     bool NoteCpuRead(DAddr addr, size_t size);
 
+    /// Refreshes read_page_ages for pages already in cpu_read_ranges (so pages served by a
+    /// batched read-back stay hot and do not expire while actively read).
+    void RefreshCpuReadAge(DAddr addr, size_t size) {
+        if (EffectiveReadLatchAge() == 0) {
+            return;
+        }
+        cpu_read_ranges.ForEachInRange(addr, size, [this](DAddr start, DAddr end) {
+            read_page_ages.Note(start, end - start, frame_tick);
+        });
+    }
+
     /// Read traps (ZendNevs): with reactive flushing off, GPU writes the CPU has not read yet are
     /// trapped instead (QueueDownload), and a trapped read flushes them (GetFlushArea in the
     /// rasterizer). EDEN_NX2_READ_TRAPS=0 turns them off.
