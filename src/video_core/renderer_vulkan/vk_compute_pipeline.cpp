@@ -13,6 +13,7 @@
 #include <fmt/format.h>
 
 #include "common/logging.h"
+#include "video_core/engines/kepler_compute.h"
 
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
@@ -272,6 +273,24 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
             add_image(desc, desc.is_written);
         }
         texture_cache.FillImageViews(std::span(views.data(), views.size()), true);
+        if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
+            // Storage images come last in views: read back what the traced dispatch wrote.
+            size_t view_index = views.size();
+            for (const auto& desc : info.image_descriptors) {
+                view_index -= desc.count;
+            }
+            for (const auto& desc : info.image_descriptors) {
+                for (u32 i = 0; i < desc.count; ++i, ++view_index) {
+                    if (!desc.is_written) {
+                        continue;
+                    }
+                    const auto& view{texture_cache.GetImageView(views[view_index].id)};
+                    Tegra::Engines::Nx2RecordTracedImage(view.gpu_addr, view.size.width,
+                                                         view.size.height * view.size.depth,
+                                                         static_cast<u32>(view.format));
+                }
+            }
+        }
 
         size_t index{};
         const auto add_buffer{[&](const auto& desc) {

@@ -714,6 +714,8 @@ namespace {
 struct TracedTarget {
     GPUVAddr address;
     u32 width, height, format;
+    VideoCore::Surface::PixelFormat pixel_format;
+    bool is_image;
 };
 std::mutex traced_targets_mutex;
 std::vector<TracedTarget> traced_targets;
@@ -738,12 +740,26 @@ float SmallFloatToFloat(u32 bits, u32 mantissa_bits) {
 }
 } // Anonymous namespace
 
-void Nx2RecordTracedTarget(GPUVAddr address, u32 width, u32 height, u32 format) {
-    if (address == 0 || width == 0 || height == 0) return;
+namespace {
+void RecordTraced(const TracedTarget& traced) {
+    if (traced.address == 0 || traced.width == 0 || traced.height == 0) return;
     std::scoped_lock lock{traced_targets_mutex};
     for (const auto& target : traced_targets)
-        if (target.address == address) return;
-    if (traced_targets.size() < 64) traced_targets.push_back({address, width, height, format});
+        if (target.address == traced.address) return;
+    if (traced_targets.size() < 160) traced_targets.push_back(traced);
+}
+} // Anonymous namespace
+
+void Nx2RecordTracedTarget(GPUVAddr address, u32 width, u32 height, u32 format) {
+    RecordTraced({address, width, height, format,
+                  VideoCore::Surface::PixelFormatFromRenderTargetFormat(
+                      static_cast<Tegra::RenderTargetFormat>(format)),
+                  false});
+}
+
+void Nx2RecordTracedImage(GPUVAddr address, u32 width, u32 height, u32 pixel_format) {
+    RecordTraced({address, width, height, pixel_format,
+                  static_cast<VideoCore::Surface::PixelFormat>(pixel_format), true});
 }
 
 // Reads back the render targets the traced draws wrote, a frame later (before this frame's
@@ -755,11 +771,11 @@ void KeplerCompute::SampleTracedTargets() {
         std::scoped_lock lock{traced_targets_mutex};
         targets.swap(traced_targets);
     }
-    using RTFormat = Tegra::RenderTargetFormat;
+    using PF = VideoCore::Surface::PixelFormat;
     for (const auto& target : targets) {
-        const auto format = static_cast<RTFormat>(target.format);
-        const u32 bpp = VideoCore::Surface::BytesPerBlock(
-            VideoCore::Surface::PixelFormatFromRenderTargetFormat(format));
+        const PF format = target.pixel_format;
+        if (format == PF::Invalid) continue;
+        const u32 bpp = VideoCore::Surface::BytesPerBlock(format);
         if (bpp == 0 || bpp > 16) continue;
         const u64 pixels = u64{target.width} * target.height;
         if (const auto device = memory_manager.GpuToCpuAddress(target.address)) {
@@ -777,28 +793,38 @@ void KeplerCompute::SampleTracedTargets() {
             std::array<float, 2> channel{};
             bool decoded = true;
             switch (format) {
-            case RTFormat::B10G11R11_FLOAT:
+            case PF::B10G11R11_FLOAT:
                 channel = {SmallFloatToFloat(words[0] & 0x7ff, 6), SmallFloatToFloat((words[0] >> 11) & 0x7ff, 6)};
                 break;
-            case RTFormat::R32G32B32A32_FLOAT:
-            case RTFormat::R32G32_FLOAT:
+            case PF::R32G32B32A32_FLOAT:
+            case PF::R32G32_FLOAT:
                 channel = {std::bit_cast<float>(words[0]), std::bit_cast<float>(words[1])};
                 break;
-            case RTFormat::R32_FLOAT:
+            case PF::R32_FLOAT:
                 channel = {std::bit_cast<float>(words[0]), 0.0f};
                 break;
-            case RTFormat::R16G16B16A16_FLOAT:
-            case RTFormat::R16G16_FLOAT:
+            case PF::R16G16B16A16_FLOAT:
+            case PF::R16G16_FLOAT:
                 channel = {HalfToFloat(words[0] & 0xffff), HalfToFloat(words[0] >> 16)};
                 break;
-            case RTFormat::R16_FLOAT:
+            case PF::R16_FLOAT:
                 channel = {HalfToFloat(words[0] & 0xffff), 0.0f};
                 break;
-            case RTFormat::A2B10G10R10_UNORM:
+            case PF::A2B10G10R10_UNORM:
                 channel = {(words[0] & 0x3ff) / 1023.0f, ((words[0] >> 10) & 0x3ff) / 1023.0f};
                 break;
-            case RTFormat::A8B8G8R8_UNORM:
+            case PF::A8B8G8R8_UNORM:
+            case PF::A8B8G8R8_SRGB:
+            case PF::R8G8_UNORM:
+                // Raw stored bytes (sRGB not linearized)
                 channel = {(words[0] & 0xff) / 255.0f, ((words[0] >> 8) & 0xff) / 255.0f};
+                break;
+            case PF::B8G8R8A8_UNORM:
+            case PF::B8G8R8A8_SRGB:
+                channel = {((words[0] >> 16) & 0xff) / 255.0f, ((words[0] >> 8) & 0xff) / 255.0f};
+                break;
+            case PF::R8_UNORM:
+                channel = {(words[0] & 0xff) / 255.0f, 0.0f};
                 break;
             default:
                 decoded = false;
@@ -815,8 +841,9 @@ void KeplerCompute::SampleTracedTargets() {
             if (pixels <= 16) values += fmt::format(" ({},{})", channel[0], channel[1]);
         }
         LOG_INFO(HW_GPU,
-                 "Traced target {:#x} {}x{} fmt {:#x}: {}/{} sampled non-zero, {} NaN/inf, mean {} {}{}",
-                 target.address, target.width, target.height, target.format, nonzero, samples,
+                 "Traced {} {:#x} {}x{} fmt {:#x}: {}/{} sampled non-zero, {} NaN/inf, mean {} {}{}",
+                 target.is_image ? "image" : "target", target.address, target.width,
+                 target.height, target.format, nonzero, samples,
                  invalid, finite ? sums[0] / finite : 0.0, finite ? sums[1] / finite : 0.0, values);
     }
 }
@@ -1187,7 +1214,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     }();
     static const u32 trace_draws = [] {
         const char* value = std::getenv("EDEN_NX2_TRACE_DRAWS");
-        return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 160U;
+        return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 4000U;
     }();
     static u32 upscale_count{};
     ++upscale_count;

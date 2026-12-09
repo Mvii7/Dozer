@@ -46,6 +46,8 @@ extern std::atomic<u32> g_nx2_trace_draws_after_upscale;
 
 /// Records a render target drawn while tracing after an upscale, to be read back one frame later.
 void Nx2RecordTracedTarget(GPUVAddr address, u32 width, u32 height, u32 format);
+/// Records a storage image a traced dispatch wrote (pixel_format is a VideoCore::Surface::PixelFormat).
+void Nx2RecordTracedImage(GPUVAddr address, u32 width, u32 height, u32 pixel_format);
 
 /**
  * This Engine is known as GK104_Compute. Documentation can be found in:
