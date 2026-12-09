@@ -209,6 +209,13 @@ void BufferCache<P>::UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size
 template <class P>
 void BufferCache<P>::TakeReportWrites() {
     ReportWrites::Take([this](DAddr device_addr, u64 size) {
+        // CPU writes upload whole pages from guest memory: only where no GPU-written bytes on the
+        // page are newer than it (an upload would overwrite them with older ones).
+        const DAddr page_begin = Common::AlignDown(device_addr, Core::DEVICE_PAGESIZE);
+        const DAddr page_end = Common::AlignUp(device_addr + size, Core::DEVICE_PAGESIZE);
+        if (IsRegionGpuModified(page_begin, page_end - page_begin)) {
+            return;
+        }
         Common::Nx2SyncAudit::Taint(device_addr, size);
         WriteMemory(device_addr, size, true);
     });

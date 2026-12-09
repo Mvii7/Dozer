@@ -4,6 +4,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdlib>
 #include <mutex>
 #include <utility>
 #include <vector>
@@ -26,7 +27,19 @@ inline State& Get() {
     return state;
 }
 
+/// EDEN_NX2_REPORT_WRITES=0: report writes stay unseen by the buffer cache, as before.
+inline bool Enabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_REPORT_WRITES");
+        return value == nullptr || value[0] != '0';
+    }();
+    return enabled;
+}
+
 inline void Note(DAddr addr, u64 size) {
+    if (!Enabled()) {
+        return;
+    }
     State& state = Get();
     std::scoped_lock lock{state.mutex};
     state.ranges.emplace_back(addr, size);
