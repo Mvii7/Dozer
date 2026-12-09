@@ -8,23 +8,6 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
-- A rejected native shader is read again after half a second instead of staying rejected until
-  the CPU writes over it. Orbitals binds programs before their code lands (it reads as zeros or
-  data) and the code then arrives by a GPU copy, so a vertex shader stayed rejected and its draws
-  were skipped for over a minute.
-
-- Native shader code is read with a cache flush per page, so a program the GPU just copied into
-  place is read whole: Orbitals bound a fullscreen pixel shader whose code was still only in a
-  host buffer, the read found older bytes, and the draw was skipped (a flash; the same address
-  lowered fine 50 s later). From Lichii. Opt-in for now (`EDEN_NX2_SHADER_READ_FLUSH=1`): the
-  build with it and report writes broke Orbitals' frame composition.
-
-- Query reports written into guest memory now reach the buffer cache: it took them for unchanged
-  pages and kept older words in its host buffers, so conditional rendering and anything else
-  reading the reports through a buffer could use stale counts (the sync audit found every one of
-  its misses in Orbitals on report pages). Only pages with no GPU-written data take them, since a
-  CPU write uploads the whole page. Opt-in for now (`EDEN_NX2_REPORT_WRITES=1`).
-
 - Shader registers read before any write are zero on every GPU, not only AMD: NVIDIA's compiler
   may fold an undefined value into anything. Lichii and Orchid do this on every GPU. With the
   previous entry, fixes Orbitals' black ship. `EDEN_NX2_UNDEF_ZERO=0` restores the old behaviour.

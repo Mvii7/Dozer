@@ -347,17 +347,9 @@ Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr, 
 namespace {
 
 // Reads a native program a 4 KiB page at a time instead of one 16-byte instruction at a time.
-// EDEN_NX2_SHADER_READ_FLUSH=1 reads each page with ReadBlock, so GPU-written code (a program
-// copied into place by the GPU) is flushed first, once per page (off by default: under test).
-// An instruction that is not inside a fully mapped page is left to the caller.
-bool ShaderReadFlush() {
-    static const bool flush = [] {
-        const char* value = std::getenv("EDEN_NX2_SHADER_READ_FLUSH");
-        return value != nullptr && value[0] == '1';
-    }();
-    return flush;
-}
-
+// The reads do not flush the GPU caches first (ReadBlockUnsafe): the previous per-instruction
+// ReadBlock did, once per instruction. An instruction that is not inside a fully mapped page is
+// left to the caller.
 class NativeInstructionReader {
 public:
     using Instruction = Shader::Ampere::Instruction;
@@ -392,11 +384,7 @@ private:
         page_begin = address;
         page_end = address;
         if (length >= sizeof(Instruction) && gpu_memory.IsFullyMappedRange(address, length)) {
-            if (ShaderReadFlush()) {
-                gpu_memory.ReadBlock(address, page.data(), length);
-            } else {
-                gpu_memory.ReadBlockUnsafe(address, page.data(), length);
-            }
+            gpu_memory.ReadBlockUnsafe(address, page.data(), length);
             page_end = next_page;
         }
     }
@@ -450,11 +438,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
                 if (!native.empty()) break;
                 throw Shader::RuntimeError("Unmapped native shader instruction at {:#x}", address);
             }
-            if (ShaderReadFlush()) {
-                gpu_memory->ReadBlock(address, &instruction, sizeof(instruction));
-            } else {
-                gpu_memory->ReadBlockUnsafe(address, &instruction, sizeof(instruction));
-            }
+            gpu_memory->ReadBlockUnsafe(address, &instruction, sizeof(instruction));
         }
         native.push_back(instruction);
         const auto status = capture.Observe(instruction, index);

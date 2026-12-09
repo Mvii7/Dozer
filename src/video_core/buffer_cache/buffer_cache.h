@@ -207,21 +207,6 @@ void BufferCache<P>::UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size
 }
 
 template <class P>
-void BufferCache<P>::TakeReportWrites() {
-    ReportWrites::Take([this](DAddr device_addr, u64 size) {
-        // CPU writes upload whole pages from guest memory: only where no GPU-written bytes on the
-        // page are newer than it (an upload would overwrite them with older ones).
-        const DAddr page_begin = Common::AlignDown(device_addr, Core::DEVICE_PAGESIZE);
-        const DAddr page_end = Common::AlignUp(device_addr + size, Core::DEVICE_PAGESIZE);
-        if (IsRegionGpuModified(page_begin, page_end - page_begin)) {
-            return;
-        }
-        Common::Nx2SyncAudit::Taint(device_addr, size);
-        WriteMemory(device_addr, size, true);
-    });
-}
-
-template <class P>
 void BufferCache<P>::WriteMemory(DAddr device_addr, u64 size, bool engine_write) {
     NoteUniformWrite(device_addr, size);
     if (IsRegionGpuModified(device_addr, size)) {
@@ -1093,7 +1078,6 @@ void BufferCache<P>::ClearDownload(DAddr device_addr, u64 size) {
 
 template <class P>
 bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount) {
-    TakeReportWrites();
     const std::optional<DAddr> cpu_src_address = gpu_memory->GpuToCpuAddress(src_address);
     const std::optional<DAddr> cpu_dest_address = gpu_memory->GpuToCpuAddress(dest_address);
     if (!cpu_src_address || !cpu_dest_address) {
@@ -1207,7 +1191,6 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainBuffer(GPUVAddr gpu_ad
 template <class P>
 std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
     DAddr device_addr, u32 size, ObtainBufferSynchronize sync_info, ObtainBufferOperation post_op) {
-    TakeReportWrites();
     const BufferId buffer_id = FindBuffer(device_addr, size, false);
     Buffer& buffer = slot_buffers[buffer_id];
 
@@ -1286,7 +1269,6 @@ void BufferCache<P>::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
 
 template <class P>
 void BufferCache<P>::UpdateGraphicsBuffers(bool is_indexed) {
-    TakeReportWrites();
     do {
         channel_state->has_deleted_buffers = false;
         DoUpdateGraphicsBuffers(is_indexed);
@@ -1312,7 +1294,6 @@ bool BufferCache<P>::UpdateGeometryBuffers(bool is_indexed) {
 
 template <class P>
 void BufferCache<P>::UpdateComputeBuffers() {
-    TakeReportWrites();
     do {
         channel_state->has_deleted_buffers = false;
         DoUpdateComputeBuffers();

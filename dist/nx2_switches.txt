@@ -277,12 +277,6 @@
 #EDEN_NX2_TOUCH_SKIP=0
 #EDEN_NX2_TEX_TOUCH_SKIP=0
 #EDEN_NX2_ALIAS_LAZY=0
-# REPORT_WRITES=1: query reports written into guest memory are taken by the buffer cache as
-# engine writes on pages holding no GPU-written data. Off by default (under test).
-#EDEN_NX2_REPORT_WRITES=1
-# SHADER_READ_FLUSH=1: native shader code is read with a cache flush per page (code the GPU
-# copied into place). Off by default (under test).
-#EDEN_NX2_SHADER_READ_FLUSH=1
 #EDEN_NX2_USAGE_SKIP=0
 #EDEN_NX2_USAGE_RESET_SKIP=0
 #EDEN_NX2_GPU_WRITTEN_FILTER=0
