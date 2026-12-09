@@ -492,6 +492,11 @@
 # flushed as trapped ones; =2: none is, they read what memory holds as without the check (it shows
 # what reads were stale when something looks wrong); =3: only those that may find older data are.
 #EDEN_NX2_TRAP_CHECK=1
+# SYNC_AUDIT=1 (diagnostic, slow): hashes the guest pages buffer syncs read once a frame and
+# warns ("Sync audit") when one changed while no sync saw its CPU-modified bit: a CPU write the
+# buffer cache missed, so draws read older data there. Pages the emulator or the GPU wrote are
+# left out. Every 600 frames it logs its counts.
+#EDEN_NX2_SYNC_AUDIT=1
 # COPYBACK_WAIT=0: a read trap that finds GPU writes not in guest memory yet always sync flushes
 # (the CPU waits for the GPU thread to reach it and for a new download). Unset (on): when all of
 # them are in copies back already committed at a fence, it waits for those to land instead

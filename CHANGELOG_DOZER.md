@@ -8,6 +8,9 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- `EDEN_NX2_SYNC_AUDIT=1` (diagnostic): finds guest CPU writes the buffer cache missed, which leave
+  draws reading older vertex, index, storage or uniform data.
+
 - Native shader lowering: an unpredicated R2UR writes the broadcast value directly. The old
   keep-the-previous-value select could never be taken, but texture and global memory tracking could
   trace a handle or address through it to the wrong constant buffer word (from Lichii `77ea16e2f2`;

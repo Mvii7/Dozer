@@ -14,7 +14,9 @@
 #include <vector>
 #include <fmt/ranges.h>
 
+#include "common/cityhash.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_sync_audit.h"
 #include "common/nx2_sync_serial.h"
 #include "common/range_sets.inc"
 #include "video_core/buffer_cache/buffer_cache_base.h"
@@ -108,6 +110,7 @@ void BufferCache<P>::RunGarbageCollector(bool aggressive_gc) {
 
 template <class P>
 void BufferCache<P>::TickFrame() {
+    Common::Nx2SyncAudit::NextFrame();
     fence_accurate = Settings::IsGPUFenceBehaviorAccurate();
     // Homebrew console apps don't create or bind any channels, so this will be nullptr.
     if (!channel_state) {
@@ -979,7 +982,61 @@ bool BufferCache<P>::RecordEarlyDownloads() {
 }
 
 template <class P>
+void BufferCache<P>::AuditSync(DAddr device_addr, u32 size) {
+    namespace Audit = Common::Nx2SyncAudit;
+    auto& state = Audit::Get();
+    const u64 first = device_addr >> Audit::PageBits;
+    const u64 last = (device_addr + size - 1) >> Audit::PageBits;
+    constexpr u64 page_size = u64{1} << Audit::PageBits;
+    const bool cpu_modified = memory_tracker.IsRegionCpuModified(device_addr, size);
+    std::array<u8, page_size> bytes;
+    std::scoped_lock lock{state.mutex};
+    for (u64 page = first; page <= last; ++page) {
+        if (state.tainted.contains(page)) {
+            continue;
+        }
+        const DAddr page_addr = page << Audit::PageBits;
+        if (memory_tracker.IsRegionGpuModified(page_addr, page_size)) {
+            state.tainted.insert(page);
+            state.pages.erase(page);
+            continue;
+        }
+        const bool page_cpu = cpu_modified && memory_tracker.IsRegionCpuModified(page_addr, page_size);
+        Audit::Page& entry = state.pages[page];
+        entry.dirty_seen |= page_cpu;
+        const bool hashed = entry.frame != 0;
+        // Large ranges (storage buffers bound up to 8 MiB) only note CPU bits; their pages are
+        // hashed when a smaller range reads them.
+        if ((hashed && entry.frame == state.frame) || (!hashed && size > 1_MiB)) {
+            continue;
+        }
+        device_memory.ReadBlockUnsafe(page_addr, bytes.data(), bytes.size());
+        const u64 hash = Common::CityHash64(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        ++state.audits;
+        if (hashed && entry.hash != hash) {
+            if (entry.dirty_seen) {
+                ++state.changed;
+            } else {
+                ++state.misses;
+                static u32 logged{};
+                if (logged < 64) {
+                    ++logged;
+                    LOG_WARNING(HW_GPU,
+                                "Sync audit: page {:#x} changed with no CPU-modified bit seen; the "
+                                "host buffer keeps older bytes (sync of {:#x}, {} bytes)",
+                                page_addr, device_addr, size);
+                }
+            }
+        }
+        entry.hash = hash;
+        entry.frame = state.frame;
+        entry.dirty_seen = false;
+    }
+}
+
+template <class P>
 void BufferCache<P>::ClearDownload(DAddr device_addr, u64 size) {
+    Common::Nx2SyncAudit::Taint(device_addr, size);
     async_downloads.DeleteAll(device_addr, size);
     if (!read_downloads.empty()) [[unlikely]] {
         // Guest memory gets newer bytes there (a CPU write, a synchronous download, an inline
@@ -3495,6 +3552,9 @@ void BufferCache<P>::TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
 
 template <class P>
 bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size) {
+    if (Common::Nx2SyncAudit::Enabled() && size != 0) [[unlikely]] {
+        AuditSync(device_addr, size);
+    }
 #ifdef __ANDROID__
     const bool use_optimized_vertex_buffers = Settings::values.use_optimized_vertex_buffers.GetValue();
 #else

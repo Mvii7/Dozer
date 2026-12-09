@@ -199,6 +199,10 @@ public:
             if (this->size() == 0) [[unlikely]] {
                 return;
             }
+            // EDEN_NX2_SYNC_AUDIT: a write in place calls none of the memory's write functions.
+            if constexpr (requires(M& memory) { memory.NoteSyncAuditWrite(u64{}, std::size_t{}); }) {
+                this->m_memory->NoteSyncAuditWrite(this->m_addr, this->size_bytes());
+            }
 
             if (this->AddressChanged() || this->IsDataCopy()) {
                 ASSERT(this->m_span_valid);

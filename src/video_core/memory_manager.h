@@ -75,6 +75,9 @@ public:
 
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr) const;
 
+    /// EDEN_NX2_SYNC_AUDIT: leaves the pages of a GPU write out of the buffer sync audit.
+    void NoteSyncAuditWrite(GPUVAddr addr, std::size_t size) const;
+
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr, std::size_t size) const;
 
     template <typename T>

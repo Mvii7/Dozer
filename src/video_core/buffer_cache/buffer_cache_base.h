@@ -878,6 +878,9 @@ private:
 
     void ClearDownload(DAddr base_addr, u64 size);
 
+    /// EDEN_NX2_SYNC_AUDIT: hashes the pages a sync reads to find CPU writes it missed.
+    void AuditSync(DAddr device_addr, u32 size);
+
     void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                     std::span<const u8> inlined_buffer);
 
