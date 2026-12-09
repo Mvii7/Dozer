@@ -106,6 +106,7 @@ add_library(video_core STATIC
     guest_memory.h
     invalidation_accumulator.h
     memory_manager.cpp
+    memory_handle.h
     memory_manager.h
     mkw_wave_workaround.h
     page_filter.h

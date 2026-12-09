@@ -11,6 +11,7 @@
 #include "common/settings.h"
 #include "video_core/renderer_opengl/gl_compute_pipeline.h"
 #include "video_core/renderer_opengl/gl_shader_manager.h"
+#include "video_core/memory_handle.h"
 #include "video_core/renderer_opengl/gl_shader_util.h"
 
 namespace OpenGL {
@@ -109,6 +110,19 @@ void ComputePipeline::Configure() {
         const u32 index_offset{index << desc.size_shift};
         const u32 offset{desc.cbuf_offset + index_offset};
         const GPUVAddr addr{cbufs[desc.cbuf_index].Address() + offset};
+        if constexpr (requires { desc.memory_offset; }) {
+            GPUVAddr secondary_addr{};
+            if constexpr (requires { desc.has_secondary; }) {
+                secondary_addr = cbufs[desc.secondary_cbuf_index].Address() +
+                                 desc.secondary_cbuf_offset + index_offset;
+            }
+            if (const std::optional<u32> handle{VideoCommon::MemoryHandle(
+                    desc, addr, secondary_addr, index_offset,
+                    [&](GPUVAddr at) { return gpu_memory->Read<u32>(at); },
+                    [&](GPUVAddr at) { return gpu_memory->Read<u64>(at); })}) {
+                return TexturePair(*handle, via_header_index);
+            }
+        }
         if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||
                       std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {
             if (desc.has_secondary) {
@@ -120,14 +134,6 @@ void ComputePipeline::Configure() {
                 const u32 rhs_raw{gpu_memory->Read<u32>(separate_addr)
                                   << desc.secondary_shift_left};
                 return TexturePair(lhs_raw | rhs_raw, via_header_index);
-            }
-        }
-        if constexpr (std::is_same_v<decltype(desc), const Shader::ImageDescriptor&>) {
-            if (desc.memory_offset != ~0U) {
-                // The handle is in GPU memory, at the pointer the constant buffer holds.
-                const GPUVAddr pointer{gpu_memory->Read<u64>(addr)};
-                return TexturePair(gpu_memory->Read<u32>(pointer + desc.memory_offset + index_offset),
-                                   via_header_index);
             }
         }
         return TexturePair(gpu_memory->Read<u32>(addr), via_header_index);

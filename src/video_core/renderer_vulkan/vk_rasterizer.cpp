@@ -886,7 +886,8 @@ RasterizerVulkan::LightLevel RasterizerVulkan::LightFollowable(const GraphicsPip
         refused = Profile::Counter::LightRefusedShape;
     } else if (!LightFeedbackOff()) {
         refused = Profile::Counter::LightRefusedFeedback;
-    } else if (texture_cache.RenderTargetsNeedRepeat() || pipeline.ViewsNeedRepeat()) {
+    } else if (texture_cache.RenderTargetsNeedRepeat() || pipeline.ViewsNeedRepeat() ||
+               pipeline.ReadsMemoryHandles()) {
         // Also sampled or stored images (an alias written after them is copied in first).
         refused = Profile::Counter::LightRefusedTargets;
     } else if (pipeline.WritesMemory()) {
@@ -4983,6 +4984,10 @@ RasterizerVulkan::LightLevel RasterizerVulkan::FollowableB(const GraphicsPipelin
     }
     if (mb.regs.transform_feedback_enabled != 0) {
         Profile::Add(Profile::Counter::LightRefusedFeedback, 1);
+        return LightLevel::None;
+    }
+    if (pipeline.ReadsMemoryHandles()) {
+        Profile::Add(Profile::Counter::LightRefusedTargets, 1);
         return LightLevel::None;
     }
     if (pipeline.WritesMemory()) {

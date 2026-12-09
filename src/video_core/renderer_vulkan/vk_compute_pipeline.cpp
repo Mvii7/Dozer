@@ -14,6 +14,7 @@
 
 #include "common/logging.h"
 #include "video_core/engines/kepler_compute.h"
+#include "video_core/memory_handle.h"
 
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
@@ -214,6 +215,26 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
             const u32 index_offset{index << desc.size_shift};
             const u32 offset{desc.cbuf_offset + index_offset};
             const GPUVAddr addr{cbufs[desc.cbuf_index].Address() + offset};
+            if constexpr (requires { desc.memory_offset; }) {
+                GPUVAddr secondary_addr{};
+                if constexpr (requires { desc.has_secondary; }) {
+                    secondary_addr = cbufs[desc.secondary_cbuf_index].Address() +
+                                     desc.secondary_cbuf_offset + index_offset;
+                }
+                if (const std::optional<u32> handle{VideoCommon::MemoryHandle(
+                        desc, addr, secondary_addr, index_offset,
+                        [&](GPUVAddr at) { return gpu_memory.Read<u32>(at); },
+                        [&](GPUVAddr at) { return gpu_memory.Read<u64>(at); })}) {
+                    static std::atomic<int> logged{};
+                    if (logged.fetch_add(1, std::memory_order_relaxed) < 32) {
+                        LOG_INFO(Render_Vulkan,
+                                 "Compute handle from memory: cbuf{}+{:#x} -> {:#x}+{:#x} = {:#x}",
+                                 desc.cbuf_index, offset, gpu_memory.Read<u64>(addr),
+                                 desc.memory_offset, *handle);
+                    }
+                    return TexturePair(*handle, via_header_index);
+                }
+            }
             if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||
                           std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {
                 if (desc.has_secondary) {
@@ -225,21 +246,6 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
                     const u32 rhs_raw{gpu_memory.Read<u32>(separate_addr)
                                       << desc.secondary_shift_left};
                     return TexturePair(lhs_raw | rhs_raw, via_header_index);
-                }
-            }
-            if constexpr (std::is_same_v<decltype(desc), const Shader::ImageDescriptor&>) {
-                if (desc.memory_offset != ~0U) {
-                    // The handle is in GPU memory, at the pointer the constant buffer holds.
-                    const GPUVAddr pointer{gpu_memory.Read<u64>(addr)};
-                    const u32 handle{gpu_memory.Read<u32>(pointer + desc.memory_offset +
-                                                           index_offset)};
-                    static std::atomic<int> logged{};
-                    if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
-                        LOG_INFO(Render_Vulkan,
-                                 "Compute image handle from memory: cbuf{}+{:#x} -> {:#x}+{:#x} = {:#x}",
-                                 desc.cbuf_index, offset, pointer, desc.memory_offset, handle);
-                    }
-                    return TexturePair(handle, via_header_index);
                 }
             }
             return TexturePair(gpu_memory.Read<u32>(addr), via_header_index);
