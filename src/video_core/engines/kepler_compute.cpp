@@ -669,7 +669,17 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
         if (std::string_view{error.what()}.find("matrix multiply") != std::string_view::npos) {
             DescribeNativeResources(qmd);
             // The console runs this on tensor cores; stand in with a plain upscale of its input.
-            return UpscaleInsteadOfNativeProgram(qmd);
+            if (UpscaleInsteadOfNativeProgram(qmd)) {
+                return true;
+            }
+            // A network layer without an upscale of its own (one feeding the layer that has
+            // one): skip it.
+            static std::unordered_set<GPUVAddr> skipped;
+            if (skipped.insert(regs.code_loc.Address()).second) {
+                LOG_WARNING(HW_GPU, "Skipping matrix multiply program {:#x}: no upscale stands in",
+                            regs.code_loc.Address());
+            }
+            return true;
         }
         return false;
     }

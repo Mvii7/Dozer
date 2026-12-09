@@ -35,6 +35,8 @@ struct LoweredProgram {
     /// An HMMA was emulated (not stubbed, not EDEN_NX2_TENSOR=unguarded): if the program fails to
     /// build later, KeplerCompute stands in with its upscale as for a rejected one.
     bool matrix_multiply{};
+    /// Some instruction ran on borrowed registers (PrepareRegisterPressure).
+    bool shadowed_registers{};
 
     explicit operator bool() const { return error.empty(); }
 };
@@ -101,6 +103,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
     // HMMA's emulation keeps its f32 accumulators and shuffled A rows in R240-R245, where
     // UR22-UR27 live (uniform bank programs) or the program's own registers may (without one).
     bool touches_hmma_scratch = false;
+    bool uses_half_comparison = false;
     u32 hmma_index = ~0U;
     const auto address_of = [](u32 index) { return 0x50U + index * 8 + ((index + 1) / 3) * 8; };
     const auto fail = [&](u32 index, std::string_view reason) {
@@ -119,6 +122,10 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
     const auto finish = [&](u32 index) {
         if (hmma_index != ~0U && touches_hmma_scratch)
             return fail(hmma_index, "native matrix multiply scratch overlaps R240-R245");
+        // The Duskbloods' last upscaler network (HSET2) drew stripes when emulated, and its
+        // register-heavy inputs (shadowed registers) never ran before: KeplerCompute stands in.
+        if (hmma_index != ~0U && (result.shadowed_registers || uses_half_comparison))
+            return fail(hmma_index, "native matrix multiply with shadowed registers or HSET2");
         for (const auto& relocation : relocations) {
             if (relocation.target > index) return fail(index, "native branch or call leaves captured program");
             const u32 target = relocation.output_target != ~0U ? relocation.output_target :
@@ -352,6 +359,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             if (!uses_uniform_bank || !pressure.valid || high_operand(pressure.instruction))
                 return fail(index, "native program uses lowering scratch registers");
             insn = pressure.instruction;
+            result.shadowed_registers = true;
             result.instructions.insert(result.instructions.end(), pressure.prefix.begin(), pressure.prefix.end());
         }
         const size_t instruction_start = result.instructions.size();
@@ -616,6 +624,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             if (insn.Bits(64, 5) || combine > 2 || insn.Bits(81, 6) || insn.Bits(91, 1) ||
                 (opcode == 0x233 && (insn.words[1] & 0x0fffff00U)))
                 return fail(index, "native packed half comparison mode");
+            uses_half_comparison = true;
             const auto a = half_source(0), b = half_source(opcode == 0x233 ? 1 : 2);
             emit(base(0x5d18000000000000ULL) | (u64{a.reg} << 8) | (u64{b.reg} << 20) |
                  (u64{b.swizzle} << 28) | (u64{b.absolute} << 30) | (u64{b.negate} << 31) |
