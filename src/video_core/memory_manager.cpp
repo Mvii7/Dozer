@@ -709,10 +709,10 @@ void MemoryManager::NoteSyncAuditWrite(GPUVAddr addr, std::size_t size) const {
     if (!Common::Nx2SyncAudit::Enabled() || size == 0) {
         return;
     }
-    constexpr u64 page_size = u64{1} << Common::Nx2SyncAudit::PageBits;
-    for (GPUVAddr page = Common::AlignDown(addr, page_size); page < addr + size; page += page_size) {
+    constexpr u64 audit_page = u64{1} << Common::Nx2SyncAudit::PageBits;
+    for (GPUVAddr page = Common::AlignDown(addr, audit_page); page < addr + size; page += audit_page) {
         if (const auto device_addr = GpuToCpuAddress(page)) {
-            Common::Nx2SyncAudit::Taint(*device_addr, page_size);
+            Common::Nx2SyncAudit::Taint(*device_addr, audit_page);
         }
     }
 }
