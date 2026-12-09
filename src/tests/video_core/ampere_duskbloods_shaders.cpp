@@ -76,7 +76,7 @@ TEST_CASE("Ampere in-game shader instructions of The Duskbloods lower", "[video_
     // carried constant buffer sources (0xa10), IMNMX with a negative immediate (0x817), LEA with a
     // constant buffer and carry (0xa11) or a high effective address (0x211), TLD4.B (0x364) and
     // TLD.SCR.LZ with a uniform handle (0xf66).
-    constexpr std::array<Instruction, 30> cases{{
+    constexpr std::array<Instruction, 31> cases{{
         {{0x00007625, 0x01000000, 0x078e0001, 0x004fcc00}},
         {{0x192a7625, 0x01c00200, 0x078e022a, 0x002fe200}},
         {{0x16007825, 0x00000020, 0x078e0000, 0x004fca00}},
@@ -111,6 +111,7 @@ TEST_CASE("Ampere in-game shader instructions of The Duskbloods lower", "[video_
         {{0x010773c4, 0x00000000, 0x00004000, 0x000ea200}}, // REDUX
         {{0x040573c4, 0x00000000, 0x00010000, 0x000ea200}},
         {{0xff032224, 0x000000ff, 0x018e0603, 0x000fca00}}, // IMAD.X with bit 73
+        {{0x00077589, 0x08001f05, 0x000e0000, 0x000e2200}}, // SHFL.DOWN
     }};
     for (const Instruction& insn : cases) {
         const std::array<Instruction, 2> code{insn, EXIT};
