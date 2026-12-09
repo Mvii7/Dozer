@@ -210,21 +210,37 @@ const ShaderInfo* ShaderCache::ComputeShader() {
     }
 }
 
+bool ShaderCache::RejectionExpired(VAddr addr) {
+    // A program bound before its code landed reads as zeros or data: read it again later. The
+    // retry costs one failed lowering per rejected address per interval.
+    static constexpr auto RejectionRetry = std::chrono::milliseconds{500};
+    const auto it = rejected_native.find(addr);
+    if (it == rejected_native.end()) {
+        return true;
+    }
+    if (std::chrono::steady_clock::now() - it->second.time < RejectionRetry) {
+        return false;
+    }
+    rejected_native.erase(it);
+    return true;
+}
+
 void ShaderCache::RethrowIfRejected(VAddr addr) {
     std::scoped_lock lock{rejected_mutex};
-    if (const auto it = rejected_native.find(addr); it != rejected_native.end()) {
-        std::rethrow_exception(it->second);
+    if (!RejectionExpired(addr)) {
+        std::rethrow_exception(rejected_native.find(addr)->second.error);
     }
 }
 
 bool ShaderCache::IsRejected(VAddr addr) {
     std::scoped_lock lock{rejected_mutex};
-    return rejected_native.contains(addr);
+    return !RejectionExpired(addr);
 }
 
 void ShaderCache::RememberRejection(VAddr addr) {
     std::scoped_lock lock{rejected_mutex};
-    rejected_native.emplace(addr, std::current_exception());
+    rejected_native.insert_or_assign(
+        addr, Rejection{std::current_exception(), std::chrono::steady_clock::now()});
     rejected_lowest.store((std::min)(rejected_lowest.load(std::memory_order_relaxed), addr),
                           std::memory_order_relaxed);
     rejected_highest.store((std::max)(rejected_highest.load(std::memory_order_relaxed), addr),

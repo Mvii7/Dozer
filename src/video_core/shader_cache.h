@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <chrono>
 #include <exception>
 #include <memory>
 #include <mutex>
@@ -171,9 +172,16 @@ private:
     std::vector<Entry*> marked_for_removal;
 
     /// Native programs the lowering rejected, by address, so each draw or dispatch rethrows the
-    /// first error instead of lowering again; dropped when guest memory there is written.
+    /// first error instead of lowering again; dropped when guest memory there is written, or
+    /// after RejectionRetry (code the GPU copies into place writes no guest memory we see).
+    struct Rejection {
+        std::exception_ptr error;
+        std::chrono::steady_clock::time_point time;
+    };
+    /// Drops `addr`'s rejection when it is older than the retry interval. Needs rejected_mutex.
+    bool RejectionExpired(VAddr addr);
     std::mutex rejected_mutex;
-    ::Common::unordered_map<u64, std::exception_ptr> rejected_native;
+    ::Common::unordered_map<u64, Rejection> rejected_native;
     /// Bounds of every address ever rejected (never shrinks): a quick test for invalidations.
     std::atomic<VAddr> rejected_lowest{~VAddr{}};
     std::atomic<VAddr> rejected_highest{};
