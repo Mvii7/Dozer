@@ -8,6 +8,12 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Below GPU accuracy High, occlusion counts read by macros (NVN's render enable checks) wait for
+  the host's results, a submission pauses the samples counter instead of resetting it, a counter
+  left running is reset only after 1024 slots, and the query sum shader no longer drops its last
+  batch. Leftover momentary flicker and black flashes in Orbitals' split screen (from Lichii
+  `7ae3e74014`, `5b89a3daf4`, `a08bf8f02d`, `88783d558d`, and Orchid `d38d02519`'s query walk fix).
+
 - At GPU accuracy Low, a query report the game asked to be written after the GPU's work (a
   fence-flagged report) waits for the host GPU, as at High: it was written at once and its query
   freed, so the game reused buffers and read results for work that had not run. Orbitals' split

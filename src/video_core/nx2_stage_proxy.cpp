@@ -346,6 +346,14 @@ void Nx2StageProxy::FlushAll() {
     JoinFromA(JoinReason::Flush, [this] { real.FlushAll(); });
 }
 
+void Nx2StageProxy::FlushQueryResults(DAddr addr, u64 size) {
+    if (!Forwarding()) {
+        return real.FlushQueryResults(addr, size);
+    }
+    // As FlushRegion: the caller reads the words right after.
+    JoinFromA(JoinReason::Flush, [&] { real.FlushQueryResults(addr, size); });
+}
+
 void Nx2StageProxy::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType which) {
     if (!Forwarding()) {
         return real.FlushRegion(addr, size, which);

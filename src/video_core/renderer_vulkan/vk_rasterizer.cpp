@@ -15,6 +15,7 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
@@ -2848,6 +2849,40 @@ void RasterizerVulkan::SignalReference() {
     NoteLightWork();
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FencesSignaled, 1);
     fence_manager.SignalReference();
+}
+
+void RasterizerVulkan::FlushQueryResults(DAddr addr, u64 size) {
+    if (addr == 0 || size == 0) {
+        return;
+    }
+    if (SplitOnB()) [[unlikely]] {
+        const DAddr begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
+        const size_t span = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE) - begin;
+        if (HoldsGpuWrittenDataB(begin, span)) {
+            JoinB([&] { FlushQueryResults(addr, size); });
+            return;
+        }
+        NoteLightWork();
+        return;
+    }
+    NoteLightWork();
+    if (!query_cache.SemiFlushRegion(addr, size)) {
+        return;
+    }
+    // Below High GPU accuracy a plain fence runs its callback at once: signal it as a report's,
+    // so the callback waits behind the pending report writes.
+    std::mutex wait_mutex;
+    std::condition_variable wait_cv;
+    bool written{};
+    VideoCore::g_signaling_query_report_fence = true;
+    fence_manager.SignalFence([&] {
+        std::scoped_lock lock{wait_mutex};
+        written = true;
+        wait_cv.notify_all();
+    });
+    VideoCore::g_signaling_query_report_fence = false;
+    std::unique_lock lock{wait_mutex};
+    wait_cv.wait(lock, [&written] { return written; });
 }
 
 void RasterizerVulkan::ReleaseFences(bool force) {
