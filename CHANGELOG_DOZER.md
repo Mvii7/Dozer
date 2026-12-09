@@ -8,6 +8,11 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- Native shader code is read with a cache flush per page, so a program the GPU just copied into
+  place is read whole: Orbitals bound a fullscreen pixel shader whose code was still only in a
+  host buffer, the read found older bytes, and the draw was skipped (a flash; the same address
+  lowered fine 50 s later). From Lichii.
+
 - Query reports written into guest memory now reach the buffer cache: it took them for unchanged
   pages and kept older words in its host buffers, so conditional rendering and anything else
   reading the reports through a buffer could use stale counts (the sync audit found every one of
