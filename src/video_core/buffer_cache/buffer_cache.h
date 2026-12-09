@@ -387,6 +387,37 @@ std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(DAddr 
         RecordEarlyDownloads();
         boost::container::small_vector<std::pair<DAddr, u64>, 16> ranges{{device_addr, size}};
         if (SkipFenceCopyBackForSwTraps()) {
+            constexpr u64 MaxRunBytes = 256ULL << 10;
+            const DAddr aligned_begin = Common::AlignDown(device_addr, DEVICE_PAGESIZE);
+            const DAddr aligned_end = Common::AlignUp(device_addr + size, DEVICE_PAGESIZE);
+            if (aligned_end > aligned_begin && aligned_end - aligned_begin < MaxRunBytes) {
+                const BufferId id = page_table[aligned_begin >> CACHING_PAGEBITS];
+                if (id) {
+                    const Buffer& buffer = slot_buffers[id];
+                    const DAddr buffer_begin = buffer.CpuAddr();
+                    const DAddr buffer_end = buffer_begin + buffer.SizeBytes();
+                    if (aligned_begin >= buffer_begin && aligned_end <= buffer_end) {
+                        const auto eligible = [&](DAddr page) {
+                            return IsRegionGpuModified(page, DEVICE_PAGESIZE) &&
+                                   !memory_tracker.IsRegionCpuModified(page, DEVICE_PAGESIZE);
+                        };
+                        DAddr run_begin = aligned_begin;
+                        DAddr run_end = aligned_end;
+                        while (run_end - run_begin < MaxRunBytes &&
+                               buffer_end - run_end >= DEVICE_PAGESIZE && eligible(run_end)) {
+                            run_end += DEVICE_PAGESIZE;
+                        }
+                        while (run_end - run_begin < MaxRunBytes &&
+                               run_begin - buffer_begin >= DEVICE_PAGESIZE &&
+                               eligible(run_begin - DEVICE_PAGESIZE)) {
+                            run_begin -= DEVICE_PAGESIZE;
+                        }
+                        if (run_begin < aligned_begin || run_end > aligned_end) {
+                            ranges[0] = {run_begin, run_end - run_begin};
+                        }
+                    }
+                }
+            }
             cpu_read_ranges.ForEach([&](DAddr lower, DAddr upper) {
                 gpu_modified_ranges.ForEachInRange(
                     lower, upper - lower,
