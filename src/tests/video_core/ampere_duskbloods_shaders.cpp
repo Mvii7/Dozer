@@ -68,3 +68,31 @@ TEST_CASE("Ampere texel fetch with a texel offset lowers to TLDS", "[video_core]
     REQUIRE(words.size() == 1);
     REQUIRE((words[0] >> 56) == 0xda);
 }
+
+TEST_CASE("Ampere in-game shader instructions of The Duskbloods lower", "[video_core][ampere]") {
+    // One of each rejected form from the in-game logs: IMAD.WIDE with a uniform multiplier and a
+    // constant buffer addend (0x625), IMAD.WIDE/HI immediate (0x825, 0x827), IMAD.HI constant
+    // buffer (0xa27), IMAD with a negated constant buffer addend (0x624), IADD3 with negated or
+    // carried constant buffer sources (0xa10), IMNMX with a negative immediate (0x817), LEA with a
+    // constant buffer and carry (0xa11) or a high effective address (0x211), TLD4.B (0x364) and
+    // TLD.SCR.LZ with a uniform handle (0xf66).
+    constexpr std::array<Instruction, 13> cases{{
+        {{0x00007625, 0x01000000, 0x078e0001, 0x004fcc00}},
+        {{0x192a7625, 0x01c00200, 0x078e022a, 0x002fe200}},
+        {{0x16007825, 0x00000020, 0x078e0000, 0x004fca00}},
+        {{0x05067827, 0x66666667, 0x078e02ff, 0x000fe200}},
+        {{0x02040a27, 0x0000b300, 0x078e00ff, 0x000fe200}},
+        {{0xff097624, 0x80c03c00, 0x078e02ff, 0x040fc200}},
+        {{0x0a067a10, 0x01012e00, 0x03ffe4ff, 0x000fe400}},
+        {{0x95052a10, 0x00005b00, 0x007fe4ff, 0x000fe200}},
+        {{0x00027817, 0xffffffc0, 0x07800200, 0x040fe200}},
+        {{0x09058a11, 0x00005900, 0x018f0eff, 0x000fe400}},
+        {{0x00027211, 0x00000002, 0x000f2c01, 0x000fe200}},
+        {{0x08087364, 0x3800000a, 0x041e0f04, 0x000f4200}},
+        {{0x04087f66, 0x30000405, 0x089e0705, 0x001f4200}},
+    }};
+    for (const Instruction& insn : cases) {
+        const std::array<Instruction, 2> code{insn, EXIT};
+        REQUIRE(static_cast<bool>(LowerToMaxwell(code)));
+    }
+}
