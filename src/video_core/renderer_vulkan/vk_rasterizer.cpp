@@ -1601,12 +1601,15 @@ void RasterizerVulkan::TraceDraw(bool indirect, bool is_indexed, u32 instance_co
     const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
     const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
     if (VideoCommon::Nx2PassDump::Enabled()) {
-        // A draw to other targets starts a new pass
-        if (!VideoCommon::Nx2PassDump::Pending(regs.rt[0].Address())) {
+        // A draw to other targets starts a new pass (depth-only draws: another depth target)
+        const u32 targets = std::min<u32>(regs.rt_control.count.Value(), 8);
+        const bool writes_depth = regs.zeta_enable != 0 && regs.depth_write_enabled != 0;
+        const GPUVAddr key = targets > 0 ? regs.rt[0].Address() : regs.zeta.Address();
+        if (!VideoCommon::Nx2PassDump::Pending(key)) {
             VideoCommon::Nx2PassDump::Flush(*this, *gpu_memory);
             VideoCommon::Nx2PassDump::SetLabel(fmt::format("draw_ps{:x}", ps));
         }
-        for (u32 rt = 0; rt < std::min<u32>(regs.rt_control.count.Value(), 8); ++rt) {
+        for (u32 rt = 0; rt < targets; ++rt) {
             const auto& target = regs.rt[rt];
             VideoCommon::Nx2PassDump::Add({
                 .address = target.Address(),
@@ -1616,6 +1619,17 @@ void RasterizerVulkan::TraceDraw(bool indirect, bool is_indexed, u32 instance_co
                 .block_height = target.tile_mode.block_height.Value(),
                 .block_depth = target.tile_mode.block_depth.Value(),
                 .pitch_linear = target.tile_mode.is_pitch_linear.Value() != 0,
+            });
+        }
+        if (writes_depth) {
+            VideoCommon::Nx2PassDump::Add({
+                .address = regs.zeta.Address(),
+                .width = regs.zeta_size.width,
+                .height = regs.zeta_size.height,
+                .format = VideoCore::Surface::PixelFormatFromDepthFormat(regs.zeta.format),
+                .block_height = regs.zeta.tile_mode.block_height.Value(),
+                .block_depth = regs.zeta.tile_mode.block_depth.Value(),
+                .pitch_linear = regs.zeta.tile_mode.is_pitch_linear.Value() != 0,
             });
         }
     }

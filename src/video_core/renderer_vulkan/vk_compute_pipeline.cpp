@@ -282,6 +282,18 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
         }
         texture_cache.FillImageViews(std::span(views.data(), views.size()), true);
         if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
+            std::string bound;
+            for (size_t i = 0; i < views.size() && i < 32; ++i) {
+                if (!views[i].id || views[i].id == VideoCommon::NULL_IMAGE_VIEW_ID) {
+                    bound += fmt::format(" [{}] {:#x} null", i, views[i].index);
+                    continue;
+                }
+                const auto& view{texture_cache.GetImageView(views[i].id)};
+                bound += fmt::format(" [{}] {:#x} {:#x} {}x{}x{} f{:#x}", i, views[i].index,
+                                     view.gpu_addr, view.size.width, view.size.height,
+                                     view.size.depth, static_cast<u32>(view.format));
+            }
+            LOG_INFO(HW_GPU, "  bound:{}", bound);
             // Storage images come last in views: read back what the traced dispatch wrote.
             size_t view_index = views.size();
             for (const auto& desc : info.image_descriptors) {
@@ -307,6 +319,9 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
                             .block_height = linear ? 0 : image_info.block.height,
                             .block_depth = linear ? 0 : image_info.block.depth,
                             .pitch_linear = linear,
+                            .depth = image_info.type == VideoCommon::ImageType::e3D
+                                         ? view.size.depth
+                                         : 1U,
                         });
                     }
                 }

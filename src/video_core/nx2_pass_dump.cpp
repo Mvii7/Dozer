@@ -131,6 +131,24 @@ std::optional<std::pair<std::array<float, 4>, bool>> Decode(PF format, const u8*
                          true};
     case PF::R32_UINT:
         return std::pair{std::array{static_cast<float>(w[0]), 0.0f, 0.0f, 1.0f}, true};
+    case PF::D16_UNORM: {
+        const float depth = (w[0] & 0xffff) / 65535.0f;
+        return std::pair{std::array{depth, depth, depth, 1.0f}, false};
+    }
+    case PF::D32_FLOAT:
+    case PF::D32_FLOAT_S8_UINT: {
+        const float depth = std::bit_cast<float>(w[0]);
+        return std::pair{std::array{depth, depth, depth, 1.0f}, false};
+    }
+    case PF::X8_D24_UNORM:
+    case PF::D24_UNORM_S8_UINT: {
+        const float depth = (w[0] & 0xffffff) / 16777215.0f;
+        return std::pair{std::array{depth, depth, depth, 1.0f}, false};
+    }
+    case PF::S8_UINT_D24_UNORM: {
+        const float depth = (w[0] >> 8) / 16777215.0f;
+        return std::pair{std::array{depth, depth, depth, 1.0f}, false};
+    }
     default:
         return std::nullopt;
     }
@@ -146,21 +164,25 @@ void Dump(VideoCore::RasterizerInterface& rasterizer, Tegra::MemoryManager& memo
                  static_cast<u32>(surface.format));
         return;
     }
-    const size_t size = Tegra::Texture::CalculateSize(true, bpp, surface.width, surface.height, 1,
-                                                      surface.block_height, surface.block_depth);
+    const u32 depth = std::max(1U, surface.depth);
+    const size_t size = Tegra::Texture::CalculateSize(true, bpp, surface.width, surface.height,
+                                                      depth, surface.block_height,
+                                                      surface.block_depth);
     if (const auto device = memory.GpuToCpuAddress(surface.address)) {
         rasterizer.FlushRegion(*device, size, VideoCommon::CacheType::All);
     }
     std::vector<u8> tiled(size);
     memory.ReadBlockUnsafe(surface.address, tiled.data(), size);
-    std::vector<u8> linear(size_t{surface.width} * surface.height * bpp);
-    Tegra::Texture::UnswizzleTexture(linear, tiled, bpp, surface.width, surface.height, 1,
+    // Slices one under the other: a 2D image of width x (height * depth)
+    const u32 height = surface.height * depth;
+    std::vector<u8> linear(size_t{surface.width} * height * bpp);
+    Tegra::Texture::UnswizzleTexture(linear, tiled, bpp, surface.width, surface.height, depth,
                                      surface.block_height, surface.block_depth, 1,
                                      memory.UsesNativeTiling());
     // Box-filtered to at most 960 pixels wide
     const u32 scale = std::max(1U, (surface.width + 959) / 960);
     const u32 out_w = std::max(1U, surface.width / scale);
-    const u32 out_h = std::max(1U, surface.height / scale);
+    const u32 out_h = std::max(1U, height / scale);
     std::vector<std::array<double, 4>> sums(size_t{out_w} * out_h);
     std::array<double, 4> mean{};
     std::array<float, 4> max{};
@@ -208,8 +230,9 @@ void Dump(VideoCore::RasterizerInterface& rasterizer, Tegra::MemoryManager& memo
         }
     }
     const std::filesystem::path file =
-        *Directory() / fmt::format("{:04}_{}_{:x}_{}x{}_f{}.png", index, name, surface.address,
-                                   surface.width, surface.height, static_cast<u32>(surface.format));
+        *Directory() / fmt::format("{:04}_{}_{:x}_{}x{}x{}_f{}.png", index, name, surface.address,
+                                   surface.width, surface.height, depth,
+                                   static_cast<u32>(surface.format));
     std::vector<u8> png;
     stbi_write_png_to_func(
         [](void* context, void* data, int length) {

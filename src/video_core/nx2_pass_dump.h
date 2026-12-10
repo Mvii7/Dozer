@@ -29,6 +29,7 @@ struct Surface {
     u32 block_height; ///< log2, in GOBs
     u32 block_depth;  ///< log2, in GOBs
     bool pitch_linear;
+    u32 depth = 1; ///< Slices of a 3D image, written one under the other
 };
 
 bool Enabled();
