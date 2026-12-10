@@ -1178,6 +1178,10 @@ public:
             {21, &INx2Vi2Session::GetNotifications, "GetNotifications"},
             {31, &INx2Vi2Session::GetVsyncEvent, "GetVsyncEvent (guessed)"},
             {32, &INx2Vi2Session::GetVsyncEvent, "GetDisplayVsyncEvent (guessed)"},
+            {261, &INx2Vi2Session::BindVsync, "BindDisplayVsyncEvent"},
+            {265, &INx2Vi2Session::BindChange, "BindDisplayHdrStatusEvent"},
+            {267, &INx2Vi2Session::BindChange, "BindDisplayHdrPaperWhiteEvent"},
+            {271, &INx2Vi2Session::BindChange, "BindDisplayModeCapabilityEvent"},
             // Title 1 calls these ~75 times a second with the display name "default".
             // EDEN_NX2_VI2_REPLY replaces them with its table's words.
             {104, &INx2Vi2Session::QueryDisplayHdrStatus, "QueryDisplayHdrStatus"},
@@ -1374,7 +1378,8 @@ private:
         const auto waited = std::chrono::steady_clock::now();
         Composite(w[5], ~w[22], w[24], w[6], w[7], w[8]);
         const auto composited = std::chrono::steady_clock::now();
-        if (m_pace_one) [[unlikely]] {
+        const bool pace_one = m_pace_one && !Vp9Playing();
+        if (pace_one) [[unlikely]] {
             if (!m_pace_one_logged) {
                 m_pace_one_logged = true;
                 LOG_INFO(Service, "nx2:vi2 dynamic FPS (EDEN_NX2_DK_DYN, EDEN_NX2_MKW_DYN): "
@@ -1389,7 +1394,7 @@ private:
         } else {
             PaceToVblank(PresentInterval(w), PresentRate(w));
         }
-        if (!m_pace_one && VideoCommon::Nx2ModePace::Enabled()) [[unlikely]] {
+        if (!pace_one && VideoCommon::Nx2ModePace::Enabled()) [[unlikely]] {
             if (VideoCommon::Nx2ModePace::Hold(PresentInterval(w), GuestSleeperOrNull()) &&
                 VblankGridMode() == 0) {
                 // The vblank pacing starts over from the held present: no short frames after it.
@@ -1409,7 +1414,7 @@ private:
         if (VideoCommon::Nx2ModeGov::Enabled()) [[unlikely]] {
             VideoCommon::Nx2ModeGov::Present(PresentInterval(w), composited, paced);
         }
-        if (!m_pace_one && VideoCommon::Nx2ModePace::Enabled()) [[unlikely]] {
+        if (!pace_one && VideoCommon::Nx2ModePace::Enabled()) [[unlikely]] {
             VideoCommon::Nx2ModePace::Present(PresentInterval(w), entered, composited, paced);
             // EDEN_NX2_MODE_PACE=2: a released present lets the next one come early (a fast frame
             // to the game, which is what takes it up); 0 with =1.
@@ -2409,6 +2414,19 @@ private:
 
     // EDEN_NX2_DK_DYN applied (Nx2DkDynPace::PaceOne): set as the session opens.
     bool m_pace_one{};
+
+    // True while nvdec decodes VP9 (a frame within the last 100 ms): the EDEN_NX2_DK_DYN bypass
+    // of the present interval and vblank pacing is off then, so cutscenes follow the audio clock.
+    static bool Vp9Playing() {
+        const s64 last = Core::g_nx2_vp9_decode_ns.load(std::memory_order_relaxed);
+        if (last == 0) {
+            return false;
+        }
+        const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+        return now - last < 100'000'000;
+    }
     // The patch applied to the application (Nx2DkDynPace::ReportVrr): EDEN_NX2_OSD's speed model.
     bool m_dk_dyn_applied{};
     bool m_pace_one_logged{};
@@ -3048,10 +3066,22 @@ private:
     // there while it never fired.
     void GetVsyncEvent(HLERequestContext& ctx) {
         LOG_INFO(Service, "nx2:vi2 {} vsync event, [2]={:#x}", ctx.GetCommand(), ctx.CommandBuffer()[2]);
+        if (ctx.GetCommand() == 31) {
+            const u32 slot = ctx.CommandBuffer()[2];
+            if (slot < m_native_events.size() && m_native_events[slot]) {
+                IPC::ResponseBuilder rb{ctx, 2, 1, 0};
+                rb.Push(ResultSuccess);
+                rb.PushCopyObjects(ctx, m_native_events[slot]->GetReadableEvent());
+                return;
+            }
+        }
         const std::string name = fmt::format("nx2:vi2:Vsync{}", m_events.size());
         auto* event = m_context.CreateEvent(std::string{name});
         m_events.push_back(event);
         const u32 kind = ctx.CommandBuffer()[2];
+        if (ctx.GetCommand() == 31 && kind < m_native_events.size()) {
+            m_native_events[kind] = event;
+        }
         const auto mode = ctx.GetCommand() == 31 ? KindEventModes().Of(kind) : Nx2Vi2Events::KindMode::Vsync;
         if (mode != Nx2Vi2Events::KindMode::Vsync) {
             LOG_INFO(Service, "nx2:vi2 31 kind {}: {} (EDEN_NX2_VI2_KIND_EVENTS)", kind,
@@ -3104,9 +3134,42 @@ private:
         rb.PushCopyObjects(ctx, event->GetReadableEvent());
     }
 
+    // 261(u64 display name, u32 slot): slot's event (31's) fires on every vblank.
+    void BindVsync(HLERequestContext& ctx) {
+        BindNativeEvent(ctx, true);
+    }
+
+    // 265/267/271(u64 display name, u32 slot): slot's event signals on display changes, not on
+    // vblanks. Fire once so the game reads the current state.
+    void BindChange(HLERequestContext& ctx) {
+        BindNativeEvent(ctx, false);
+    }
+
+    void BindNativeEvent(HLERequestContext& ctx, bool vsync) {
+        const u32 slot = ctx.CommandBuffer()[4];
+        LOG_INFO(Service, "nx2:vi2 {} native event {} -> {}", ctx.GetCommand(), slot,
+                 vsync ? "vsync" : "change notification");
+        Kernel::KEvent* const event = slot < m_native_events.size() ? m_native_events[slot] : nullptr;
+        if (event) {
+            {
+                std::scoped_lock lk{m_vsync->mutex};
+                for (auto& tracked : m_vsync->events) {
+                    if (tracked.event == event) {
+                        tracked.on_vsync = vsync;
+                    }
+                }
+            }
+            if (!vsync) {
+                event->Signal(system.Kernel());
+            }
+        }
+        TipcReplyWords(ctx, {});
+    }
+
     KernelHelpers::ServiceContext m_context;
     std::shared_ptr<Nx2NativeObjects> m_objects;
     std::vector<Kernel::KEvent*> m_events;
+    std::array<Kernel::KEvent*, 8> m_native_events{}; // 31's events by slot, also in m_events
     // Shared with the vsync timer callback, which can outlive the session by one call.
     struct VsyncState {
         struct Event {
