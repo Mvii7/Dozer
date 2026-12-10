@@ -116,7 +116,7 @@
 # pace by the swap interval word's refresh rate too (needs EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4)
 #EDEN_NX2_PRESENT_RATE=1
 # the vi2 session's vblank rate in Hz (the vsync events and the 60 Hz pacing grid): by default 60, or
-# the FPS Limit setting when it is 20-59 with NVIDIA Reflex on; read when the game starts
+# the FPS Limit setting when it is 20-60 with NVIDIA Reflex on; read when the game starts
 #EDEN_NX2_VSYNC_HZ=57
 # MEM_OP_D MEMBAR and WaitForIdle record a real memory barrier (H1 experiment)
 #EDEN_NX2_MEMBAR=1

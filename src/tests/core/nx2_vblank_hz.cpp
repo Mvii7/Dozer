@@ -14,7 +14,7 @@ TEST_CASE("Nx2VblankHz: follows the FPS Limit below 60", "[core]") {
     REQUIRE(Rate(0, true, 59) == 59);
 }
 
-TEST_CASE("Nx2VblankHz: 60 and above stay at 60 Hz", "[core]") {
+TEST_CASE("Nx2VblankHz: 60 and above are 60 Hz", "[core]") {
     REQUIRE(Rate(0, true, 60) == 0);
     REQUIRE(Rate(0, true, 120) == 0);
     REQUIRE(Rate(0, true, 19) == 0);
