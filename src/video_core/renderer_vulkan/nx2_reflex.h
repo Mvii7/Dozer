@@ -4,8 +4,10 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <mutex>
 #include <shared_mutex>
+#include <thread>
 
 #include "common/common_types.h"
 #include "common/logging.h"
@@ -63,19 +65,18 @@ public:
         return ready.load();
     }
 
-    /// The new swapchain: low latency mode on (boost with the On + Boost setting), the minimum
-    /// interval of the frame cap (none when it is 0).
+    /// The new swapchain: low latency mode on (boost with the On + Boost setting), no minimum
+    /// interval (the FPS limit is kept by LimitFps, whose timing does not depend on the driver).
     void Enable(VkSwapchainKHR new_swapchain) {
         if (!Ready()) {
             return;
         }
-        const u32 fps_limit = FpsLimit();
         const VkLatencySleepModeInfoNV mode{
             .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV,
             .pNext = nullptr,
             .lowLatencyMode = VK_TRUE,
             .lowLatencyBoost = Mode() == Settings::NvidiaReflex::OnBoost ? VK_TRUE : VK_FALSE,
-            .minimumIntervalUs = fps_limit != 0 ? 1'000'000 / fps_limit : 0,
+            .minimumIntervalUs = 0,
         };
         const VkResult result = set_sleep_mode(*device->GetLogical(), new_swapchain, &mode);
         if (result != VK_SUCCESS) {
@@ -110,19 +111,29 @@ public:
             return 0;
         }
         const u64 id = ++frame_id;
+        bool asked = false;
+        {
+            std::shared_lock lock{mutex};
+            if (swapchain == VK_NULL_HANDLE) {
+                return 0;
+            }
+            const VkLatencySleepInfoNV info{
+                .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV,
+                .pNext = nullptr,
+                .signalSemaphore = *semaphore,
+                .value = id,
+            };
+            asked = sleep(*device->GetLogical(), swapchain, &info) == VK_SUCCESS;
+        }
+        if (asked) {
+            // The driver signals the semaphore at the time it wants the frame to start. The wait
+            // is outside the lock, so a swapchain recreation does not queue behind it.
+            semaphore.Wait(id, SleepTimeoutNs);
+        }
+        LimitFps();
         std::shared_lock lock{mutex};
         if (swapchain == VK_NULL_HANDLE) {
             return 0;
-        }
-        const VkLatencySleepInfoNV info{
-            .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV,
-            .pNext = nullptr,
-            .signalSemaphore = *semaphore,
-            .value = id,
-        };
-        if (sleep(*device->GetLogical(), swapchain, &info) == VK_SUCCESS) {
-            // The driver signals the semaphore at the time it wants the frame to start.
-            semaphore.Wait(id, SleepTimeoutNs);
         }
         MarkLocked(id, VK_LATENCY_MARKER_SIMULATION_START_NV);
         MarkLocked(id, VK_LATENCY_MARKER_SIMULATION_END_NV);
@@ -132,7 +143,7 @@ public:
     }
 
     /// The present id of the frame being presented: the begun frame's, once; a frame without one
-    /// (the first, or a generated one) gets the next id.
+    /// (the first) gets the next id.
     u64 TakeId() {
         if (!Ready()) {
             return 0;
@@ -150,6 +161,24 @@ public:
     }
 
 private:
+    /// The FPS limit setting: frames start at least 1 / limit apart, counted from the previous
+    /// frame's start, so the guest's own pacing is inside the interval and not added to it.
+    void LimitFps() {
+        using Clock = std::chrono::steady_clock;
+        const u32 fps = FpsLimit();
+        if (fps != 0 && last_start != Clock::time_point{}) {
+            const auto target = last_start + std::chrono::microseconds{1'000'000 / fps};
+            constexpr auto spin = std::chrono::milliseconds{1};
+            if (Clock::now() + spin < target) {
+                std::this_thread::sleep_until(target - spin);
+            }
+            while (Clock::now() < target) {
+                std::this_thread::yield();
+            }
+        }
+        last_start = Clock::now();
+    }
+
     static constexpr u64 SleepTimeoutNs = 100'000'000;
 
     void MarkLocked(u64 id, VkLatencyMarkerNV marker) {
@@ -168,6 +197,7 @@ private:
     const Device* device{};
     PFN_vkSetLatencySleepModeNV set_sleep_mode{};
     PFN_vkLatencySleepNV sleep{};
+    std::chrono::steady_clock::time_point last_start{};
     PFN_vkSetLatencyMarkerNV set_marker{};
     vk::Semaphore semaphore;
     std::shared_mutex mutex;             ///< Shared by the calls using swapchain

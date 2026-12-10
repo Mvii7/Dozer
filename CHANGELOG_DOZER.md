@@ -15,7 +15,7 @@ and `=0` brings back the 2.0.0 code path.
   starts.
   `EDEN_NX2_REFLEX=0/1/2` overrides it. Needs a restart.
 - **FPS Limit** setting under it (0, no limit, by default; grayed out while Reflex is Off): a
-  frame cap in the Reflex sleep. Needs a restart.
+  frame cap held where the Reflex sleep is, counted from the previous frame's start, so it applies live.
 
 ## Dozer 0.2.8 (`v0.2.8`)
 

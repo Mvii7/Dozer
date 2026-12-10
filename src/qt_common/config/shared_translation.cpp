@@ -318,7 +318,7 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "little when the GPU is not the limit."));
     INSERT(Settings, nvidia_reflex_fps_limit, tr("FPS Limit:"),
            tr("Caps the frame rate in the Reflex sleep, which adds less delay than an external "
-              "cap. 0 is no limit.\nNeeds NVIDIA Reflex on. Takes effect after a restart.\n"
+              "cap. 0 is no limit.\nNeeds NVIDIA Reflex on.\n"
               "Games that play video by frame count drift out of sync with the audio below 60."));
     INSERT(Settings, fix_bloom_effects, tr("Fix bloom effects"), tr("Removes bloom in Burnout."));
 
