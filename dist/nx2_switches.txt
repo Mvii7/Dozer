@@ -105,7 +105,8 @@
 #EDEN_NX2_TC_STALE_COSTLY=150
 
 # --- experiments (off by default; NX2_NOTES.md; added by Dozer) ---
-#EDEN_NX2_PACE_GUEST_SLEEP=1
+# PACE_GUEST_SLEEP: the vblank pacing sleeps in the guest kernel (on; 0 = host sleeps)
+#EDEN_NX2_PACE_GUEST_SLEEP=0
 #EDEN_NX2_PACE_GUEST_TAIL_US=1000
 # vi2 104 = GetHdrStatus, SDR reply (one line "104: 1 0 0" in a file works too)
 #EDEN_NX2_VI2_REPLY=104:1,0,0
@@ -321,8 +322,8 @@
 # modes keep their speed).
 #EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4
 # MODE_PACE: steer Bananza's 60/30/20 fps mode by holding presents (multicore, needs
-# PRESENT_INTERVAL_WORD). 0 off (default), 1 first controller, 2 v2.1 (recommended).
-# Set aside while DK_DYN is applied.
+# PRESENT_INTERVAL_WORD). 0 off (default), 1 first controller, 2 v2.1 (experimental:
+# one frame over 15 ms can hold the game at 30 fps).
 #EDEN_NX2_MODE_PACE=2
 # PACE_SPIN_US=<0-3000>: pacing sleeps wake that long early and yield until the target
 # (default 0; recommended 1500).

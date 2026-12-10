@@ -1177,11 +1177,19 @@ public:
             {13, &INx2Vi2Session::SucceedQuietly, "ReleaseNotificationEvent"},
             {21, &INx2Vi2Session::GetNotifications, "GetNotifications"},
             {31, &INx2Vi2Session::GetVsyncEvent, "GetVsyncEvent (guessed)"},
-            {32, &INx2Vi2Session::GetVsyncEvent, "GetDisplayVsyncEvent (guessed)"},
+            {32, &INx2Vi2Session::DuplicateNativeEvent, "DuplicateNativeEvent"},
             {261, &INx2Vi2Session::BindVsync, "BindDisplayVsyncEvent"},
+            {262, &INx2Vi2Session::UnbindNativeEvent, "UnbindDisplayVsyncEvent"},
+            {263, &INx2Vi2Session::BindChange, "BindDisplayRefreshRateEvent"},
+            {264, &INx2Vi2Session::UnbindNativeEvent, "UnbindDisplayRefreshRateEvent"},
             {265, &INx2Vi2Session::BindChange, "BindDisplayHdrStatusEvent"},
+            {266, &INx2Vi2Session::UnbindNativeEvent, "UnbindDisplayHdrStatusEvent"},
             {267, &INx2Vi2Session::BindChange, "BindDisplayHdrPaperWhiteEvent"},
+            {268, &INx2Vi2Session::UnbindNativeEvent, "UnbindDisplayHdrPaperWhiteEvent"},
+            {269, &INx2Vi2Session::BindChange, "BindDisplayBufferMaxResolutionEvent"},
+            {270, &INx2Vi2Session::UnbindNativeEvent, "UnbindDisplayBufferMaxResolutionEvent"},
             {271, &INx2Vi2Session::BindChange, "BindDisplayModeCapabilityEvent"},
+            {272, &INx2Vi2Session::UnbindNativeEvent, "UnbindDisplayModeCapabilityEvent"},
             // Title 1 calls these ~75 times a second with the display name "default".
             // EDEN_NX2_VI2_REPLY replaces them with its table's words.
             {104, &INx2Vi2Session::QueryDisplayHdrStatus, "QueryDisplayHdrStatus"},
@@ -1394,7 +1402,7 @@ private:
         } else {
             PaceToVblank(PresentInterval(w), PresentRate(w));
         }
-        if (!pace_one && VideoCommon::Nx2ModePace::Enabled()) [[unlikely]] {
+        if (!m_pace_one && VideoCommon::Nx2ModePace::Enabled()) [[unlikely]] {
             if (VideoCommon::Nx2ModePace::Hold(PresentInterval(w), GuestSleeperOrNull()) &&
                 VblankGridMode() == 0) {
                 // The vblank pacing starts over from the held present: no short frames after it.
@@ -1414,7 +1422,7 @@ private:
         if (VideoCommon::Nx2ModeGov::Enabled()) [[unlikely]] {
             VideoCommon::Nx2ModeGov::Present(PresentInterval(w), composited, paced);
         }
-        if (!pace_one && VideoCommon::Nx2ModePace::Enabled()) [[unlikely]] {
+        if (!m_pace_one && VideoCommon::Nx2ModePace::Enabled()) [[unlikely]] {
             VideoCommon::Nx2ModePace::Present(PresentInterval(w), entered, composited, paced);
             // EDEN_NX2_MODE_PACE=2: a released present lets the next one come early (a fast frame
             // to the game, which is what takes it up); 0 with =1.
@@ -3132,6 +3140,44 @@ private:
         IPC::ResponseBuilder rb{ctx, 2, 1, 0};
         rb.Push(ResultSuccess);
         rb.PushCopyObjects(ctx, event->GetReadableEvent());
+    }
+
+    // 32(copy handle, u32 slot): the client hands back its handle for an acquired slot and gets
+    // the slot's event again; the handle descriptor and handle come before the slot. A slot not
+    // acquired yet gets a fresh vsync event, as 32 always did.
+    void DuplicateNativeEvent(HLERequestContext& ctx) {
+        const u32* words = ctx.CommandBuffer();
+        u32 data = 2;
+        if (words[1] >> 31) {
+            const u32 descriptor = words[2];
+            data = 3 + ((descriptor >> 1) & 0xf) + ((descriptor >> 5) & 0xf) +
+                   (descriptor & 1 ? 2 : 0);
+        }
+        const u32 slot = words[data];
+        if (slot < m_native_events.size() && m_native_events[slot]) {
+            LOG_INFO(Service, "nx2:vi2 32 native event {}", slot);
+            IPC::ResponseBuilder rb{ctx, 2, 1, 0};
+            rb.Push(ResultSuccess);
+            rb.PushCopyObjects(ctx, m_native_events[slot]->GetReadableEvent());
+            return;
+        }
+        GetVsyncEvent(ctx);
+    }
+
+    // 262..272 even(u64 display name, u32 slot): detach the slot from its source.
+    void UnbindNativeEvent(HLERequestContext& ctx) {
+        const u32 slot = ctx.CommandBuffer()[4];
+        LOG_INFO(Service, "nx2:vi2 {} native event {} unbound", ctx.GetCommand(), slot);
+        Kernel::KEvent* const event = slot < m_native_events.size() ? m_native_events[slot] : nullptr;
+        if (event) {
+            std::scoped_lock lk{m_vsync->mutex};
+            for (auto& tracked : m_vsync->events) {
+                if (tracked.event == event) {
+                    tracked.on_vsync = false;
+                }
+            }
+        }
+        TipcReplyWords(ctx, {});
     }
 
     // 261(u64 display name, u32 slot): slot's event (31's) fires on every vblank.
