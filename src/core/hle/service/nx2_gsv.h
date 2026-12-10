@@ -83,6 +83,7 @@
 #include "core/hle/service/nx2_frame_stats.h"
 #include "core/hle/service/nx2_ipc_trace.h"
 #include "core/hle/service/nx2_present_rate.h"
+#include "core/hle/service/nx2_vblank_hz.h"
 #include "core/hle/service/nx2_stub_interface.h"
 #include "core/hle/service/nx2_vi2_events.h"
 #include "core/hle/service/nx2_vi2_reply.h"
@@ -1619,6 +1620,18 @@ private:
         return VideoCommon::Nx2ModePace::GuestSleepOn() ? &m_guest_sleeper : nullptr;
     }
 
+    // The vblank rate of the session (nx2_vblank_hz.h), 0 for 60 Hz.
+    static u32 VblankHz() {
+        static const u32 env_hz = [] {
+            const char* text = std::getenv("EDEN_NX2_VSYNC_HZ");
+            return text ? static_cast<u32>((std::max)(std::strtoll(text, nullptr, 10), 1LL)) : 0U;
+        }();
+        const auto& values = Settings::values;
+        return Nx2VblankHz::Rate(env_hz,
+                                 values.nvidia_reflex.GetValue() != Settings::NvidiaReflex::Off,
+                                 values.nvidia_reflex_fps_limit.GetValue());
+    }
+
     // `rate`: PresentRate's, 0 for 60 Hz vblanks.
     void PaceToVblank(u32 vblanks, u32 rate) {
         if (!Settings::values.use_speed_limit.GetValue() || Settings::SpeedLimit() == 0) {
@@ -1633,6 +1646,9 @@ private:
                          m_rate_lines == 50 ? " (the last such line)" : "");
             }
             m_rate = rate;
+        }
+        if (rate == 0) {
+            rate = VblankHz();
         }
         const long long period = Nx2PresentRate::VblankNs(rate, Settings::SpeedLimit());
         // The grid reads CoreTiming's clock, the wall clock only with multicore (single core: the
@@ -3125,13 +3141,15 @@ private:
                     VblankLocked(*vsync_state, system);
                     return std::nullopt;
                 });
-            // EDEN_NX2_VSYNC_HZ=<rate> (experiment): the game starts frames on this event, so a
-            // frame that misses a 60 Hz tick idles until the next one.
-            static const std::chrono::nanoseconds VblankInterval{[] {
-                const char* text = std::getenv("EDEN_NX2_VSYNC_HZ");
-                const long long hz = text ? (std::max)(std::strtoll(text, nullptr, 10), 1LL) : 60LL;
-                return 1'000'000'000LL / hz;
-            }()};
+            // The game starts frames on this event, so a frame that misses a 60 Hz tick idles until
+            // the next one: it ticks at the session's vblank rate (EDEN_NX2_VSYNC_HZ, the FPS
+            // Limit), read when the session starts.
+            const u32 vblank_hz = VblankHz();
+            if (vblank_hz != 0) {
+                LOG_INFO(Service, "nx2:vi2 vblank rate {} Hz", vblank_hz);
+            }
+            const std::chrono::nanoseconds VblankInterval{1'000'000'000LL /
+                                                          (vblank_hz != 0 ? vblank_hz : 60)};
             // The timer fires at origin + k * interval (EDEN_NX2_VBLANK_GRID flips on the same grid).
             m_vsync_origin_ns = system.CoreTiming().GetGlobalTimeNs().count();
             m_vsync_period_ns = VblankInterval.count();

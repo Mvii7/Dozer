@@ -16,6 +16,9 @@ and `=0` brings back the 2.0.0 code path.
   `EDEN_NX2_REFLEX=0/1/2` overrides it. Needs a restart.
 - **FPS Limit** setting under it (0, no limit, by default; grayed out while Reflex is Off): a
   frame cap held where the Reflex sleep is, counted from the previous frame's start, so it applies live.
+- A Switch 2 game's vblank rate follows an FPS Limit of 30-59 (the vsync events and the pacing grid
+  tick at it, read when the game starts), so a capped cutscene stays with its audio.
+  `EDEN_NX2_VSYNC_HZ` sets it instead; 60 and above stay at 60 Hz.
 
 ## Dozer 0.2.8 (`v0.2.8`)
 
