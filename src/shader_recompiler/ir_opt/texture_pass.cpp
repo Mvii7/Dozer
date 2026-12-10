@@ -7,6 +7,9 @@
 #include <algorithm>
 #include <bit>
 #include <optional>
+#include <queue>
+#include <vector>
+#include <unordered_set>
 #include "common/container/unordered_map.h"
 #include <tuple>
 #include <limits>
@@ -366,10 +369,91 @@ static inline std::optional<ConstBufferAddr> TrackCached(const IR::Value& v, Env
 
 std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block);
 
+bool IsMemoryLoad(IR::Opcode opcode) {
+    switch (opcode) {
+    case IR::Opcode::LoadGlobalU8:
+    case IR::Opcode::LoadGlobalS8:
+    case IR::Opcode::LoadGlobalU16:
+    case IR::Opcode::LoadGlobalS16:
+    case IR::Opcode::LoadGlobal32:
+    case IR::Opcode::LoadGlobal64:
+    case IR::Opcode::LoadGlobal128:
+    case IR::Opcode::LoadStorageU8:
+    case IR::Opcode::LoadStorageS8:
+    case IR::Opcode::LoadStorageU16:
+    case IR::Opcode::LoadStorageS16:
+    case IR::Opcode::LoadStorage32:
+    case IR::Opcode::LoadStorage64:
+    case IR::Opcode::LoadStorage128:
+    case IR::Opcode::LoadLocal:
+    case IR::Opcode::LoadSharedU8:
+    case IR::Opcode::LoadSharedS8:
+    case IR::Opcode::LoadSharedU16:
+    case IR::Opcode::LoadSharedS16:
+    case IR::Opcode::LoadSharedU32:
+    case IR::Opcode::LoadSharedU64:
+    case IR::Opcode::LoadSharedU128:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool IsFloatValue(const IR::Inst& inst) {
+    constexpr IR::Type floats{IR::Type::F16 | IR::Type::F32 | IR::Type::F64 | IR::Type::F16x2 |
+                              IR::Type::F16x3 | IR::Type::F16x4 | IR::Type::F32x2 |
+                              IR::Type::F32x3 | IR::Type::F32x4 | IR::Type::F64x2 |
+                              IR::Type::F64x3 | IR::Type::F64x4};
+    return (inst.Type() & floats) != IR::Type::Void;
+}
+
+bool ReadsCbufAtDynamicOffset(const IR::Value& value) {
+    const IR::Value resolved{value.Resolve()};
+    if (resolved.IsImmediate()) {
+        return false;
+    }
+    const IR::Inst* const inst{resolved.InstRecursive()};
+    return inst->GetOpcode() == IR::Opcode::GetCbufU32 && !inst->Arg(1).Resolve().IsImmediate();
+}
+
 std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
-    return IR::BreadthFirstSearch(value, [&env, &host_info, block](const IR::Inst* inst) {
-        return TryGetConstBuffer(inst, env, host_info, block);
-    }, [&](IR::Value operand) { return ResolveConditionalPhi(operand, block); });
+    // From Lichii: a value loaded from memory is not a constant buffer word, whatever its address
+    // is built from, so the search does not look into a load's operands (it took a pointer as a
+    // sampler word). Nor into a texture instruction or floating-point math, from which no handle
+    // is made.
+    const IR::Value start{ResolveConditionalPhi(value, block)};
+    if (start.IsImmediate()) {
+        return std::nullopt;
+    }
+    std::unordered_set<const IR::Inst*> visited{start.InstRecursive()};
+    std::queue<const IR::Inst*> queue;
+    queue.push(start.InstRecursive());
+    while (!queue.empty()) {
+        const IR::Inst* const inst{queue.front()};
+        queue.pop();
+        if (const std::optional result = TryGetConstBuffer(inst, env, host_info, block)) {
+            return result;
+        }
+        // table[dynamic] | word: the word alone is not the handle.
+        if (inst->GetOpcode() == IR::Opcode::BitwiseOr32 &&
+            (ReadsCbufAtDynamicOffset(inst->Arg(0)) || ReadsCbufAtDynamicOffset(inst->Arg(1)))) {
+            return std::nullopt;
+        }
+        if (IsMemoryLoad(inst->GetOpcode()) || IsTextureInstruction(*inst) || IsFloatValue(*inst)) {
+            continue;
+        }
+        for (size_t arg = inst->NumArgs(); arg--;) {
+            const IR::Value arg_value{ResolveConditionalPhi(inst->Arg(arg), block)};
+            if (arg_value.IsImmediate()) {
+                continue;
+            }
+            const IR::Inst* const arg_inst{arg_value.InstRecursive()};
+            if (visited.insert(arg_inst).second) {
+                queue.push(arg_inst);
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 std::optional<u32> TryGetConstant(IR::Value& value, Environment& env) {
@@ -571,8 +655,39 @@ std::optional<std::pair<IR::Value, u32>> SplitConstantAdd(const IR::Value& value
 
 // A handle read from GPU memory at a pointer in a constant buffer plus a constant, as a storage
 // buffer word (what GlobalMemoryToStorageBufferPass makes of the load) or a global load.
+/// The one value a chain of phis carries, when every operand is that value or another of them (a
+/// handle kept in a register through a loop)
+IR::Value ResolveCarriedValue(const IR::Value& value) {
+    const IR::Value resolved{value.Resolve()};
+    if (resolved.IsImmediate() || resolved.InstRecursive()->GetOpcode() != IR::Opcode::Phi) {
+        return resolved;
+    }
+    std::unordered_set<const IR::Inst*> phis;
+    std::vector<const IR::Inst*> pending{resolved.InstRecursive()};
+    std::optional<IR::Value> carried;
+    while (!pending.empty()) {
+        const IR::Inst* const phi{pending.back()};
+        pending.pop_back();
+        if (!phis.insert(phi).second) {
+            continue;
+        }
+        for (size_t arg = 0; arg < phi->NumArgs(); ++arg) {
+            const IR::Value operand{phi->Arg(arg).Resolve()};
+            if (!operand.IsImmediate() && operand.InstRecursive()->GetOpcode() == IR::Opcode::Phi) {
+                pending.push_back(operand.InstRecursive());
+                continue;
+            }
+            if (operand.IsImmediate() || (carried && carried->InstRecursive() != operand.InstRecursive())) {
+                return resolved;
+            }
+            carried = operand;
+        }
+    }
+    return carried ? *carried : resolved;
+}
+
 std::optional<ConstBufferAddr> TrackMemoryHandle(const IR::Value& handle) {
-    const IR::Value resolved{handle.Resolve()};
+    const IR::Value resolved{ResolveCarriedValue(handle)};
     if (resolved.IsImmediate()) {
         return std::nullopt;
     }
@@ -651,45 +766,15 @@ std::optional<ConstBufferAddr> TrackMemoryHandle(const IR::Value& handle) {
     };
 }
 
-// A handle read from GPU memory (TrackMemoryHandle), alone or or'ed with a constant buffer word
-// (a separate sampler).
-std::optional<ConstBufferAddr> TrackMemoryHandleOr(const IR::Value& handle, Environment& env,
-                                                   const HostTranslateInfo& host_info,
-                                                   const IR::Block* block) {
-    if (std::optional<ConstBufferAddr> memory{TrackMemoryHandle(handle)}) {
-        return memory;
-    }
-    const IR::Value resolved{handle.Resolve()};
-    if (resolved.IsImmediate() || resolved.InstRecursive()->GetOpcode() != IR::Opcode::BitwiseOr32) {
-        return std::nullopt;
-    }
-    const IR::Inst* const bitwise_or{resolved.InstRecursive()};
-    for (size_t side = 0; side < 2; ++side) {
-        std::optional<ConstBufferAddr> memory{TrackMemoryHandle(bitwise_or->Arg(side))};
-        if (!memory) {
-            continue;
-        }
-        const std::optional<ConstBufferAddr> other{
-            TrackCached(bitwise_or->Arg(1 - side), env, host_info, block)};
-        if (!other || other->has_secondary || other->count != 1 || other->memory_offset != ~0U) {
-            return std::nullopt;
-        }
-        memory->secondary_index = other->index;
-        memory->secondary_offset = other->offset;
-        memory->secondary_shift_left = other->shift_left;
-        memory->has_secondary = true;
-        return memory;
-    }
-    return std::nullopt;
-}
 
 TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const HostTranslateInfo& host_info) {
     ConstBufferAddr addr;
     if (IsBindless(inst) && inst.Flags<IR::TextureInstInfo>().type != TextureType::Buffer) {
         // A handle the program reads from GPU memory (The Duskbloods' grading table and lighting
         // inputs): read at each draw and dispatch, through the pointer.
-        if (const std::optional<ConstBufferAddr> memory{
-                TrackMemoryHandleOr(inst.Arg(0), env, host_info, block)}) {
+        // A word read from memory or'ed with a constant buffer word is the constant buffer word's
+        // sampler bits: Track takes the constant buffer word alone, as Lichii does.
+        if (const std::optional<ConstBufferAddr> memory{TrackMemoryHandle(inst.Arg(0))}) {
             return TextureInst{
                 .cbuf = *memory,
                 .inst = &inst,
