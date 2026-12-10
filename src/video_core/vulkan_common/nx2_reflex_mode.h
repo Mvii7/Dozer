@@ -5,6 +5,9 @@
 
 #include <cstdlib>
 
+#include <vulkan/vulkan_core.h>
+
+#include "common/common_types.h"
 #include "common/settings.h"
 
 namespace Vulkan::Nx2Reflex {
@@ -27,6 +30,16 @@ inline Settings::NvidiaReflex Mode() {
         }
     }
     return Settings::values.nvidia_reflex.GetValue();
+}
+
+/// Ties a queue submission to a frame's present id (chain it to the submit info's pNext when the
+/// id is not 0).
+inline VkLatencySubmissionPresentIdNV SubmissionPresentId(u64 id) {
+    return {
+        .sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
+        .pNext = nullptr,
+        .presentID = id,
+    };
 }
 
 } // namespace Vulkan::Nx2Reflex

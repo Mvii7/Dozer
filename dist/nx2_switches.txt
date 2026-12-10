@@ -394,9 +394,10 @@
 # --- NVIDIA Reflex (video_core/renderer_vulkan/nx2_reflex.h) ---
 # The NVIDIA Reflex setting (Graphics, Advanced; per game too; shown with an NVIDIA GPU) is Off,
 # On (the default) or On + Boost. REFLEX=0/1/2 overrides it (off / On / On + Boost). On NVIDIA's driver it uses
-# VK_NV_low_latency2: the present thread sleeps where the driver asks before each frame and marks
-# the frame's stages, so a driver or NVCP frame cap acts before the frame starts instead of at
-# present (for frame generation such as Smooth Motion on a capped rate). Boost keeps the GPU at
+# VK_NV_low_latency2: each guest frame begins with a sleep where the driver asks (the GPU thread,
+# which holds the guest back), carries a present id through its queue submissions and its present,
+# and has its stages marked, so a driver or NVCP frame cap acts before the frame starts instead of
+# at present (for frame generation such as Smooth Motion on a capped rate). Boost keeps the GPU at
 # higher clocks: more power, little gain when the GPU is not the limit. Needs a restart; nothing
 # happens without the extension.
 #EDEN_NX2_REFLEX=1

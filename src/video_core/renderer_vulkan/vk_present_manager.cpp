@@ -12,6 +12,7 @@
 #ifdef HAS_LSFG
 #include "video_core/renderer_vulkan/present/lsfg_common.h"
 #endif
+#include "video_core/renderer_vulkan/nx2_reflex.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
@@ -191,11 +192,24 @@ Frame* PresentManager::GetRenderFrame() {
     frame->present_done.Wait();
     frame->present_done.Reset();
     frame->color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    frame->latency_id = swapchain.TakeLatencyId();
 
     return frame;
 }
 
+void PresentManager::BeginLatencyFrame() {
+    const u64 id = swapchain.BeginLatencyFrame();
+    if (id == 0) {
+        return;
+    }
+    // The submissions of the frame's commands follow this in the worker's order.
+    scheduler.Record([this, id](vk::CommandBuffer) {
+        scheduler.GetMasterSemaphore().SetLatencyPresentId(id);
+    });
+}
+
 void PresentManager::Present(Frame* frame) {
+    swapchain.MarkLatency(frame->latency_id, VK_LATENCY_MARKER_RENDERSUBMIT_END_NV);
     if (use_present_thread) {
         scheduler.Record([this, frame](vk::CommandBuffer) {
             std::unique_lock lock{queue_mutex};
@@ -470,9 +484,11 @@ void PresentManager::SetImageCount() {
 void PresentManager::DiscardFrame(Frame* frame) {
     static constexpr VkPipelineStageFlags wait_stage = VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT;
     const VkSemaphore render_ready = *frame->render_ready;
+    const VkLatencySubmissionPresentIdNV latency_submission =
+        Nx2Reflex::SubmissionPresentId(frame->latency_id);
     const VkSubmitInfo submit_info{
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .pNext = nullptr,
+        .pNext = frame->latency_id != 0 ? &latency_submission : nullptr,
         .waitSemaphoreCount = 1U,
         .pWaitSemaphores = &render_ready,
         .pWaitDstStageMask = &wait_stage,
@@ -663,9 +679,11 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
         VK_PIPELINE_STAGE_TRANSFER_BIT,
     };
 
+    const VkLatencySubmissionPresentIdNV latency_submission =
+        Nx2Reflex::SubmissionPresentId(frame->latency_id);
     const VkSubmitInfo submit_info{
         .sType = VK_STRUCTURE_TYPE_SUBMIT_INFO,
-        .pNext = nullptr,
+        .pNext = frame->latency_id != 0 ? &latency_submission : nullptr,
         .waitSemaphoreCount = 2U,
         .pWaitSemaphores = wait_semaphores.data(),
         .pWaitDstStageMask = wait_stage_masks.data(),
@@ -692,7 +710,7 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
     }
 
     // Present
-    swapchain.Present(render_semaphore);
+    swapchain.Present(render_semaphore, frame->latency_id);
     Core::g_output_frames.fetch_add(1, std::memory_order_relaxed);
 }
 

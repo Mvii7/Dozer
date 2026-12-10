@@ -9,8 +9,10 @@ and `=0` brings back the 2.0.0 code path.
 ## Unreleased
 
 - **NVIDIA Reflex** setting (Graphics, Advanced, per game too; shown with an NVIDIA GPU): Off, On (the default) or
-  On + Boost, through `VK_NV_low_latency2`. The present thread sleeps where the driver asks before
-  each frame and marks its stages, so a driver frame cap acts before the frame starts.
+  On + Boost, through `VK_NV_low_latency2`. Each guest frame begins with a sleep where the driver
+  asks (the GPU thread, holding the guest back), carries a present id through its queue
+  submissions and present, and has its stages marked, so a driver frame cap acts before the frame
+  starts.
   `EDEN_NX2_REFLEX=0/1/2` overrides it. Needs a restart.
 
 ## Dozer 0.2.8 (`v0.2.8`)

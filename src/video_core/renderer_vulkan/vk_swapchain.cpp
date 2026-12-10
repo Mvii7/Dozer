@@ -219,7 +219,6 @@ bool Swapchain::Create(
 }
 
 bool Swapchain::AcquireNextImage(bool may_flush) {
-    reflex_present_id = reflex.BeginFrame(*swapchain);
     const VkResult result = device.GetLogical().AcquireNextImageKHR(
         *swapchain, (std::numeric_limits<u64>::max)(), *present_semaphores[frame_index],
         VK_NULL_HANDLE, &image_index);
@@ -275,17 +274,17 @@ bool Swapchain::AcquireNextImage(bool may_flush) {
     return is_suboptimal || is_outdated;
 }
 
-void Swapchain::Present(VkSemaphore render_semaphore) {
+void Swapchain::Present(VkSemaphore render_semaphore, u64 latency_id) {
     const auto present_queue{device.GetPresentQueue()};
     const VkPresentIdKHR present_id{
         .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR,
         .pNext = nullptr,
         .swapchainCount = 1,
-        .pPresentIds = &reflex_present_id,
+        .pPresentIds = &latency_id,
     };
     const VkPresentInfoKHR present_info{
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-        .pNext = reflex.Ready() ? &present_id : nullptr,
+        .pNext = latency_id != 0 ? &present_id : nullptr,
         .waitSemaphoreCount = render_semaphore ? 1U : 0U,
         .pWaitSemaphores = &render_semaphore,
         .swapchainCount = 1,
@@ -293,11 +292,10 @@ void Swapchain::Present(VkSemaphore render_semaphore) {
         .pImageIndices = &image_index,
         .pResults = nullptr,
     };
-    reflex.Mark(*swapchain, reflex_present_id, VK_LATENCY_MARKER_RENDERSUBMIT_END_NV);
-    reflex.Mark(*swapchain, reflex_present_id, VK_LATENCY_MARKER_PRESENT_START_NV);
+    reflex.Mark(latency_id, VK_LATENCY_MARKER_PRESENT_START_NV);
     std::scoped_lock lock{scheduler.submit_mutex};
     const VkResult result = present_queue.Present(present_info);
-    reflex.Mark(*swapchain, reflex_present_id, VK_LATENCY_MARKER_PRESENT_END_NV);
+    reflex.Mark(latency_id, VK_LATENCY_MARKER_PRESENT_END_NV);
     switch (result) {
     case VK_SUCCESS:
         break;
@@ -457,6 +455,7 @@ void Swapchain::CreateSemaphores() {
 }
 
 void Swapchain::Destroy() {
+    reflex.Disable();
     frame_index = 0;
     present_semaphores.clear();
     render_semaphores.clear();

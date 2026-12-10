@@ -3,7 +3,9 @@
 
 #pragma once
 
-#include <cstdlib>
+#include <atomic>
+#include <mutex>
+#include <shared_mutex>
 
 #include "common/common_types.h"
 #include "common/logging.h"
@@ -11,12 +13,13 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
-// NVIDIA Reflex (Graphics, Advanced; EDEN_NX2_REFLEX=0/1/2 overrides it): On by default (Off
-// or On + Boost). NVIDIA Reflex through VK_NV_low_latency2, on NVIDIA's
-// driver only. The present thread sleeps where the driver asks before each frame and marks the
-// frame's stages (the swapchain's Acquire and Present), so a driver or NVCP frame cap acts before
-// the frame starts, not at present. Lichii does the same through Streamline for DLSS-G. The
-// guest's simulation runs on other threads: its markers follow the sleep back to back.
+// NVIDIA Reflex (Graphics, Advanced; EDEN_NX2_REFLEX=0/1/2 overrides it): On by default (Off or
+// On + Boost), through VK_NV_low_latency2 on NVIDIA's driver. A frame is one guest frame: it
+// begins right after the previous one was handed to the present manager (the GPU thread sleeps
+// where the driver asks, which holds the guest back), is tagged with a present id that follows it
+// through its queue submissions and its present, and its stages are marked: simulation (empty, it
+// runs on guest threads), render submit (the GPU thread's draws up to the present manager's
+// Present), present (the present thread). Lichii does the same through Streamline for DLSS-G.
 namespace Vulkan::Nx2Reflex {
 
 class Latency {
@@ -53,17 +56,17 @@ public:
             .flags = 0,
         };
         semaphore = device_.GetLogical().CreateSemaphore(ci);
-        ready = true;
+        ready.store(true);
     }
 
     bool Ready() const {
-        return ready;
+        return ready.load();
     }
 
-    /// The new swapchain: low latency mode on (boost with EDEN_NX2_REFLEX=2), no minimum interval
-    /// (the driver's cap is left to it).
-    void Enable(VkSwapchainKHR swapchain) {
-        if (!ready) {
+    /// The new swapchain: low latency mode on (boost with the On + Boost setting), no minimum
+    /// interval (the driver's cap is left to it).
+    void Enable(VkSwapchainKHR new_swapchain) {
+        if (!Ready()) {
             return;
         }
         const VkLatencySleepModeInfoNV mode{
@@ -73,12 +76,16 @@ public:
             .lowLatencyBoost = Mode() == Settings::NvidiaReflex::OnBoost ? VK_TRUE : VK_FALSE,
             .minimumIntervalUs = 0,
         };
-        const VkResult result = set_sleep_mode(*device->GetLogical(), swapchain, &mode);
+        const VkResult result = set_sleep_mode(*device->GetLogical(), new_swapchain, &mode);
         if (result != VK_SUCCESS) {
             LOG_WARNING(Render_Vulkan, "NVIDIA Reflex: vkSetLatencySleepModeNV returned {}",
                         static_cast<int>(result));
-            ready = false;
+            ready.store(false);
             return;
+        }
+        {
+            std::unique_lock lock{mutex};
+            swapchain = new_swapchain;
         }
         if (!logged) {
             logged = true;
@@ -87,13 +94,25 @@ public:
         }
     }
 
-    /// Starts a frame: sleeps as the driver asks, then marks the simulation (it runs on other
-    /// threads, so it is empty here) and the start of render submission.
-    u64 BeginFrame(VkSwapchainKHR swapchain) {
-        if (!ready) {
+    /// Before the swapchain is destroyed: waits for the calls using it.
+    void Disable() {
+        std::unique_lock lock{mutex};
+        swapchain = VK_NULL_HANDLE;
+        begun_id.store(0);
+    }
+
+    /// Begins a guest frame, on the GPU thread: sleeps as the driver asks, then marks the
+    /// simulation (it runs on other threads, so it is empty here) and the start of render
+    /// submission. Returns the frame's present id (0: Reflex is not running).
+    u64 BeginFrame() {
+        if (!Ready()) {
             return 0;
         }
         const u64 id = ++frame_id;
+        std::shared_lock lock{mutex};
+        if (swapchain == VK_NULL_HANDLE) {
+            return 0;
+        }
         const VkLatencySleepInfoNV info{
             .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV,
             .pNext = nullptr,
@@ -104,14 +123,36 @@ public:
             // The driver signals the semaphore at the time it wants the frame to start.
             semaphore.Wait(id, SleepTimeoutNs);
         }
-        Mark(swapchain, id, VK_LATENCY_MARKER_SIMULATION_START_NV);
-        Mark(swapchain, id, VK_LATENCY_MARKER_SIMULATION_END_NV);
-        Mark(swapchain, id, VK_LATENCY_MARKER_RENDERSUBMIT_START_NV);
+        MarkLocked(id, VK_LATENCY_MARKER_SIMULATION_START_NV);
+        MarkLocked(id, VK_LATENCY_MARKER_SIMULATION_END_NV);
+        MarkLocked(id, VK_LATENCY_MARKER_RENDERSUBMIT_START_NV);
+        begun_id.store(id);
         return id;
     }
 
-    void Mark(VkSwapchainKHR swapchain, u64 id, VkLatencyMarkerNV marker) {
-        if (!ready || id == 0) {
+    /// The present id of the frame being presented: the begun frame's, once; a frame without one
+    /// (the first, or a generated one) gets the next id.
+    u64 TakeId() {
+        if (!Ready()) {
+            return 0;
+        }
+        const u64 id = begun_id.exchange(0);
+        return id != 0 ? id : ++frame_id;
+    }
+
+    void Mark(u64 id, VkLatencyMarkerNV marker) {
+        if (!Ready() || id == 0) {
+            return;
+        }
+        std::shared_lock lock{mutex};
+        MarkLocked(id, marker);
+    }
+
+private:
+    static constexpr u64 SleepTimeoutNs = 100'000'000;
+
+    void MarkLocked(u64 id, VkLatencyMarkerNV marker) {
+        if (swapchain == VK_NULL_HANDLE) {
             return;
         }
         const VkSetLatencyMarkerInfoNV info{
@@ -123,20 +164,16 @@ public:
         set_marker(*device->GetLogical(), swapchain, &info);
     }
 
-    u64 FrameId() const {
-        return frame_id;
-    }
-
-private:
-    static constexpr u64 SleepTimeoutNs = 100'000'000;
-
     const Device* device{};
     PFN_vkSetLatencySleepModeNV set_sleep_mode{};
     PFN_vkLatencySleepNV sleep{};
     PFN_vkSetLatencyMarkerNV set_marker{};
     vk::Semaphore semaphore;
-    u64 frame_id{};
-    bool ready{};
+    std::shared_mutex mutex;             ///< Shared by the calls using swapchain
+    VkSwapchainKHR swapchain{};
+    std::atomic<u64> frame_id{};
+    std::atomic<u64> begun_id{};
+    std::atomic<bool> ready{};
     bool logged{};
 };
 

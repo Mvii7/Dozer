@@ -285,6 +285,8 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 
     gpu.RendererFrameEndNotify();
     rasterizer.TickFrame();
+    // NVIDIA Reflex (nx2_reflex.h): the next guest frame begins here; this may sleep.
+    present_manager.BeginLatencyFrame();
 }
 
 HdrPresent RendererVulkan::UpdateHdrPresent() {
