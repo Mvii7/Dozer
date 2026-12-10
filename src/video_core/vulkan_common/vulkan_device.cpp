@@ -778,7 +778,7 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         .presentId = VK_TRUE,
     };
     if (const char* reflex = std::getenv("EDEN_NX2_REFLEX");
-        reflex != nullptr && reflex[0] == '1' && is_nvidia &&
+        reflex != nullptr && (reflex[0] == '1' || reflex[0] == '2') && is_nvidia &&
         supported_extensions.contains(VK_NV_LOW_LATENCY_2_EXTENSION_NAME) &&
         supported_extensions.contains(VK_KHR_PRESENT_ID_EXTENSION_NAME)) {
         loaded_extensions.insert(VK_NV_LOW_LATENCY_2_EXTENSION_NAME);

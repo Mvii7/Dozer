@@ -10,7 +10,7 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
-// EDEN_NX2_REFLEX=1 (off by default): NVIDIA Reflex through VK_NV_low_latency2, on NVIDIA's
+// EDEN_NX2_REFLEX=1 (off by default; 2: On + Boost): NVIDIA Reflex through VK_NV_low_latency2, on NVIDIA's
 // driver only. The present thread sleeps where the driver asks before each frame and marks the
 // frame's stages (the swapchain's Acquire and Present), so a driver or NVCP frame cap acts before
 // the frame starts, not at present. Lichii does the same through Streamline for DLSS-G. The
@@ -19,12 +19,13 @@ namespace Vulkan::Nx2Reflex {
 
 constexpr const char* Switch = "EDEN_NX2_REFLEX";
 
-inline bool Requested() {
-    static const bool on = [] {
-        const char* value = std::getenv(Switch);
-        return value != nullptr && value[0] == '1';
-    }();
-    return on;
+/// EDEN_NX2_REFLEX's value: "1" is Reflex On, "2" is On + Boost.
+constexpr bool Enabled(const char* value) {
+    return value != nullptr && (value[0] == '1' || value[0] == '2');
+}
+
+constexpr bool Boost(const char* value) {
+    return value != nullptr && value[0] == '2';
 }
 
 class Latency {
@@ -68,8 +69,8 @@ public:
         return ready;
     }
 
-    /// The new swapchain: low latency mode on, no minimum interval (the driver's cap is left to
-    /// it).
+    /// The new swapchain: low latency mode on (boost with EDEN_NX2_REFLEX=2), no minimum interval
+    /// (the driver's cap is left to it).
     void Enable(VkSwapchainKHR swapchain) {
         if (!ready) {
             return;
@@ -78,7 +79,7 @@ public:
             .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV,
             .pNext = nullptr,
             .lowLatencyMode = VK_TRUE,
-            .lowLatencyBoost = VK_FALSE,
+            .lowLatencyBoost = Boost(std::getenv(Switch)) ? VK_TRUE : VK_FALSE,
             .minimumIntervalUs = 0,
         };
         const VkResult result = set_sleep_mode(*device->GetLogical(), swapchain, &mode);

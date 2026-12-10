@@ -10,7 +10,7 @@ and `=0` brings back the 2.0.0 code path.
 
 - `REFLEX=1` (experimental, off by default): NVIDIA Reflex through `VK_NV_low_latency2`. The present
   thread sleeps where the driver asks before each frame and marks its stages, so a driver frame
-  cap acts before the frame starts. Not tested on hardware yet.
+  cap acts before the frame starts. `REFLEX=2` is On + Boost. Not tested on hardware yet.
 
 ## Dozer 0.2.8 (`v0.2.8`)
 
