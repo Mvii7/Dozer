@@ -399,7 +399,7 @@
 # and has its stages marked, so a driver or NVCP frame cap acts before the frame starts instead of
 # at present (for frame generation such as Smooth Motion on a capped rate). Boost keeps the GPU at
 # higher clocks: more power, little gain when the GPU is not the limit. Needs a restart; nothing
-# happens without the extension. The Reflex FPS Limit setting under it (0: none, grayed out while
+# happens without the extension. The FPS Limit setting under it (0: none, grayed out while
 # Reflex is Off) is the minimum frame interval of that sleep. Below 60 it drifts VP9 video from audio.
 #EDEN_NX2_REFLEX=1
 

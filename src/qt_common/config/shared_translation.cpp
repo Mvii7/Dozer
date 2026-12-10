@@ -316,7 +316,7 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "NVIDIA GPUs only. Takes effect after a restart.\n"
               "On + Boost keeps the GPU at higher clocks, which uses more power and helps "
               "little when the GPU is not the limit."));
-    INSERT(Settings, nvidia_reflex_fps_limit, tr("Reflex FPS Limit:"),
+    INSERT(Settings, nvidia_reflex_fps_limit, tr("FPS Limit:"),
            tr("Caps the frame rate in the Reflex sleep, which adds less delay than an external "
               "cap. 0 is no limit.\nNeeds NVIDIA Reflex on. Takes effect after a restart.\n"
               "Games that play video by frame count drift out of sync with the audio below 60."));
