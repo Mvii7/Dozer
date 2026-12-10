@@ -10,14 +10,14 @@ using Service::Nx2VblankHz::Rate;
 TEST_CASE("Nx2VblankHz: follows the FPS Limit below 60", "[core]") {
     REQUIRE(Rate(0, true, 0) == 0);
     REQUIRE(Rate(0, true, 57) == 57);
-    REQUIRE(Rate(0, true, 30) == 30);
+    REQUIRE(Rate(0, true, 20) == 20);
     REQUIRE(Rate(0, true, 59) == 59);
 }
 
 TEST_CASE("Nx2VblankHz: 60 and above stay at 60 Hz", "[core]") {
     REQUIRE(Rate(0, true, 60) == 0);
     REQUIRE(Rate(0, true, 120) == 0);
-    REQUIRE(Rate(0, true, 29) == 0);
+    REQUIRE(Rate(0, true, 19) == 0);
 }
 
 TEST_CASE("Nx2VblankHz: no limit without Reflex", "[core]") {
