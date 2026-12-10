@@ -569,7 +569,8 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                 }
                 buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
                                                        desc.cbuf_offset, desc.is_written,
-                                                       desc.indirect_offset);
+                                                       desc.indirect_offset,
+                                                       desc.indirect_offset2);
                 ++ssbo_index;
             }
         }
@@ -894,7 +895,8 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
                     }
                     buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
                                                            desc.cbuf_offset, desc.is_written,
-                                                           desc.indirect_offset);
+                                                           desc.indirect_offset,
+                                                           desc.indirect_offset2);
                     ++ssbo_index;
                 }
             }};
@@ -1077,7 +1079,8 @@ GraphicsPipeline::BufferHalf GraphicsPipeline::ConfigureBuffersImpl(bool is_inde
                 }
                 buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
                                                        desc.cbuf_offset, desc.is_written,
-                                                       desc.indirect_offset);
+                                                       desc.indirect_offset,
+                                                       desc.indirect_offset2);
                 ++ssbo_index;
             }
         }
@@ -1419,7 +1422,8 @@ bool GraphicsPipeline::ConfigureUniformsBuffersImpl(bool is_indexed, bool rebind
                     }
                     buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
                                                            desc.cbuf_offset, desc.is_written,
-                                                           desc.indirect_offset);
+                                                           desc.indirect_offset,
+                                                           desc.indirect_offset2);
                     ++ssbo_index;
                 }
             }};

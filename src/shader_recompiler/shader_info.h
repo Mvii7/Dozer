@@ -175,6 +175,8 @@ struct StorageBufferDescriptor {
     /// Not ~0U: the buffer's descriptor is this far into the buffer whose address is at
     /// cbuf_index/cbuf_offset (a pointer the program loads from memory)
     u32 indirect_offset{~0U};
+    /// Not ~0U: the address found there is itself a table, and the descriptor is this far into it
+    u32 indirect_offset2{~0U};
 
     auto operator<=>(const StorageBufferDescriptor&) const = default;
 };

@@ -29,6 +29,8 @@ struct StorageBufferAddr {
     u32 offset;
     /// Not ~0U: the buffer's address is loaded from this far into the buffer at index/offset
     u32 indirect{~0U};
+    /// Not ~0U: that address is itself a table, and the buffer's address is this far into it
+    u32 indirect2{~0U};
 };
 
 /// Block iterator to a global memory instruction and the storage buffer it uses
@@ -414,8 +416,9 @@ std::optional<std::pair<IR::Inst*, u32>> LoadedWord(const IR::Inst& inst) {
 }
 
 /// Tracks an address whose base is a pointer the program loads from a fixed offset of a buffer
-/// whose own address is in a constant buffer (a table of pointers)
-std::optional<IndirectAddr> TrackIndirect(IR::Inst& inst, const LowAddrInfo& low_addr) {
+/// whose own address is in a constant buffer (a table of pointers), or one table further
+std::optional<IndirectAddr> TrackIndirect(IR::Inst& inst, const LowAddrInfo& low_addr,
+                                          bool nested = false) {
     const IR::Inst* const addr_inst{inst.Arg(0).IsImmediate() ? nullptr
                                                               : inst.Arg(0).InstRecursive()};
     if (low_addr.value.IsImmediate() || !addr_inst) {
@@ -471,17 +474,33 @@ std::optional<IndirectAddr> TrackIndirect(IR::Inst& inst, const LowAddrInfo& low
         element_index = cbuf->Arg(1).U32();
         cbuf = cbuf->Arg(0).InstRecursive();
     }
+    if (load_addr->imm_offset < 0) {
+        return std::nullopt;
+    }
+    const u32 entry_offset{static_cast<u32>(load_addr->imm_offset) + element * 4};
     if ((cbuf->GetOpcode() != IR::Opcode::GetCbufU32 &&
          cbuf->GetOpcode() != IR::Opcode::GetCbufU32x2) ||
         element_index != 0 || !cbuf->Arg(0).IsImmediate() || !cbuf->Arg(1).IsImmediate() ||
-        !Common::IsAligned(cbuf->Arg(1).U32(), 8) || load_addr->imm_offset < 0) {
-        return std::nullopt;
+        !Common::IsAligned(cbuf->Arg(1).U32(), 8)) {
+        if (nested) {
+            return std::nullopt;
+        }
+        // The table's address is itself loaded from a table
+        IR::Inst* const table_load{load};
+        const std::optional<IndirectAddr> table{TrackIndirect(*table_load, *load_addr, true)};
+        if (!table || load_addr->value.InstRecursive() != table->base.InstRecursive()) {
+            return std::nullopt;
+        }
+        IndirectAddr result{*table};
+        result.storage_buffer.indirect2 = entry_offset;
+        result.base = IR::Value{const_cast<IR::Inst*>(*base)};
+        return result;
     }
     return IndirectAddr{
         .storage_buffer{
             .index = cbuf->Arg(0).U32(),
             .offset = cbuf->Arg(1).U32(),
-            .indirect = static_cast<u32>(load_addr->imm_offset) + element * 4,
+            .indirect = entry_offset,
         },
         .base{IR::Value{const_cast<IR::Inst*>(*base)}},
     };
@@ -686,6 +705,7 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
             .count = 1,
             .is_written = info.writes.contains(storage_buffer),
             .indirect_offset = storage_buffer.indirect,
+            .indirect_offset2 = storage_buffer.indirect2,
         });
     }
     for (const StorageInst& storage_inst : info.to_replace) {
@@ -707,7 +727,8 @@ void JoinStorageInfo(Info& base, Info& source) {
         auto it{std::ranges::find_if(descriptors, [&desc](const auto& existing) {
             return desc.cbuf_index == existing.cbuf_index &&
                    desc.cbuf_offset == existing.cbuf_offset && desc.count == existing.count &&
-                   desc.indirect_offset == existing.indirect_offset;
+                   desc.indirect_offset == existing.indirect_offset &&
+                   desc.indirect_offset2 == existing.indirect_offset2;
         })};
         if (it != descriptors.end()) {
             it->is_written |= desc.is_written;

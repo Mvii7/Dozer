@@ -1299,7 +1299,7 @@ void BufferCache<P>::UnbindGraphicsStorageBuffers(size_t stage) {
 template <class P>
 bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index,
                                                u32 cbuf_offset, bool is_written,
-                                               u32 indirect_offset) {
+                                               u32 indirect_offset, u32 indirect_offset2) {
     const bool already_enabled =
         ((channel_state->enabled_storage_buffers[stage] >> ssbo_index) & 1U) != 0;
     if constexpr (requires { runtime.ShouldLimitDynamicStorageBuffers(); }) {
@@ -1324,7 +1324,7 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
 
     const auto& cbufs = maxwell3d->state.shader_stages[stage];
     const GPUVAddr ssbo_addr = StorageDescriptorAddress(
-        cbufs.const_buffers[cbuf_index].address + cbuf_offset, indirect_offset);
+        cbufs.const_buffers[cbuf_index].address + cbuf_offset, indirect_offset, indirect_offset2);
     if (ssbo_addr == 0) {
         channel_state->storage_buffers[stage][ssbo_index] = NULL_BINDING;
         return false;
@@ -1370,7 +1370,8 @@ void BufferCache<P>::UnbindComputeStorageBuffers() {
 
 template <class P>
 void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                              bool is_written, u32 indirect_offset) {
+                                              bool is_written, u32 indirect_offset,
+                                              u32 indirect_offset2) {
     if (ssbo_index >= channel_state->compute_storage_buffers.size()) [[unlikely]] {
         LOG_ERROR(HW_GPU, "Storage buffer index {} exceeds maximum storage buffer count",
                   ssbo_index);
@@ -1406,7 +1407,8 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
 
     const auto& cbufs = launch_desc.const_buffer_config;
     const GPUVAddr ssbo_addr =
-        StorageDescriptorAddress(cbufs[cbuf_index].Address() + cbuf_offset, indirect_offset);
+        StorageDescriptorAddress(cbufs[cbuf_index].Address() + cbuf_offset, indirect_offset,
+                                 indirect_offset2);
     if (ssbo_addr == 0) {
         channel_state->compute_storage_buffers[ssbo_index] = NULL_BINDING;
         return;
@@ -4068,13 +4070,22 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
 }
 
 template <class P>
-GPUVAddr BufferCache<P>::StorageDescriptorAddress(GPUVAddr cbuf_addr, u32 indirect_offset) const {
-    if (indirect_offset == ~0U) {
-        return cbuf_addr;
+GPUVAddr BufferCache<P>::StorageDescriptorAddress(GPUVAddr cbuf_addr, u32 indirect_offset,
+                                                  u32 indirect_offset2) const {
+    GPUVAddr address = cbuf_addr;
+    // The descriptor is an entry of a table the constant buffer points to, or of a table that
+    // table's entry points to
+    for (const u32 offset : {indirect_offset, indirect_offset2}) {
+        if (offset == ~0U) {
+            break;
+        }
+        const GPUVAddr table = gpu_memory->Read<u64>(address);
+        if (table == 0) {
+            return 0;
+        }
+        address = table + offset;
     }
-    // The descriptor is an entry of a table the constant buffer points to
-    const GPUVAddr table = gpu_memory->Read<u64>(cbuf_addr);
-    return table != 0 ? table + indirect_offset : 0;
+    return address;
 }
 
 template <class P>
