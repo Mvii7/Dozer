@@ -225,6 +225,24 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
                     LOG_WARNING(Loader, "Donkey Kong Bananza: EDEN_NX2_DK_DYN_MIN_FPS not "
                                         "applied: the 40 fps check is not where expected");
                 }
+                // EDEN_NX2_DK_DYN_NOWAIT=1 (experimental): the vsync function's wait, the
+                // one Mario Kart World's patch skips (nx2_mkw_dynamic_fps.h).
+                if (Nx2MkwDynamicFps::Enabled(std::getenv("EDEN_NX2_DK_DYN_NOWAIT"))) {
+                    const auto wait = Nx2MkwDynamicFps::SkipVblankWait(
+                        text_start <= image.size() ? image.subspan(text_start) : std::span<u8>{},
+                        text.size);
+                    if (wait.applied) {
+                        LOG_INFO(Loader,
+                                 "Donkey Kong Bananza: vblank wait skipped (main+{:#x}; "
+                                 "EDEN_NX2_DK_DYN_NOWAIT)",
+                                 text.location + wait.site * sizeof(u32));
+                    } else {
+                        LOG_WARNING(Loader,
+                                    "Donkey Kong Bananza: EDEN_NX2_DK_DYN_NOWAIT not applied "
+                                    "({} matches)",
+                                    wait.matches);
+                    }
+                }
             } else {
                 LOG_WARNING(Loader,
                             "Donkey Kong Bananza: dynamic FPS not applied ({}, {}, {} matches; "
