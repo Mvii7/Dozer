@@ -30,6 +30,7 @@
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_mode_diag.h"
+#include "video_core/nx2_pass_dump.h"
 #include "video_core/nx2_sync_diag.h"
 #include "video_core/engines/fermi_2d.h"
 #include "video_core/engines/kepler_compute.h"
@@ -642,6 +643,11 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
     if (g_nx2_trace_draws_after_upscale > 0) {
         LOG_INFO(HW_GPU, "after upscale: dispatch {:#x} grid {}x{}x{}", regs.code_loc.Address(), qmd[12],
                  qmd[13] & 0xffff, qmd[14] & 0xffff);
+        if (VideoCommon::Nx2PassDump::Enabled()) {
+            VideoCommon::Nx2PassDump::Flush(*rasterizer, memory_manager);
+            VideoCommon::Nx2PassDump::SetLabel(
+                fmt::format("dispatch{:x}", regs.code_loc.Address()));
+        }
     }
     for (u32 slot = 0; slot < NumConstBuffers; ++slot) {
         const u32 high = qmd[33 + slot * 2];
@@ -1244,6 +1250,21 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         }
         LOG_INFO(HW_GPU, "Traced upscale: {:#x} region {}x{} -> {:#x}", input->Address(),
                  config.src_x1, config.src_y1, output->Address());
+        if (const auto format = BlitFormat(output->format.Value());
+            format && VideoCommon::Nx2PassDump::Enabled()) {
+            VideoCommon::Nx2PassDump::Flush(*rasterizer, memory_manager);
+            VideoCommon::Nx2PassDump::SetLabel("upscale");
+            VideoCommon::Nx2PassDump::Add({
+                .address = output->Address(),
+                .width = output->Width(),
+                .height = output->Height(),
+                .format = VideoCore::Surface::PixelFormatFromRenderTargetFormat(*format),
+                .block_height = output->block_height.Value(),
+                .block_depth = output->block_depth.Value(),
+                .pitch_linear = !output->IsBlockLinear(),
+            });
+            VideoCommon::Nx2PassDump::Flush(*rasterizer, memory_manager);
+        }
         SampleTracedTargets();
     }
     static u32 logged{};

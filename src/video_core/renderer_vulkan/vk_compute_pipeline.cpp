@@ -15,6 +15,7 @@
 #include "common/logging.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/memory_handle.h"
+#include "video_core/nx2_pass_dump.h"
 
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
@@ -295,6 +296,19 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
                     Tegra::Engines::Nx2RecordTracedImage(view.gpu_addr, view.size.width,
                                                          view.size.height * view.size.depth,
                                                          static_cast<u32>(view.format));
+                    if (VideoCommon::Nx2PassDump::Enabled()) {
+                        const auto& image_info{texture_cache.GetImageInfo(view.image_id)};
+                        const bool linear{image_info.type == VideoCommon::ImageType::Linear};
+                        VideoCommon::Nx2PassDump::Add({
+                            .address = view.gpu_addr,
+                            .width = view.size.width,
+                            .height = view.size.height,
+                            .format = view.format,
+                            .block_height = linear ? 0 : image_info.block.height,
+                            .block_depth = linear ? 0 : image_info.block.depth,
+                            .pitch_linear = linear,
+                        });
+                    }
                 }
             }
         }

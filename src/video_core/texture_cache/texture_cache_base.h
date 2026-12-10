@@ -221,6 +221,11 @@ public:
     /// Get the imageview from the graphics descriptor table in the specified index
     [[nodiscard]] ImageView& GetImageView(u32 index) noexcept;
 
+    /// Return the layout of the given image
+    [[nodiscard]] const ImageInfo& GetImageInfo(ImageId id) const noexcept {
+        return slot_images[id].info;
+    }
+
     [[nodiscard]] Runtime& GetRuntime() noexcept {
         return runtime;
     }

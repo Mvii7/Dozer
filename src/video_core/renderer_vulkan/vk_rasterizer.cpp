@@ -61,6 +61,7 @@
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_async_readback.h"
+#include "video_core/nx2_pass_dump.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_read_budget.h"
 #include "video_core/nx2_uniform_census.h"
@@ -1599,6 +1600,25 @@ void RasterizerVulkan::TraceDraw(bool indirect, bool is_indexed, u32 instance_co
     const auto& regs = maxwell3d->regs;
     const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
     const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
+    if (VideoCommon::Nx2PassDump::Enabled()) {
+        // A draw to other targets starts a new pass
+        if (!VideoCommon::Nx2PassDump::Pending(regs.rt[0].Address())) {
+            VideoCommon::Nx2PassDump::Flush(*this, *gpu_memory);
+            VideoCommon::Nx2PassDump::SetLabel(fmt::format("draw_ps{:x}", ps));
+        }
+        for (u32 rt = 0; rt < std::min<u32>(regs.rt_control.count.Value(), 8); ++rt) {
+            const auto& target = regs.rt[rt];
+            VideoCommon::Nx2PassDump::Add({
+                .address = target.Address(),
+                .width = target.width,
+                .height = target.height,
+                .format = VideoCore::Surface::PixelFormatFromRenderTargetFormat(target.format),
+                .block_height = target.tile_mode.block_height.Value(),
+                .block_depth = target.tile_mode.block_depth.Value(),
+                .pitch_linear = target.tile_mode.is_pitch_linear.Value() != 0,
+            });
+        }
+    }
     for (u32 rt = 0; rt < std::min<u32>(regs.rt_control.count.Value(), 8); ++rt) {
         Tegra::Engines::Nx2RecordTracedTarget(regs.rt[rt].Address(), regs.rt[rt].width,
                                               regs.rt[rt].height,
@@ -1816,6 +1836,10 @@ void RasterizerVulkan::Clear(u32 layer_count) {
                  regs.rt[0].Address(), regs.rt[0].width, regs.rt[0].height,
                  static_cast<u32>(regs.rt[0].format), regs.clear_surface.raw, regs.clear_color[0],
                  regs.clear_color[1], regs.clear_color[2], regs.clear_color[3]);
+        if (VideoCommon::Nx2PassDump::Enabled() &&
+            VideoCommon::Nx2PassDump::Pending(regs.rt[0].Address())) {
+            VideoCommon::Nx2PassDump::Flush(*this, *gpu_memory);
+        }
     }
     TraceWindowTarget(*maxwell3d, *gpu_memory, "clear", layer_count);
     FlushWork();
