@@ -32,6 +32,11 @@ inline Settings::NvidiaReflex Mode() {
     return Settings::values.nvidia_reflex.GetValue();
 }
 
+/// The frame cap of the Reflex sleep, in frames per second (0: none).
+inline u32 FpsLimit() {
+    return Settings::values.nvidia_reflex_fps_limit.GetValue();
+}
+
 /// Ties a queue submission to a frame's present id (chain it to the submit info's pNext when the
 /// id is not 0).
 inline VkLatencySubmissionPresentIdNV SubmissionPresentId(u64 id) {

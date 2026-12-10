@@ -55,5 +55,6 @@ private:
     QWidget* checkbox_enable_compute_pipelines{};
     ConfigurationShared::Widget* reactive_flushing{};
     ConfigurationShared::Widget* barrier_feedback_loops{};
-    QWidget* nvidia_reflex{};
+    ConfigurationShared::Widget* nvidia_reflex{};
+    ConfigurationShared::Widget* nvidia_reflex_fps_limit{};
 };

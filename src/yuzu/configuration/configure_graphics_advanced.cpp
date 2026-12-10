@@ -6,6 +6,7 @@
 
 #include <vector>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QLabel>
 #include <qnamespace.h>
 #include "common/settings.h"
@@ -30,6 +31,9 @@ ConfigureGraphicsAdvanced::ConfigureGraphicsAdvanced(
     checkbox_enable_compute_pipelines->setVisible(false);
     if (nvidia_reflex != nullptr) {
         nvidia_reflex->setVisible(false);
+    }
+    if (nvidia_reflex_fps_limit != nullptr) {
+        nvidia_reflex_fps_limit->setVisible(false);
     }
 }
 
@@ -72,6 +76,19 @@ void ConfigureGraphicsAdvanced::Setup(const ConfigurationShared::Builder& builde
         if (setting->Id() == Settings::values.nvidia_reflex.Id()) {
             nvidia_reflex = widget;
         }
+        if (setting->Id() == Settings::values.nvidia_reflex_fps_limit.Id()) {
+            nvidia_reflex_fps_limit = widget;
+        }
+    }
+
+    // The limit is part of Reflex: grayed out while it is Off
+    if (nvidia_reflex != nullptr && nvidia_reflex->combobox != nullptr &&
+        nvidia_reflex_fps_limit != nullptr) {
+        auto* const combobox = nvidia_reflex->combobox;
+        auto* const limit = nvidia_reflex_fps_limit;
+        limit->SetDataEnabled(combobox->currentIndex() != 0);
+        connect(combobox, qOverload<int>(&QComboBox::currentIndexChanged), this,
+                [limit](int index) { limit->SetDataEnabled(index != 0); });
     }
 
     for (const auto& [id, widget] : normal_hold) {
@@ -114,6 +131,9 @@ bool ConfigureGraphicsAdvanced::SetReactiveFlushing(bool on, bool barrier_on) {
 void ConfigureGraphicsAdvanced::ExposeNvidiaOptions() {
     if (nvidia_reflex != nullptr) {
         nvidia_reflex->setVisible(true);
+    }
+    if (nvidia_reflex_fps_limit != nullptr) {
+        nvidia_reflex_fps_limit->setVisible(true);
     }
 }
 

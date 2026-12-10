@@ -63,18 +63,19 @@ public:
         return ready.load();
     }
 
-    /// The new swapchain: low latency mode on (boost with the On + Boost setting), no minimum
-    /// interval (the driver's cap is left to it).
+    /// The new swapchain: low latency mode on (boost with the On + Boost setting), the minimum
+    /// interval of the frame cap (none when it is 0).
     void Enable(VkSwapchainKHR new_swapchain) {
         if (!Ready()) {
             return;
         }
+        const u32 fps_limit = FpsLimit();
         const VkLatencySleepModeInfoNV mode{
             .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV,
             .pNext = nullptr,
             .lowLatencyMode = VK_TRUE,
             .lowLatencyBoost = Mode() == Settings::NvidiaReflex::OnBoost ? VK_TRUE : VK_FALSE,
-            .minimumIntervalUs = 0,
+            .minimumIntervalUs = fps_limit != 0 ? 1'000'000 / fps_limit : 0,
         };
         const VkResult result = set_sleep_mode(*device->GetLogical(), new_swapchain, &mode);
         if (result != VK_SUCCESS) {
