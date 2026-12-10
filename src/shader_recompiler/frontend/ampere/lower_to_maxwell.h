@@ -124,7 +124,13 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             return fail(hmma_index, "native matrix multiply scratch overlaps R240-R245");
         // The Duskbloods' last upscaler network (HSET2) drew stripes when emulated, and its
         // register-heavy inputs (shadowed registers) never ran before: KeplerCompute stands in.
-        if (hmma_index != ~0U && (result.shadowed_registers || uses_half_comparison))
+        // EDEN_NX2_TENSOR=native runs them emulated anyway (to debug the emulation).
+        static const bool tensor_native = [] {
+            const char* value = std::getenv("EDEN_NX2_TENSOR");
+            return value != nullptr && std::string_view{value} == "native";
+        }();
+        if (hmma_index != ~0U && (result.shadowed_registers || uses_half_comparison) &&
+            !tensor_native)
             return fail(hmma_index, "native matrix multiply with shadowed registers or HSET2");
         for (const auto& relocation : relocations) {
             if (relocation.target > index) return fail(index, "native branch or call leaves captured program");
