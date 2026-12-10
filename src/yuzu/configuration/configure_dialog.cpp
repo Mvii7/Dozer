@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: 2016 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <memory>
 #include "common/logging.h"
 #include "common/settings.h"
@@ -65,6 +66,11 @@ ConfigureDialog::ConfigureDialog(QWidget* parent, HotkeyRegistry& registry_,
       system_tab{std::make_unique<ConfigureSystem>(system_, nullptr, *builder, this)},
       web_tab{std::make_unique<ConfigureWeb>(this)} {
     Settings::SetConfiguringGlobal(true);
+
+    if (std::ranges::any_of(vk_device_records,
+                            [](const auto& record) { return record.is_nvidia; })) {
+        graphics_advanced_tab->ExposeNvidiaOptions();
+    }
 
     ui->setupUi(this);
 

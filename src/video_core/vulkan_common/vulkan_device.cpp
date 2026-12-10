@@ -28,6 +28,7 @@
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
+#include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/vulkan_common/vma.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -771,14 +772,13 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
                                VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
     }
 
-    // EDEN_NX2_REFLEX=1 (nx2_reflex.h): VK_NV_low_latency2 needs present ids.
+    // NVIDIA Reflex (nx2_reflex.h): VK_NV_low_latency2 needs present ids.
     VkPhysicalDevicePresentIdFeaturesKHR present_id_features{
         .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
         .pNext = const_cast<void*>(first_next),
         .presentId = VK_TRUE,
     };
-    if (const char* reflex = std::getenv("EDEN_NX2_REFLEX");
-        reflex != nullptr && (reflex[0] == '1' || reflex[0] == '2') && is_nvidia &&
+    if (Nx2Reflex::Mode() != Settings::NvidiaReflex::Off && is_nvidia &&
         supported_extensions.contains(VK_NV_LOW_LATENCY_2_EXTENSION_NAME) &&
         supported_extensions.contains(VK_KHR_PRESENT_ID_EXTENSION_NAME)) {
         loaded_extensions.insert(VK_NV_LOW_LATENCY_2_EXTENSION_NAME);

@@ -7,26 +7,17 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
-// EDEN_NX2_REFLEX=1 (off by default; 2: On + Boost): NVIDIA Reflex through VK_NV_low_latency2, on NVIDIA's
+// NVIDIA Reflex (Graphics, Advanced; EDEN_NX2_REFLEX=0/1/2 overrides it): off by default; On or
+// On + Boost. NVIDIA Reflex through VK_NV_low_latency2, on NVIDIA's
 // driver only. The present thread sleeps where the driver asks before each frame and marks the
 // frame's stages (the swapchain's Acquire and Present), so a driver or NVCP frame cap acts before
 // the frame starts, not at present. Lichii does the same through Streamline for DLSS-G. The
 // guest's simulation runs on other threads: its markers follow the sleep back to back.
 namespace Vulkan::Nx2Reflex {
-
-constexpr const char* Switch = "EDEN_NX2_REFLEX";
-
-/// EDEN_NX2_REFLEX's value: "1" is Reflex On, "2" is On + Boost.
-constexpr bool Enabled(const char* value) {
-    return value != nullptr && (value[0] == '1' || value[0] == '2');
-}
-
-constexpr bool Boost(const char* value) {
-    return value != nullptr && value[0] == '2';
-}
 
 class Latency {
 public:
@@ -47,7 +38,7 @@ public:
         set_marker = reinterpret_cast<PFN_vkSetLatencyMarkerNV>(
             dld.vkGetDeviceProcAddr(logical, "vkSetLatencyMarkerNV"));
         if (!set_sleep_mode || !sleep || !set_marker) {
-            LOG_WARNING(Render_Vulkan, "Reflex ({}): the extension's functions are missing", Switch);
+            LOG_WARNING(Render_Vulkan, "NVIDIA Reflex: the extension's functions are missing");
             return;
         }
         const VkSemaphoreTypeCreateInfo type_ci{
@@ -79,19 +70,20 @@ public:
             .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV,
             .pNext = nullptr,
             .lowLatencyMode = VK_TRUE,
-            .lowLatencyBoost = Boost(std::getenv(Switch)) ? VK_TRUE : VK_FALSE,
+            .lowLatencyBoost = Mode() == Settings::NvidiaReflex::OnBoost ? VK_TRUE : VK_FALSE,
             .minimumIntervalUs = 0,
         };
         const VkResult result = set_sleep_mode(*device->GetLogical(), swapchain, &mode);
         if (result != VK_SUCCESS) {
-            LOG_WARNING(Render_Vulkan, "Reflex ({}): vkSetLatencySleepModeNV returned {}", Switch,
+            LOG_WARNING(Render_Vulkan, "NVIDIA Reflex: vkSetLatencySleepModeNV returned {}",
                         static_cast<int>(result));
             ready = false;
             return;
         }
         if (!logged) {
             logged = true;
-            LOG_INFO(Render_Vulkan, "Reflex on (VK_NV_low_latency2; {})", Switch);
+            LOG_INFO(Render_Vulkan, "NVIDIA Reflex on{} (VK_NV_low_latency2)",
+                     Mode() == Settings::NvidiaReflex::OnBoost ? " + Boost" : "");
         }
     }
 

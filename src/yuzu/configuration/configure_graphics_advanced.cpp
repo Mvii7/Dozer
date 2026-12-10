@@ -28,6 +28,9 @@ ConfigureGraphicsAdvanced::ConfigureGraphicsAdvanced(
     SetConfiguration();
 
     checkbox_enable_compute_pipelines->setVisible(false);
+    if (nvidia_reflex != nullptr) {
+        nvidia_reflex->setVisible(false);
+    }
 }
 
 ConfigureGraphicsAdvanced::~ConfigureGraphicsAdvanced() = default;
@@ -66,6 +69,9 @@ void ConfigureGraphicsAdvanced::Setup(const ConfigurationShared::Builder& builde
         if (setting->Id() == Settings::values.barrier_feedback_loops.Id()) {
             barrier_feedback_loops = widget;
         }
+        if (setting->Id() == Settings::values.nvidia_reflex.Id()) {
+            nvidia_reflex = widget;
+        }
     }
 
     for (const auto& [id, widget] : normal_hold) {
@@ -103,6 +109,12 @@ bool ConfigureGraphicsAdvanced::SetReactiveFlushing(bool on, bool barrier_on) {
         barrier_feedback_loops->checkbox->setChecked(true);
     }
     return true;
+}
+
+void ConfigureGraphicsAdvanced::ExposeNvidiaOptions() {
+    if (nvidia_reflex != nullptr) {
+        nvidia_reflex->setVisible(true);
+    }
 }
 
 void ConfigureGraphicsAdvanced::ExposeComputeOption() {
