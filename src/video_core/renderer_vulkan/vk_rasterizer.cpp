@@ -1633,7 +1633,7 @@ void RasterizerVulkan::TraceDraw(bool indirect, bool is_indexed, u32 instance_co
              regs.color_mask[0].raw);
     const auto& draw_state = maxwell3d->draw_manager.draw_state;
     LOG_INFO(HW_GPU, "  {} {} topology {} count {} instances {} | tess {} gs {} | zeta {} {:#x} fmt {:#x} "
-                     "test {} write {} func {:#x} | cull {} face {:#x} front {:#x} | viewport0 scale {} {} {}",
+                     "test {} write {} func {:#x} | cull {} face {:#x} front {:#x} origin {} flip_y {} | viewport0 scale {} {} {} swizzle_y {}",
              indirect ? "indirect" : "direct", is_indexed ? "indexed" : "arrays",
              static_cast<u32>(draw_state.topology),
              is_indexed ? draw_state.index_buffer.count : draw_state.vertex_buffer.count,
@@ -1642,8 +1642,10 @@ void RasterizerVulkan::TraceDraw(bool indirect, bool is_indexed, u32 instance_co
              regs.zeta.Address(), static_cast<u32>(regs.zeta.format), regs.depth_test_enable,
              regs.depth_write_enabled, static_cast<u32>(regs.depth_test_func),
              regs.gl_cull_test_enabled, static_cast<u32>(regs.gl_cull_face),
-             static_cast<u32>(regs.gl_front_face), regs.viewport_transform[0].scale_x,
-             regs.viewport_transform[0].scale_y, regs.viewport_transform[0].scale_z);
+             static_cast<u32>(regs.gl_front_face), static_cast<u32>(regs.window_origin.mode.Value()),
+             regs.window_origin.flip_y.Value(), regs.viewport_transform[0].scale_x,
+             regs.viewport_transform[0].scale_y, regs.viewport_transform[0].scale_z,
+             static_cast<u32>(regs.viewport_transform[0].swizzle.y.Value()));
     if (indirect) {
         const auto& params = maxwell3d->draw_manager.indirect_state;
         std::array<u32, 5> record{};
@@ -3817,8 +3819,8 @@ void RasterizerVulkan::UpdateCullMode(Tegra::Engines::Maxwell3D::Regs& regs) {
     if (!state_tracker.TouchCullMode()) {
         return;
     }
-    scheduler.Record([enabled = regs.gl_cull_test_enabled,
-                      cull_face = regs.gl_cull_face](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([enabled = EffectiveCullEnabled(regs),
+                      cull_face = EffectiveCullFace(regs)](vk::CommandBuffer cmdbuf) {
         cmdbuf.SetCullModeEXT(enabled ? MaxwellToVK::CullFace(cull_face) : VK_CULL_MODE_NONE);
     });
 }
