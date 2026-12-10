@@ -234,6 +234,14 @@ RendererVulkan::~RendererVulkan() {
 }
 
 void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {
+    // NVIDIA Reflex (nx2_reflex.h): the next guest frame begins here; this may sleep. Declared
+    // first so it runs after OnFrameDisplayed.
+    bool begin_latency_frame = false;
+    SCOPE_EXIT {
+        if (begin_latency_frame) {
+            present_manager.BeginLatencyFrame();
+        }
+    };
     SCOPE_EXIT {
         render_window.OnFrameDisplayed();
     };
@@ -285,8 +293,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 
     gpu.RendererFrameEndNotify();
     rasterizer.TickFrame();
-    // NVIDIA Reflex (nx2_reflex.h): the next guest frame begins here; this may sleep.
-    present_manager.BeginLatencyFrame();
+    begin_latency_frame = true;
 }
 
 HdrPresent RendererVulkan::UpdateHdrPresent() {
