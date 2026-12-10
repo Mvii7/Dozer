@@ -11,8 +11,8 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
-// NVIDIA Reflex (Graphics, Advanced; EDEN_NX2_REFLEX=0/1/2 overrides it): off by default; On or
-// On + Boost. NVIDIA Reflex through VK_NV_low_latency2, on NVIDIA's
+// NVIDIA Reflex (Graphics, Advanced; EDEN_NX2_REFLEX=0/1/2 overrides it): On by default (Off
+// or On + Boost). NVIDIA Reflex through VK_NV_low_latency2, on NVIDIA's
 // driver only. The present thread sleeps where the driver asks before each frame and marks the
 // frame's stages (the swapchain's Acquire and Present), so a driver or NVCP frame cap acts before
 // the frame starts, not at present. Lichii does the same through Streamline for DLSS-G. The

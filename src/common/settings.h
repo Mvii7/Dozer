@@ -637,7 +637,7 @@ struct Values {
                                                   true,
                                                   true};
 
-    SwitchableSetting<NvidiaReflex> nvidia_reflex{linkage, NvidiaReflex::Off, "nvidia_reflex",
+    SwitchableSetting<NvidiaReflex> nvidia_reflex{linkage, NvidiaReflex::On, "nvidia_reflex",
                                                   Category::RendererAdvanced};
 
 #ifdef __ANDROID__

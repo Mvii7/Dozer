@@ -8,7 +8,7 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
-- **NVIDIA Reflex** setting (Graphics, Advanced, per game too; shown with an NVIDIA GPU): Off, On or
+- **NVIDIA Reflex** setting (Graphics, Advanced, per game too; shown with an NVIDIA GPU): Off, On (the default) or
   On + Boost, through `VK_NV_low_latency2`. The present thread sleeps where the driver asks before
   each frame and marks its stages, so a driver frame cap acts before the frame starts.
   `EDEN_NX2_REFLEX=0/1/2` overrides it. Needs a restart.
