@@ -75,9 +75,6 @@ public:
                        const Tegra::DMA::ImageOperand& dst) override;
 
 private:
-    /// Logs the draw for the frame trace after an upscale (EDEN_NX2_TRACE_DRAWS).
-    void TraceDraw(bool indirect, bool is_indexed, u32 instance_count);
-
     template <bool IS_IMAGE_UPLOAD>
     bool DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
                             const Tegra::DMA::BufferOperand& src,
@@ -181,6 +178,9 @@ public:
                                                             u32 pixel_stride);
 
 private:
+    /// Logs the draw for the frame trace after an upscale (EDEN_NX2_TRACE_DRAWS).
+    void TraceDraw(bool indirect, bool is_indexed, u32 instance_count);
+
     /// EDEN_NX2_REACTIVE_STATS: counts the frame and, every ~10 s, sets the gauges (CPU-read
     /// buffer pages, staging pool) and writes the "nx2 reactive:" line. From TickFrame.
     void ReportReactiveStats();
