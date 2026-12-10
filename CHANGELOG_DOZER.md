@@ -6,13 +6,13 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
-## Unreleased
+## Dozer 0.2.8 (`v0.2.8`)
 
 - `DK_DYN` also skips the wait in Bananza's vsync function (until 0.99 * interval / 60 s after the
   frame start), the one Mario Kart World's patch skips; found once in Bananza's main module.
-  `DK_DYN_NOWAIT=0` keeps it. Felt smoother in play; frame statistics did not differ.
-
-## Dozer 0.2.8 (`v0.2.8`)
+  `DK_DYN_NOWAIT=0` keeps it. One play test felt smoother; frame statistics did not differ.
+- macOS build fix for the indirect dispatch barrier (the dispatch lambdas captured a constant
+  that clang rejects).
 
 - NVDEC emulation now defaults to GPU (it was CPU); the menu marks it "(Default)". Anyone on the old
   default may move to GPU decoding.
