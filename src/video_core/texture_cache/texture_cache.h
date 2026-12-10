@@ -669,14 +669,16 @@ void TextureCache<P>::MarkModification(ImageId id) noexcept {
 
 template <class P>
 void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist) {
+    auto& table = compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
     bool has_blacklisted = false;
     do {
         has_deleted_images = false;
         if (blacklist) {
             has_blacklisted = false;
         }
+        table.PrepareRead(*gpu_memory);
         for (ImageViewInOut& view : views) {
-            view.id = VisitImageView(view.index, compute);
+            view.id = VisitImageView(view.index, compute, true);
             if (blacklist) {
                 if (view.blacklist && view.id != NULL_IMAGE_VIEW_ID) {
                     const ImageViewBase& image_view = slot_image_views[view.id];
@@ -942,9 +944,8 @@ SamplerId TextureCache<P>::GetSamplerId(u32 index, bool compute) {
         LOG_TRACE(HW_GPU, "Invalid sampler index={}", index);
         return NULL_SAMPLER_ID;
     }
-    auto const [descriptor, is_new] = table.Read(*gpu_memory, index);
-    if (is_new) {
-        const auto id = FindSampler(descriptor, compute);
+    if (const auto* descriptor = table.ReadIfChanged(*gpu_memory, index); descriptor != nullptr) {
+        const auto id = FindSampler(*descriptor, compute);
         table.bound_ids[index] = id;
         return id;
     }
@@ -1205,18 +1206,19 @@ typename P::Framebuffer* TextureCache<P>::GetFramebuffer() {
 }
 
 template <class P>
-ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
+ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute, bool prepared) {
     auto& table = compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
     if (index > table.current_limit) {
         LOG_TRACE(HW_GPU, "Invalid image view index={}", index);
         return NULL_IMAGE_VIEW_ID;
     }
-    auto const [descriptor, is_new] = table.Read(*gpu_memory, index);
-    if (is_new) {
-        if (IsValidEntry(*gpu_memory, descriptor)) {
-            const auto [pair, is_new_tc] = channel_state->image_views.try_emplace(descriptor);
+    const auto* descriptor = prepared ? table.ReadIfChangedPrepared(*gpu_memory, index)
+                                      : table.ReadIfChanged(*gpu_memory, index);
+    if (descriptor != nullptr) {
+        if (IsValidEntry(*gpu_memory, *descriptor)) {
+            const auto [pair, is_new_tc] = channel_state->image_views.try_emplace(*descriptor);
             if (is_new_tc)
-                pair->second = CreateImageView(descriptor);
+                pair->second = CreateImageView(*descriptor);
             PrepareImageView(pair->second, false, false);
             table.bound_ids[index] = pair->second;
             return pair->second;

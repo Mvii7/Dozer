@@ -73,6 +73,19 @@ public:
         return mapping_epoch.load(std::memory_order_acquire);
     }
 
+    /// Changes whenever either GPU page tables or device memory translations change.
+    [[nodiscard]] std::pair<u64, u64> HostPointerSerial() const noexcept {
+        return {mapping_epoch.load(std::memory_order_acquire), memory.TranslationGeneration()};
+    }
+
+    [[nodiscard]] bool CanCacheHostPages() const noexcept;
+
+    void WaitPendingWrites(GPUVAddr gpu_addr, std::size_t size) const {
+        if (pending_write_count.load(std::memory_order_acquire) != 0) {
+            WaitPendingWritesSlow(gpu_addr, size);
+        }
+    }
+
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr) const;
 
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr, std::size_t size) const;
@@ -223,11 +236,6 @@ public:
                          std::shared_ptr<std::atomic<bool>> done);
 
 private:
-    void WaitPendingWrites(GPUVAddr gpu_addr, std::size_t size) const {
-        if (pending_write_count.load(std::memory_order_acquire) != 0) [[unlikely]] {
-            WaitPendingWritesSlow(gpu_addr, size);
-        }
-    }
     void WaitPendingWritesSlow(GPUVAddr gpu_addr, std::size_t size) const;
 
     struct PendingWrite {
@@ -274,7 +282,7 @@ private:
         boost::container::small_vector<std::pair<std::conditional_t<is_gpu_address, GPUVAddr, DAddr>, std::size_t>, 32>& result) const;
 
     std::atomic<GPUVAddr> native_syncpoint_shim{};
-    std::atomic<u64> mapping_epoch{};
+    alignas(64) std::atomic<u64> mapping_epoch{};
     Core::System& system;
     MaxwellDeviceMemoryManager& memory;
 
@@ -282,6 +290,8 @@ private:
     GPUVAddr split_address;
     const u64 page_bits;
     u64 address_space_size;
+    // Kept with read-only header fields so GpuToCpuAddress does not false-share with accumulator.
+    const size_t unique_identifier;
     u64 page_size;
     u64 page_mask;
     u64 page_table_mask;
@@ -325,8 +335,7 @@ private:
 
     static constexpr size_t continuous_bits = 64;
 
-    const size_t unique_identifier;
-    VideoCommon::InvalidationAccumulator accumulator;
+    alignas(64) VideoCommon::InvalidationAccumulator accumulator;
     u64 cached_writes{};
 
     /// See NoteSkippedWrite.

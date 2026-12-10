@@ -136,11 +136,11 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                         } while (until < poll_end);
                     } else if (sync_diag) {
                         const s64 start = VideoCommon::Nx2SyncDiag::NowNs();
-                        const bool notified = wake.Sleep(std::chrono::microseconds{500});
+                        const bool notified = wake.Sleep(std::chrono::microseconds{150});
                         VideoCommon::Nx2SyncDiag::GetFront().NoteSleep(
                             static_cast<u64>(VideoCommon::Nx2SyncDiag::NowNs() - start), notified);
                     } else {
-                        wake.Sleep(std::chrono::microseconds{500});
+                        wake.Sleep(std::chrono::microseconds{150});
                     }
                     continue;
                 }
