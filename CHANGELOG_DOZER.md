@@ -8,6 +8,15 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
+- NVDEC emulation now defaults to GPU (it was CPU); the menu marks it "(Default)". A setting you
+  saved is kept.
+- Pacing sleeps run in the guest kernel by default (`PACE_GUEST_SLEEP`, `=0` for host sleeps):
+  the vi2 present thread shares emulated core 3 with the game, and a host sleep starved its
+  threads, so Bananza stepped to 20 fps after a load hitch and stayed there.
+- `MODE_PACE` is no longer set for Bananza (opt-in only), and `DK_DYN`'s vblank bypass is off
+  while VP9 video plays, so cutscenes follow the game's interval and the audio clock.
+- vi2: 31's events are kept per slot, 261 and 263 to 271 bind them (vsync or change events), 32
+  returns the slot's event, and the even commands 262 to 272 unbind.
 - A compute dispatch waits for earlier writes at the draw indirect stage on every GPU, not only AMD:
   an indirect dispatch reads its grid there.
 

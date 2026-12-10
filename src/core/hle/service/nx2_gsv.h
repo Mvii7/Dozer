@@ -1463,7 +1463,7 @@ private:
                 if (Common::Nx2SlowFrame::Enabled()) [[unlikely]] {
                     LogSlowFrame(frame, to_us(waited - entered), to_us(composited - waited));
                 }
-                if (m_pace_one && m_dk_dyn_applied) {
+                if (pace_one && m_dk_dyn_applied) {
                     m_stats.dyn_step.Add(frame);
                 }
                 // EDEN_NX2_OSD: the game time this interval stepped, for the on-screen speed.
@@ -1515,7 +1515,7 @@ private:
                     m_vsync->vrr_delayed = 0;
                     m_vsync->vrr_bottom = 0;
                 }
-                if (m_pace_one && m_dk_dyn_applied) {
+                if (pace_one && m_dk_dyn_applied) {
                     extra += fmt::format(", dynamic FPS: {} frames over 2.5 vblanks, speed "
                                          "estimate {:.3f}x",
                                          m_stats.dyn_step.capped, m_stats.dyn_step.Speed());
