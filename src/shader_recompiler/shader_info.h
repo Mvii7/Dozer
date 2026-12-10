@@ -172,6 +172,9 @@ struct StorageBufferDescriptor {
     u32 cbuf_offset;
     u32 count;
     bool is_written;
+    /// Not ~0U: the buffer's descriptor is this far into the buffer whose address is at
+    /// cbuf_index/cbuf_offset (a pointer the program loads from memory)
+    u32 indirect_offset{~0U};
 
     auto operator<=>(const StorageBufferDescriptor&) const = default;
 };

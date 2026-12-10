@@ -499,7 +499,7 @@ public:
     void UnbindGraphicsStorageBuffers(size_t stage);
 
     bool BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                   bool is_written);
+                                   bool is_written, u32 indirect_offset = ~0U);
 
     void UnbindGraphicsTextureBuffers(size_t stage);
 
@@ -509,7 +509,7 @@ public:
     void UnbindComputeStorageBuffers();
 
     void BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                  bool is_written);
+                                  bool is_written, u32 indirect_offset = ~0U);
 
     void UnbindComputeTextureBuffers();
 
@@ -839,6 +839,10 @@ private:
     void DownloadBuffersMemory(std::span<const BufferId> buffer_ids);
 
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
+
+    /// Where a storage buffer's descriptor is: in the constant buffer, or at indirect_offset in
+    /// the buffer the constant buffer points to
+    [[nodiscard]] GPUVAddr StorageDescriptorAddress(GPUVAddr cbuf_addr, u32 indirect_offset) const;
 
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
                                                bool is_written) const;

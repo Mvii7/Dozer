@@ -564,9 +564,12 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                     for (u32 word = 0; word < 4; ++word) {
                         capture_value(gpu_memory->Read<u32>(ssbo_addr + word * 4));
                     }
+                    // Its descriptor is in memory these words point to: no light draws.
+                    values_fit &= desc.indirect_offset == ~0U;
                 }
                 buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                       desc.cbuf_offset, desc.is_written);
+                                                       desc.cbuf_offset, desc.is_written,
+                                                       desc.indirect_offset);
                 ++ssbo_index;
             }
         }
@@ -890,7 +893,8 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
                         *value_it++ = gpu_memory->Read<u32>(ssbo_addr + word * 4);
                     }
                     buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                           desc.cbuf_offset, desc.is_written);
+                                                           desc.cbuf_offset, desc.is_written,
+                                                           desc.indirect_offset);
                     ++ssbo_index;
                 }
             }};
@@ -1068,9 +1072,12 @@ GraphicsPipeline::BufferHalf GraphicsPipeline::ConfigureBuffersImpl(bool is_inde
                     for (u32 word = 0; word < 4; ++word) {
                         capture_value(gpu_memory->Read<u32>(ssbo_addr + word * 4));
                     }
+                    // Its descriptor is in memory these words point to: no light draws.
+                    values_fit &= desc.indirect_offset == ~0U;
                 }
                 buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                       desc.cbuf_offset, desc.is_written);
+                                                       desc.cbuf_offset, desc.is_written,
+                                                       desc.indirect_offset);
                 ++ssbo_index;
             }
         }
@@ -1411,7 +1418,8 @@ bool GraphicsPipeline::ConfigureUniformsBuffersImpl(bool is_indexed, bool rebind
                         *value_it++ = gpu_memory->Read<u32>(ssbo_addr + word * 4);
                     }
                     buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                           desc.cbuf_offset, desc.is_written);
+                                                           desc.cbuf_offset, desc.is_written,
+                                                           desc.indirect_offset);
                     ++ssbo_index;
                 }
             }};
