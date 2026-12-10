@@ -121,14 +121,15 @@ inline u32 SpinUs() {
     return spin;
 }
 
-// EDEN_NX2_PACE_GUEST_SLEEP=1 (multicore, off by default): the vblank pacing and the hold sleep
+// EDEN_NX2_PACE_GUEST_SLEEP (multicore, on unless 0): the vblank pacing and the hold sleep
 // the vi2 service thread in the guest kernel (nx2_gsv.h passes a GuestSleeper), all but the last
 // EDEN_NX2_PACE_GUEST_TAIL_US=<0-5000> (default 1000; at least the spin) on the host as before.
 // That thread is AM's on emulated core 3: a host sleep held the core for the whole wait, the
 // game's threads there ran only between presents.
 inline bool GuestSleepOn() {
     static const bool on = [] {
-        if (!On(std::getenv("EDEN_NX2_PACE_GUEST_SLEEP"))) {
+        const char* text = std::getenv("EDEN_NX2_PACE_GUEST_SLEEP");
+        if (text != nullptr && !On(text)) {
             return false;
         }
         if (!Settings::values.use_multi_core.GetValue()) {

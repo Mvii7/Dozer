@@ -118,6 +118,9 @@ namespace Core {
 
 /// Frames the guest has presented (Switch 2 vi2 present calls); input replay is locked to it.
 extern std::atomic<u64> g_nx2_present_count;
+/// steady_clock ns of the last VP9 frame the guest's nvdec decoded (0: none yet). vi2 keeps its
+/// vblank pacing while video plays, so cutscenes stay on the audio clock.
+extern std::atomic<s64> g_nx2_vp9_decode_ns;
 /// Calls of the guest's ISelfController::SetAlbumImageOrientation. Donkey Kong Bananza makes one as
 /// its title menu comes up; unattended runs time their menu input from the first one.
 extern std::atomic<u64> g_nx2_album_count;

@@ -75,6 +75,7 @@
 namespace Core {
 
 std::atomic<u64> g_nx2_present_count{};
+std::atomic<s64> g_nx2_vp9_decode_ns{};
 std::atomic<u64> g_nx2_album_count{};
 std::atomic<u32> g_nx2_session{};
 std::atomic<bool> g_nx2_dk_dyn_applied{};
