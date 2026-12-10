@@ -8,8 +8,8 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased (Dozer)
 
-- NVDEC emulation now defaults to GPU (it was CPU); the menu marks it "(Default)". A setting you
-  saved is kept.
+- NVDEC emulation now defaults to GPU (it was CPU); the menu marks it "(Default)". Anyone on the old
+  default may move to GPU decoding.
 - Pacing sleeps run in the guest kernel by default (`PACE_GUEST_SLEEP`, `=0` for host sleeps):
   the vi2 present thread shares emulated core 3 with the game, and a host sleep starved its
   threads, so Bananza stepped to 20 fps after a load hitch and stayed there.
