@@ -30,6 +30,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
+#include "video_core/engines/kepler_compute.h"
 #include "video_core/memory_handle.h"
 #include "video_core/shader_notify.h"
 #include "video_core/texture_cache/texture_cache.h"
@@ -48,6 +49,25 @@
 
 namespace Vulkan {
 namespace {
+// The after-upscale trace: the textures and images a draw binds, as handle -> image (debug aid)
+void TraceBoundViews(TextureCache& texture_cache,
+                     std::span<const VideoCommon::ImageViewInOut> views, size_t first_fragment) {
+    std::string text;
+    for (size_t i = 0; i < views.size() && i < 32; ++i) {
+        const auto& view{views[i]};
+        text += i == first_fragment ? " | fs" : "";
+        if (!view.id || view.id == VideoCommon::NULL_IMAGE_VIEW_ID) {
+            text += fmt::format(" [{}] {:#x} null", i, view.index);
+            continue;
+        }
+        const ImageView& image_view{texture_cache.GetImageView(view.id)};
+        text += fmt::format(" [{}] {:#x} {:#x} {}x{} f{:#x}", i, view.index, image_view.gpu_addr,
+                            image_view.size.width, image_view.size.height,
+                            static_cast<u32>(image_view.format));
+    }
+    LOG_INFO(HW_GPU, "  bound:{}", text);
+}
+
 using boost::container::small_vector;
 using boost::container::static_vector;
 using Shader::ImageBufferDescriptor;
@@ -701,6 +721,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         texture_cache.FillImageViews(std::span(views.data(), views.size()), false,
                                      Spec::has_images);
     }
+    if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
+        TraceBoundViews(texture_cache, views, first_fragment_view);
+    }
 
     VideoCommon::ImageViewInOut* texture_buffer_it{views.data()};
     const auto bind_stage_info{[&](size_t stage) LAMBDA_FORCEINLINE {
@@ -1326,6 +1349,9 @@ bool GraphicsPipeline::ConfigureTexturesImpl(const StageDrawReader& in,
         Profile::Scope scope{Profile::Zone::FillImageViews};
         texture_cache.FillImageViews(std::span(views.data(), views.size()), false,
                                      Spec::has_images);
+    }
+    if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
+        TraceBoundViews(texture_cache, views, first_fragment_view);
     }
     {
         Profile::Scope scope{Profile::Zone::DescriptorAcquire};
