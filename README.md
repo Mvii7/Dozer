@@ -351,7 +351,7 @@ without a launcher; the menu program sets the recommended ones from its Tuning t
 | `MODE_PACE=2` | off | steers Bananza's 60/30/20 fps mode by holding presents (experimental) |
 | `DK_DYN=1` | off | Bananza dynamic frame rate patch, in memory (below) |
 | `DK_DYN_MIN_FPS=<n>` | 40 | the patch's lower limit |
-| `DK_DYN_NOWAIT=1` | off | experimental: with `DK_DYN`, skip the vsync function's wait (as Mario Kart World's patch) |
+| `DK_DYN_NOWAIT=0` | on | with `DK_DYN`, keep the vsync function's wait (skipped by default, as Mario Kart World's patch does) |
 | `FG_TIMED=1` | off | Optical Flow generated frames blended for the time they are shown |
 | `OSD=1` | off | game FPS, display FPS (with frame generation's multiplier) and speed in RTSS |
 | `LIGHT_DRAW`, `LIGHT_UNIFORM`, `UBO_*`, `SYNC_*`, `VERTEX_*`, `RESET_*`, ... (about 60) | **on** | per-draw shortcuts on the GPU thread; `=0` is the 2.0.0 code path, many accept `=2` to check themselves and log |
