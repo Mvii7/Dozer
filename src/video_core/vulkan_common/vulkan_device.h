@@ -1136,6 +1136,11 @@ FN_MAX_LIMIT_LIST
         return properties.driver.driverID == VK_DRIVER_ID_NVIDIA_PROPRIETARY;
     }
 
+    /// VK_NV_low_latency2 and VK_KHR_present_id were enabled (EDEN_NX2_REFLEX=1 on NVIDIA).
+    bool IsNx2ReflexEnabled() const noexcept {
+        return nx2_reflex;
+    }
+
     bool IsMoltenVK() const noexcept {
         return properties.driver.driverID == VK_DRIVER_ID_MOLTENVK;
     }
@@ -1291,6 +1296,7 @@ private:
     u64 device_access_memory{};                ///< Total size of device local memory in bytes.
     u32 sets_per_pool{};                       ///< Sets per Description Pool
     NvidiaArchitecture nvidia_arch{NvidiaArchitecture::Arch_AmpereOrNewer};
+    bool nx2_reflex{};                         ///< EDEN_NX2_REFLEX
 
     // Telemetry parameters
     std::set<std::string, std::less<>> supported_extensions; ///< Reported Vulkan extensions.

@@ -13,6 +13,7 @@
 
 #include "common/common_types.h"
 #include "common/settings_enums.h"
+#include "video_core/renderer_vulkan/nx2_reflex.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace Layout {
@@ -156,6 +157,8 @@ private:
     Scheduler& scheduler;
 
     vk::SwapchainKHR swapchain;
+    Nx2Reflex::Latency reflex;
+    u64 reflex_present_id{}; ///< The frame being presented, from reflex.BeginFrame
 
     std::size_t image_count{};
     std::vector<VkImage> images;

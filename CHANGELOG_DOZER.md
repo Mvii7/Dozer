@@ -6,6 +6,12 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Unreleased
+
+- `REFLEX=1` (experimental, off by default): NVIDIA Reflex through `VK_NV_low_latency2`. The present
+  thread sleeps where the driver asks before each frame and marks its stages, so a driver frame
+  cap acts before the frame starts. Not tested on hardware yet.
+
 ## Dozer 0.2.8 (`v0.2.8`)
 
 - `DK_DYN` also skips the wait in Bananza's vsync function (until 0.99 * interval / 60 s after the

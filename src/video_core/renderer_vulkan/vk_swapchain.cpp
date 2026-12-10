@@ -219,6 +219,7 @@ bool Swapchain::Create(
 }
 
 bool Swapchain::AcquireNextImage(bool may_flush) {
+    reflex_present_id = reflex.BeginFrame(*swapchain);
     const VkResult result = device.GetLogical().AcquireNextImageKHR(
         *swapchain, (std::numeric_limits<u64>::max)(), *present_semaphores[frame_index],
         VK_NULL_HANDLE, &image_index);
@@ -276,9 +277,15 @@ bool Swapchain::AcquireNextImage(bool may_flush) {
 
 void Swapchain::Present(VkSemaphore render_semaphore) {
     const auto present_queue{device.GetPresentQueue()};
+    const VkPresentIdKHR present_id{
+        .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR,
+        .pNext = nullptr,
+        .swapchainCount = 1,
+        .pPresentIds = &reflex_present_id,
+    };
     const VkPresentInfoKHR present_info{
         .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-        .pNext = nullptr,
+        .pNext = reflex.Ready() ? &present_id : nullptr,
         .waitSemaphoreCount = render_semaphore ? 1U : 0U,
         .pWaitSemaphores = &render_semaphore,
         .swapchainCount = 1,
@@ -286,8 +293,12 @@ void Swapchain::Present(VkSemaphore render_semaphore) {
         .pImageIndices = &image_index,
         .pResults = nullptr,
     };
+    reflex.Mark(*swapchain, reflex_present_id, VK_LATENCY_MARKER_RENDERSUBMIT_END_NV);
+    reflex.Mark(*swapchain, reflex_present_id, VK_LATENCY_MARKER_PRESENT_START_NV);
     std::scoped_lock lock{scheduler.submit_mutex};
-    switch (const VkResult result = present_queue.Present(present_info)) {
+    const VkResult result = present_queue.Present(present_info);
+    reflex.Mark(*swapchain, reflex_present_id, VK_LATENCY_MARKER_PRESENT_END_NV);
+    switch (result) {
     case VK_SUCCESS:
         break;
     case VK_SUBOPTIMAL_KHR:
@@ -398,11 +409,28 @@ void Swapchain::CreateSwapchain(const VkSurfaceCapabilitiesKHR& capabilities) {
         format_list.pNext = std::exchange(swapchain_ci.pNext, &format_list);
         swapchain_ci.flags |= VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR;
     }
+    // EDEN_NX2_REFLEX (nx2_reflex.h): the swapchain is made in low latency mode.
+    const VkSwapchainLatencyCreateInfoNV latency_ci{
+        .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV,
+        .pNext = swapchain_ci.pNext,
+        .latencyModeEnable = VK_TRUE,
+    };
+    if (Nx2Reflex::Latency::Usable(device)) {
+        if (!reflex.Ready()) {
+            reflex.Init(device);
+        }
+        if (reflex.Ready()) {
+            swapchain_ci.pNext = &latency_ci;
+        }
+    }
     // Request the size again to reduce the possibility of a TOCTOU race condition.
     const auto updated_capabilities = physical_device.GetSurfaceCapabilitiesKHR(VkSurfaceKHR(surface));
     swapchain_ci.imageExtent = ChooseSwapExtent(updated_capabilities, width, height);
     // Don't add code within this and the swapchain creation.
     swapchain = device.GetLogical().CreateSwapchainKHR(swapchain_ci);
+    if (swapchain_ci.pNext == &latency_ci) {
+        reflex.Enable(*swapchain);
+    }
 
     extent = swapchain_ci.imageExtent;
 

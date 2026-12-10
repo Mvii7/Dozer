@@ -771,6 +771,22 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
                                VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
     }
 
+    // EDEN_NX2_REFLEX=1 (nx2_reflex.h): VK_NV_low_latency2 needs present ids.
+    VkPhysicalDevicePresentIdFeaturesKHR present_id_features{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
+        .pNext = const_cast<void*>(first_next),
+        .presentId = VK_TRUE,
+    };
+    if (const char* reflex = std::getenv("EDEN_NX2_REFLEX");
+        reflex != nullptr && reflex[0] == '1' && is_nvidia &&
+        supported_extensions.contains(VK_NV_LOW_LATENCY_2_EXTENSION_NAME) &&
+        supported_extensions.contains(VK_KHR_PRESENT_ID_EXTENSION_NAME)) {
+        loaded_extensions.insert(VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+        loaded_extensions.insert(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+        first_next = &present_id_features;
+        nx2_reflex = true;
+    }
+
     logical = vk::Device::Create(physical, queue_cis, ExtensionListForVulkan(loaded_extensions), first_next, dld);
 
     graphics_queue = logical.GetQueue(graphics_family);
