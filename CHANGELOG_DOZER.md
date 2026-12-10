@@ -6,7 +6,7 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
-## Unreleased (Dozer)
+## Dozer 0.2.8 (`v0.2.8`)
 
 - NVDEC emulation now defaults to GPU (it was CPU); the menu marks it "(Default)". Anyone on the old
   default may move to GPU decoding.
@@ -19,6 +19,19 @@ and `=0` brings back the 2.0.0 code path.
   returns the slot's event, and the even commands 262 to 272 unbind.
 - A compute dispatch waits for earlier writes at the draw indirect stage on every GPU, not only AMD:
   an indirect dispatch reads its grid there.
+- `EDEN_NX2_TEXTURE_MEMO` (on; `=0` off): each pipeline remembers its sampled texture views and
+  samplers. A full graphics draw whose texture handles are unchanged skips reading the handles
+  and resolving the views again. The entries are checked against the handle addresses, the
+  descriptor bytes, the bound ids, and the mapping and sparse backing epochs before reuse.
+  No after numbers yet. Safe turns it off.
+- The Duskbloods Network Test logs in online again. Three things were missing: `TCP_NODELAY` and
+  `SO_REUSEADDR` set on a socket now read back (the game closed any socket whose read-back was
+  empty), `bsd` implements `RecvMMsg`, `SendMMsg`, `EventFd` and `Read` (an eventfd used to share
+  fd 0 with the first real socket), and `ssl:s` implements `CreateContext`, `CreateContextForSystem`,
+  `GetCertificates`, `GetCertificateBufSize` and `SetInterfaceVersion`, keeping the socket after
+  `SetSocketDescriptor` so the handshake can run.
+- BCAT: delivery cache file names such as `regulation_nt_0_900.bin` are accepted. They were
+  rejected because they were checked as directory names.
 
 ## Dozer 0.2.7 (`v0.2.7`)
 
