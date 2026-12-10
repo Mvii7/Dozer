@@ -53,6 +53,57 @@ struct Result {
     size_t vblank_wait_matches{};
 };
 
+/// The vsync function's b.lo (word index), found by the words around it; `matches` counts them.
+inline size_t FindVblankWait(const u8* code, size_t count, size_t& matches) {
+    const auto word = [code](size_t index) {
+        u32 value;
+        std::memcpy(&value, code + index * sizeof(u32), sizeof(value));
+        return value;
+    };
+    size_t site = 0;
+    matches = 0;
+    for (size_t i = 0; i + 4 < count; ++i) {
+        if (word(i) == WaitLoadInterval && word(i + 1) == WaitCompare &&
+            (word(i + 2) & 0xFF00001F) == 0x54000003 && word(i + 4) == Mov60) { // b.lo
+            site = i + 2;
+            ++matches;
+        }
+    }
+    return site;
+}
+
+/// b.lo's imm19 (bits 5-23, in words) is the unconditional branch's imm26.
+constexpr u32 Unconditional(u32 b_lo) {
+    const s32 offset = static_cast<s32>(b_lo << 8) >> 13;
+    return 0x14000000U | (static_cast<u32>(offset) & 0x03FFFFFFU);
+}
+
+struct WaitResult {
+    bool applied{};
+    size_t site{};
+    size_t matches{};
+};
+
+/// Only the vblank wait, for another game that shares the vsync function (Bananza's, behind
+/// EDEN_NX2_DK_DYN_NOWAIT). Nothing is changed unless it matches exactly once.
+inline WaitResult SkipVblankWait(std::span<u8> text, u32 text_size) {
+    WaitResult result{};
+    if (text.size() < text_size) {
+        return result;
+    }
+    u8* const code = text.data();
+    result.site = FindVblankWait(code, text_size / sizeof(u32), result.matches);
+    if (result.matches != 1) {
+        return result;
+    }
+    u32 value;
+    std::memcpy(&value, code + result.site * sizeof(u32), sizeof(value));
+    value = Unconditional(value);
+    std::memcpy(code + result.site * sizeof(u32), &value, sizeof(value));
+    result.applied = true;
+    return result;
+}
+
 /// `text` starts at the text segment; `text_size` is its size in the NSO header.
 inline Result Apply(std::span<u8> text, u32 text_size) {
     Result result{};
@@ -92,22 +143,14 @@ inline Result Apply(std::span<u8> text, u32 text_size) {
             }
         }
     }
-    for (size_t i = 0; i + 4 < count; ++i) {
-        if (word(i) == WaitLoadInterval && word(i + 1) == WaitCompare &&
-            (word(i + 2) & 0xFF00001F) == 0x54000003 && word(i + 4) == Mov60) { // b.lo
-            result.vblank_wait = i + 2;
-            ++result.vblank_wait_matches;
-        }
-    }
+    result.vblank_wait = FindVblankWait(code, count, result.vblank_wait_matches);
     if (result.mode_matches != 1 || result.frame_time_matches != 1 ||
         result.vblank_wait_matches != 1) {
         return result;
     }
     put(result.mode, ModeSet);
     put(result.frame_time, FrameWholeTime | (word(result.frame_time) & 0x1F));
-    // b.lo's imm19 (bits 5-23, in words) is the unconditional branch's imm26.
-    const s32 offset = static_cast<s32>(word(result.vblank_wait) << 8) >> 13;
-    put(result.vblank_wait, 0x14000000U | (static_cast<u32>(offset) & 0x03FFFFFFU));
+    put(result.vblank_wait, Unconditional(word(result.vblank_wait)));
     result.applied = true;
     return result;
 }

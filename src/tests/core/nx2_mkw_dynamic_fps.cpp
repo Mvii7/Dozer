@@ -123,3 +123,29 @@ TEST_CASE("Nx2MkwDynamicFps: a text segment larger than the span is refused", "[
     text.PutAll();
     REQUIRE(!Apply(text.Bytes().first(TextSize / 2), TextSize).applied);
 }
+
+TEST_CASE("Nx2MkwDynamicFps: SkipVblankWait changes only the wait", "[core]") {
+    Text text;
+    text.PutWait(Wait);
+    const auto before = text.words;
+    const auto result = SkipVblankWait(text.Bytes(), TextSize);
+    REQUIRE(result.applied);
+    REQUIRE(result.site == Wait + 2);
+    REQUIRE(text.words[Wait + 2] == (0x14000000U | WaitSkip));
+    text.words[Wait + 2] = before[Wait + 2];
+    REQUIRE(text.words == before);
+}
+
+TEST_CASE("Nx2MkwDynamicFps: SkipVblankWait needs exactly one match", "[core]") {
+    Text none;
+    const auto before = none.words;
+    REQUIRE(!SkipVblankWait(none.Bytes(), TextSize).applied);
+    REQUIRE(none.words == before);
+    Text two;
+    two.PutWait(Wait);
+    two.PutWait(0x900);
+    const auto result = SkipVblankWait(two.Bytes(), TextSize);
+    REQUIRE(!result.applied);
+    REQUIRE(result.matches == 2);
+    REQUIRE(!SkipVblankWait(two.Bytes().first(TextSize / 2), TextSize).applied);
+}
