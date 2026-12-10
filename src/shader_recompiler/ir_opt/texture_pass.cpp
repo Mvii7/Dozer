@@ -21,6 +21,7 @@
 #include "shader_recompiler/frontend/ir/breadth_first_search.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/host_translate_info.h"
+#include "shader_recompiler/ir_opt/carried_value.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/shader_info.h"
 
@@ -655,37 +656,6 @@ std::optional<std::pair<IR::Value, u32>> SplitConstantAdd(const IR::Value& value
 
 // A handle read from GPU memory at a pointer in a constant buffer plus a constant, as a storage
 // buffer word (what GlobalMemoryToStorageBufferPass makes of the load) or a global load.
-/// The one value a chain of phis carries, when every operand is that value or another of them (a
-/// handle kept in a register through a loop)
-IR::Value ResolveCarriedValue(const IR::Value& value) {
-    const IR::Value resolved{value.Resolve()};
-    if (resolved.IsImmediate() || resolved.InstRecursive()->GetOpcode() != IR::Opcode::Phi) {
-        return resolved;
-    }
-    std::unordered_set<const IR::Inst*> phis;
-    std::vector<const IR::Inst*> pending{resolved.InstRecursive()};
-    std::optional<IR::Value> carried;
-    while (!pending.empty()) {
-        const IR::Inst* const phi{pending.back()};
-        pending.pop_back();
-        if (!phis.insert(phi).second) {
-            continue;
-        }
-        for (size_t arg = 0; arg < phi->NumArgs(); ++arg) {
-            const IR::Value operand{phi->Arg(arg).Resolve()};
-            if (!operand.IsImmediate() && operand.InstRecursive()->GetOpcode() == IR::Opcode::Phi) {
-                pending.push_back(operand.InstRecursive());
-                continue;
-            }
-            if (operand.IsImmediate() || (carried && carried->InstRecursive() != operand.InstRecursive())) {
-                return resolved;
-            }
-            carried = operand;
-        }
-    }
-    return carried ? *carried : resolved;
-}
-
 std::optional<ConstBufferAddr> TrackMemoryHandle(const IR::Value& handle) {
     const IR::Value resolved{ResolveCarriedValue(handle)};
     if (resolved.IsImmediate()) {

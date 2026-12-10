@@ -17,6 +17,7 @@
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/ir/value.h"
 #include "shader_recompiler/host_translate_info.h"
+#include "shader_recompiler/ir_opt/carried_value.h"
 #include "shader_recompiler/ir_opt/passes.h"
 
 namespace Shader::Optimization {
@@ -467,7 +468,12 @@ std::optional<IndirectAddr> TrackIndirect(IR::Inst& inst, const LowAddrInfo& low
     if (!load_addr || load_addr->value.IsImmediate()) {
         return std::nullopt;
     }
-    const IR::Inst* cbuf{load_addr->value.InstRecursive()};
+    // A loop can keep the table's address in a register
+    const IR::Value table_addr{ResolveCarriedValue(load_addr->value)};
+    if (table_addr.IsImmediate()) {
+        return std::nullopt;
+    }
+    const IR::Inst* cbuf{table_addr.InstRecursive()};
     u32 element_index{0};
     if (cbuf->GetOpcode() == IR::Opcode::CompositeExtractU32x2 && cbuf->Arg(1).IsImmediate() &&
         !cbuf->Arg(0).IsImmediate()) {
@@ -488,7 +494,7 @@ std::optional<IndirectAddr> TrackIndirect(IR::Inst& inst, const LowAddrInfo& low
         // The table's address is itself loaded from a table
         IR::Inst* const table_load{load};
         const std::optional<IndirectAddr> table{TrackIndirect(*table_load, *load_addr, true)};
-        if (!table || load_addr->value.InstRecursive() != table->base.InstRecursive()) {
+        if (!table || table_addr.InstRecursive() != table->base.InstRecursive()) {
             return std::nullopt;
         }
         IndirectAddr result{*table};
