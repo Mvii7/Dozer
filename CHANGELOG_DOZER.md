@@ -6,6 +6,17 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Unreleased
+
+- **NVIDIA Reflex** setting (Graphics, Advanced, per game too; shown with an NVIDIA GPU): Off, On (the default) or
+  On + Boost, through `VK_NV_low_latency2`. Each guest frame begins with a sleep where the driver
+  asks (the GPU thread, holding the guest back), carries a present id through its queue
+  submissions and present, and has its stages marked, so a driver frame cap acts before the frame
+  starts.
+  `EDEN_NX2_REFLEX=0/1/2` overrides it. Needs a restart.
+- **FPS Limit** setting under it (0, no limit, by default; grayed out while Reflex is Off): a
+  frame cap held where the Reflex sleep is, counted from the previous frame's start, so it applies live.
+
 ## Dozer 0.2.8 (`v0.2.8`)
 
 - `DK_DYN` also skips the wait in Bananza's vsync function (until 0.99 * interval / 60 s after the

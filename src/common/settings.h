@@ -637,6 +637,17 @@ struct Values {
                                                   true,
                                                   true};
 
+    SwitchableSetting<NvidiaReflex> nvidia_reflex{linkage, NvidiaReflex::On, "nvidia_reflex",
+                                                  Category::RendererAdvanced};
+
+    SwitchableSetting<u32, true> nvidia_reflex_fps_limit{linkage,
+                                                         0,
+                                                         0,
+                                                         1000,
+                                                         "nvidia_reflex_fps_limit",
+                                                         Category::RendererAdvanced,
+                                                         Specialization::Countable};
+
 #ifdef __ANDROID__
     SwitchableSetting<bool> use_optimized_vertex_buffers{linkage,
                                                  false,

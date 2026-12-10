@@ -391,6 +391,19 @@
 # at 30 fps); play was smoother with it skipped, frame statistics did not differ.
 #EDEN_NX2_DK_DYN_NOWAIT=0
 
+# --- NVIDIA Reflex (video_core/renderer_vulkan/nx2_reflex.h) ---
+# The NVIDIA Reflex setting (Graphics, Advanced; per game too; shown with an NVIDIA GPU) is Off,
+# On (the default) or On + Boost. REFLEX=0/1/2 overrides it (off / On / On + Boost). On NVIDIA's driver it uses
+# VK_NV_low_latency2: each guest frame begins with a sleep where the driver asks (the GPU thread,
+# which holds the guest back), carries a present id through its queue submissions and its present,
+# and has its stages marked, so a driver or NVCP frame cap acts before the frame starts instead of
+# at present (for frame generation such as Smooth Motion on a capped rate). Boost keeps the GPU at
+# higher clocks: more power, little gain when the GPU is not the limit. Needs a restart; nothing
+# happens without the extension. The FPS Limit setting under it (0: none, grayed out while
+# Reflex is Off) keeps frame starts at least 1/limit apart, counted from the previous frame's
+# start (the guest's own pacing is inside it); it applies live. Below 60 it drifts VP9 video from audio.
+#EDEN_NX2_REFLEX=1
+
 # --- Donkey Kong Bananza foliage (game-specific; core/loader/nx2_dk_foliage.h) ---
 # DK_FOLIAGE_OFF=1: as Bananza's RomFS is read, its foliage settings files (ClusteredRendering) get
 # no dynamic placement, a draw distance of nothing per model and draw caps of 1 (a mod layer made

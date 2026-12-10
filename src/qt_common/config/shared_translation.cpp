@@ -311,6 +311,15 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
     INSERT(Settings, enable_buffer_history, tr("Enable buffer history"),
            tr("Enables access to previous buffer states.\nThis option may improve rendering "
               "quality and performance consistency in some games."));
+    INSERT(Settings, nvidia_reflex, tr("NVIDIA Reflex:"),
+           tr("Reduces the delay between frames when a frame cap or frame generation is used.\n"
+              "NVIDIA GPUs only. Takes effect after a restart.\n"
+              "On + Boost keeps the GPU at higher clocks, which uses more power and helps "
+              "little when the GPU is not the limit."));
+    INSERT(Settings, nvidia_reflex_fps_limit, tr("FPS Limit:"),
+           tr("Caps the frame rate in the Reflex sleep, which adds less delay than an external "
+              "cap. 0 is no limit.\nNeeds NVIDIA Reflex on.\n"
+              "Games that play video by frame count drift out of sync with the audio below 60."));
     INSERT(Settings, fix_bloom_effects, tr("Fix bloom effects"), tr("Removes bloom in Burnout."));
 
     // Renderer (Extensions)
@@ -499,6 +508,12 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                               PAIR(NvdecEmulation, Off, tr("No Video Output")),
                               PAIR(NvdecEmulation, Cpu, tr("CPU Video Decoding")),
                               PAIR(NvdecEmulation, Gpu, tr("GPU Video Decoding (Default)")),
+                          }});
+    translations->insert({Settings::EnumMetadata<Settings::NvidiaReflex>::Index(),
+                          {
+                              PAIR(NvidiaReflex, Off, tr("Off")),
+                              PAIR(NvidiaReflex, On, tr("On")),
+                              PAIR(NvidiaReflex, OnBoost, tr("On + Boost")),
                           }});
     translations->insert(
         {Settings::EnumMetadata<Settings::ResolutionSetup>::Index(),
