@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <limits>
 #include <mutex>
@@ -32,9 +33,23 @@ std::vector<Surface> pending;
 std::string label;
 u32 sequence{};
 
-const char* Directory() {
-    static const char* const directory = std::getenv("EDEN_NX2_TRACE_DUMP");
-    return directory;
+const std::filesystem::path* Directory() {
+    static const std::optional<std::filesystem::path> directory =
+        []() -> std::optional<std::filesystem::path> {
+        const char* const value = std::getenv("EDEN_NX2_TRACE_DUMP");
+        if (value == nullptr) {
+            return std::nullopt;
+        }
+        std::string text{value};
+        std::erase(text, '"');
+        std::filesystem::path path{text};
+        std::error_code error;
+        std::filesystem::create_directories(path, error);
+        LOG_INFO(HW_GPU, "Pass dump: writing to {}{}", std::filesystem::absolute(path, error).string(),
+                 error ? fmt::format(" (cannot create it: {})", error.message()) : "");
+        return path;
+    }();
+    return directory ? &*directory : nullptr;
 }
 
 float Half(u32 bits) {
@@ -192,9 +207,9 @@ void Dump(VideoCore::RasterizerInterface& rasterizer, Tegra::MemoryManager& memo
             rgb[i * 3 + c] = static_cast<u8>(std::clamp(v, 0.0, 1.0) * 255.0 + 0.5);
         }
     }
-    const std::string file =
-        fmt::format("{}/{:04}_{}_{:x}_{}x{}_f{}.png", Directory(), index, name, surface.address,
-                    surface.width, surface.height, static_cast<u32>(surface.format));
+    const std::filesystem::path file =
+        *Directory() / fmt::format("{:04}_{}_{:x}_{}x{}_f{}.png", index, name, surface.address,
+                                   surface.width, surface.height, static_cast<u32>(surface.format));
     std::vector<u8> png;
     stbi_write_png_to_func(
         [](void* context, void* data, int length) {
@@ -203,8 +218,11 @@ void Dump(VideoCore::RasterizerInterface& rasterizer, Tegra::MemoryManager& memo
         },
         &png, static_cast<int>(out_w), static_cast<int>(out_h), 3, rgb.data(),
         static_cast<int>(out_w * 3));
-    std::ofstream(file, std::ios::binary)
-        .write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    std::ofstream out(file, std::ios::binary);
+    out.write(reinterpret_cast<const char*>(png.data()), static_cast<std::streamsize>(png.size()));
+    if (!out) {
+        LOG_WARNING(HW_GPU, "Pass dump: cannot write {}", file.string());
+    }
     LOG_INFO(HW_GPU,
              "Pass dump {:04} {}: {:#x} {}x{} format {}: mean {:.4g} {:.4g} {:.4g} {:.4g}, max {:.4g} "
              "{:.4g} {:.4g} {:.4g}, {} NaN/inf of {}",
