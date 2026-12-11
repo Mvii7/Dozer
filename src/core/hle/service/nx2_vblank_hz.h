@@ -5,9 +5,9 @@
 
 #include "common/common_types.h"
 
-// The vblank rate of a Switch 2 game's vi2 session (nx2_gsv.h): the vsync events and the 60 Hz
-// pacing grid tick at it, so a game capped below 60 is told its real rate (a cutscene paced by
-// vblanks stays with its audio). EDEN_NX2_VSYNC_HZ sets it; else the FPS Limit setting (NVIDIA
+// The vblank rate of a Switch 2 game's vi2 session (nx2_gsv.h): the vsync events tick at it, so a
+// game capped below 60 starts its frames at its real rate (a cutscene paced by them stays with its
+// audio). The pacing grid stays at 60 Hz: with it at the rate too, it was worse. EDEN_NX2_VSYNC_HZ sets it; else the FPS Limit setting (NVIDIA
 // Reflex on) when it is 20-60; else 60 Hz as before. src/tests/core/nx2_vblank_hz.cpp.
 namespace Service::Nx2VblankHz {
 

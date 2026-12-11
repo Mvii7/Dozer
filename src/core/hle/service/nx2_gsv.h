@@ -1647,9 +1647,6 @@ private:
             }
             m_rate = rate;
         }
-        if (rate == 0) {
-            rate = VblankHz();
-        }
         const long long period = Nx2PresentRate::VblankNs(rate, Settings::SpeedLimit());
         // The grid reads CoreTiming's clock, the wall clock only with multicore (single core: the
         // guest's ticks, which a sleep here does not advance): otherwise the pacing below.
