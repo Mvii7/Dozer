@@ -1649,8 +1649,9 @@ private:
             m_next_vblank = now;
         } else if (now < m_next_vblank) {
             if (VideoCommon::Nx2ModePace::GuestSleepOn() && Vp9Playing()) {
-                // While a VP9 movie plays the whole wait sleeps in the guest kernel, no host tail
-                // or spin on the core (as Lichii's pacing does): MKW's 1440p movies decoded at 0.75x.
+                // While a VP9 movie plays the whole wait sleeps in the guest kernel, no host
+                // tail or spin on the core (as Lichii's pacing does): MKW's 1440p movies
+                // decoded at 0.75x.
                 VideoCommon::Nx2ModePace::SleepUntil(m_next_vblank, 0U, &m_guest_sleeper, 0U);
             } else {
                 VideoCommon::Nx2ModePace::SleepUntil(m_next_vblank, GuestSleeperOrNull());
