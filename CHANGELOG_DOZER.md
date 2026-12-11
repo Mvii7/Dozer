@@ -22,9 +22,9 @@ and `=0` brings back the 2.0.0 code path.
   starts.
   `EDEN_NX2_REFLEX=0/1/2` overrides it. Needs a restart.
 - **FPS Limit** setting under it (0, no limit, by default; grayed out while Reflex is Off): a
-  frame cap held where the Reflex sleep is, counted from the previous frame's start, so it is set before the game starts (the dialog locks it while a game runs).
-- A Switch 2 game's vblank rate follows an FPS Limit of 20-60 (the vsync events tick at it, read when
-  the game starts; the pacing grid stays at 60 Hz), so a capped cutscene stays with its audio.
+  frame cap held where the Reflex sleep is, counted from the previous frame's start, and it can be changed while a game runs.
+- A Switch 2 game's vblank rate follows an FPS Limit of 20-60 (the vsync events tick at it, read again
+  on every tick; the pacing grid stays at 60 Hz), so a capped cutscene stays with its audio.
   `EDEN_NX2_VSYNC_HZ` sets it instead; above 60 stays at 60 Hz. Both stay on while a VP9 video
   plays (some games play videos during gameplay).
 

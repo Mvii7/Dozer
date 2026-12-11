@@ -3151,18 +3151,16 @@ private:
         if (!m_vsync_timer) {
             m_vsync_timer = Core::Timing::CreateEvent(
                 "nx2:vi2 vsync",
-                [vsync_state = m_vsync, &system = system, vblank_hz = VblankHz()](
+                [vsync_state = m_vsync, &system = system](
                     s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
                     std::scoped_lock lk{vsync_state->mutex};
                     VblankLocked(*vsync_state, system);
-                    if (vblank_hz == 0) {
-                        return std::nullopt;
-                    }
-                    return std::chrono::nanoseconds{1'000'000'000LL / vblank_hz};
+                    const u32 hz = VblankHz();
+                    return std::chrono::nanoseconds{1'000'000'000LL / (hz != 0 ? hz : 60)};
                 });
             // The game starts frames on this event, so a frame that misses a 60 Hz tick idles until
-            // the next one: it ticks at the session's vblank rate (EDEN_NX2_VSYNC_HZ, the FPS
-            // Limit), read when the session starts.
+            // the next one: it ticks at the vblank rate (EDEN_NX2_VSYNC_HZ, the FPS Limit), which
+            // the timer reads again on every tick.
             const u32 vblank_hz = VblankHz();
             if (vblank_hz != 0) {
                 LOG_INFO(Service, "nx2:vi2 vblank rate {} Hz", vblank_hz);
