@@ -23,6 +23,7 @@
 
 #include <fmt/format.h>
 
+#include "video_core/nx2_high_parts.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
 #include "common/assert.h"
@@ -2494,7 +2495,7 @@ bool RasterizerVulkan::MustFlushRegion(DAddr addr, u64 size, VideoCommon::CacheT
             return true;
         }
     }
-    if (!Settings::IsGPULevelHigh()) {
+    if (!VideoCommon::HighPartOn(VideoCommon::HighPart::TextureFlush)) {
         return false;
     }
     if (True(which & VideoCommon::CacheType::TextureCache)) {
@@ -2922,7 +2923,7 @@ void RasterizerVulkan::ReleaseFences(bool force) {
 
 void RasterizerVulkan::FlushAndInvalidateRegion(DAddr addr, u64 size,
                                                 VideoCommon::CacheType which) {
-    if (Settings::IsGPULevelHigh()) {
+    if (VideoCommon::HighPartOn(VideoCommon::HighPart::TextureFlush)) {
         FlushRegion(addr, size, which);
     }
     InvalidateRegion(addr, size, which);
@@ -5942,7 +5943,7 @@ bool RasterizerVulkan::MustFlushRegionB(DAddr addr, u64 size, VideoCommon::Cache
             return true;
         }
     }
-    if (!Settings::IsGPULevelHigh() || False(which & VideoCommon::CacheType::TextureCache)) {
+    if (!VideoCommon::HighPartOn(VideoCommon::HighPart::TextureFlush) || False(which & VideoCommon::CacheType::TextureCache)) {
         return false;
     }
     const DAddr begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
