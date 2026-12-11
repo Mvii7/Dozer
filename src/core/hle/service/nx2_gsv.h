@@ -2446,7 +2446,7 @@ private:
     bool m_pace_one{};
 
     // True while nvdec decodes VP9 (a frame within the last 100 ms): the vblank pacing sleeps
-    // wholly in the guest kernel, and the vsync rate and the FPS limit are off, then.
+    // wholly in the guest kernel then.
     static bool Vp9Playing() {
         return Core::Nx2Vp9Playing();
     }
@@ -3142,9 +3142,7 @@ private:
                     if (vblank_hz == 0) {
                         return std::nullopt;
                     }
-                    // 60 Hz while a VP9 cutscene plays, the rate otherwise
-                    return std::chrono::nanoseconds{
-                        1'000'000'000LL / (Core::Nx2Vp9Playing() ? 60 : vblank_hz)};
+                    return std::chrono::nanoseconds{1'000'000'000LL / vblank_hz};
                 });
             // The game starts frames on this event, so a frame that misses a 60 Hz tick idles until
             // the next one: it ticks at the session's vblank rate (EDEN_NX2_VSYNC_HZ, the FPS

@@ -13,7 +13,6 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/nx2_reflex_active.h"
-#include "core/nx2_vp9_playing.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -184,17 +183,10 @@ private:
     }
 
     /// The FPS limit setting: frames start at least 1 / limit apart, counted from the previous
-    /// frame's start, so the guest's own pacing is inside the interval and not added to it. Not
-    /// while a VP9 cutscene plays.
+    /// frame's start, so the guest's own pacing is inside the interval and not added to it.
     void LimitFps() {
         using Clock = std::chrono::steady_clock;
-        const bool video = Core::Nx2Vp9Playing();
-        if (video != limit_off) {
-            limit_off = video;
-            LOG_INFO(Render_Vulkan, "NVIDIA Reflex: FPS limit {} (VP9 playback)",
-                     video ? "off" : "on again");
-        }
-        const u32 fps = video ? 0 : FpsLimit();
+        const u32 fps = FpsLimit();
         if (fps != 0 && last_start != Clock::time_point{}) {
             const auto target = last_start + std::chrono::microseconds{1'000'000 / fps};
             constexpr auto spin = std::chrono::milliseconds{1};
@@ -227,7 +219,6 @@ private:
     PFN_vkSetLatencySleepModeNV set_sleep_mode{};
     PFN_vkLatencySleepNV sleep{};
     std::chrono::steady_clock::time_point last_start{};
-    bool limit_off{};
     u32 sleep_frames{};
     s64 sleep_total_us{};
     s64 sleep_max_us{};
