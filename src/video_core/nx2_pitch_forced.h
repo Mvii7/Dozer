@@ -25,7 +25,7 @@ namespace VideoCommon::Nx2Reactive {
 
 /// Whether a pitch linear image is made forced_flushed (ImageInfo's constructors).
 [[nodiscard]] inline bool ForcePitchLinear() noexcept {
-    return PitchLinearForced(Settings::ReactiveFlushing(),
+    return PitchLinearForced(Settings::values.use_reactive_flushing.GetValue(),
                              PitchForcedSwitch());
 }
 

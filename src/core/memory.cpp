@@ -528,7 +528,7 @@ struct Memory::Impl {
         if (current_page_table->fastmem_arena) {
             trap_lock.lock();
             Common::MemoryPermission perm{};
-            if (!Settings::ReactiveFlushing() || !cached) {
+            if (!Settings::values.use_reactive_flushing.GetValue() || !cached) {
                 perm |= Common::MemoryPermission::Read;
             }
             if (!cached) {
@@ -623,7 +623,7 @@ struct Memory::Impl {
             return value != nullptr && value[0] == '0';
         }();
         return !disabled && current_page_table->fastmem_arena &&
-               !Settings::ReactiveFlushing() &&
+               !Settings::values.use_reactive_flushing.GetValue() &&
                Settings::values.cpu_backend.GetValue() != Settings::CpuBackend::Nce;
     }
 

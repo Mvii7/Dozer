@@ -580,7 +580,7 @@ public:
             const char* value = std::getenv("EDEN_NX2_READ_TRAPS");
             return value != nullptr && value[0] == '0';
         }();
-        return !disabled && !Settings::ReactiveFlushing() &&
+        return !disabled && !Settings::values.use_reactive_flushing.GetValue() &&
                !AsyncBufferDownloads();
     }
 
@@ -1131,7 +1131,7 @@ private:
         namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
         return AsyncReadback::EarlySkipCopyBack() &&
                (ReadTrapsActive() || (AsyncReadback::RxReadback() &&
-                                      Settings::ReactiveFlushing()));
+                                      Settings::values.use_reactive_flushing.GetValue()));
     }
 
     /// Traps the guest CPU's next read of these pages (ReadTrapsActive). Its flush notes the

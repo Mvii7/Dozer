@@ -1051,7 +1051,7 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
     const char* read_traps = Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_TRAPS");
     config.fastmem_read_faults_transient =
         config.fastmem_pointer.has_value() && (read_traps == nullptr || read_traps[0] != '0') &&
-        !Settings::ReactiveFlushing() &&
+        !Settings::values.use_reactive_flushing.GetValue() &&
         Common::Nx2Reactive::TrapFaultsKeepFastmem();
 #if defined(ARCHITECTURE_x86_64)
     // x86-64 host code generation options; Paranoid keeps dynarmic's defaults.

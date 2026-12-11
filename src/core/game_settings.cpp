@@ -122,15 +122,9 @@ EnvironmentInfo DetectEnvironment(const VideoCore::RendererBase& renderer) {
 void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& renderer) {
     const auto env = DetectEnvironment(renderer);
 
-    Settings::values.force_reactive_flushing = false;
     switch (static_cast<TitleID>(program_id)) {
         case TitleID::NinjaGaidenRagebound:
             Settings::values.use_squashed_iterated_blend = true;
-            break;
-        case TitleID::DuskbloodsNetworkTest:
-            // The game reads values its GPU passes wrote back on the CPU (from Lichii). Without
-            // reactive flushing it reads stale ones: parts of characters pop in and out.
-            Settings::values.force_reactive_flushing = true;
             break;
         default:
             break;
