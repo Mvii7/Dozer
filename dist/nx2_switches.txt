@@ -115,9 +115,6 @@
 #EDEN_NX2_VI2_REPLY=104:1,0,0
 # pace by the swap interval word's refresh rate too (needs EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4)
 #EDEN_NX2_PRESENT_RATE=1
-# the vi2 session's vblank rate in Hz (the vsync events; the pacing grid stays at 60 Hz): by default 60, or
-# the FPS Limit setting when it is 20-60 with NVIDIA Reflex running; read when the game starts
-#EDEN_NX2_VSYNC_HZ=57
 # MEM_OP_D MEMBAR and WaitForIdle record a real memory barrier (H1 experiment)
 #EDEN_NX2_MEMBAR=1
 # root table 0 (3D 0x504/0x508) and bank 17: log only / keep the game's tables (H1 experiment)
@@ -404,8 +401,8 @@
 # higher clocks: more power, little gain when the GPU is not the limit. Needs a restart; nothing
 # happens without the extension. The FPS Limit setting under it (0: none, grayed out while
 # Reflex is Off) keeps frame starts at least 1/limit apart, counted from the previous frame's
-# start (the guest's own pacing is inside it); it is locked while a game runs. It and the vsync
-# rate above are off while a VP9 cutscene plays (a decoded frame in the last 100 ms). Below 60 it drifts VP9 video from audio.
+# start (the guest's own pacing is inside it); it is locked while a game runs. It is off while a VP9 cutscene plays (a
+# decoded frame in the last 100 ms), so the video stays with the audio.
 #EDEN_NX2_REFLEX=1
 
 # --- Donkey Kong Bananza foliage (game-specific; core/loader/nx2_dk_foliage.h) ---

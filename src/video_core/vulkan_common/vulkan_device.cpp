@@ -28,7 +28,6 @@
 #include "common/settings.h"
 #include "common/settings_enums.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
-#include "common/nx2_reflex_active.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/vulkan_common/vma.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -787,7 +786,6 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         first_next = &present_id_features;
         nx2_reflex = true;
     }
-    Common::nx2_reflex_active.store(nx2_reflex);
 
     logical = vk::Device::Create(physical, queue_cis, ExtensionListForVulkan(loaded_extensions), first_next, dld);
 
