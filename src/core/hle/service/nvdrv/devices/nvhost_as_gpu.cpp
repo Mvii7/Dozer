@@ -207,6 +207,16 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
         }
         smmu.Map(device_address, cpu_address, size, session->asid, true);
     }
+    if (size >= (16ULL << 20)) {
+        static u32 reported{};
+        if (reported++ < 64) {
+            LOG_INFO(Service_NVDRV,
+                     "Switch 2 GPU mapping {:#x}-{:#x} -> CPU {:#x}, device {:#x}-{:#x} ({})",
+                     gpu_address, gpu_address + size, cpu_address, device_address,
+                     device_address + size,
+                     heap ? "heap" : reused ? "reused" : "allocated");
+        }
+    }
     nx2_device_ranges[{cpu_address, size}] = {device_address, heap};
     Nx2GpuMemoryRegistry::Get().RecordDeviceRange(cpu_address, size, device_address);
     // In GPU-thread order, as the unmaps are: applied at once, a queued unmap of the same

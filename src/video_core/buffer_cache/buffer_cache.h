@@ -2483,9 +2483,14 @@ void BufferCache<P>::ClampToFirstRange(Binding& binding) {
     const u32 first = found->front().size;
     static u32 reported{};
     if (binding.size >= 64_MiB && reported++ < 8) {
+        std::string ranges;
+        for (const VirtualSegment& segment : *found) {
+            ranges += fmt::format(" [GPU {:#x} device {:#x} {} KiB]", segment.gpu_addr,
+                                  segment.device_addr, segment.size >> 10);
+        }
         LOG_INFO(HW_GPU, "Native storage binding at 0x{:x}: {} MiB in {} ranges, bound to its first "
-                         "range of {} KiB",
-                 binding.gpu_addr, binding.size >> 20, found->size(), first >> 10);
+                         "range of {} KiB:{}",
+                 binding.gpu_addr, binding.size >> 20, found->size(), first >> 10, ranges);
     }
     binding.size = first;
 }
