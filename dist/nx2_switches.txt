@@ -339,9 +339,6 @@
 #EDEN_NX2_PACE_ONE=0
 # VBLANK_GRID=1: flip on a 60 Hz vblank grid like the console's double-buffered vsync.
 #EDEN_NX2_VBLANK_GRID=1
-# PACE_HZ=<20-60>: the rate the present pacing's grid ticks at (default 60), apart from the vsync
-# rate (VSYNC_HZ, the FPS Limit).
-#EDEN_NX2_PACE_HZ=55
 # VRR_VSYNC=1 or <max Hz>:<min Hz> (1 = 120:40): vsync events at a variable rate (off).
 #EDEN_NX2_VRR_VSYNC=1
 # MODE_GOV=1: an older mode governor that steers through the GPU timer (off; MODE_PACE
