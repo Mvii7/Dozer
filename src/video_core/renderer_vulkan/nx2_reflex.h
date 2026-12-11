@@ -167,7 +167,13 @@ private:
     /// while a VP9 cutscene plays.
     void LimitFps() {
         using Clock = std::chrono::steady_clock;
-        const u32 fps = Core::Nx2Vp9Playing() ? 0 : FpsLimit();
+        const bool video = Core::Nx2Vp9Playing();
+        if (video != limit_off) {
+            limit_off = video;
+            LOG_INFO(Render_Vulkan, "NVIDIA Reflex: FPS limit {} (VP9 playback)",
+                     video ? "off" : "on again");
+        }
+        const u32 fps = video ? 0 : FpsLimit();
         if (fps != 0 && last_start != Clock::time_point{}) {
             const auto target = last_start + std::chrono::microseconds{1'000'000 / fps};
             constexpr auto spin = std::chrono::milliseconds{1};
@@ -200,6 +206,7 @@ private:
     PFN_vkSetLatencySleepModeNV set_sleep_mode{};
     PFN_vkLatencySleepNV sleep{};
     std::chrono::steady_clock::time_point last_start{};
+    bool limit_off{};
     PFN_vkSetLatencyMarkerNV set_marker{};
     vk::Semaphore semaphore;
     std::shared_mutex mutex;             ///< Shared by the calls using swapchain
