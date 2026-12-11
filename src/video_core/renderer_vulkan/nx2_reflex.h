@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -126,11 +127,15 @@ public:
             };
             asked = sleep(*device->GetLogical(), swapchain, &info) == VK_SUCCESS;
         }
+        const auto slept_from = std::chrono::steady_clock::now();
         if (asked) {
             // The driver signals the semaphore at the time it wants the frame to start. The wait
             // is outside the lock, so a swapchain recreation does not queue behind it.
             semaphore.Wait(id, SleepTimeoutNs);
         }
+        NoteSleep(std::chrono::duration_cast<std::chrono::microseconds>(
+                      std::chrono::steady_clock::now() - slept_from)
+                      .count());
         LimitFps();
         std::shared_lock lock{mutex};
         if (swapchain == VK_NULL_HANDLE) {
@@ -162,6 +167,19 @@ public:
     }
 
 private:
+    /// The driver's sleep per frame, logged every 600 frames: average and longest, in us.
+    void NoteSleep(s64 us) {
+        sleep_total_us += us;
+        sleep_max_us = (std::max)(sleep_max_us, us);
+        if (++sleep_frames == 600) {
+            LOG_INFO(Render_Vulkan, "NVIDIA Reflex: last 600 frames slept {} us on average (max {})",
+                     sleep_total_us / 600, sleep_max_us);
+            sleep_frames = 0;
+            sleep_total_us = 0;
+            sleep_max_us = 0;
+        }
+    }
+
     /// The FPS limit setting: frames start at least 1 / limit apart, counted from the previous
     /// frame's start, so the guest's own pacing is inside the interval and not added to it. Not
     /// while a VP9 cutscene plays.
@@ -207,6 +225,9 @@ private:
     PFN_vkLatencySleepNV sleep{};
     std::chrono::steady_clock::time_point last_start{};
     bool limit_off{};
+    u32 sleep_frames{};
+    s64 sleep_total_us{};
+    s64 sleep_max_us{};
     PFN_vkSetLatencyMarkerNV set_marker{};
     vk::Semaphore semaphore;
     std::shared_mutex mutex;             ///< Shared by the calls using swapchain
