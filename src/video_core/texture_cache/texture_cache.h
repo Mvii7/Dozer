@@ -1344,6 +1344,16 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
     if constexpr (FRAMEBUFFER_BLITS) {
         return false;
     } else {
+        // Each place the images cannot be resolved is logged once (by line).
+        const auto declined = [](int line) {
+            static std::vector<int> logged;
+            if (std::ranges::find(logged, line) == logged.end()) {
+                logged.push_back(line);
+                LOG_WARNING(HW_GPU, "Temporal upscale declined by the texture cache (line {})",
+                            line);
+            }
+            return false;
+        };
         const Tegra::Engines::Fermi2D::Config copy{
             .operation = Tegra::Engines::Fermi2D::Operation::SrcCopy,
             .filter = Tegra::Engines::Fermi2D::Filter::Bilinear,
@@ -1359,7 +1369,7 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
         };
         const auto result = GetBlitImages(dst, src, copy);
         if (!result) {
-            return false;
+            return declined(__LINE__);
         }
         const auto& motion_surface = use_history ? motion_vectors : src;
         const ImageInfo motion_info(motion_surface);
@@ -1367,7 +1377,7 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
         const ImageId motion_id =
             FindOrInsertImage(motion_info, motion_surface.Address(), RelaxedOptions{});
         if (has_deleted_images || !motion_id) {
-            return false;
+            return declined(__LINE__);
         }
         const ImageId dst_id = result->dst_id;
         const ImageId src_id = result->src_id;
@@ -1376,7 +1386,7 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
         PrepareImage(dst_id, true, false);
         for (const ImageId id : {src_id, motion_id, dst_id}) {
             if (slot_images[id].info.num_samples != 1) {
-                return false;
+                return declined(__LINE__);
             }
         }
         // With resolution scaling, bring the images that can follow to the same scale, as BlitImage
@@ -1393,7 +1403,7 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
         }
         const Extent3D src_size = slot_images[src_id].info.size;
         if (src_size.width != src.width || src_size.height != src.height) {
-            return false;
+            return declined(__LINE__);
         }
         // The game may render only part of its colour target.
         const std::array<u32, 2> guest_size =
@@ -1421,7 +1431,7 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
         const auto motion_view = view(motion_id, motion_surface, motion_info.format);
         const auto dst_view = view(dst_id, dst, result->dst_format);
         if (!src_view || !motion_view || !dst_view) {
-            return false;
+            return declined(__LINE__);
         }
         // After the views: creating them may reallocate the framebuffer slots.
         Framebuffer* const dst_framebuffer = &slot_framebuffers[dst_view->first];

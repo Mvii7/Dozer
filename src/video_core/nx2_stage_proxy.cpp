@@ -566,6 +566,23 @@ bool Nx2StageProxy::AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface
     return result;
 }
 
+bool Nx2StageProxy::AccelerateTemporalUpscale(
+    const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
+    const Tegra::Engines::Fermi2D::Surface& motion_vectors, std::array<f32, 2> jitter,
+    std::array<f32, 2> motion_scale, bool use_history,
+    std::optional<std::array<u32, 2>> render_region) {
+    if (!Forwarding()) {
+        return real.AccelerateTemporalUpscale(src, dst, motion_vectors, jitter, motion_scale,
+                                              use_history, render_region);
+    }
+    bool result{};
+    JoinFromA(JoinReason::Value, [&] {
+        result = real.AccelerateTemporalUpscale(src, dst, motion_vectors, jitter, motion_scale,
+                                                use_history, render_region);
+    });
+    return result;
+}
+
 Tegra::Engines::AccelerateDMAInterface& Nx2StageProxy::AccessAccelerateDMA() {
     // MaxwellDMA's executable methods run in a ring level join; what it does with the interface
     // after this returns cannot be forwarded (S7).

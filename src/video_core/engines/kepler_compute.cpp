@@ -1271,6 +1271,17 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
                     source, surface(*output), Fermi2D::Surface{}, jitter, {0.0f, 0.0f}, false,
                     std::array{width, height});
             }
+            if (static bool reported{}; !reported && (!temporal || !use_history)) {
+                reported = true;
+                LOG_WARNING(HW_GPU,
+                            "Duskbloods temporal stand-in: {} (prepass {}, jitter {}, motion {})",
+                            temporal ? "no history" : "declined", prepass ? "seen" : "missing",
+                            prepass && prepass->jitter ? "valid" : "missing",
+                            prepass && prepass->motion
+                                ? fmt::format("{}x{}", prepass->motion->Width(),
+                                              prepass->motion->Height())
+                                : std::string{"missing"});
+            }
         }
     }
     const bool done =

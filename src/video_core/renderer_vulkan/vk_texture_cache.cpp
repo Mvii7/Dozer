@@ -1688,8 +1688,17 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
         last_upscale_reason = reason;
         LOG_INFO(Render_Vulkan, "DLSS replacement drawn by {}: {}", backend, reason);
     };
-    if (dst.Samples() != VK_SAMPLE_COUNT_1_BIT || ImageAspectMask(dst.format) != VK_IMAGE_ASPECT_COLOR_BIT) {
+    // Each reason the stand-in cannot run is logged once.
+    const auto declined = [](std::string_view reason) {
+        static std::vector<std::string_view> logged;
+        if (std::ranges::find(logged, reason) == logged.end()) {
+            logged.push_back(reason);
+            LOG_WARNING(Render_Vulkan, "Temporal upscale declined: {}", reason);
+        }
         return false;
+    };
+    if (dst.Samples() != VK_SAMPLE_COUNT_1_BIT || ImageAspectMask(dst.format) != VK_IMAGE_ASPECT_COLOR_BIT) {
+        return declined("output is multisampled or not colour");
     }
     const auto plain = [](const ImageView& view) {
         return view.Samples() == VK_SAMPLE_COUNT_1_BIT && view.range.base.level == 0 &&
@@ -1711,15 +1720,21 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
                requested[1] <= (*view_extent)[1];
     };
     const VkExtent2D output_extent = dst_framebuffer->RenderArea();
-    if (!plain(dst) || !plain(input_color) || !fits(input_color, render_size) ||
-        !fits(dst, {output_extent.width, output_extent.height}) ||
-        input_color.format != PixelFormat::B10G11R11_FLOAT || dst.format != input_color.format ||
-        input_color.ImageHandle() == dst.ImageHandle() || render_size[0] < 2 ||
-        render_size[1] < 2 || render_size[0] > output_extent.width ||
+    if (!plain(dst) || !plain(input_color)) {
+        return declined("input or output is not a plain 2D view");
+    }
+    if (!fits(input_color, render_size) || !fits(dst, {output_extent.width, output_extent.height})) {
+        return declined("render size or output does not fit its image");
+    }
+    if (input_color.format != PixelFormat::B10G11R11_FLOAT || dst.format != input_color.format ||
+        input_color.ImageHandle() == dst.ImageHandle()) {
+        return declined("input and output formats");
+    }
+    if (render_size[0] < 2 || render_size[1] < 2 || render_size[0] > output_extent.width ||
         render_size[1] > output_extent.height || !std::isfinite(jitter[0]) ||
         !std::isfinite(jitter[1]) || !std::isfinite(motion_scale[0]) ||
         !std::isfinite(motion_scale[1])) {
-        return false;
+        return declined("geometry");
     }
     // When the game renders only a region of the input (render_size smaller than the input), its
     // motion target may be of another size: it only has to hold that region.
@@ -1731,7 +1746,7 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
     if (use_history && (!plain(motion_vectors) || !fits(motion_vectors, render_size) ||
                         motion_vectors.format != PixelFormat::R16G16_FLOAT ||
                         !same_size(motion_vectors))) {
-        return false;
+        return declined("motion vectors");
     }
     const VkFormat format =
         MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, false, dst.format).format;

@@ -21,7 +21,7 @@ namespace VideoCommon::Nx2Stages {
 ///   applies it to that primary's replica, then draws.
 /// - Join: the members returning a value (MustFlushRegion, HoldsGpuWrittenData, GetFlushArea,
 ///   PendingSemaphoreRelease, TryCacheInvalidation, OnCPUWrite, AccelerateSurfaceCopy,
-///   WorkEpoch, BoundGeometryBuffer); FlushRegion, FlushAll, FlushAndInvalidateRegion (S7);
+///   AccelerateTemporalUpscale, WorkEpoch, BoundGeometryBuffer); FlushRegion, FlushAll, FlushAndInvalidateRegion (S7);
 ///   AccelerateConditionalRendering (S1); InitializeChannel, BindChannel, ReleaseChannel.
 /// - The real one directly: HasDrawTransformFeedback (a device constant), LoadDiskResources.
 /// - Only expected in a join (ring level for the engines but Maxwell3D), reported from A outside
@@ -92,6 +92,11 @@ public:
     [[nodiscard]] bool AccelerateSurfaceCopy(
         const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
         const Tegra::Engines::Fermi2D::Config& copy_config) override;
+    [[nodiscard]] bool AccelerateTemporalUpscale(
+        const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
+        const Tegra::Engines::Fermi2D::Surface& motion_vectors, std::array<f32, 2> jitter,
+        std::array<f32, 2> motion_scale, bool use_history,
+        std::optional<std::array<u32, 2>> render_region) override;
     [[nodiscard]] Tegra::Engines::AccelerateDMAInterface& AccessAccelerateDMA() override;
     void AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
                                   std::span<const u8> memory) override;
