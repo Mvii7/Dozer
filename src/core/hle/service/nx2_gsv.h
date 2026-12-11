@@ -82,6 +82,7 @@
 #include "core/hle/service/nx2_present.h"
 #include "core/hle/service/nx2_frame_stats.h"
 #include "core/hle/service/nx2_ipc_trace.h"
+#include "common/nx2_reflex_active.h"
 #include "core/hle/service/nx2_present_rate.h"
 #include "core/hle/service/nx2_vblank_hz.h"
 #include "core/hle/service/nx2_stub_interface.h"
@@ -1628,7 +1629,7 @@ private:
         }();
         const auto& values = Settings::values;
         return Nx2VblankHz::Rate(env_hz,
-                                 values.nvidia_reflex.GetValue() != Settings::NvidiaReflex::Off,
+                                 Common::nx2_reflex_active.load(std::memory_order_relaxed),
                                  values.nvidia_reflex_fps_limit.GetValue());
     }
 
