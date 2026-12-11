@@ -438,6 +438,8 @@ private:
     /// C, right before the draw: what the command buffer lost since binds again (kayit-4).
     void BindGeometryC(const VideoCommon::Nx2Stages::DrawToC& head);
     void ClearRecord(u32 layer_count);
+    /// Clears a 3D color target whose slices the framebuffer can't reach. True when handled.
+    bool ClearVolumeSlices(const Framebuffer* framebuffer, u32 first_slice, u32 slice_count);
     void WaitForIdleRecord();
     /// C: a packet's seq recorded; the anchor's held back while a light draw may repair with
     /// its descriptor entries (their uniform data in B's staging pool).

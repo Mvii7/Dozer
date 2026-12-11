@@ -230,6 +230,11 @@ public:
         return runtime;
     }
 
+    /// The bound render targets
+    [[nodiscard]] const RenderTargets& GetRenderTargets() const noexcept {
+        return render_targets;
+    }
+
     /// The views the draw's color targets render into; null for slots it does not use.
     [[nodiscard]] std::array<ImageViewId, NUM_RT> ActiveColorTargets() const noexcept {
         std::array<ImageViewId, NUM_RT> ids{};
