@@ -1648,7 +1648,13 @@ private:
             // at once and don't bank the lost time.
             m_next_vblank = now;
         } else if (now < m_next_vblank) {
-            VideoCommon::Nx2ModePace::SleepUntil(m_next_vblank, GuestSleeperOrNull());
+            if (VideoCommon::Nx2ModePace::GuestSleepOn() && Vp9Playing()) {
+                // While a VP9 movie plays the whole wait sleeps in the guest kernel, no host tail
+                // or spin on the core (as Lichii's pacing does): MKW's 1440p movies decoded at 0.75x.
+                VideoCommon::Nx2ModePace::SleepUntil(m_next_vblank, 0U, &m_guest_sleeper, 0U);
+            } else {
+                VideoCommon::Nx2ModePace::SleepUntil(m_next_vblank, GuestSleeperOrNull());
+            }
         }
         m_next_vblank += interval;
     }
@@ -2422,6 +2428,19 @@ private:
 
     // EDEN_NX2_DK_DYN applied (Nx2DkDynPace::PaceOne): set as the session opens.
     bool m_pace_one{};
+
+    // True while nvdec decodes VP9 (a frame within the last 100 ms): the vblank pacing sleeps
+    // wholly in the guest kernel then.
+    static bool Vp9Playing() {
+        const s64 last = Core::g_nx2_vp9_decode_ns.load(std::memory_order_relaxed);
+        if (last == 0) {
+            return false;
+        }
+        const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                            std::chrono::steady_clock::now().time_since_epoch())
+                            .count();
+        return now - last < 100'000'000;
+    }
 
     // The patch applied to the application (Nx2DkDynPace::ReportVrr): EDEN_NX2_OSD's speed model.
     bool m_dk_dyn_applied{};
