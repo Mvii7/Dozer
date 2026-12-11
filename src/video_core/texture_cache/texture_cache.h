@@ -182,6 +182,11 @@ TextureCache<P>::TextureCache(Runtime& runtime_, Tegra::MaxwellDeviceMemoryManag
     void(slot_image_views.insert(runtime, NullImageViewParams{}));
     void(slot_samplers.insert(runtime, sampler_descriptor));
 
+    LOG_INFO(HW_GPU, "Texture cache: alias checks {}",
+             !g_nx2_alias_lazy ? "full (EDEN_NX2_ALIAS_LAZY=0)"
+             : g_nx2_alias_verify ? "lazy, verified (EDEN_NX2_ALIAS_LAZY=2)"
+                                  : "lazy");
+
     if constexpr (HAS_DEVICE_MEMORY_INFO) {
         const s64 device_local_memory = static_cast<s64>(runtime.GetDeviceLocalMemory());
         const s64 min_spacing_expected = device_local_memory - 1_GiB;
