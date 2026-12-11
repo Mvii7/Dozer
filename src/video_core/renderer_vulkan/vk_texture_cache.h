@@ -9,6 +9,7 @@
 #include <atomic>
 #include <deque>
 #include <span>
+#include <string_view>
 
 #include "video_core/texture_cache/texture_cache_base.h"
 
@@ -89,6 +90,13 @@ public:
                    const Region2D& dst_region, const Region2D& src_region,
                    Tegra::Engines::Fermi2D::Filter filter,
                    Tegra::Engines::Fermi2D::Operation operation);
+
+    /// Stands in for a DLSS evaluation: temporal upscale of input_color (render_size on the host)
+    /// into dst. False when dst cannot take it.
+    bool TemporalUpscale(Framebuffer* dst_framebuffer, ImageView& dst, ImageView& input_color,
+                         ImageView& motion_vectors, std::array<u32, 2> render_size,
+                         std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
+                         bool use_history);
 
     void CopyImage(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
 
@@ -200,6 +208,18 @@ public:
     std::vector<TranscodeScratch> transcode_scratch;
 
     std::optional<BlockLinearUnswizzle3DPass> bl3d_unswizzle_pass;
+
+    /// TemporalUpscale's history: its previous result (images[current]) and the image the next
+    /// result is stored to.
+    struct TemporalHistory {
+        std::array<vk::Image, 2> images;
+        std::array<vk::ImageView, 2> views;
+        size_t current{};
+        VkFormat format{};
+        VkExtent2D extent{};
+    } temporal_history;
+    std::string_view last_upscale_backend;
+    std::string_view last_upscale_reason;
     const Settings::ResolutionScalingInfo& resolution;
     std::array<std::vector<VkFormat>, VideoCore::Surface::MaxPixelFormat> view_formats;
 

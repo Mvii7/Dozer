@@ -251,6 +251,9 @@ public:
 
     bool IsNativeMode() const { return native_mode; }
 
+    /// The rasterizer reports the native program (its Ampere program key) a dispatch runs.
+    void NoteNativeProgram(u64 native_key);
+
     /// GPU thread split with macros on its front half (gpu_split.h, EDEN_NX2_SPLIT=2), called by
     /// the front instead of CallMethod for native compute engines: runs their macros and macro
     /// uploads against a copy of the registers and sends the register writes to the back.
@@ -281,6 +284,12 @@ private:
     void DescribeNativeResources(const NativeQmdScheduler::Descriptor& qmd);
     void DescribeUpscaleInputs(const NativeQmdScheduler::Descriptor& qmd);
     bool UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Descriptor& qmd);
+    /// The Duskbloods' DLSS prepass inputs, taken by the output pass's stand-in.
+    struct DlssPrepass {
+        std::optional<std::array<f32, 2>> jitter;
+        std::optional<Texture::TICEntry> motion;
+    };
+    std::optional<DlssPrepass> dlss_prepass;
     const std::pair<std::vector<u32>, std::vector<u32>>& NativeImageHandles(GPUVAddr program);
     bool UpscaleBySizes(const NativeQmdScheduler::Descriptor& qmd);
     void SampleTracedTargets();

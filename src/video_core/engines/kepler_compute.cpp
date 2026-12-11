@@ -18,8 +18,10 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 #include "common/assert.h"
 #include "common/logging.h"
@@ -985,6 +987,50 @@ const std::pair<std::vector<u32>, std::vector<u32>>& KeplerCompute::NativeImageH
     return cache.emplace(program, std::move(handles)).first->second;
 }
 
+// The Duskbloods' DLSS prepass (Lichii's capture) has its colour at cbuf0+0x278, its motion vectors
+// (R16G16 float, on the colour's pixel grid) at +0x290 and this frame's camera jitter (x, y; input
+// pixels) at +0x1b0. The output pass's stand-in accumulates the jittered frames with them.
+void KeplerCompute::NoteNativeProgram(u64 native_key) {
+    constexpr u64 DuskbloodsPrepassKey = 0xe5efe04581720f15ULL;
+    if (native_key != DuskbloodsPrepassKey) {
+        return;
+    }
+    dlss_prepass.reset();
+    const auto& cbuf = launch_description.const_buffer_config[0];
+    const GPUVAddr address = (GPUVAddr{cbuf.address_high} << 32) | cbuf.address_low;
+    if (!(launch_description.const_buffer_enable_mask & 1) || cbuf.size.Value() < 0x294 ||
+        !memory_manager.IsFullyMappedRange(address, 0x294)) {
+        return;
+    }
+    const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
+        const u32 index = memory_manager.Read<u32>(address + offset) & 0xfffff;
+        if (index > regs.tic.limit ||
+            !memory_manager.IsFullyMappedRange(regs.tic.Address() + u64{index} *
+                                                                        sizeof(Texture::TICEntry),
+                                               sizeof(Texture::TICEntry))) {
+            return std::nullopt;
+        }
+        return GetTICEntry(index);
+    };
+    const auto color = image(0x278);
+    if (!color || color->format != Texture::TextureFormat::B10G11R11 || !color->IsBlockLinear()) {
+        return;
+    }
+    DlssPrepass prepass{};
+    const std::array jitter{std::bit_cast<f32>(memory_manager.Read<u32>(address + 0x1b0)),
+                            std::bit_cast<f32>(memory_manager.Read<u32>(address + 0x1b4))};
+    if (std::isfinite(jitter[0]) && std::isfinite(jitter[1]) && std::abs(jitter[0]) <= 0.5f &&
+        std::abs(jitter[1]) <= 0.5f) {
+        prepass.jitter = jitter;
+    }
+    const auto motion = image(0x290);
+    if (motion && motion->format == Texture::TextureFormat::R16G16 && motion->Address() != 0 &&
+        motion->IsBlockLinear()) {
+        prepass.motion = *motion;
+    }
+    dlss_prepass = prepass;
+}
+
 // Title 4's upscaler reads the tonemapped frame through the texture handle at cbuf0+0x90 and
 // writes the output resolution image through the surface handle at cbuf0+0xa0 (from its
 // TLD/SUST operands). Blit one to the other with bilinear filtering when both are plain 2D images
@@ -1191,7 +1237,44 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             source.format = static_cast<RTFormat>(std::strtoul(value, nullptr, 16));
         }
     }
-    const bool done = rasterizer->AccelerateSurfaceCopy(source, surface(*output), config);
+    // The Duskbloods: accumulate the jittered frames along the prepass's motion vectors (Lichii's
+    // temporal stand-in), as a plain scale of the region shimmers. Without this frame's jitter or
+    // motion, the region is still de-jittered without history; then the blit.
+    // EDEN_NX2_DLSS_REPLACEMENT=spatial keeps the blit for comparisons.
+    static const bool spatial_only = [] {
+        const char* value = std::getenv("EDEN_NX2_DLSS_REPLACEMENT");
+        return value != nullptr && std::string_view{value} == "spatial";
+    }();
+    bool temporal = false;
+    if (region) {
+        const auto prepass = std::exchange(dlss_prepass, std::nullopt);
+        if (!spatial_only && source.Address() == input->Address() &&
+            input->format == Texture::TextureFormat::B10G11R11 && output->format == input->format) {
+            const auto& [width, height] = *region;
+            const bool use_history = prepass && prepass->jitter && prepass->motion &&
+                                     width <= prepass->motion->Width() &&
+                                     height <= prepass->motion->Height();
+            const auto motion = use_history
+                                    ? BlitSurface(*prepass->motion, RTFormat::R16G16_FLOAT)
+                                    : Fermi2D::Surface{};
+            // The motion vectors are in output pixels and point to the previous position.
+            const std::array motion_scale{1.0f / static_cast<f32>(output->Width()),
+                                          1.0f / static_cast<f32>(output->Height())};
+            const std::array jitter = prepass && prepass->jitter ? *prepass->jitter
+                                                                 : std::array{0.0f, 0.0f};
+            temporal = use_history &&
+                       rasterizer->AccelerateTemporalUpscale(source, surface(*output), motion,
+                                                             jitter, motion_scale, true,
+                                                             std::array{width, height});
+            if (!temporal) {
+                temporal = rasterizer->AccelerateTemporalUpscale(
+                    source, surface(*output), Fermi2D::Surface{}, jitter, {0.0f, 0.0f}, false,
+                    std::array{width, height});
+            }
+        }
+    }
+    const bool done =
+        temporal || rasterizer->AccelerateSurfaceCopy(source, surface(*output), config);
     // The Duskbloods' output pass writes a second image at +0x350 (Eglantine's catalog): an
     // RGBA16F image, not the frame, which Lichii leaves alone too. Only described.
     const auto second_output = region ? image(0x350) : std::nullopt;
@@ -1201,7 +1284,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
                  regs.code_loc.Address(), input->Address(), config.src_x1, config.src_y1,
                  static_cast<u32>(input->format.Value()), output->Address(), output->Width(),
                  output->Height(), static_cast<u32>(output->format.Value()),
-                 done ? "blitted" : "blit failed");
+                 temporal ? "temporal" : done ? "blitted" : "blit failed");
         if (second_output) {
             LOG_INFO(HW_GPU, "Upscale fallback second output +0x350: {:#x} {}x{} f{:#x} {}, {}",
                      second_output->Address(), second_output->Width(), second_output->Height(),
