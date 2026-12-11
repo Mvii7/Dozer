@@ -8,6 +8,8 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
+- `EDEN_NX2_PACE_HZ=<20-60>`: the rate the present pacing's grid ticks at (60 by default), apart from
+  the vsync rate.
 - `DK_DYN`'s present and vblank bypass is no longer skipped while VP9 video plays (0.2.8 did):
   the clips that drifted were not VP9, and the skip changed nothing for them.
 - While a VP9 movie plays, the vblank pacing sleeps wholly in the guest kernel (no host tail or

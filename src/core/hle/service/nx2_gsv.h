@@ -1634,6 +1634,21 @@ private:
                                  values.nvidia_reflex_fps_limit.GetValue());
     }
 
+    // EDEN_NX2_PACE_HZ=<20-60> (off by default): the rate PaceToVblank's grid ticks at when the
+    // game gives none, 0: 60 Hz. Separate from the vsync rate (EDEN_NX2_VSYNC_HZ, the FPS Limit).
+    static u32 PaceHz() {
+        static const u32 hz = [] {
+            const char* text = std::getenv("EDEN_NX2_PACE_HZ");
+            const long value = text != nullptr ? std::strtol(text, nullptr, 10) : 0;
+            if (value < 20 || value > 60) {
+                return 0U;
+            }
+            LOG_INFO(Service, "nx2:vi2 pacing grid {} Hz (EDEN_NX2_PACE_HZ)", value);
+            return value == 60 ? 0U : static_cast<u32>(value);
+        }();
+        return hz;
+    }
+
     // `rate`: PresentRate's, 0 for 60 Hz vblanks.
     void PaceToVblank(u32 vblanks, u32 rate) {
         if (!Settings::values.use_speed_limit.GetValue() || Settings::SpeedLimit() == 0) {
@@ -1649,7 +1664,8 @@ private:
             }
             m_rate = rate;
         }
-        const long long period = Nx2PresentRate::VblankNs(rate, Settings::SpeedLimit());
+        const long long period =
+            Nx2PresentRate::VblankNs(rate != 0 ? rate : PaceHz(), Settings::SpeedLimit());
         // The grid reads CoreTiming's clock, the wall clock only with multicore (single core: the
         // guest's ticks, which a sleep here does not advance): otherwise the pacing below.
         if (VblankGridMode() != 0 && Settings::values.use_multi_core.GetValue()) {
