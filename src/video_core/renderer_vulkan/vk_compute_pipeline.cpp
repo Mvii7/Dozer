@@ -198,13 +198,6 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
         buffer_cache.BindComputeStorageBuffer(ssbo_index, desc.cbuf_index, desc.cbuf_offset,
                                               desc.is_written, desc.indirect_offset,
                                               desc.indirect_offset2);
-        if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
-            const auto& binding{buffer_cache.ComputeStorageBufferBinding(ssbo_index)};
-            LOG_INFO(HW_GPU, "  ssbo [{}] c{}+{:#x} ind {:#x}/{:#x} w{}: {:#x} size {:#x}",
-                     ssbo_index, desc.cbuf_index, desc.cbuf_offset, desc.indirect_offset,
-                     desc.indirect_offset2, desc.is_written ? 1 : 0, binding.gpu_addr,
-                     binding.size);
-        }
         ++ssbo_index;
     }
 
