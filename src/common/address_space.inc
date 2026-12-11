@@ -360,7 +360,29 @@ ALLOC_MEMBER(VaType)::Allocate(VaType size) {
 }
 
 ALLOC_MEMBER(void)::AllocateFixed(VaType virt, VaType size) {
-    this->Map(virt, true, size);
+    std::scoped_lock lock(this->block_mutex);
+    this->MapLocked(virt, true, size, {});
+    // The linear pass takes the space from current_linear_alloc_end as free when no block starts
+    // inside it: a fixed allocation that covers that address moves it past.
+    if (virt <= current_linear_alloc_end && virt + size > current_linear_alloc_end) {
+        current_linear_alloc_end = virt + size;
+    }
+}
+
+ALLOC_MEMBER(bool)::IsFree(VaType virt, VaType size) {
+    std::scoped_lock lock(this->block_mutex);
+    const VaType end = virt + size;
+    if (size == 0 || virt < virt_start || end < virt || end > this->va_limit) {
+        return false;
+    }
+    const auto successor = std::upper_bound(
+        this->blocks.begin(), this->blocks.end(), virt,
+        [](VaType address, const typename Base::Block& block) { return address < block.virt; });
+    if (successor == this->blocks.begin()) {
+        return false;
+    }
+    return std::prev(successor)->Unmapped() &&
+           (successor == this->blocks.end() || successor->virt >= end);
 }
 
 ALLOC_MEMBER(void)::Free(VaType virt, VaType size) {
