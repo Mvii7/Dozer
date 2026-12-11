@@ -2417,6 +2417,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
 template <class P>
 void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
                                               std::vector<MultiRangeSegment>& pool) {
+    Nx2Profile::FineScope scope{Nx2Profile::Zone::BufStorageRanges};
     binding.segment_first = 0;
     binding.segment_count = 0;
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
@@ -2711,14 +2712,27 @@ template <class P>
 void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed) {
     graphics_segments.clear();
     BufferOperations([&]() {
+        using Nx2Profile::FineScope;
+        using Nx2Profile::Zone;
         if (is_indexed) {
+            FineScope scope{Zone::BufIndex};
             UpdateIndexBuffer();
         }
-        UpdateVertexBuffers();
+        {
+            FineScope scope{Zone::BufVertex};
+            UpdateVertexBuffers();
+        }
         UpdateTransformFeedbackBuffers();
         for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-            UpdateUniformBuffers(stage);
-            UpdateStorageBuffers(stage);
+            {
+                FineScope scope{Zone::BufUniform};
+                UpdateUniformBuffers(stage);
+            }
+            {
+                FineScope scope{Zone::BufStorage};
+                UpdateStorageBuffers(stage);
+            }
+            FineScope scope{Zone::BufTexture};
             UpdateTextureBuffers(stage);
         }
         if (current_draw_indirect) {
@@ -3405,6 +3419,7 @@ void BufferCache<P>::JoinOverlap(BufferId new_buffer_id, BufferId overlap_id,
 template <class P>
 BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u32 wanted_size,
                                       bool sparse_compatible) {
+    Nx2Profile::FineScope scope{Nx2Profile::Zone::BufCreate};
     DAddr device_addr_end = Common::AlignUp(device_addr + wanted_size, CACHING_PAGESIZE);
     device_addr = Common::AlignDown(device_addr, CACHING_PAGESIZE);
     wanted_size = static_cast<u32>(device_addr_end - device_addr);
