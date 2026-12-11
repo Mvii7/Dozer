@@ -18,7 +18,8 @@ and `=0` brings back the 2.0.0 code path.
   frame cap held where the Reflex sleep is, counted from the previous frame's start, so it is set before the game starts (the dialog locks it while a game runs).
 - A Switch 2 game's vblank rate follows an FPS Limit of 20-60 (the vsync events tick at it, read when
   the game starts; the pacing grid stays at 60 Hz), so a capped cutscene stays with its audio.
-  `EDEN_NX2_VSYNC_HZ` sets it instead; above 60 stays at 60 Hz.
+  `EDEN_NX2_VSYNC_HZ` sets it instead; above 60 stays at 60 Hz. The limit and the rate are off while a
+  VP9 cutscene plays (nvdec decoded a frame in the last 100 ms), so the video follows the audio clock.
 
 ## Dozer 0.2.8 (`v0.2.8`)
 

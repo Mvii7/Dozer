@@ -84,6 +84,7 @@
 #include "core/hle/service/nx2_ipc_trace.h"
 #include "common/nx2_reflex_active.h"
 #include "core/hle/service/nx2_present_rate.h"
+#include "core/nx2_vp9_playing.h"
 #include "core/hle/service/nx2_vblank_hz.h"
 #include "core/hle/service/nx2_stub_interface.h"
 #include "core/hle/service/nx2_vi2_events.h"
@@ -2440,14 +2441,7 @@ private:
     // True while nvdec decodes VP9 (a frame within the last 100 ms): the EDEN_NX2_DK_DYN bypass
     // of the present interval and vblank pacing is off then, so cutscenes follow the audio clock.
     static bool Vp9Playing() {
-        const s64 last = Core::g_nx2_vp9_decode_ns.load(std::memory_order_relaxed);
-        if (last == 0) {
-            return false;
-        }
-        const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now().time_since_epoch())
-                            .count();
-        return now - last < 100'000'000;
+        return Core::Nx2Vp9Playing();
     }
     // The patch applied to the application (Nx2DkDynPace::ReportVrr): EDEN_NX2_OSD's speed model.
     bool m_dk_dyn_applied{};
@@ -3133,11 +3127,16 @@ private:
         if (!m_vsync_timer) {
             m_vsync_timer = Core::Timing::CreateEvent(
                 "nx2:vi2 vsync",
-                [vsync_state = m_vsync, &system = system](
+                [vsync_state = m_vsync, &system = system, vblank_hz = VblankHz()](
                     s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
                     std::scoped_lock lk{vsync_state->mutex};
                     VblankLocked(*vsync_state, system);
-                    return std::nullopt;
+                    if (vblank_hz == 0) {
+                        return std::nullopt;
+                    }
+                    // 60 Hz while a VP9 cutscene plays, the rate otherwise
+                    return std::chrono::nanoseconds{
+                        1'000'000'000LL / (Core::Nx2Vp9Playing() ? 60 : vblank_hz)};
                 });
             // The game starts frames on this event, so a frame that misses a 60 Hz tick idles until
             // the next one: it ticks at the session's vblank rate (EDEN_NX2_VSYNC_HZ, the FPS

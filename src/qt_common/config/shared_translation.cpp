@@ -320,7 +320,8 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
            tr("Caps the frame rate in the Reflex sleep, which adds less delay than an external "
               "cap. 0 is no limit.\nNeeds NVIDIA Reflex on.\n"
               "Games that play video by frame count drift out of sync with the audio below 60.\n"
-              "From 20 to 60, Switch 2 games also get this as their vsync rate (60 Hz otherwise)."));
+              "From 20 to 60, Switch 2 games also get this as their vsync rate (60 Hz otherwise).\n"
+              "Both are off while a VP9 cutscene plays."));
     INSERT(Settings, fix_bloom_effects, tr("Fix bloom effects"), tr("Removes bloom in Burnout."));
 
     // Renderer (Extensions)

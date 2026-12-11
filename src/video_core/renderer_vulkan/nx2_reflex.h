@@ -11,6 +11,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "core/nx2_vp9_playing.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -162,10 +163,11 @@ public:
 
 private:
     /// The FPS limit setting: frames start at least 1 / limit apart, counted from the previous
-    /// frame's start, so the guest's own pacing is inside the interval and not added to it.
+    /// frame's start, so the guest's own pacing is inside the interval and not added to it. Not
+    /// while a VP9 cutscene plays.
     void LimitFps() {
         using Clock = std::chrono::steady_clock;
-        const u32 fps = FpsLimit();
+        const u32 fps = Core::Nx2Vp9Playing() ? 0 : FpsLimit();
         if (fps != 0 && last_start != Clock::time_point{}) {
             const auto target = last_start + std::chrono::microseconds{1'000'000 / fps};
             constexpr auto spin = std::chrono::milliseconds{1};
