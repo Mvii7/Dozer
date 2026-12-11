@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -11,6 +12,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_reflex_active.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -44,6 +46,7 @@ public:
             dld.vkGetDeviceProcAddr(logical, "vkSetLatencyMarkerNV"));
         if (!set_sleep_mode || !sleep || !set_marker) {
             LOG_WARNING(Render_Vulkan, "NVIDIA Reflex: the extension's functions are missing");
+            Common::nx2_reflex_active.store(false);
             return;
         }
         const VkSemaphoreTypeCreateInfo type_ci{
@@ -83,6 +86,7 @@ public:
             LOG_WARNING(Render_Vulkan, "NVIDIA Reflex: vkSetLatencySleepModeNV returned {}",
                         static_cast<int>(result));
             ready.store(false);
+            Common::nx2_reflex_active.store(false);
             return;
         }
         {
@@ -125,11 +129,15 @@ public:
             };
             asked = sleep(*device->GetLogical(), swapchain, &info) == VK_SUCCESS;
         }
+        const auto slept_from = std::chrono::steady_clock::now();
         if (asked) {
             // The driver signals the semaphore at the time it wants the frame to start. The wait
             // is outside the lock, so a swapchain recreation does not queue behind it.
             semaphore.Wait(id, SleepTimeoutNs);
         }
+        NoteSleep(std::chrono::duration_cast<std::chrono::microseconds>(
+                      std::chrono::steady_clock::now() - slept_from)
+                      .count());
         LimitFps();
         std::shared_lock lock{mutex};
         if (swapchain == VK_NULL_HANDLE) {
@@ -161,6 +169,19 @@ public:
     }
 
 private:
+    /// The driver's sleep per frame, logged every 600 frames: average and longest, in us.
+    void NoteSleep(s64 us) {
+        sleep_total_us += us;
+        sleep_max_us = (std::max)(sleep_max_us, us);
+        if (++sleep_frames == 600) {
+            LOG_INFO(Render_Vulkan, "NVIDIA Reflex: last 600 frames slept {} us on average (max {})",
+                     sleep_total_us / 600, sleep_max_us);
+            sleep_frames = 0;
+            sleep_total_us = 0;
+            sleep_max_us = 0;
+        }
+    }
+
     /// The FPS limit setting: frames start at least 1 / limit apart, counted from the previous
     /// frame's start, so the guest's own pacing is inside the interval and not added to it.
     void LimitFps() {
@@ -198,6 +219,9 @@ private:
     PFN_vkSetLatencySleepModeNV set_sleep_mode{};
     PFN_vkLatencySleepNV sleep{};
     std::chrono::steady_clock::time_point last_start{};
+    u32 sleep_frames{};
+    s64 sleep_total_us{};
+    s64 sleep_max_us{};
     PFN_vkSetLatencyMarkerNV set_marker{};
     vk::Semaphore semaphore;
     std::shared_mutex mutex;             ///< Shared by the calls using swapchain

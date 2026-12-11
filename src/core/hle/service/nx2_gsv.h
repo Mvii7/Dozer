@@ -82,7 +82,10 @@
 #include "core/hle/service/nx2_present.h"
 #include "core/hle/service/nx2_frame_stats.h"
 #include "core/hle/service/nx2_ipc_trace.h"
+#include "common/nx2_reflex_active.h"
 #include "core/hle/service/nx2_present_rate.h"
+#include "core/nx2_vp9_playing.h"
+#include "core/hle/service/nx2_vblank_hz.h"
 #include "core/hle/service/nx2_stub_interface.h"
 #include "core/hle/service/nx2_vi2_events.h"
 #include "core/hle/service/nx2_vi2_reply.h"
@@ -1619,6 +1622,18 @@ private:
         return VideoCommon::Nx2ModePace::GuestSleepOn() ? &m_guest_sleeper : nullptr;
     }
 
+    // The vblank rate of the session (nx2_vblank_hz.h), 0 for 60 Hz.
+    static u32 VblankHz() {
+        static const u32 env_hz = [] {
+            const char* text = std::getenv("EDEN_NX2_VSYNC_HZ");
+            return text ? static_cast<u32>((std::max)(std::strtoll(text, nullptr, 10), 1LL)) : 0U;
+        }();
+        const auto& values = Settings::values;
+        return Nx2VblankHz::Rate(env_hz,
+                                 Common::nx2_reflex_active.load(std::memory_order_relaxed),
+                                 values.nvidia_reflex_fps_limit.GetValue());
+    }
+
     // `rate`: PresentRate's, 0 for 60 Hz vblanks.
     void PaceToVblank(u32 vblanks, u32 rate) {
         if (!Settings::values.use_speed_limit.GetValue() || Settings::SpeedLimit() == 0) {
@@ -2433,14 +2448,7 @@ private:
     // True while nvdec decodes VP9 (a frame within the last 100 ms): the vblank pacing sleeps
     // wholly in the guest kernel then.
     static bool Vp9Playing() {
-        const s64 last = Core::g_nx2_vp9_decode_ns.load(std::memory_order_relaxed);
-        if (last == 0) {
-            return false;
-        }
-        const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now().time_since_epoch())
-                            .count();
-        return now - last < 100'000'000;
+        return Core::Nx2Vp9Playing();
     }
 
     // The patch applied to the application (Nx2DkDynPace::ReportVrr): EDEN_NX2_OSD's speed model.
@@ -3127,19 +3135,24 @@ private:
         if (!m_vsync_timer) {
             m_vsync_timer = Core::Timing::CreateEvent(
                 "nx2:vi2 vsync",
-                [vsync_state = m_vsync, &system = system](
+                [vsync_state = m_vsync, &system = system, fixed_hz = VblankHz(),
+                 follow = VblankGridMode() == 0](
                     s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
                     std::scoped_lock lk{vsync_state->mutex};
                     VblankLocked(*vsync_state, system);
-                    return std::nullopt;
+                    const u32 hz = follow ? VblankHz() : fixed_hz;
+                    return std::chrono::nanoseconds{1'000'000'000LL / (hz != 0 ? hz : 60)};
                 });
-            // EDEN_NX2_VSYNC_HZ=<rate> (experiment): the game starts frames on this event, so a
-            // frame that misses a 60 Hz tick idles until the next one.
-            static const std::chrono::nanoseconds VblankInterval{[] {
-                const char* text = std::getenv("EDEN_NX2_VSYNC_HZ");
-                const long long hz = text ? (std::max)(std::strtoll(text, nullptr, 10), 1LL) : 60LL;
-                return 1'000'000'000LL / hz;
-            }()};
+            // The game starts frames on this event, so a frame that misses a 60 Hz tick idles until
+            // the next one: it ticks at the vblank rate (EDEN_NX2_VSYNC_HZ, the FPS Limit), which
+            // the timer reads again on every tick (not with EDEN_NX2_VBLANK_GRID: its grid keeps
+            // the origin of the rate at the start).
+            const u32 vblank_hz = VblankHz();
+            if (vblank_hz != 0) {
+                LOG_INFO(Service, "nx2:vi2 vblank rate {} Hz", vblank_hz);
+            }
+            const std::chrono::nanoseconds VblankInterval{1'000'000'000LL /
+                                                          (vblank_hz != 0 ? vblank_hz : 60)};
             // The timer fires at origin + k * interval (EDEN_NX2_VBLANK_GRID flips on the same grid).
             m_vsync_origin_ns = system.CoreTiming().GetGlobalTimeNs().count();
             m_vsync_period_ns = VblankInterval.count();
