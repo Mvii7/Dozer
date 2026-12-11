@@ -1026,16 +1026,17 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     // formats, then any two handles in bank 0 bytes 0x80-0x11c that form a pair.
     std::optional<Texture::TICEntry> input = image(0x90), output = image(0xa0);
     bool have_pair = upscale_pair(input, output, true);
-    // The Duskbloods (from Lichii and Eglantine's catalog): colour at +0x328, output at +0x348,
-    // both the output's size. The game renders a varying region of the colour, whose last column
-    // and row are at +0x39c and +0x394.
+    // The Duskbloods (from Lichii and Eglantine's catalog): colour at +0x328, output at +0x348.
+    // The game renders a varying region of the colour, whose last column and row are at +0x39c
+    // and +0x394. In handheld mode the colour stays 1920x1080 and the output is smaller: the
+    // region only has to fit the colour, as in Lichii.
     std::optional<std::pair<u32, u32>> region;
     if (!have_pair && cbuf.size.Value() >= 0x3a0) {
         const auto in = image(0x328), out = image(0x348);
         if (in && out && in->Address() != 0 && out->Address() != 0 &&
             in->Address() != out->Address() && in->IsBlockLinear() && out->IsBlockLinear() &&
-            BlitFormat(in->format) && BlitFormat(out->format) && in->Width() == out->Width() &&
-            in->Height() == out->Height()) {
+            BlitFormat(in->format) && BlitFormat(out->format) && out->Width() <= in->Width() &&
+            out->Height() <= in->Height()) {
             const u32 width = memory_manager.Read<u32>(cbuf_address + 0x39c) + 1;
             const u32 height = memory_manager.Read<u32>(cbuf_address + 0x394) + 1;
             if (width >= 64 && height >= 64 && width <= in->Width() && height <= in->Height()) {
