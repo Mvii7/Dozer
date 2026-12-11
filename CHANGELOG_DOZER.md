@@ -6,7 +6,7 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
-## Unreleased
+## Dozer 0.2.9 (`v0.2.9`)
 
 - `DK_DYN`'s present and vblank bypass is no longer skipped while VP9 video plays (0.2.8 did):
   the clips that drifted were not VP9, and the skip changed nothing for them.
