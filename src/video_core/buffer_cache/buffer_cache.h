@@ -2471,6 +2471,26 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
 }
 
 template <class P>
+void BufferCache<P>::ClampToFirstRange(Binding& binding) {
+    if (binding.gpu_addr == 0 || binding.size == 0) {
+        return;
+    }
+    const VirtualSegments* const found =
+        virtual_ranges.QueryMultiRange(*gpu_memory, binding.gpu_addr, binding.size);
+    if (found == nullptr || found->front().gpu_addr != binding.gpu_addr) {
+        return;
+    }
+    const u32 first = found->front().size;
+    static u32 reported{};
+    if (binding.size >= 64_MiB && reported++ < 8) {
+        LOG_INFO(HW_GPU, "Native storage binding at 0x{:x}: {} MiB in {} ranges, bound to its first "
+                         "range of {} KiB",
+                 binding.gpu_addr, binding.size >> 20, found->size(), first >> 10);
+    }
+    binding.size = first;
+}
+
+template <class P>
 bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_written,
                                            std::span<const MultiRangeSegment> pool) {
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
@@ -3109,9 +3129,13 @@ void BufferCache<P>::UpdateStorageBuffers(size_t stage) {
         }
     }
     bool segmented = false;
+    const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
     ForEachEnabledBit(channel_state->enabled_storage_buffers[stage], [&](u32 index) {
         // Resolve buffer
         Binding& binding = channel_state->storage_buffers[stage][index];
+        if (native) {
+            ClampToFirstRange(binding);
+        }
         const BufferId buffer_id = FindBuffer(binding.device_addr, binding.size, false);
         binding.buffer_id = buffer_id;
         const bool is_written = ((channel_state->written_storage_buffers[stage] >> index) & 1) != 0;
@@ -3194,9 +3218,13 @@ void BufferCache<P>::UpdateComputeUniformBuffers() {
 
 template <class P>
 void BufferCache<P>::UpdateComputeStorageBuffers() {
+    const bool native = kepler_compute->IsNativeMode();
     ForEachEnabledBit(channel_state->enabled_compute_storage_buffers, [&](u32 index) {
         // Resolve buffer
         Binding& binding = channel_state->compute_storage_buffers[index];
+        if (native) {
+            ClampToFirstRange(binding);
+        }
         binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;
