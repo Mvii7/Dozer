@@ -2438,8 +2438,8 @@ private:
     // EDEN_NX2_DK_DYN applied (Nx2DkDynPace::PaceOne): set as the session opens.
     bool m_pace_one{};
 
-    // True while nvdec decodes VP9 (a frame within the last 100 ms): the EDEN_NX2_DK_DYN bypass
-    // of the present interval and vblank pacing is off then, so cutscenes follow the audio clock.
+    // True while nvdec decodes VP9 (a frame within the last 100 ms): the DK_DYN bypass, the vsync
+    // rate and the FPS limit are off then, so movies follow the audio clock.
     static bool Vp9Playing() {
         return Core::Nx2Vp9Playing();
     }

@@ -12,6 +12,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_reflex_active.h"
 #include "core/nx2_vp9_playing.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -46,6 +47,7 @@ public:
             dld.vkGetDeviceProcAddr(logical, "vkSetLatencyMarkerNV"));
         if (!set_sleep_mode || !sleep || !set_marker) {
             LOG_WARNING(Render_Vulkan, "NVIDIA Reflex: the extension's functions are missing");
+            Common::nx2_reflex_active.store(false);
             return;
         }
         const VkSemaphoreTypeCreateInfo type_ci{
@@ -85,6 +87,7 @@ public:
             LOG_WARNING(Render_Vulkan, "NVIDIA Reflex: vkSetLatencySleepModeNV returned {}",
                         static_cast<int>(result));
             ready.store(false);
+            Common::nx2_reflex_active.store(false);
             return;
         }
         {
