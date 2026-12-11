@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <mutex>
+#include <string>
 #include <utility>
 
 #include "common/logging.h"
@@ -306,9 +307,19 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
         if (total >= (64ULL << 20)) {
             static u32 reported{};
             if (reported++ < 16) {
+                std::string why = use_sparse ? "" : "no sparse binding";
+                for (const MultiRangeSource& e : sources) {
+                    const VkDeviceSize memory_offset = e.memory_offset + e.offset;
+                    why += fmt::format(" [memory {} type {} offset 0x{:x} size 0x{:x}]",
+                                       e.memory != VK_NULL_HANDLE, e.memory_type, memory_offset,
+                                       e.size);
+                }
                 LOG_INFO(Render_Vulkan,
-                         "Multi-range storage buffer: gathering {} MiB from {} ranges",
-                         total >> 20, sources.size());
+                         "Multi-range storage buffer: gathering {} MiB from {} ranges (sparse "
+                         "block 0x{:x}, types 0x{:x}, sparse {}):{}",
+                         total >> 20, sources.size(), block_size, sparse_memory_type_bits,
+                         can_bind_sparse ? "creation failed" : "refused",
+                         why);
             }
         }
         VkBufferUsageFlags flags = VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
