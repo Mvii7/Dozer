@@ -1386,7 +1386,7 @@ private:
         const auto waited = std::chrono::steady_clock::now();
         Composite(w[5], ~w[22], w[24], w[6], w[7], w[8]);
         const auto composited = std::chrono::steady_clock::now();
-        const bool pace_one = m_pace_one && !Vp9Playing();
+        const bool pace_one = m_pace_one;
         if (pace_one) [[unlikely]] {
             if (!m_pace_one_logged) {
                 m_pace_one_logged = true;
@@ -2423,18 +2423,6 @@ private:
     // EDEN_NX2_DK_DYN applied (Nx2DkDynPace::PaceOne): set as the session opens.
     bool m_pace_one{};
 
-    // True while nvdec decodes VP9 (a frame within the last 100 ms): the EDEN_NX2_DK_DYN bypass
-    // of the present interval and vblank pacing is off then, so cutscenes follow the audio clock.
-    static bool Vp9Playing() {
-        const s64 last = Core::g_nx2_vp9_decode_ns.load(std::memory_order_relaxed);
-        if (last == 0) {
-            return false;
-        }
-        const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                            std::chrono::steady_clock::now().time_since_epoch())
-                            .count();
-        return now - last < 100'000'000;
-    }
     // The patch applied to the application (Nx2DkDynPace::ReportVrr): EDEN_NX2_OSD's speed model.
     bool m_dk_dyn_applied{};
     bool m_pace_one_logged{};
