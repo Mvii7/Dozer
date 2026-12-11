@@ -8,8 +8,12 @@
 # A switch set here or in the environment wins over dozer.exe's Tuning tab, which never changes
 # it (its box is greyed out, its tooltip names the value).
 #
-# Restart the emulator after editing. The file is loaded before anything reads a switch, so
-# every switch can be set here.
+# Restart the emulator after editing.
+#
+# A few switches are read before this file is loaded, so only the real environment (a
+# launcher .bat) sets them: EDEN_NX2_3D_METHODS, ALIAS_LAZY, PROFILE_TSC, RANGE_SKIP,
+# SAME_SKIP, SMALL_WRITE, SSBO_MEMO, SYNC_EXACT, SYNC_SKIP, TEX_TOUCH_SKIP, and the
+# pusher's EDEN_NX2_PB_CHECK and SEM_WATCH (all EDEN_NX2_...).
 
 # --- workarounds / behaviour ---
 #EDEN_NX2_BUFFER_DOWNLOADS=1

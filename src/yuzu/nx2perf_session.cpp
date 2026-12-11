@@ -20,7 +20,6 @@
 #include "common/settings.h"
 #include "core/nx2_perf_settings.h"
 #include "qt_common/config/uisettings.h"
-#include "yuzu/nx2_switches_file.h"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -116,10 +115,6 @@ void CaptureStartEnvironment() {
     }
     g_start_environment = QProcessEnvironment::systemEnvironment();
     g_start_environment.remove(QString::fromLatin1(RESTART_PID_VARIABLE));
-    // A restart reads nx2_switches.txt again, as it may have changed.
-    for (const std::string& name : Nx2SwitchesFromFile()) {
-        g_start_environment.remove(QString::fromStdString(name));
-    }
 }
 
 void CaptureOutsideSwitches() {
