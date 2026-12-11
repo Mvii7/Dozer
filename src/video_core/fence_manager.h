@@ -441,7 +441,7 @@ private:
             }
             // Only where a read catches a copy back not landed yet.
             limit = buffer_cache.ReadTrapsActive() ||
-                            Settings::values.use_reactive_flushing.GetValue()
+                            Settings::ReactiveFlushing()
                         ? coalesce_tuner.Limit()
                         : 1;
         }
