@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstdlib>
@@ -14,6 +15,7 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/common_types.h"
+#include "common/logging.h"
 #include "common/container/unordered_map.h"
 #include "video_core/memory_manager.h"
 
@@ -119,13 +121,33 @@ public:
         FrontEntry& front =
             front_entries[static_cast<size_t>((gpu_addr >> 8) ^ (gpu_addr >> 20)) &
                           (FRONT_SIZE - 1)];
+        CountQuery();
         if (front.changes == changes && front.gpu_addr == gpu_addr && front.as_id == as_id &&
             front.size == size) {
+            ++stats.front_hits;
             return front.multi;
         }
+        // A range inside a run an earlier walk found (one GPU range mapped to one device range, the
+        // page table unchanged since) is one segment: Query would walk it to find that again.
+        const u64 epoch = memory.MappingEpoch();
+        if (InRun(as_id, epoch, gpu_addr, size)) {
+            ++stats.run_hits;
+            return nullptr;
+        }
+        const u64 changes_before = changes;
         const VirtualSegments* const found = Query(memory, gpu_addr, size);
         const VirtualSegments* const multi =
             found != nullptr && found->size() >= 2 ? found : nullptr;
+        if (changes != changes_before) {
+            ++stats.walks;
+            stats.walked_bytes += size;
+            stats.multi += multi != nullptr;
+            if (found != nullptr) {
+                for (const VirtualSegment& segment : *found) {
+                    AddRun(as_id, epoch, segment);
+                }
+            }
+        }
         // The count after Query: the entry it returned stays where it is until the count moves.
         front = FrontEntry{
             .gpu_addr = gpu_addr,
@@ -222,6 +244,81 @@ private:
             }
         }
     }
+
+    /// A GPU range mapped to one device range (device = gpu + delta), while the page table of
+    /// as_id is at epoch.
+    struct Run {
+        GPUVAddr begin{};
+        GPUVAddr end{};
+        u64 delta{};
+        u64 epoch{};
+        size_t as_id{};
+    };
+    static constexpr size_t RUN_COUNT = 64;
+
+    bool InRun(size_t as_id, u64 epoch, GPUVAddr gpu_addr, u32 size) const {
+        const GPUVAddr end = gpu_addr + size;
+        for (const Run& run : runs) {
+            if (run.end != 0 && run.epoch == epoch && run.as_id == as_id &&
+                run.begin <= gpu_addr && end <= run.end) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// Runs that overlap or touch with the same delta are one run: objects at rising addresses
+    /// of one pool then come to be inside a single run.
+    void AddRun(size_t as_id, u64 epoch, const VirtualSegment& segment) {
+        if (segment.size == 0) {
+            return;
+        }
+        const u64 delta = segment.device_addr - segment.gpu_addr;
+        const GPUVAddr end = segment.gpu_addr + segment.size;
+        for (Run& run : runs) {
+            if (run.end != 0 && run.epoch == epoch && run.as_id == as_id && run.delta == delta &&
+                segment.gpu_addr <= run.end && run.begin <= end) {
+                run.begin = (std::min)(run.begin, segment.gpu_addr);
+                run.end = (std::max)(run.end, end);
+                return;
+            }
+        }
+        runs[next_run] = Run{
+            .begin = segment.gpu_addr,
+            .end = end,
+            .delta = delta,
+            .epoch = epoch,
+            .as_id = as_id,
+        };
+        next_run = (next_run + 1) % RUN_COUNT;
+    }
+
+    /// How QueryMultiRange answered, logged every 2^18 queries.
+    struct Stats {
+        u64 queries{};
+        u64 front_hits{};
+        u64 run_hits{};
+        u64 walks{};
+        u64 walked_bytes{};
+        u64 multi{};
+    };
+
+    void CountQuery() {
+        if ((++stats.queries & ((u64{1} << 18) - 1)) != 0) {
+            return;
+        }
+        LOG_INFO(HW_GPU,
+                 "Storage range queries: {} | memo {} | inside a run {} | walked {} ({} MiB, {} "
+                 "with several segments) | other lookups {}",
+                 stats.queries, stats.front_hits, stats.run_hits, stats.walks,
+                 stats.walked_bytes >> 20, stats.multi,
+                 stats.queries - 1 - stats.front_hits - stats.run_hits - stats.walks);
+        stats = Stats{};
+    }
+
+    std::array<Run, RUN_COUNT> runs{};
+    size_t next_run{};
+    Stats stats{};
 
     /// A QueryMultiRange answer (EDEN_NX2_SSBO_MEMO), valid while changes holds.
     struct FrontEntry {
