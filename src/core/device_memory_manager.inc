@@ -165,10 +165,6 @@ struct DeviceMemoryManagerAllocator {
         main_allocator.AllocateFixed(b_address, b_size);
     }
 
-    bool IsFree(DAddr b_address, size_t b_size) {
-        return main_allocator.IsFree(b_address, b_size);
-    }
-
     void Free(DAddr b_address, size_t b_size) {
         main_allocator.Free(b_address, b_size);
     }
@@ -201,11 +197,6 @@ DAddr DeviceMemoryManager<Traits>::Allocate(size_t size) {
 template <typename Traits>
 void DeviceMemoryManager<Traits>::AllocateFixed(DAddr start, size_t size) {
     return impl->AllocateFixed(start, size);
-}
-
-template <typename Traits>
-bool DeviceMemoryManager<Traits>::IsFree(DAddr start, size_t size) {
-    return impl->IsFree(start, size);
 }
 
 template <typename Traits>

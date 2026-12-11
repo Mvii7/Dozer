@@ -238,16 +238,8 @@ private:
     struct Nx2DeviceRange {
         DAddr address;
         bool heap; ///< Mapped through the session's heap mapper (else an SMMU allocation)
-        DAddr allocated_address{}; ///< The SMMU allocation this range freed on release
-        u64 allocated_size{};
     };
     std::map<std::pair<u64, u64>, Nx2DeviceRange> nx2_device_ranges;
-    /// Current GPU mappings: GPU address -> (size, device address). A mapping that continues
-    /// another in GPU addresses gets the device addresses that continue it too, when free.
-    std::map<u64, std::pair<u64, DAddr>> nx2_gpu_mappings;
-    /// SMMU space for a new range of `size` mapped at gpu_address: next to the device range of a
-    /// GPU mapping it touches, else anywhere. Sets allocated_address/size.
-    DAddr Nx2AllocateDevice(u64 gpu_address, u64 size, Nx2DeviceRange& range);
     void Nx2Release(u64 cpu_address, u64 size);
 
     // Switch 2 sparse regions: a device range per region, mapped for the GPU when it's created;

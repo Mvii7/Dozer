@@ -189,9 +189,7 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
     DAddr device_address{};
     bool heap = false;
     bool reused = false;
-    Nx2DeviceRange new_range{};
     if (const auto it = nx2_device_ranges.find({cpu_address, size}); it != nx2_device_ranges.end()) {
-        new_range = it->second;
         device_address = it->second.address;
         heap = it->second.heap;
         reused = true;
@@ -201,7 +199,7 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
         reused = true;
     } else {
         auto& smmu = system.Host1x().MemoryManager();
-        device_address = Nx2AllocateDevice(gpu_address, size, new_range);
+        device_address = smmu.Allocate(Common::AlignUp(size, 0x20000));
         if (device_address == 0) {
             LOG_CRITICAL(Service_NVDRV, "Switch 2 GPU memory {:#x}+{:#x}: out of SMMU space",
                          cpu_address, size);
@@ -219,10 +217,7 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
                      heap ? "heap" : reused ? "reused" : "allocated");
         }
     }
-    new_range.address = device_address;
-    new_range.heap = heap;
-    nx2_device_ranges[{cpu_address, size}] = new_range;
-    nx2_gpu_mappings[gpu_address] = {size, device_address};
+    nx2_device_ranges[{cpu_address, size}] = {device_address, heap};
     Nx2GpuMemoryRegistry::Get().RecordDeviceRange(cpu_address, size, device_address);
     // In GPU-thread order, as the unmaps are: applied at once, a queued unmap of the same
     // address would run afterwards and remove this mapping. With the GPU thread split, the front
@@ -250,49 +245,11 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
               cpu_address);
 }
 
-DAddr nvhost_as_gpu::Nx2AllocateDevice(u64 gpu_address, u64 size, Nx2DeviceRange& range) {
-    auto& smmu = system.Host1x().MemoryManager();
-    // The buffer cache binds a storage buffer as one device range, so a pool mapped in parts
-    // that touch in GPU addresses should touch in device addresses too. Rounding each part's
-    // SMMU space up to 128 KiB left gaps between them (The Duskbloods network test binds about
-    // 1 GiB over two parts, and its shaders read past the first).
-    const u64 aligned = Common::AlignUp(size, Core::Memory::YUZU_PAGESIZE);
-    const auto try_at = [&](DAddr address) -> DAddr {
-        if (address == 0 || (address & Core::Memory::YUZU_PAGEMASK) != 0 ||
-            !smmu.IsFree(address, aligned)) {
-            return 0;
-        }
-        smmu.AllocateFixed(address, aligned);
-        return address;
-    };
-    DAddr address = 0;
-    if (auto it = nx2_gpu_mappings.lower_bound(gpu_address); it != nx2_gpu_mappings.begin()) {
-        const auto& [prev_gpu, prev] = *std::prev(it);
-        if (prev_gpu + prev.first == gpu_address) {
-            address = try_at(prev.second + prev.first);
-        }
-    }
-    if (address == 0) {
-        if (const auto it = nx2_gpu_mappings.find(gpu_address + size);
-            it != nx2_gpu_mappings.end() && it->second.second >= size) {
-            address = try_at(it->second.second - size);
-        }
-    }
-    if (address == 0) {
-        address = smmu.Allocate(aligned);
-    }
-    range.allocated_address = address;
-    range.allocated_size = address != 0 ? aligned : 0;
-    return address;
-}
-
 void nvhost_as_gpu::Nx2Unmap(u64 gpu_address, u64 size) {
     std::scoped_lock lock(mutex);
     if (!gmmu) {
         return;
     }
-    nx2_gpu_mappings.erase(nx2_gpu_mappings.lower_bound(gpu_address),
-                           nx2_gpu_mappings.lower_bound(gpu_address + size));
     // The GPU thread may still be running command lists that use the range.
     system.GPU().RunInOrder([gmmu = gmmu.get(), gpu_address, size] { gmmu->Unmap(gpu_address, size); });
     LOG_DEBUG(Service_NVDRV, "Switch 2 GPU unmapping {:#x}+{:#x}", gpu_address, size);
@@ -318,7 +275,7 @@ void nvhost_as_gpu::Nx2Release(u64 cpu_address, u64 size) {
             return;
         }
         smmu.Unmap(range.address, size);
-        smmu.Free(range.allocated_address, range.allocated_size);
+        smmu.Free(range.address, Common::AlignUp(size, 0x20000));
     });
     LOG_DEBUG(Service_NVDRV, "Switch 2 released backing {:#x}+{:#x}", cpu_address, size);
 }
