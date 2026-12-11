@@ -6,6 +6,7 @@
 #include <deque>
 #include <mutex>
 
+#include "common/alignment.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/service/nvdrv/core/container.h"
 #include "core/hle/service/nvdrv/core/heap_mapper.h"
@@ -102,7 +103,8 @@ SessionId Container::OpenSession(Kernel::KProcess* process) {
             cur_addr = next_address;
         }
         session.has_preallocated_area = false;
-        auto start_region = region_size >= 32_MiB ? smmu.Allocate(region_size) : 0;
+        auto start_region =
+            region_size >= 32_MiB ? smmu.Allocate(Common::AlignUp(region_size, 64_KiB)) : 0;
         if (start_region != 0) {
             session.mapper = std::make_unique<HeapMapper>(region_start, start_region, region_size,
                                                           asid, impl->host1x);
@@ -126,7 +128,7 @@ void Container::CloseSession(SessionId session_id) {
         const DAddr region_start = session.mapper->GetRegionStart();
         const size_t region_size = session.mapper->GetRegionSize();
         session.mapper.reset();
-        smmu.Free(region_start, region_size);
+        smmu.Free(region_start, Common::AlignUp(region_size, size_t{0x10000}));
         session.has_preallocated_area = false;
     }
     session.is_active = false;

@@ -2420,6 +2420,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
     Nx2Profile::FineScope scope{Nx2Profile::Zone::BufStorageRanges};
     binding.segment_first = 0;
     binding.segment_count = 0;
+    binding.segment_offset = 0;
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
         if (binding.gpu_addr == 0 || binding.size == 0) {
             return;
@@ -2449,9 +2450,29 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
         if (!found) {
             return;
         }
-        const VirtualSegments segments = *found;
+        VirtualSegments segments = *found;
         const u32 first = static_cast<u32>(pool.size());
         const bool prefer_sparse = runtime.PrefersSparseSources();
+        // Sparse binding maps whole blocks (64 KiB): the ends are widened to blocks, the binding
+        // starting at segment_offset. Where two segments meet off a block boundary they can only
+        // be gathered. The Duskbloods network test binds about 1 GiB of heap pieces this way;
+        // gathered, each binding was a 1 GiB copy.
+        if (const u64 block = runtime.SparseAlignmentFor(prefer_sparse); block > 1) {
+            const bool inner_aligned = std::ranges::all_of(
+                std::span(segments).first(segments.size() - 1), [block](const VirtualSegment& s) {
+                    return (s.device_addr + s.size) % block == 0;
+                });
+            if (inner_aligned) {
+                VirtualSegment& head = segments.front();
+                const u32 head_offset = static_cast<u32>(head.device_addr % block);
+                head.device_addr -= head_offset;
+                head.size += head_offset;
+                VirtualSegment& tail = segments.back();
+                const DAddr tail_end = tail.device_addr + tail.size;
+                tail.size += static_cast<u32>(Common::AlignUp(tail_end, block) - tail_end);
+                binding.segment_offset = head_offset;
+            }
+        }
         for (const VirtualSegment& segment : segments) {
             const BufferId buffer_id =
                 FindBuffer(segment.device_addr, segment.size, prefer_sparse);
@@ -2471,31 +2492,6 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
 }
 
 template <class P>
-void BufferCache<P>::ClampToFirstRange(Binding& binding) {
-    if (binding.gpu_addr == 0 || binding.size == 0) {
-        return;
-    }
-    const VirtualSegments* const found =
-        virtual_ranges.QueryMultiRange(*gpu_memory, binding.gpu_addr, binding.size);
-    if (found == nullptr || found->front().gpu_addr != binding.gpu_addr) {
-        return;
-    }
-    const u32 first = found->front().size;
-    static u32 reported{};
-    if (binding.size >= 64_MiB && reported++ < 8) {
-        std::string ranges;
-        for (const VirtualSegment& segment : *found) {
-            ranges += fmt::format(" [GPU {:#x} device {:#x} {} KiB]", segment.gpu_addr,
-                                  segment.device_addr, segment.size >> 10);
-        }
-        LOG_INFO(HW_GPU, "Native storage binding at 0x{:x}: {} MiB in {} ranges, bound to its first "
-                         "range of {} KiB:{}",
-                 binding.gpu_addr, binding.size >> 20, found->size(), first >> 10, ranges);
-    }
-    binding.size = first;
-}
-
-template <class P>
 bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_written,
                                            std::span<const MultiRangeSegment> pool) {
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
@@ -2505,7 +2501,8 @@ bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_writt
         if (binding.segment_first + binding.segment_count > pool.size()) {
             return false;
         }
-        const u64 key = (static_cast<u64>(gpu_memory->GetID()) << 48) ^ binding.gpu_addr;
+        const u64 key = (static_cast<u64>(gpu_memory->GetID()) << 48) ^
+                        (binding.gpu_addr - binding.segment_offset);
         runtime.ResetMultiRange();
         for (u32 index = 0; index < binding.segment_count; ++index) {
             const MultiRangeSegment& segment = pool[binding.segment_first + index];
@@ -2521,7 +2518,8 @@ bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_writt
             }
             runtime.PushMultiRangeSource(buffer, offset, segment.size);
         }
-        return runtime.BindMultiRangeStorageBuffer(key, is_written);
+        return runtime.BindMultiRangeStorageBuffer(key, is_written, binding.segment_offset,
+                                                   binding.size);
     } else {
         return false;
     }
@@ -3134,13 +3132,9 @@ void BufferCache<P>::UpdateStorageBuffers(size_t stage) {
         }
     }
     bool segmented = false;
-    const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
     ForEachEnabledBit(channel_state->enabled_storage_buffers[stage], [&](u32 index) {
         // Resolve buffer
         Binding& binding = channel_state->storage_buffers[stage][index];
-        if (native) {
-            ClampToFirstRange(binding);
-        }
         const BufferId buffer_id = FindBuffer(binding.device_addr, binding.size, false);
         binding.buffer_id = buffer_id;
         const bool is_written = ((channel_state->written_storage_buffers[stage] >> index) & 1) != 0;
@@ -3223,13 +3217,9 @@ void BufferCache<P>::UpdateComputeUniformBuffers() {
 
 template <class P>
 void BufferCache<P>::UpdateComputeStorageBuffers() {
-    const bool native = kepler_compute->IsNativeMode();
     ForEachEnabledBit(channel_state->enabled_compute_storage_buffers, [&](u32 index) {
         // Resolve buffer
         Binding& binding = channel_state->compute_storage_buffers[index];
-        if (native) {
-            ClampToFirstRange(binding);
-        }
         binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;

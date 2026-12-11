@@ -143,7 +143,10 @@ struct EmptyAllocator {
 template <typename DTraits>
 struct DeviceMemoryManagerAllocator {
     static constexpr size_t device_virtual_bits = DTraits::device_virtual_bits;
-    static constexpr DAddr first_address = 1ULL << Memory::YUZU_PAGEBITS;
+    // 64 KiB, the sparse block size: ranges allocated in multiples of it then start on block
+    // boundaries, so storage buffers spanning several of them can be bound sparse (a range at
+    // 4 KiB put every boundary 4 KiB into a block).
+    static constexpr DAddr first_address = 1ULL << 16;
     static constexpr DAddr max_device_area = 1ULL << device_virtual_bits;
 
     DeviceMemoryManagerAllocator() : main_allocator(first_address) {}

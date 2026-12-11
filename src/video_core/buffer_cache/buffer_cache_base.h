@@ -220,6 +220,7 @@ struct Binding {
     BufferId buffer_id;
     u32 segment_first{};
     u32 segment_count{};
+    u32 segment_offset{}; ///< Where the binding starts in its first segment (widened for sparse)
 };
 
 struct MultiRangeSegment {
@@ -369,11 +370,6 @@ public:
 
     bool BindMultiRangeStorage(const Binding& binding, bool is_written,
                                std::span<const MultiRangeSegment> pool);
-
-    /// A native binding (NVN2 on Switch 2) is one device range: stopped where its first range
-    /// ends, as Lichii does, instead of gathering or sparse-binding the ranges after a gap. The
-    /// Duskbloods network test binds about 1 GiB over two ranges; gathered, each copy was 1 GiB.
-    void ClampToFirstRange(Binding& binding);
 
     void ResolveMultiRangeStorage(Binding& binding, bool is_written,
                                   std::vector<MultiRangeSegment>& pool);

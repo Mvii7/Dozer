@@ -1193,7 +1193,8 @@ void BufferCacheRuntime::ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t si
     });
 }
 
-bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
+bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written, u64 offset,
+                                                     u64 size) {
     if (multi_range_sources.empty() || multi_range_total == 0) {
         return false;
     }
@@ -1230,7 +1231,11 @@ bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
         PostCopyBarrier();
         multi_range_buffers.MarkGathered(key);
     }
-    descriptor_queue->AddBuffer(ref.handle, ref.address, 0, ref.size);
+    if (offset >= ref.size) {
+        return false;
+    }
+    const u64 range = size == 0 ? ref.size - offset : (std::min)(size, ref.size - offset);
+    descriptor_queue->AddBuffer(ref.handle, ref.address, offset, range);
     return true;
 }
 

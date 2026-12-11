@@ -313,7 +313,8 @@ public:
         multi_range_total += size;
     }
 
-    bool BindMultiRangeStorageBuffer(u64 key, bool is_written);
+    /// Binds `size` bytes from `offset` of the multi-range buffer (all of it when size is 0).
+    bool BindMultiRangeStorageBuffer(u64 key, bool is_written, u64 offset = 0, u64 size = 0);
 
     void InvalidateMultiRange(u64 key) {
         multi_range_buffers.Invalidate(key);
