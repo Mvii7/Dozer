@@ -8,6 +8,11 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
+- `DK_DYN`'s present and vblank bypass is no longer skipped while VP9 video plays (0.2.8 did):
+  the clips that drifted were not VP9, and the skip changed nothing for them.
+- While a VP9 movie plays, the vblank pacing sleeps wholly in the guest kernel (no host tail or
+  spin on the core, as Lichii does): Mario Kart World's 1440p movies decoded at 0.75x speed with
+  `PACE_GUEST_SLEEP` on. `EDEN_NX2_PACE_GUEST_SLEEP=0` still turns the guest sleep off.
 - **NVIDIA Reflex** setting (Graphics, Advanced, per game too; shown with an NVIDIA GPU): Off, On (the default) or
   On + Boost, through `VK_NV_low_latency2`. Each guest frame begins with a sleep where the driver
   asks (the GPU thread, holding the guest back), carries a present id through its queue
