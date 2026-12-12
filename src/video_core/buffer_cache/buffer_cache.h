@@ -2997,6 +2997,12 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
                 ++vertex_memo_epoch;
             }
             map_epoch = gpu_memory->MappingEpoch();
+            if (Nx2Profile::Enabled()) {
+                static u64 seen_map_epoch{};
+                if (std::exchange(seen_map_epoch, map_epoch) != map_epoch) {
+                    Nx2Profile::Add(Nx2Profile::Counter::VertexMapEpochs, 1);
+                }
+            }
             // The page_table test is FindBuffer's own: a buffer created at device page 0
             // (ResolveOverlaps skips overlaps there, the inline index buffer) can take over the
             // pages of a buffer that is still alive. EDEN_NX2_VERTEX_FAST: page_table changes
@@ -3046,7 +3052,9 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
         UpdateVertexBufferSlot(index, NULL_BINDING);
         return;
     }
+    Nx2Profile::Add(Nx2Profile::Counter::VertexMemoMisses, 1);
     if (!gpu_memory->IsWithinGPUAddressRange(gpu_addr_end) || size >= 64_MiB) {
+        Nx2Profile::Add(Nx2Profile::Counter::VertexWalks, 1);
         size = static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr_begin, size));
     }
     const BufferId buffer_id = FindBuffer(*device_addr, size, false);
@@ -3687,8 +3695,12 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
             }
             memo->epoch = sync_epoch;
         }
-        if (memo_missed && total_size_bytes != 0) {
-            Nx2Profile::Add(Nx2Profile::Counter::SyncMemoMissUploaded, 1);
+        if (memo_missed) {
+            Nx2Profile::Add(Nx2Profile::Counter::SyncMemoMissBytes, size);
+            if (total_size_bytes != 0) {
+                Nx2Profile::Add(Nx2Profile::Counter::SyncMemoMissUploaded, 1);
+                Nx2Profile::Add(Nx2Profile::Counter::SyncMemoUploadBytes, total_size_bytes);
+            }
         }
         if (memo_hit && total_size_bytes != 0) {
             static bool reported = false;
