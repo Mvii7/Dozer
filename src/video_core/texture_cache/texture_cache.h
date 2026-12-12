@@ -10,6 +10,7 @@
 #include <numeric>
 #include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <limits>
 #include <map>
 #include <vector>
@@ -176,6 +177,11 @@ TextureCache<P>::TextureCache(Runtime& runtime_, Tegra::MaxwellDeviceMemoryManag
     void(slot_images.insert(NullImageParams{}));
     void(slot_image_views.insert(runtime, NullImageViewParams{}));
     void(slot_samplers.insert(runtime, sampler_descriptor));
+
+    LOG_INFO(HW_GPU, "Texture cache: alias checks {}",
+             !nx2_alias_lazy ? "full (EDEN_NX2_ALIAS_LAZY=0)"
+             : g_nx2_alias_verify ? "lazy, verified (EDEN_NX2_ALIAS_LAZY=2)"
+                                  : "lazy");
 
     if constexpr (HAS_DEVICE_MEMORY_INFO) {
         const s64 device_local_memory = static_cast<s64>(runtime.GetDeviceLocalMemory());
@@ -685,6 +691,152 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
             }
         }
     } while (has_deleted_images || (blacklist && has_blacklisted));
+}
+
+template <class P>
+bool TextureCache<P>::TextureMemoStillHolds(const SampledTextureMemo& memo,
+                                            std::span<const GPUVAddr> handle_addresses) const {
+    const auto& image_table = channel_state->graphics_image_table;
+    const auto& sampler_table = channel_state->graphics_sampler_table;
+    const bool via_header_index =
+        maxwell3d->regs.sampler_binding ==
+        Tegra::Engines::Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding;
+    if (!memo.valid || memo.memory != gpu_memory || memo.image_table != &image_table ||
+        memo.image_changes != image_table.changes ||
+        memo.sampler_changes != sampler_table.changes ||
+        memo.via_header_index != via_header_index ||
+        memo.entries.size() != handle_addresses.size() ||
+        memo.mapping_epoch != gpu_memory->MappingEpoch() ||
+        memo.sparse_epoch != Tegra::Nx2SparseBackingEpoch()) {
+        return false;
+    }
+    for (size_t i = 0; i < handle_addresses.size(); ++i) {
+        const SampledTextureMemo::Entry& entry = memo.entries[i];
+        if (entry.handle_address != handle_addresses[i] ||
+            std::memcmp(entry.handle_host, &entry.raw, sizeof(entry.raw)) != 0 ||
+            entry.view_index >= image_table.bound_ids.size() ||
+            image_table.bound_ids[entry.view_index] != entry.view ||
+            entry.sampler_index >= sampler_table.bound_ids.size() ||
+            sampler_table.bound_ids[entry.sampler_index] != entry.sampler ||
+            std::memcmp(entry.tic_host, &entry.tic, sizeof(entry.tic)) != 0 ||
+            std::memcmp(entry.tsc_host, &entry.tsc, sizeof(entry.tsc)) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+template <class P>
+bool TextureCache<P>::ResolveMemoizedTextures(SampledTextureMemo& memo,
+                                              std::span<const GPUVAddr> handle_addresses,
+                                              std::span<ImageViewInOut> views,
+                                              std::span<SamplerId> samplers) {
+    if (views.size() != handle_addresses.size() || samplers.size() != handle_addresses.size() ||
+        !TextureMemoStillHolds(memo, handle_addresses)) {
+        return false;
+    }
+    has_deleted_images = false;
+    ImageViewId prev_view = NULL_IMAGE_VIEW_ID;
+    for (size_t i = 0; i < handle_addresses.size(); ++i) {
+        const SampledTextureMemo::Entry& entry = memo.entries[i];
+        views[i] = ImageViewInOut{.index = entry.view_index, .blacklist = false, .id = entry.view};
+        samplers[i] = entry.sampler;
+        if (entry.view == prev_view && !has_deleted_images) {
+            continue;
+        }
+        prev_view = entry.view;
+        if (entry.view != NULL_IMAGE_VIEW_ID) {
+            const ImageViewBase& image_view = slot_image_views[entry.view];
+            if (!image_view.IsBuffer()) {
+                Image& image = slot_images[image_view.image_id];
+                if (False(image.flags & ImageFlagBits::CpuModified) &&
+                    image.aliased_images.empty()) {
+                    if (!g_nx2_tex_touch_skip || image.lru_tick < frame_tick) {
+                        lru_cache.Touch(image.lru_index, frame_tick);
+                        image.lru_tick = frame_tick;
+                    }
+                } else {
+                    PrepareImage(image_view.image_id, false, false);
+                }
+            }
+        }
+    }
+    if (has_deleted_images) {
+        memo.valid = false;
+        return false;
+    }
+    return true;
+}
+
+template <class P>
+void TextureCache<P>::MemoizeTextures(SampledTextureMemo& memo,
+                                      std::span<const TextureHandleRead> reads,
+                                      std::span<const ImageViewInOut> views,
+                                      std::span<const SamplerId> samplers) {
+    memo.valid = false;
+    memo.entries.clear();
+    auto& image_table = channel_state->graphics_image_table;
+    auto& sampler_table = channel_state->graphics_sampler_table;
+    if (reads.size() != views.size() || reads.size() != samplers.size()) {
+        return;
+    }
+    const bool via_header_index =
+        maxwell3d->regs.sampler_binding ==
+        Tegra::Engines::Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding;
+    const auto host_of = [&](GPUVAddr address, size_t size) -> const u8* {
+        if ((address & (Core::DEVICE_PAGESIZE - 1)) + size > Core::DEVICE_PAGESIZE) {
+            return nullptr;
+        }
+        return gpu_memory->GetPointer(address);
+    };
+    memo.entries.reserve(reads.size());
+    for (size_t i = 0; i < reads.size(); ++i) {
+        const auto [view_index, sampler_index] =
+            Tegra::Texture::TexturePair(reads[i].raw, via_header_index);
+        if (!views[i].id || !samplers[i] || !image_table.ContainsIndex(view_index) ||
+            !sampler_table.ContainsIndex(sampler_index) ||
+            view_index >= image_table.bound_ids.size() ||
+            sampler_index >= sampler_table.bound_ids.size() ||
+            image_table.bound_ids[view_index] != views[i].id ||
+            sampler_table.bound_ids[sampler_index] != samplers[i]) {
+            memo.entries.clear();
+            return;
+        }
+        SampledTextureMemo::Entry entry{
+            .handle_address = reads[i].address,
+            .handle_host = host_of(reads[i].address, sizeof(u32)),
+            .tic_host =
+                host_of(image_table.current_gpu_addr + view_index * sizeof(TICEntry),
+                        sizeof(TICEntry)),
+            .tsc_host =
+                host_of(sampler_table.current_gpu_addr + sampler_index * sizeof(TSCEntry),
+                        sizeof(TSCEntry)),
+            .tic = image_table.descriptors[view_index],
+            .tsc = sampler_table.descriptors[sampler_index],
+            .raw = reads[i].raw,
+            .view_index = view_index,
+            .sampler_index = sampler_index,
+            .view = views[i].id,
+            .sampler = samplers[i],
+        };
+        if (entry.handle_host == nullptr || entry.tic_host == nullptr ||
+            entry.tsc_host == nullptr ||
+            std::memcmp(entry.handle_host, &entry.raw, sizeof(entry.raw)) != 0 ||
+            std::memcmp(entry.tic_host, &entry.tic, sizeof(entry.tic)) != 0 ||
+            std::memcmp(entry.tsc_host, &entry.tsc, sizeof(entry.tsc)) != 0) {
+            memo.entries.clear();
+            return;
+        }
+        memo.entries.push_back(entry);
+    }
+    memo.memory = gpu_memory;
+    memo.image_table = &image_table;
+    memo.mapping_epoch = gpu_memory->MappingEpoch();
+    memo.sparse_epoch = Tegra::Nx2SparseBackingEpoch();
+    memo.image_changes = image_table.changes;
+    memo.sampler_changes = sampler_table.changes;
+    memo.via_header_index = via_header_index;
+    memo.valid = true;
 }
 
 template <class P>

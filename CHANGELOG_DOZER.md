@@ -6,6 +6,59 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Dozer 0.2.9 (`v0.2.9`)
+
+- `DK_DYN`'s present and vblank bypass is no longer skipped while VP9 video plays (0.2.8 did):
+  the clips that drifted were not VP9, and the skip changed nothing for them.
+- While a VP9 movie plays, the vblank pacing sleeps wholly in the guest kernel (no host tail or
+  spin on the core, as Lichii does): Mario Kart World's 1440p movies decoded at 0.75x speed with
+  `PACE_GUEST_SLEEP` on. `EDEN_NX2_PACE_GUEST_SLEEP=0` still turns the guest sleep off.
+- **NVIDIA Reflex** setting (Graphics, Advanced, per game too; shown with an NVIDIA GPU): Off, On (the default) or
+  On + Boost, through `VK_NV_low_latency2`. Each guest frame begins with a sleep where the driver
+  asks (the GPU thread, holding the guest back), carries a present id through its queue
+  submissions and present, and has its stages marked, so a driver frame cap acts before the frame
+  starts.
+  `EDEN_NX2_REFLEX=0/1/2` overrides it. Needs a restart.
+- **FPS Limit** setting under it (0, no limit, by default; grayed out while Reflex is Off): a
+  frame cap held where the Reflex sleep is, counted from the previous frame's start, and it can be changed while a game runs.
+- A Switch 2 game's vblank rate follows an FPS Limit of 20-60 (the vsync events tick at it, read again
+  on every tick; the pacing grid stays at 60 Hz), so a capped cutscene stays with its audio.
+  `EDEN_NX2_VSYNC_HZ` sets it instead; above 60 stays at 60 Hz. Both stay on while a VP9 video
+  plays (some games play videos during gameplay).
+
+## Dozer 0.2.8 (`v0.2.8`)
+
+- `DK_DYN` also skips the wait in Bananza's vsync function (until 0.99 * interval / 60 s after the
+  frame start), the one Mario Kart World's patch skips; found once in Bananza's main module.
+  `DK_DYN_NOWAIT=0` keeps it. One play test felt smoother; frame statistics did not differ.
+- macOS build fix for the indirect dispatch barrier (the dispatch lambdas captured a constant
+  that clang rejects).
+
+- NVDEC emulation now defaults to GPU (it was CPU); the menu marks it "(Default)". Anyone on the old
+  default may move to GPU decoding.
+- Pacing sleeps run in the guest kernel by default (`PACE_GUEST_SLEEP`, `=0` for host sleeps):
+  the vi2 present thread shares emulated core 3 with the game, and a host sleep starved its
+  threads, so Bananza stepped to 20 fps after a load hitch and stayed there.
+- `MODE_PACE` is no longer set for Bananza (opt-in only), and `DK_DYN`'s vblank bypass is off
+  while VP9 video plays, so cutscenes follow the game's interval and the audio clock.
+- vi2: 31's events are kept per slot, 261 and 263 to 271 bind them (vsync or change events), 32
+  returns the slot's event, and the even commands 262 to 272 unbind.
+- A compute dispatch waits for earlier writes at the draw indirect stage on every GPU, not only AMD:
+  an indirect dispatch reads its grid there.
+- `EDEN_NX2_TEXTURE_MEMO` (on; `=0` off): each pipeline remembers its sampled texture views and
+  samplers. A full graphics draw whose texture handles are unchanged skips reading the handles
+  and resolving the views again. The entries are checked against the handle addresses, the
+  descriptor bytes, the bound ids, and the mapping and sparse backing epochs before reuse.
+  No after numbers yet. Safe turns it off.
+- The Duskbloods Network Test logs in online again. Three things were missing: `TCP_NODELAY` and
+  `SO_REUSEADDR` set on a socket now read back (the game closed any socket whose read-back was
+  empty), `bsd` implements `RecvMMsg`, `SendMMsg`, `EventFd` and `Read` (an eventfd used to share
+  fd 0 with the first real socket), and `ssl:s` implements `CreateContext`, `CreateContextForSystem`,
+  `GetCertificates`, `GetCertificateBufSize` and `SetInterfaceVersion`, keeping the socket after
+  `SetSocketDescriptor` so the handshake can run.
+- BCAT: delivery cache file names such as `regulation_nt_0_900.bin` are accepted. They were
+  rejected because they were checked as directory names.
+
 ## Dozer 0.2.7 (`v0.2.7`)
 
 - Mario Kart World's light uniform draws: on the Dandelion Depths peak, 19,573 draws/s fell

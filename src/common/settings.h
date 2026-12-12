@@ -561,7 +561,7 @@ struct Values {
                                                            "vram_usage_mode",
                                                            Category::RendererAdvanced};
 
-    SwitchableSetting<NvdecEmulation> nvdec_emulation{linkage, NvdecEmulation::Cpu,
+    SwitchableSetting<NvdecEmulation> nvdec_emulation{linkage, NvdecEmulation::Gpu,
                                                       "nvdec_emulation", Category::RendererAdvanced};
 
     SwitchableSetting<AnisotropyMode, true> max_anisotropy{linkage,
@@ -636,6 +636,19 @@ struct Values {
                                                   Specialization::Default,
                                                   true,
                                                   true};
+
+    SwitchableSetting<NvidiaReflex> nvidia_reflex{linkage, NvidiaReflex::On, "nvidia_reflex",
+                                                  Category::RendererAdvanced};
+
+    SwitchableSetting<u32, true> nvidia_reflex_fps_limit{linkage,
+                                                         0,
+                                                         0,
+                                                         1000,
+                                                         "nvidia_reflex_fps_limit",
+                                                         Category::RendererAdvanced,
+                                                         Specialization::Countable,
+                                                         true,
+                                                         true};
 
 #ifdef __ANDROID__
     SwitchableSetting<bool> use_optimized_vertex_buffers{linkage,

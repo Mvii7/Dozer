@@ -447,7 +447,7 @@ struct Var {
 
 /// The per-draw shortcuts this fork keeps on by default; Safe turns them off (=0), as
 /// start-safe.bat does.
-inline constexpr std::array<std::string_view, 75> SafeOff{
+inline constexpr std::array<std::string_view, 77> SafeOff{
     "EDEN_NX2_LIGHT_DRAW",       "EDEN_NX2_LIGHT_UNIFORM",     "EDEN_NX2_LIGHT_UNIFORM_VALUES",
     "EDEN_NX2_LIGHT_STORAGE",    "EDEN_NX2_UNIFORM_SYNC_SKIP", "EDEN_NX2_STORAGE_KEEP",
     "EDEN_NX2_UBO_REUSE",        "EDEN_NX2_UBO_DIRECT",        "EDEN_NX2_UBO_STAGE",
@@ -473,15 +473,16 @@ inline constexpr std::array<std::string_view, 75> SafeOff{
     "EDEN_NX2_DMA_READ_PEEK",    "EDEN_NX2_ACQUIRE_NODRAIN_EQUAL", "EDEN_NX2_RX_COALESCE",
     "EDEN_NX2_WRITTEN_AGE",      "EDEN_NX2_ASYNC_READBACK",    "EDEN_NX2_ACQUIRE_SUSPEND",
     "EDEN_NX2_MEMORY_QUERY_MS",  "EDEN_NX2_WRITTEN_MEMO",      "EDEN_NX2_ACQUIRE_SUSPEND_GEQ",
+    "EDEN_NX2_TEXTURE_MEMO",      "EDEN_NX2_PACE_GUEST_SLEEP",
 };
 
 /// The variables a setting can set, besides SafeOff, in the order they are set.
-inline constexpr std::array<std::string_view, 20> Names{
+inline constexpr std::array<std::string_view, 19> Names{
     "EDEN_NX2_BACK_STAGES",   "EDEN_NX2_BACK_CUTS",
     "EDEN_NX2_ACQUIRE_PEEK",  "EDEN_NX2_JIT_SAME",
     "EDEN_NX2_FRONT_MACRO_LEAN", "EDEN_NX2_FG_TIMED",
     "EDEN_NX2_OSD",           "EDEN_NX2_DK_DYN",
-    "EDEN_NX2_PRESENT_INTERVAL_WORD", "EDEN_NX2_MODE_PACE",
+    "EDEN_NX2_PRESENT_INTERVAL_WORD",
     "EDEN_NX2_PACE_SPIN_US",  "EDEN_NX2_MKW_DYN",
     "EDEN_NX2_READ_TRAPS",    "EDEN_NX2_RX_RT_FIT",
     "EDEN_NX2_DK_FOLIAGE_OFF", "EDEN_NX2_DK_SHADOW_CASCADES",
@@ -553,7 +554,6 @@ inline std::vector<Var> Wanted(const Switches& switches, Game game) {
             vars.push_back({"EDEN_NX2_DK_CUBEMAP_INTERVAL", "16"});
         }
         vars.push_back({"EDEN_NX2_PRESENT_INTERVAL_WORD", "12:16:4"});
-        vars.push_back({"EDEN_NX2_MODE_PACE", "2"});
         vars.push_back({"EDEN_NX2_PACE_SPIN_US", "1500"});
     }
     if (game == Game::MarioKartWorld && switches.mkw_dyn) {

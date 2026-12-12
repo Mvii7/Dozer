@@ -42,6 +42,7 @@ struct Frame {
     vk::Semaphore render_ready;
     vk::Fence present_done;
     bool storage_capable{};
+    u64 latency_id{}; ///< NVIDIA Reflex present id (0: none), set by GetRenderFrame
 };
 
 class PresentManager {
@@ -60,6 +61,10 @@ public:
 
     /// Pushes a frame for presentation
     void Present(Frame* frame);
+
+    /// NVIDIA Reflex (nx2_reflex.h): begins the next guest frame. Called on the GPU thread right
+    /// after a frame was handed to Present; it may sleep.
+    void BeginLatencyFrame();
 
     /// Recreates the present frame to match the provided parameters
     void RecreateFrame(Frame* frame, u32 width, u32 height, VkFormat image_view_format,

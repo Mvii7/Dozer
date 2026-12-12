@@ -2045,8 +2045,8 @@ void RasterizerVulkan::DispatchCompute() {
         texture_cache.PublishComputeCollisionImage(index);
     };
     auto indirect_address = kepler_compute->GetIndirectComputeAddress();
-    // Earlier writes must be visible to the dispatch. On AMD that includes its indirect arguments,
-    // and what it writes must reach the next render pass.
+    // Earlier writes must be visible to the dispatch, including its indirect arguments (read at the
+    // draw indirect stage, on every GPU), and on AMD what it writes must reach the next render pass.
     const VkDriverId dispatch_driver_id = device.GetDriverID();
     const bool is_amd_dispatch = dispatch_driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
                                  dispatch_driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
@@ -2057,9 +2057,8 @@ void RasterizerVulkan::DispatchCompute() {
         .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
     };
-    const VkPipelineStageFlags dst_stages =
-        is_amd_dispatch ? VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT
-                        : VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+    static constexpr VkPipelineStageFlags dst_stages =
+        VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     if (indirect_address) {
         // DispatchIndirect
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
@@ -2073,7 +2072,7 @@ void RasterizerVulkan::DispatchCompute() {
         const bool bind_descriptor_buffer =
             pipeline->UsesDescriptorBuffer() &&
             scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
-        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, dst_stages,
+        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer,
                           indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
             if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
@@ -2099,7 +2098,7 @@ void RasterizerVulkan::DispatchCompute() {
         pipeline->UsesDescriptorBuffer() &&
         scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
     scheduler.Record(
-        [pipeline, bind_state, bind_descriptor_buffer, dst_stages, dim](vk::CommandBuffer cmdbuf) {
+        [pipeline, bind_state, bind_descriptor_buffer, dim](vk::CommandBuffer cmdbuf) {
             if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
                 return;
             }

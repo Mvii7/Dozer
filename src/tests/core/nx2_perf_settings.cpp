@@ -36,11 +36,10 @@ const std::vector<Var> BalancedBananza{
     {"EDEN_NX2_DK_SHADOW_CASCADES", "2"},
     {"EDEN_NX2_DK_CUBEMAP_INTERVAL", "240"},
     {"EDEN_NX2_PRESENT_INTERVAL_WORD", "12:16:4"},
-    {"EDEN_NX2_MODE_PACE", "2"},
     {"EDEN_NX2_PACE_SPIN_US", "1500"},
 };
 // Of those, the ones Bananza gets that another game does not.
-constexpr std::size_t BalancedBananzaOwn = 9;
+constexpr std::size_t BalancedBananzaOwn = 8;
 
 const Var Overlay{"EDEN_NX2_OSD", "1"};
 
@@ -49,7 +48,6 @@ const Var Overlay{"EDEN_NX2_OSD", "1"};
 const std::vector<Var> BananzaVars{
     {"EDEN_NX2_DK_DYN", "1"},
     {"EDEN_NX2_PRESENT_INTERVAL_WORD", "12:16:4"},
-    {"EDEN_NX2_MODE_PACE", "2"},
     {"EDEN_NX2_PACE_SPIN_US", "1500"},
 };
 
@@ -73,7 +71,6 @@ std::vector<Var> GameVars(Game game) {
 const std::set<std::string_view> BananzaOnly{
     "EDEN_NX2_DK_DYN",
     "EDEN_NX2_PRESENT_INTERVAL_WORD",
-    "EDEN_NX2_MODE_PACE",
     "EDEN_NX2_PACE_SPIN_US",
     "EDEN_NX2_DK_FOLIAGE_OFF",
     "EDEN_NX2_DK_FOLIAGE_DENSITY",
@@ -391,7 +388,7 @@ TEST_CASE("Nx2PerfSettings: a variable set outside the program wins", "[core]") 
     REQUIRE(Plan(Performance(), Game::Bananza, NoneOutside) == BalancedBananza);
 
     // A launcher (or the user) set two of them: those are left out, whatever their value.
-    const std::set<std::string_view> outside{"EDEN_NX2_JIT_SAME", "EDEN_NX2_MODE_PACE"};
+    const std::set<std::string_view> outside{"EDEN_NX2_JIT_SAME", "EDEN_NX2_PACE_SPIN_US"};
     const auto is_outside = [&](std::string_view name) { return outside.count(name) != 0; };
     const auto plan = Plan(Performance(), Game::Bananza, is_outside);
     REQUIRE(plan.size() == BalancedBananza.size() - 2);

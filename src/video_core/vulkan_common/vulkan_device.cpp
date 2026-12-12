@@ -29,6 +29,8 @@
 #include "common/settings_enums.h"
 #include "video_core/renderer_vulkan/vk_gpu_ring.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
+#include "common/nx2_reflex_active.h"
+#include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/vulkan_common/vma.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -771,6 +773,22 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         RemoveExtensionFeature(extensions.buffer_device_address, features.buffer_device_address,
                                VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
     }
+
+    // NVIDIA Reflex (nx2_reflex.h): VK_NV_low_latency2 needs present ids.
+    VkPhysicalDevicePresentIdFeaturesKHR present_id_features{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR,
+        .pNext = const_cast<void*>(first_next),
+        .presentId = VK_TRUE,
+    };
+    if (Nx2Reflex::Mode() != Settings::NvidiaReflex::Off && is_nvidia &&
+        supported_extensions.contains(VK_NV_LOW_LATENCY_2_EXTENSION_NAME) &&
+        supported_extensions.contains(VK_KHR_PRESENT_ID_EXTENSION_NAME)) {
+        loaded_extensions.insert(VK_NV_LOW_LATENCY_2_EXTENSION_NAME);
+        loaded_extensions.insert(VK_KHR_PRESENT_ID_EXTENSION_NAME);
+        first_next = &present_id_features;
+        nx2_reflex = true;
+    }
+    Common::nx2_reflex_active.store(nx2_reflex);
 
     logical = vk::Device::Create(physical, queue_cis, ExtensionListForVulkan(loaded_extensions), first_next, dld);
 

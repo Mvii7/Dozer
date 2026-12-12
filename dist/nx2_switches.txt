@@ -8,12 +8,8 @@
 # A switch set here or in the environment wins over dozer.exe's Tuning tab, which never changes
 # it (its box is greyed out, its tooltip names the value).
 #
-# Restart the emulator after editing.
-#
-# A few switches are read before this file is loaded, so only the real environment (a
-# launcher .bat) sets them: EDEN_NX2_3D_METHODS, ALIAS_LAZY, PROFILE_TSC, RANGE_SKIP,
-# SAME_SKIP, SMALL_WRITE, SSBO_MEMO, SYNC_EXACT, SYNC_SKIP, TEX_TOUCH_SKIP, and the
-# pusher's EDEN_NX2_PB_CHECK and SEM_WATCH (all EDEN_NX2_...).
+# Restart the emulator after editing. The file is loaded before anything reads a switch, so
+# every switch can be set here.
 
 # --- workarounds / behaviour ---
 #EDEN_NX2_BUFFER_DOWNLOADS=1
@@ -130,13 +126,20 @@
 #EDEN_NX2_TC_CRITICAL_MIB=22346
 #EDEN_NX2_TC_STALE_COSTLY=150
 
-# --- experiments (off by default; NX2_NOTES.md; added by Dozer) ---
-#EDEN_NX2_PACE_GUEST_SLEEP=1
+# --- on by default (=0 turns off; multicore) ---
+# PACE_GUEST_SLEEP: the vblank pacing sleeps in the guest kernel; the host sleep held emulated
+# core 3 and starved the game's threads there (Bananza stuck at 20 fps).
+#EDEN_NX2_PACE_GUEST_SLEEP=0
 #EDEN_NX2_PACE_GUEST_TAIL_US=1000
+
+# --- experiments (off by default; NX2_NOTES.md; added by Dozer) ---
 # vi2 104 = GetHdrStatus, SDR reply (one line "104: 1 0 0" in a file works too)
 #EDEN_NX2_VI2_REPLY=104:1,0,0
 # pace by the swap interval word's refresh rate too (needs EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4)
 #EDEN_NX2_PRESENT_RATE=1
+# the vi2 session's vblank rate in Hz (the vsync events; the pacing grid stays at 60 Hz): by default 60, or
+# the FPS Limit setting when it is 20-60 with NVIDIA Reflex running; read again on every tick
+#EDEN_NX2_VSYNC_HZ=57
 # MEM_OP_D MEMBAR and WaitForIdle record a real memory barrier (H1 experiment)
 #EDEN_NX2_MEMBAR=1
 # root table 0 (3D 0x504/0x508) and bank 17: log only / keep the game's tables (H1 experiment)
@@ -323,6 +326,7 @@
 #EDEN_NX2_QUERY_BOUNDS=0
 #EDEN_NX2_SHADER_BOUNDS=0
 #EDEN_NX2_DESC_REUSE=0
+#EDEN_NX2_TEXTURE_MEMO=0
 #EDEN_NX2_DESC_HULL=0
 #EDEN_NX2_DESC_SECONDARY=0
 #EDEN_NX2_KEY_CMP=0
@@ -354,8 +358,8 @@
 # modes keep their speed).
 #EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4
 # MODE_PACE: steer Bananza's 60/30/20 fps mode by holding presents (multicore, needs
-# PRESENT_INTERVAL_WORD). 0 off (default), 1 first controller, 2 v2.1 (recommended).
-# Set aside while DK_DYN is applied.
+# PRESENT_INTERVAL_WORD). 0 off (default), 1 first controller, 2 v2.1 (experimental:
+# one frame over 15 ms can hold the game at 30 fps).
 #EDEN_NX2_MODE_PACE=2
 # PACE_SPIN_US=<0-3000>: pacing sleeps wake that long early and yield until the target
 # (default 0; recommended 1500).
@@ -415,6 +419,24 @@
 # DK_DYN_MIN_FPS=<1-60>: with DK_DYN, move the game's 40 fps floor (unset: 40; 30 measured
 # worse on our machine).
 #EDEN_NX2_DK_DYN_MIN_FPS=40
+# DK_DYN_NOWAIT=0: with DK_DYN, keep the vsync function's wait until 0.99 * interval / 60 s after
+# the frame start. By default it is skipped, as Mario Kart World's patch does (it kept that game
+# at 30 fps); play was smoother with it skipped, frame statistics did not differ.
+#EDEN_NX2_DK_DYN_NOWAIT=0
+
+# --- NVIDIA Reflex (video_core/renderer_vulkan/nx2_reflex.h) ---
+# The NVIDIA Reflex setting (Graphics, Advanced; per game too; shown with an NVIDIA GPU) is Off,
+# On (the default) or On + Boost. REFLEX=0/1/2 overrides it (off / On / On + Boost). On NVIDIA's driver it uses
+# VK_NV_low_latency2: each guest frame begins with a sleep where the driver asks (the GPU thread,
+# which holds the guest back), carries a present id through its queue submissions and its present,
+# and has its stages marked, so a driver or NVCP frame cap acts before the frame starts instead of
+# at present (for frame generation such as Smooth Motion on a capped rate). Boost keeps the GPU at
+# higher clocks: more power, little gain when the GPU is not the limit. Needs a restart; nothing
+# happens without the extension. The FPS Limit setting under it (0: none, grayed out while
+# Reflex is Off) keeps frame starts at least 1/limit apart, counted from the previous frame's
+# start (the guest's own pacing is inside it); it can be changed while a game runs. Below 60 it
+# drifts frame-count-paced VP9 video from its audio.
+#EDEN_NX2_REFLEX=1
 
 # --- Donkey Kong Bananza foliage (game-specific; core/loader/nx2_dk_foliage.h) ---
 # DK_FOLIAGE_OFF=1: as Bananza's RomFS is read, its foliage settings files (ClusteredRendering) get

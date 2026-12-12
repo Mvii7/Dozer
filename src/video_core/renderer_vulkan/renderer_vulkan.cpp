@@ -234,6 +234,14 @@ RendererVulkan::~RendererVulkan() {
 }
 
 void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {
+    // NVIDIA Reflex (nx2_reflex.h): the next guest frame begins here; this may sleep. Declared
+    // first so it runs after OnFrameDisplayed.
+    bool begin_latency_frame = false;
+    SCOPE_EXIT {
+        if (begin_latency_frame) {
+            present_manager.BeginLatencyFrame();
+        }
+    };
     SCOPE_EXIT {
         render_window.OnFrameDisplayed();
     };
@@ -264,6 +272,8 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     const size_t generated_frames = frame_gen.GeneratedFrameCount();
     for (size_t generation = 0; generation < generated_frames; ++generation) {
         Frame* generated = present_manager.GetRenderFrame();
+        // Presented before the game frame, whose id is lower: present ids must increase
+        generated->latency_id = 0;
         blit_swapchain.PrepareFrame(device, generated, render_window.GetFramebufferLayout());
         generated->color_space = output.color_space;
         frame_gen.GenerateInto(device, generated, generation);
@@ -285,6 +295,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 
     gpu.RendererFrameEndNotify();
     rasterizer.TickFrame();
+    begin_latency_frame = true;
 }
 
 HdrPresent RendererVulkan::UpdateHdrPresent() {
