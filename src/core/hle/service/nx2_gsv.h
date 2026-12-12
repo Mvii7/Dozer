@@ -1628,10 +1628,13 @@ private:
             const char* text = std::getenv("EDEN_NX2_VSYNC_HZ");
             return text ? static_cast<u32>((std::max)(std::strtoll(text, nullptr, 10), 1LL)) : 0U;
         }();
+        // The cap the frame limiter is applying is what holds the frames, so it decides; the
+        // setting stands in until the first frame.
+        const u32 cap = Common::nx2_fps_cap.load(std::memory_order_relaxed);
         const auto& values = Settings::values;
         return Nx2VblankHz::Rate(env_hz,
-                                 Common::nx2_reflex_active.load(std::memory_order_relaxed),
-                                 values.nvidia_reflex_fps_limit.GetValue());
+                                 cap != 0 || Common::nx2_reflex_active.load(std::memory_order_relaxed),
+                                 cap != 0 ? cap : values.nvidia_reflex_fps_limit.GetValue());
     }
 
     // `rate`: PresentRate's, 0 for 60 Hz vblanks.
@@ -3148,6 +3151,10 @@ private:
             // the timer reads again on every tick (not with EDEN_NX2_VBLANK_GRID: its grid keeps
             // the origin of the rate at the start).
             const u32 vblank_hz = VblankHz();
+            LOG_INFO(Service, "nx2:vi2 vblank rate: reflex active {}, FPS limit setting {}, rate {} Hz",
+                     Common::nx2_reflex_active.load(std::memory_order_relaxed),
+                     Settings::values.nvidia_reflex_fps_limit.GetValue(),
+                     vblank_hz != 0 ? vblank_hz : 60);
             if (vblank_hz != 0) {
                 LOG_INFO(Service, "nx2:vi2 vblank rate {} Hz", vblank_hz);
             }

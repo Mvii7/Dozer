@@ -187,6 +187,7 @@ private:
     void LimitFps() {
         using Clock = std::chrono::steady_clock;
         const u32 fps = FpsLimit();
+        Common::nx2_fps_cap.store(fps, std::memory_order_relaxed);
         if (fps != 0 && last_start != Clock::time_point{}) {
             const auto target = last_start + std::chrono::microseconds{1'000'000 / fps};
             constexpr auto spin = std::chrono::milliseconds{1};
