@@ -1370,14 +1370,19 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 4000U;
     }();
     static u32 upscale_count{};
+    static u32 trace_start = trace_at;
     ++upscale_count;
-    if (upscale_count == trace_at) {
+    // EDEN_NX2_TRACE_DUMP: a "now" file in its directory traces this frame (Nx2PassDump).
+    if (upscale_count != trace_start + 1 && VideoCommon::Nx2PassDump::TakeTrigger()) {
+        trace_start = upscale_count;
+    }
+    if (upscale_count == trace_start) {
         {
             std::scoped_lock lock{traced_targets_mutex};
             traced_targets.clear();
         }
         g_nx2_trace_draws_after_upscale = trace_draws;
-    } else if (upscale_count == trace_at + 1) {
+    } else if (upscale_count == trace_start + 1) {
         g_nx2_trace_draws_after_upscale = 0;
         // This upscale's input and output (B10G11R11 or as the blit wrote them).
         if (const auto format = BlitFormat(output->format.Value())) {

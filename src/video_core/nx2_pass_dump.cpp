@@ -260,6 +260,22 @@ bool Enabled() {
     return Directory() != nullptr;
 }
 
+bool TakeTrigger() {
+    const std::filesystem::path* directory = Directory();
+    if (directory == nullptr) {
+        return false;
+    }
+    const std::filesystem::path trigger = *directory / "now";
+    std::error_code error;
+    if (!std::filesystem::exists(trigger, error)) {
+        return false;
+    }
+    std::filesystem::remove(trigger, error);
+    LOG_INFO(HW_GPU, "Pass dump: {} found, tracing the next frame from file {:04}",
+             trigger.string(), sequence);
+    return true;
+}
+
 bool Pending(GPUVAddr address) {
     std::scoped_lock lock{mutex};
     return std::ranges::any_of(pending, [address](const Surface& s) { return s.address == address; });

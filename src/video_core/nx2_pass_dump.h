@@ -18,7 +18,8 @@ class RasterizerInterface;
 // EDEN_NX2_TRACE_DUMP=<directory> (debug aid): during the after-upscale trace, write what each
 // pass drew or stored to a PNG in that directory and log its per-channel mean and maximum. A pass
 // is a run of draws to the same targets, or one dispatch; its surfaces are read back when the
-// next pass starts, so a later pass cannot have changed them.
+// next pass starts, so a later pass cannot have changed them. Creating a file named "now" there
+// traces the next frame again.
 namespace VideoCommon::Nx2PassDump {
 
 struct Surface {
@@ -33,6 +34,9 @@ struct Surface {
 };
 
 bool Enabled();
+
+/// A file named "now" in the directory asks for another trace: removes it and returns true
+bool TakeTrigger();
 
 /// Whether a surface is among those the current pass writes
 bool Pending(GPUVAddr address);

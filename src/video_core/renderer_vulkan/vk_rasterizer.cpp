@@ -1697,6 +1697,37 @@ void RasterizerVulkan::TraceDraw(bool indirect, bool is_indexed, u32 instance_co
              regs.window_origin.flip_y.Value(), regs.viewport_transform[0].scale_x,
              regs.viewport_transform[0].scale_y, regs.viewport_transform[0].scale_z,
              static_cast<u32>(regs.viewport_transform[0].swizzle.y.Value()));
+    // Where the geometry comes from, and its first indices and vertex as the GPU memory holds them
+    if (is_indexed) {
+        const auto& index = draw_state.index_buffer;
+        const u32 index_size = index.format == Maxwell::IndexFormat::UnsignedByte    ? 1
+                               : index.format == Maxwell::IndexFormat::UnsignedShort ? 2
+                                                                                      : 4;
+        std::array<u32, 3> first_indices{};
+        for (u32 i = 0; i < first_indices.size(); ++i) {
+            const GPUVAddr at = index.IndexStart() + u64{i} * index_size;
+            first_indices[i] = index_size == 1   ? gpu_memory->Read<u8>(at)
+                               : index_size == 2 ? gpu_memory->Read<u16>(at)
+                                                 : gpu_memory->Read<u32>(at);
+        }
+        LOG_INFO(HW_GPU, "  index {:#x}-{:#x} size {} first {} base vertex {}: {}",
+                 index.StartAddress(), index.EndAddress(), index_size, index.first,
+                 draw_state.base_index, fmt::join(first_indices, " "));
+    }
+    const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
+    for (u32 index = 0; index < Maxwell::NumVertexArrays; ++index) {
+        const auto& stream = regs.vertex_streams[index];
+        if (!stream.IsEnabled()) {
+            continue;
+        }
+        const u64 size = native ? regs.NativeVertexStreamSize(index)
+                                : regs.vertex_stream_limits[index].Address() + 1 - stream.Address();
+        std::array<u32, 4> words{};
+        gpu_memory->ReadBlockUnsafe(stream.Address(), words.data(), sizeof(words));
+        LOG_INFO(HW_GPU, "  stream {} {:#x} size {:#x} stride {} frequency {} device {:#x}: {:08x}",
+                 index, stream.Address(), size, stream.stride.Value(), stream.frequency,
+                 gpu_memory->GpuToCpuAddress(stream.Address()).value_or(0), fmt::join(words, " "));
+    }
     if (indirect) {
         const auto& params = maxwell3d->draw_manager.indirect_state;
         std::array<u32, 5> record{};
