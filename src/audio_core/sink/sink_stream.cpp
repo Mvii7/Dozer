@@ -214,8 +214,10 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
                     rebuffering = true;
                     rebuffer_waited = 0;
                     smooth_frames = 0;
-                    LOG_DEBUG(Audio_Sink, "stream {}: underrun, waiting for {} frames", name,
-                              jitter_target_frames);
+                    if (++underrun_count <= 30 || underrun_count % 100 == 0) {
+                        LOG_INFO(Audio_Sink, "stream {}: underrun #{}, waiting for {} frames",
+                                 name, underrun_count, jitter_target_frames);
+                    }
                 }
                 for (size_t i = frames_written; i < num_frames; i++)
                     std::memcpy(&output_buffer[i * frame_size], last_frame.data(), frame_size_bytes);

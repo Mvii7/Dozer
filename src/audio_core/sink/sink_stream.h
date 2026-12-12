@@ -256,6 +256,7 @@ private:
     u64 jitter_target_frames{};
     u64 rebuffer_waited{};
     u64 smooth_frames{};
+    u64 underrun_count{};
     bool rebuffering{};
     bool has_played{};
     /// The ring size for audio out buffers (usually 4, rarely 2 or 8)
