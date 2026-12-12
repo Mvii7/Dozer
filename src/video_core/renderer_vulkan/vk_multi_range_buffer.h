@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <span>
 #include <vector>
 
@@ -109,6 +110,18 @@ private:
     /// Retires the least recently used gathered copies until `wanted` more bytes fit the budget.
     void EvictGathered(Scheduler& scheduler, VkDeviceSize wanted);
     void EvictSparse(Scheduler& scheduler);
+
+    /// Counts binds and sparse buffer creations, logged every 10 s.
+    void ReportStats();
+
+    struct Stats {
+        std::chrono::steady_clock::time_point since{std::chrono::steady_clock::now()};
+        u64 gets{};
+        u64 sparse_created{};
+        u64 sparse_ns{};
+        u64 gathered{};
+    };
+    Stats stats{};
 
     ::Common::unordered_map<u64, Entry> entries;
     boost::container::static_vector<Retired, MAX_RETIRED> retired;

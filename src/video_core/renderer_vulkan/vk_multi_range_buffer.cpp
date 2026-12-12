@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <chrono>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -233,6 +234,28 @@ void MultiRangeBufferCache::EvictSparse(Scheduler& scheduler) {
     }
 }
 
+void MultiRangeBufferCache::ReportStats() {
+    ++stats.gets;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - stats.since < std::chrono::seconds{10}) {
+        return;
+    }
+    size_t sparse = 0;
+    for (const auto& [key, entry] : entries) {
+        sparse += entry.sparse_handle ? 1 : 0;
+    }
+    if (stats.gets > 1) {
+        LOG_INFO(Render_Vulkan,
+                 "Multi-range storage buffers last 10 s: {} binds, {} sparse buffers created in {} "
+                 "ms, {} gathered; {} sparse and {} gathered kept",
+                 stats.gets - 1, stats.sparse_created, stats.sparse_ns / 1'000'000,
+                 stats.gathered, sparse, entries.size() - sparse);
+    }
+    stats = Stats{};
+    stats.since = now;
+    stats.gets = 1;
+}
+
 void MultiRangeBufferCache::DrainRetired(Scheduler& scheduler) {
     size_t index = 0;
     while (index < retired.size()) {
@@ -252,6 +275,7 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
                                          MemoryAllocator& memory_allocator, u64 key,
                                          std::span<const MultiRangeSource> sources,
                                          VkDeviceSize total, bool allow_gather) {
+    ReportStats();
     if (sources.empty() || total == 0) {
         return MultiRangeRef{};
     }
@@ -298,7 +322,12 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
     entry.size = total;
     if (can_bind_sparse) {
         EvictSparse(scheduler);
+        const auto start = std::chrono::steady_clock::now();
         entry.sparse_handle = CreateSparse(device, scheduler, sources, total);
+        stats.sparse_created += entry.sparse_handle ? 1 : 0;
+        stats.sparse_ns += static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                std::chrono::steady_clock::now() - start)
+                                                .count());
         if (entry.sparse_handle) {
             entry.owners.reserve(sources.size());
             for (const MultiRangeSource& source : sources) {
@@ -358,6 +387,7 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
             .pQueueFamilyIndices = nullptr,
         };
         entry.gathered = memory_allocator.CreateBuffer(gather_ci, MemoryUsage::DeviceLocal);
+        ++stats.gathered;
         entry.dirty = true;
         gathered_bytes += total;
         // Dropped with any source buffer, as sparse entries are.

@@ -128,8 +128,13 @@ public:
         }
         // A range inside a run an earlier walk found (one GPU range mapped to one device range, the
         // page table unchanged since) is one segment: Query would walk it to find that again.
+        // EDEN_NX2_RANGE_RUNS=0 walks every range the memo missed, as before the runs.
+        static const bool use_runs = [] {
+            const char* value = std::getenv("EDEN_NX2_RANGE_RUNS");
+            return value == nullptr || value[0] != '0';
+        }();
         const u64 epoch = memory.MappingEpoch();
-        if (InRun(as_id, epoch, gpu_addr, size)) {
+        if (use_runs && InRun(as_id, epoch, gpu_addr, size)) {
             ++stats.run_hits;
             return nullptr;
         }
