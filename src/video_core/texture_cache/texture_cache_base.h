@@ -166,6 +166,10 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     u64 stale_join_bytes{};
     u64 join_writebacks{};      ///< Bad overlaps written back before a join loaded guest memory
     u64 join_writeback_bytes{};
+    u64 gc_writebacks{};        ///< GPU-written bad overlaps the collector wrote back
+    u64 gc_writeback_bytes{};
+    u64 gc_lost{};              ///< GPU-written images the collector dropped without their data
+    u64 gc_lost_bytes{};
     u64 async_decodes_queued{};
     u64 images_created{};
     u64 images_uploaded{};   ///< Image contents uploaded from guest memory (last 600 frames)
@@ -351,6 +355,11 @@ public:
     /// Join write-back (EDEN_NX2_JOIN_WRITEBACK): GPU-written bad overlaps of a new image go to
     /// guest memory before it loads from there.
     [[nodiscard]] static bool JoinWritebackEnabled();
+    /// Collector write-back (EDEN_NX2_GC_DOWNLOAD_OVERLAPS): GPU-written bad overlaps go to guest
+    /// memory before the collector drops them.
+    [[nodiscard]] static bool CollectorWritebackEnabled();
+    /// Whether an image's GPU-written data can be written back to guest memory at its address.
+    [[nodiscard]] bool CanWriteBackOverlap(const ImageBase& image) const;
     void WriteBackBadOverlaps(ImageId new_image_id);
     /// Guest memory still holds the image as it is now, from a join write-back.
     [[nodiscard]] bool WrittenBackForJoins(const ImageBase& image) const noexcept;
