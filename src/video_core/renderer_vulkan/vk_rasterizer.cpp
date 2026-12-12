@@ -2035,7 +2035,7 @@ void RasterizerVulkan::DispatchCompute() {
         .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
     };
-    const VkPipelineStageFlags dst_stages =
+    static constexpr VkPipelineStageFlags dst_stages =
         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     if (indirect_address) {
         // DispatchIndirect
@@ -2050,7 +2050,7 @@ void RasterizerVulkan::DispatchCompute() {
         const bool bind_descriptor_buffer =
             pipeline->UsesDescriptorBuffer() &&
             scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
-        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, dst_stages,
+        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer,
                           indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
             if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
@@ -2076,7 +2076,7 @@ void RasterizerVulkan::DispatchCompute() {
         pipeline->UsesDescriptorBuffer() &&
         scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
     scheduler.Record(
-        [pipeline, bind_state, bind_descriptor_buffer, dst_stages, dim](vk::CommandBuffer cmdbuf) {
+        [pipeline, bind_state, bind_descriptor_buffer, dim](vk::CommandBuffer cmdbuf) {
             if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
                 return;
             }

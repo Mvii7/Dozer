@@ -74,6 +74,10 @@ ConfigurePerGame::ConfigurePerGame(QWidget* parent, u64 title_id_, const std::st
     network_tab = std::make_unique<ConfigureNetwork>(system_, this);
     applets_tab = std::make_unique<ConfigureApplets>(system_, tab_group, *builder, this);
     nx2perf_tab = std::make_unique<ConfigureNx2PerfPerGame>(title_id, this);
+    if (std::ranges::any_of(vk_device_records,
+                            [](const auto& record) { return record.is_nvidia; })) {
+        graphics_advanced_tab->ExposeNvidiaOptions();
+    }
 
     ui->setupUi(this);
 

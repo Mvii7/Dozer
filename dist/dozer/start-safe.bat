@@ -37,6 +37,8 @@ goto configdone
 :userconfig
 if not exist "%CONFIG%" goto noconfig
 :configdone
+rem Default-on shortcuts: set to 0 (Bananza may then step down to 20 fps after a hitch).
+set EDEN_NX2_PACE_GUEST_SLEEP=0
 rem Opt-in switches: cleared (off).
 set EDEN_NX2_BACK_STAGES=
 set EDEN_NX2_BACK_CUTS=
@@ -67,7 +69,6 @@ set EDEN_NX2_VBLANK_GRID=
 set EDEN_NX2_VRR_VSYNC=
 set EDEN_NX2_GPU_BUSY_CLOCK=
 set EDEN_NX2_GPU_TICK_DIV=
-set EDEN_NX2_PACE_GUEST_SLEEP=
 set EDEN_NX2_PRESENT_RATE=
 set EDEN_NX2_PRESENT_DIAG=
 set EDEN_NX2_MODE_DIAG=

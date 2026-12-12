@@ -34,6 +34,8 @@ public:
     void SetConfiguration() override;
 
     void ExposeComputeOption();
+    /// Shows the NVIDIA-only settings; they are hidden without an NVIDIA GPU.
+    void ExposeNvidiaOptions();
 
     /// Anka's setups (configure_nx2perf.h): the Reactive Flushing box, as if clicked.
     /// False when the box can't change (a game is running).
@@ -53,4 +55,6 @@ private:
     QWidget* checkbox_enable_compute_pipelines{};
     ConfigurationShared::Widget* reactive_flushing{};
     ConfigurationShared::Widget* barrier_feedback_loops{};
+    ConfigurationShared::Widget* nvidia_reflex{};
+    ConfigurationShared::Widget* nvidia_reflex_fps_limit{};
 };
