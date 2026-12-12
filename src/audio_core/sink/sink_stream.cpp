@@ -17,7 +17,6 @@
 #include "audio_core/sink/sink_stream.h"
 #include "common/common_types.h"
 #include "common/fixed_point.h"
-#include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -36,65 +35,6 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
     if (yuzu_volume > 1.0f)
         yuzu_volume = 0.6f + 20.0f * std::log10(yuzu_volume);
     auto const volume = system_volume * device_volume * yuzu_volume;
-
-    // A capped frame rate holds the guest back, so it supplies less audio than real time plays and
-    // the device runs dry (crackling). Measure the supply and, while it falls short, stretch the
-    // audio to fit without changing its pitch.
-    const auto update_stretch = [&](u64 frames) {
-        using Clock = std::chrono::steady_clock;
-        constexpr auto window = std::chrono::milliseconds{500};
-        const auto now = Clock::now();
-        if (supply_start == Clock::time_point{} || now - supply_last > std::chrono::milliseconds{250}) {
-            supply_start = now;
-            supply_frames = 0;
-        }
-        supply_last = now;
-        supply_frames += frames;
-        const auto elapsed = now - supply_start;
-        if (elapsed < window) {
-            return;
-        }
-        const double rate = static_cast<double>(supply_frames) /
-                            std::chrono::duration<double>(elapsed).count();
-        const double need = std::clamp(static_cast<double>(TargetSampleRate) / rate, 1.0, 1.5);
-        const double previous_ratio = stretch_ratio;
-        stretch_ratio = need < 1.01 ? 1.0 : (stretch_ratio * 0.5 + need * 0.5);
-        if ((previous_ratio > 1.0) != (stretch_ratio > 1.0)) {
-            LOG_INFO(Audio_Sink, "stream {}: guest supplies {:.0f} frames/s, stretch {}", name, rate,
-                     stretch_ratio > 1.0 ? "on" : "off");
-        }
-        calm_windows = need < 1.01 ? calm_windows + 1 : 0;
-        supply_start = now;
-        supply_frames = 0;
-    };
-    const auto enqueue = [&](std::span<const s16> out) {
-        update_stretch(out.size() / device_channels);
-        std::vector<s16> result;
-        if (stretch_ratio > 1.0) {
-            if (!stretcher) {
-                stretcher = std::make_unique<TimeStretcher>(device_channels);
-            }
-            result = stretcher->Process(out, stretch_ratio);
-            if (result.empty()) {
-                return;
-            }
-            out = result;
-        } else if (stretcher && stretcher->Active() && calm_windows >= 4) {
-            // Back to real-time supply: leave the stretcher with the rest of its input.
-            result = stretcher->Flush();
-            result.insert(result.end(), out.begin(), out.end());
-            out = result;
-        } else if (stretcher && stretcher->Active()) {
-            result = stretcher->Process(out, 1.0);
-            if (result.empty()) {
-                return;
-            }
-            out = result;
-        }
-        buffer.frames = out.size() / device_channels;
-        samples_buffer.Push(out);
-        queue.EmplaceWait(buffer);
-    };
 
     // Samples go in before the buffer is queued: the audio thread reads them as soon as it can
     // pop the buffer, and a short read there shifts every later buffer and pops.
@@ -121,21 +61,24 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
             samples[w_offs + 1] = s16(std::clamp(s32(right * volume), min, max));
         }
 
-        enqueue(samples.subspan(0, samples.size() / system_channels * device_channels));
+        samples_buffer.Push(samples.subspan(0, samples.size() / system_channels * device_channels));
+        queue.EmplaceWait(buffer);
     } else if (system_channels < device_channels) {
         std::vector<s16> new_samples(samples.size() / system_channels * device_channels);
         for (u32 r_offs = 0, w_offs = 0; r_offs < samples.size(); r_offs += system_channels, w_offs += device_channels)
             for (u32 channel = 0; channel < system_channels; ++channel)
                 new_samples[w_offs + channel] = s16(std::clamp(s32(f32(samples[r_offs + channel]) * volume), min, max));
 
-        enqueue(new_samples);
+        samples_buffer.Push(new_samples);
+        queue.EmplaceWait(buffer);
     } else {
         if (volume != 1.0f) {
             for (u32 i = 0; i < samples.size(); ++i)
                 samples[i] = s16(std::clamp(s32(f32(samples[i]) * volume), min, max));
         }
 
-        enqueue(samples);
+        samples_buffer.Push(samples);
+        queue.EmplaceWait(buffer);
     }
 
     ++queued_buffers;
@@ -243,12 +186,37 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
         return;
     }
 
+    constexpr u64 JitterStep = 480;
+    constexpr u64 JitterMax = 6000;
+    constexpr u64 MaxRebufferWait = 3000;
+    constexpr u64 SmoothFramesToShrink = u64{TargetSampleRate} * 10;
+
+    if (rebuffering) {
+        rebuffer_waited += num_frames;
+        if (samples_buffer.Size() / frame_size >= jitter_target_frames ||
+            rebuffer_waited >= MaxRebufferWait) {
+            rebuffering = false;
+        } else {
+            for (size_t i = 0; i < num_frames; i++)
+                std::memcpy(&output_buffer[i * frame_size], last_frame.data(), frame_size_bytes);
+            return;
+        }
+    }
+
     while (frames_written < num_frames) {
         if (playing_buffer.consumed || playing_buffer.frames == 0) {
             std::unique_lock lk{release_mutex};
 
             if (!queue.TryPop(playing_buffer)) {
                 lk.unlock();
+                if (has_played && !rebuffering) {
+                    jitter_target_frames = (std::min)(jitter_target_frames + JitterStep, JitterMax);
+                    rebuffering = true;
+                    rebuffer_waited = 0;
+                    smooth_frames = 0;
+                    LOG_DEBUG(Audio_Sink, "stream {}: underrun, waiting for {} frames", name,
+                              jitter_target_frames);
+                }
                 for (size_t i = frames_written; i < num_frames; i++)
                     std::memcpy(&output_buffer[i * frame_size], last_frame.data(), frame_size_bytes);
                 frames_written = num_frames;
@@ -258,6 +226,7 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
             --queued_buffers;
             lk.unlock();
             release_cv.notify_one();
+            has_played = true;
         }
 
         const size_t frames_available = std::min<u64>(playing_buffer.frames - playing_buffer.frames_played, num_frames - frames_written);
@@ -273,6 +242,14 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
     }
 
     std::memcpy(last_frame.data(), &output_buffer[(frames_written - 1) * frame_size], frame_size_bytes);
+
+    if (jitter_target_frames != 0 && !rebuffering) {
+        smooth_frames += num_frames;
+        if (smooth_frames >= SmoothFramesToShrink) {
+            jitter_target_frames -= (std::min)(jitter_target_frames, JitterStep);
+            smooth_frames = 0;
+        }
+    }
 
     // EDEN_NX2_AUDIO_LEVEL: log the output peak about every two seconds (is a game audible?).
     if (static const bool meter = std::getenv("EDEN_NX2_AUDIO_LEVEL") != nullptr; meter) {

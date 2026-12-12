@@ -15,7 +15,6 @@
 #include <vector>
 
 #include "audio_core/common/common.h"
-#include "audio_core/sink/time_stretcher.h"
 #include "common/bounded_threadsafe_queue.h"
 #include "common/common_types.h"
 #include "common/polyfill_thread.h"
@@ -251,13 +250,14 @@ private:
     u64 level_frames{};
     /// Number of buffers waiting to be played
     std::atomic<u32> queued_buffers{};
-    /// Stretches the audio, pitch kept, while the guest supplies less than real time plays
-    std::unique_ptr<TimeStretcher> stretcher;
-    double stretch_ratio{1.0};
-    std::chrono::steady_clock::time_point supply_start{};
-    std::chrono::steady_clock::time_point supply_last{};
-    u64 supply_frames{};
-    u32 calm_windows{};
+    /// After an underrun the output waits until this many frames are queued, so a stall of the
+    /// guest (a frame cap holds it back in bursts) is absorbed instead of crackling. It grows with
+    /// every underrun and shrinks again while playback stays smooth.
+    u64 jitter_target_frames{};
+    u64 rebuffer_waited{};
+    u64 smooth_frames{};
+    bool rebuffering{};
+    bool has_played{};
     /// The ring size for audio out buffers (usually 4, rarely 2 or 8)
     u32 max_queue_size{};
     /// Locks access to sample count tracking info
