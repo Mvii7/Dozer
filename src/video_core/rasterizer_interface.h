@@ -72,8 +72,9 @@ public:
     /// Signal disabling of a uniform buffer
     virtual void DisableGraphicsUniformBuffer(size_t stage, u32 index) = 0;
 
-    /// Signal a GPU based semaphore as a fence
-    virtual void SignalFence(std::function<void()>&& func) = 0;
+    /// Signal a GPU based semaphore as a fence. A fence that writes a fence-flagged query report
+    /// (query_report) is never skipped as empty and runs its operation once the host GPU is done.
+    virtual void SignalFence(std::function<void()>&& func, bool query_report = false) = 0;
 
     /// Send an operation to be done after a certain amount of flushes.
     virtual void SyncOperation(std::function<void()>&& func) = 0;
