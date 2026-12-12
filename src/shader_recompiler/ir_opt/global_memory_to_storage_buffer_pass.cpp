@@ -526,6 +526,74 @@ std::optional<IndirectAddr> TrackIndirect(IR::Inst& inst, const LowAddrInfo& low
     };
 }
 
+/// Returns true when a constant buffer word is a pointer summed into the address: its low word
+/// is added into the low half and its high word into the high half
+bool IsSummedPointer(const IR::Inst& inst, const LowAddrInfo& low_addr, StorageBufferAddr word) {
+    const IR::Inst* high_inst{inst.Arg(0).IsImmediate() ? nullptr : inst.Arg(0).InstRecursive()};
+    if (high_inst && high_inst->GetOpcode() == IR::Opcode::IAdd64 &&
+        !high_inst->Arg(0).IsImmediate()) {
+        high_inst = high_inst->Arg(0).InstRecursive();
+    }
+    if (high_inst && high_inst->GetOpcode() == IR::Opcode::PackUint2x32 &&
+        !high_inst->Arg(0).IsImmediate()) {
+        high_inst = high_inst->Arg(0).InstRecursive();
+    }
+    if (!high_inst || high_inst->GetOpcode() != IR::Opcode::CompositeConstructU32x2) {
+        return false;
+    }
+    // Looks through additions, phis and the values of selects only: a word that reaches the
+    // address through other arithmetic (a count compared or converted) is not its base
+    const auto sums{[](const IR::Value& value, StorageBufferAddr wanted) {
+        std::vector<IR::Value> pending{value};
+        std::unordered_set<const IR::Inst*> visited;
+        while (!pending.empty()) {
+            const IR::Value term{pending.back()};
+            pending.pop_back();
+            if (term.IsImmediate()) {
+                continue;
+            }
+            const IR::Inst* const term_inst{term.InstRecursive()};
+            if (!visited.insert(term_inst).second) {
+                continue;
+            }
+            const IR::Inst* cbuf{term_inst};
+            u32 offset{0};
+            if (term_inst->GetOpcode() == IR::Opcode::CompositeExtractU32x2 &&
+                !term_inst->Arg(0).IsImmediate() && term_inst->Arg(1).IsImmediate()) {
+                cbuf = term_inst->Arg(0).InstRecursive();
+                offset = term_inst->Arg(1).U32() * 4;
+            }
+            if ((cbuf->GetOpcode() == IR::Opcode::GetCbufU32 ||
+                 cbuf->GetOpcode() == IR::Opcode::GetCbufU32x2) &&
+                cbuf->Arg(0).IsImmediate() && cbuf->Arg(1).IsImmediate()) {
+                if (cbuf->Arg(0).U32() == wanted.index &&
+                    cbuf->Arg(1).U32() + offset == wanted.offset) {
+                    return true;
+                }
+                continue;
+            }
+            switch (term_inst->GetOpcode()) {
+            case IR::Opcode::IAdd32:
+            case IR::Opcode::Phi:
+                for (size_t arg = 0; arg < term_inst->NumArgs(); ++arg) {
+                    pending.push_back(term_inst->Arg(arg));
+                }
+                break;
+            case IR::Opcode::SelectU32:
+                pending.push_back(term_inst->Arg(1));
+                pending.push_back(term_inst->Arg(2));
+                break;
+            default:
+                break;
+            }
+        }
+        return false;
+    }};
+    StorageBufferAddr high_word{word};
+    high_word.offset += 4;
+    return sums(low_addr.value, word) && sums(high_inst->Arg(1), high_word);
+}
+
 /// Collects the storage buffer used by a global memory instruction and the instruction itself
 void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) {
     // NVN puts storage buffers in a specific range, we have to bias towards these addresses to
@@ -560,7 +628,10 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
     if (!storage_buffer) {
         // If it fails, track without a bias
         storage_buffer = cached_track(nullptr, info.unbiased_tracks, info.unbiased_exhausted);
-        if (!storage_buffer) {
+        // The search without a bias takes the nearest constant buffer word, which can be a count
+        // the offset is computed from (The Duskbloods' tessellated effects compare c3[0x280] while
+        // their base is a pointer read from a table): a table pointer summed into the address wins
+        if (!storage_buffer || !IsSummedPointer(inst, *low_addr_info, *storage_buffer)) {
             if (const std::optional<IndirectAddr> indirect{TrackIndirect(inst, *low_addr_info)}) {
                 if (IsGlobalMemoryWrite(inst)) {
                     info.writes.insert(indirect->storage_buffer);
@@ -574,6 +645,8 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
                 });
                 return;
             }
+        }
+        if (!storage_buffer) {
             // If that also fails, use NVN fallbacks
             LOG_WARNING(Shader, "Storage buffer failed to track, using global memory fallbacks");
             return;
