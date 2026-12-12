@@ -36,33 +36,57 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
         yuzu_volume = 0.6f + 20.0f * std::log10(yuzu_volume);
     auto const volume = system_volume * device_volume * yuzu_volume;
 
-    // A capped frame rate (Reflex limit) holds the guest back, so the game hands over less audio
-    // than real time plays and the device runs dry, which crackles. After an underrun, stretch the
-    // next buffers a little (linear resampling) while the queue is short.
-    const auto enqueue = [&](std::span<const s16> out) {
-        const u32 channels = device_channels;
-        const std::size_t in_frames = channels != 0 ? out.size() / channels : 0;
-        if (in_frames > 1 && queued_buffers.load() <= 1 && underrun_stretch.load() > 0) {
-            underrun_stretch.fetch_sub(1);
-            constexpr f32 ratio = 1.05f;
-            const auto out_frames = static_cast<std::size_t>(static_cast<f32>(in_frames) * ratio);
-            std::vector<s16> stretched(out_frames * channels);
-            for (std::size_t i = 0; i < out_frames; ++i) {
-                const f32 pos = static_cast<f32>(i) / ratio;
-                const std::size_t i0 = (std::min)(static_cast<std::size_t>(pos), in_frames - 1);
-                const std::size_t i1 = (std::min)(i0 + 1, in_frames - 1);
-                const f32 frac = pos - static_cast<f32>(i0);
-                for (u32 c = 0; c < channels; ++c) {
-                    const f32 x0 = out[i0 * channels + c];
-                    const f32 x1 = out[i1 * channels + c];
-                    stretched[i * channels + c] = static_cast<s16>(x0 + (x1 - x0) * frac);
-                }
-            }
-            buffer.frames = out_frames;
-            samples_buffer.Push(stretched);
-        } else {
-            samples_buffer.Push(out);
+    // A capped frame rate holds the guest back, so it supplies less audio than real time plays and
+    // the device runs dry (crackling). Measure the supply and, while it falls short, stretch the
+    // audio to fit without changing its pitch.
+    const auto update_stretch = [&](u64 frames) {
+        using Clock = std::chrono::steady_clock;
+        constexpr auto window = std::chrono::milliseconds{500};
+        const auto now = Clock::now();
+        if (supply_start == Clock::time_point{} || now - supply_last > std::chrono::milliseconds{250}) {
+            supply_start = now;
+            supply_frames = 0;
         }
+        supply_last = now;
+        supply_frames += frames;
+        const auto elapsed = now - supply_start;
+        if (elapsed < window) {
+            return;
+        }
+        const double rate = static_cast<double>(supply_frames) /
+                            std::chrono::duration<double>(elapsed).count();
+        const double need = std::clamp(static_cast<double>(TargetSampleRate) / rate, 1.0, 1.5);
+        stretch_ratio = need < 1.01 ? 1.0 : (stretch_ratio * 0.5 + need * 0.5);
+        calm_windows = need < 1.01 ? calm_windows + 1 : 0;
+        supply_start = now;
+        supply_frames = 0;
+    };
+    const auto enqueue = [&](std::span<const s16> out) {
+        update_stretch(out.size() / device_channels);
+        std::vector<s16> result;
+        if (stretch_ratio > 1.0) {
+            if (!stretcher) {
+                stretcher = std::make_unique<TimeStretcher>(device_channels);
+            }
+            result = stretcher->Process(out, stretch_ratio);
+            if (result.empty()) {
+                return;
+            }
+            out = result;
+        } else if (stretcher && stretcher->Active() && calm_windows >= 4) {
+            // Back to real-time supply: leave the stretcher with the rest of its input.
+            result = stretcher->Flush();
+            result.insert(result.end(), out.begin(), out.end());
+            out = result;
+        } else if (stretcher && stretcher->Active()) {
+            result = stretcher->Process(out, 1.0);
+            if (result.empty()) {
+                return;
+            }
+            out = result;
+        }
+        buffer.frames = out.size() / device_channels;
+        samples_buffer.Push(out);
         queue.EmplaceWait(buffer);
     };
 
@@ -219,7 +243,6 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
 
             if (!queue.TryPop(playing_buffer)) {
                 lk.unlock();
-                underrun_stretch.store(16);
                 for (size_t i = frames_written; i < num_frames; i++)
                     std::memcpy(&output_buffer[i * frame_size], last_frame.data(), frame_size_bytes);
                 frames_written = num_frames;
