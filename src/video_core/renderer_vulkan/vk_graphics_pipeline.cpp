@@ -33,6 +33,7 @@
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/memory_handle.h"
 #include "video_core/shader_notify.h"
+#include "video_core/nx2_pass_dump.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/gpu_logging/gpu_logging.h"
@@ -64,6 +65,23 @@ void TraceBoundViews(TextureCache& texture_cache,
         text += fmt::format(" [{}] {:#x} {:#x} {}x{} f{:#x}", i, view.index, image_view.gpu_addr,
                             image_view.size.width, image_view.size.height,
                             static_cast<u32>(image_view.format));
+        // Small uncompressed 2D textures (UI icons and text) are dumped with the pass that
+        // samples them.
+        const auto& info = texture_cache.GetImage(image_view.image_id).info;
+        if (VideoCommon::Nx2PassDump::Enabled() && info.type == VideoCommon::ImageType::e2D &&
+            info.size.width * info.size.height <= 256 * 256 &&
+            VideoCore::Surface::DefaultBlockWidth(info.format) == 1 &&
+            !VideoCommon::Nx2PassDump::Pending(image_view.gpu_addr)) {
+            VideoCommon::Nx2PassDump::Add(VideoCommon::Nx2PassDump::Surface{
+                .address = image_view.gpu_addr,
+                .width = info.size.width,
+                .height = info.size.height,
+                .format = info.format,
+                .block_height = info.block.height,
+                .block_depth = info.block.depth,
+                .pitch_linear = false,
+            });
+        }
     }
     LOG_INFO(HW_GPU, "  bound:{}", text);
 }

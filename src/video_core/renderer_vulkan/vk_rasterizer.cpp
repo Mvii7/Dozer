@@ -1728,6 +1728,44 @@ void RasterizerVulkan::TraceDraw(bool indirect, bool is_indexed, u32 instance_co
                  index, stream.Address(), size, stream.stride.Value(), stream.frequency,
                  gpu_memory->GpuToCpuAddress(stream.Address()).value_or(0), fmt::join(words, " "));
     }
+    // The range of stream 0's first two words, as floats, over the vertices the draw reads: where
+    // a 2D (UI) draw lands on screen in pixels.
+    const auto& stream0 = regs.vertex_streams[0];
+    const u32 draw_count =
+        is_indexed ? draw_state.index_buffer.count : draw_state.vertex_buffer.count;
+    if (!indirect && stream0.IsEnabled() && stream0.stride >= 8 && draw_count > 0 &&
+        draw_count <= 4096) {
+        const auto& index = draw_state.index_buffer;
+        const u32 index_size = index.format == Maxwell::IndexFormat::UnsignedByte    ? 1
+                               : index.format == Maxwell::IndexFormat::UnsignedShort ? 2
+                                                                                      : 4;
+        std::array<f32, 2> low{std::numeric_limits<f32>::max(), std::numeric_limits<f32>::max()};
+        std::array<f32, 2> high{std::numeric_limits<f32>::lowest(),
+                                std::numeric_limits<f32>::lowest()};
+        u32 lowest_vertex = ~0U;
+        u32 highest_vertex = 0;
+        for (u32 i = 0; i < draw_count; ++i) {
+            u32 vertex = draw_state.vertex_buffer.first + i;
+            if (is_indexed) {
+                const GPUVAddr at = index.IndexStart() + u64{i} * index_size;
+                vertex = (index_size == 1   ? gpu_memory->Read<u8>(at)
+                          : index_size == 2 ? gpu_memory->Read<u16>(at)
+                                            : gpu_memory->Read<u32>(at)) +
+                         draw_state.base_index;
+            }
+            lowest_vertex = std::min(lowest_vertex, vertex);
+            highest_vertex = std::max(highest_vertex, vertex);
+            std::array<f32, 2> xy{};
+            gpu_memory->ReadBlockUnsafe(stream0.Address() + u64{vertex} * stream0.stride, xy.data(),
+                                        sizeof(xy));
+            for (size_t c = 0; c < 2; ++c) {
+                low[c] = std::min(low[c], xy[c]);
+                high[c] = std::max(high[c], xy[c]);
+            }
+        }
+        LOG_INFO(HW_GPU, "  vertices {}-{}: stream 0 x {}..{} y {}..{}", lowest_vertex,
+                 highest_vertex, low[0], high[0], low[1], high[1]);
+    }
     if (indirect) {
         const auto& params = maxwell3d->draw_manager.indirect_state;
         std::array<u32, 5> record{};
