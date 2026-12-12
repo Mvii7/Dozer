@@ -551,8 +551,10 @@ void TextureCache<P>::TickFrame() {
                  images_created, images_deleted, gc_deletes + gc_costly_deletes, gc_costly_deletes,
                  gc_download_deletes,
                  async_decodes_queued, astc_opaque_images, astc_alpha_images);
-        LOG_INFO(HW_GPU, "Texture cache last 600 frames: {} uploads from guest memory, {} MiB (largest {} MiB, {} by layer)",
-                 images_uploaded, uploaded_bytes >> 20, largest_upload >> 20, layer_uploads);
+        LOG_INFO(HW_GPU, "Texture cache last 600 frames: {} uploads from guest memory, {} MiB (largest {} MiB, {} by layer); {} made over GPU-written images without their data ({} KiB)",
+                 images_uploaded, uploaded_bytes >> 20, largest_upload >> 20, layer_uploads,
+                 stale_joins, stale_join_bytes >> 10);
+        stale_joins = stale_join_bytes = 0;
         images_uploaded = uploaded_bytes = largest_upload = layer_uploads = 0;
         astc_opaque_images = astc_alpha_images = 0;
         std::vector<std::pair<u32, u64>> shapes;
@@ -3085,6 +3087,32 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         }
         UnregisterImage(overlap_id);
         DeleteImage(overlap_id);
+    }
+
+    // A new image loads guest memory, which holds none of what bad overlaps (kept, not copied
+    // in) drew on the GPU. Lichii writes those back first for The Duskbloods (purple and black
+    // characters); count how often it happens here.
+    if (True(new_image.flags & ImageFlagBits::CpuModified)) {
+        u32 written_overlaps = 0;
+        for (const ImageId overlap_id : join_bad_overlap_ids) {
+            const ImageBase& overlap = slot_images[overlap_id];
+            if (overlap_id != new_image_id && True(overlap.flags & ImageFlagBits::GpuModified) &&
+                IsDownloadable(overlap)) {
+                ++written_overlaps;
+                stale_join_bytes += overlap.guest_size_bytes;
+                static u32 reported{};
+                if (reported++ < 16) {
+                    LOG_INFO(HW_GPU,
+                             "Image {:#x} {}x{} format {} made over GPU-written image {:#x} {}x{} "
+                             "format {} without its data",
+                             gpu_addr, new_info.size.width, new_info.size.height,
+                             static_cast<u32>(new_info.format), overlap.gpu_addr,
+                             overlap.info.size.width, overlap.info.size.height,
+                             static_cast<u32>(overlap.info.format));
+                }
+            }
+        }
+        stale_joins += written_overlaps != 0;
     }
 
     // TODO: Only upload what we need
