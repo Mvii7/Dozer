@@ -315,4 +315,53 @@ void Flush(VideoCore::RasterizerInterface& rasterizer, Tegra::MemoryManager& mem
     }
 }
 
+std::span<const std::pair<u32, u32>> ProbePoints() {
+    static const std::vector<std::pair<u32, u32>> points = [] {
+        std::vector<std::pair<u32, u32>> result;
+        const char* text = std::getenv("EDEN_NX2_TRACE_PROBE");
+        while (text != nullptr && *text != '\0') {
+            char* end{};
+            const unsigned long x = std::strtoul(text, &end, 10);
+            if (end == text || *end != ',') {
+                break;
+            }
+            text = end + 1;
+            const unsigned long y = std::strtoul(text, &end, 10);
+            if (end == text) {
+                break;
+            }
+            result.emplace_back(static_cast<u32>(x), static_cast<u32>(y));
+            text = *end == ';' ? end + 1 : end;
+        }
+        if (!result.empty()) {
+            LOG_INFO(HW_GPU, "Pass dump: probing {} pixels", result.size());
+        }
+        return result;
+    }();
+    return points;
+}
+
+std::optional<std::array<float, 4>> ReadPixel(VideoCore::RasterizerInterface& rasterizer,
+                                              Tegra::MemoryManager& memory, const Surface& surface,
+                                              u32 x, u32 y) {
+    const u32 bpp = VideoCore::Surface::BytesPerBlock(surface.format);
+    if (bpp == 0 || bpp > 16 || surface.pitch_linear || x >= surface.width ||
+        y >= surface.height) {
+        return std::nullopt;
+    }
+    const size_t size = Tegra::Texture::CalculateSize(true, bpp, surface.width, surface.height, 1,
+                                                      surface.block_height, surface.block_depth);
+    if (const auto device = memory.GpuToCpuAddress(surface.address)) {
+        rasterizer.FlushRegion(*device, size, VideoCommon::CacheType::All);
+    }
+    std::vector<u8> tiled(size);
+    memory.ReadBlockUnsafe(surface.address, tiled.data(), size);
+    std::array<u8, 16> pixel{};
+    Tegra::Texture::UnswizzleSubrect(std::span{pixel.data(), bpp}, tiled, bpp, surface.width,
+                                     surface.height, 1, x, y, 1, 1, surface.block_height,
+                                     surface.block_depth, bpp, memory.UsesNativeTiling());
+    const auto decoded = Decode(surface.format, pixel.data());
+    return decoded ? std::optional{decoded->first} : std::nullopt;
+}
+
 } // namespace VideoCommon::Nx2PassDump

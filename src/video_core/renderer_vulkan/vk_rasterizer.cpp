@@ -1612,6 +1612,60 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
     });
 }
 
+void RasterizerVulkan::TraceProbe(const std::string& draw) {
+    // Each draw reads the probed pixels of its first target before it runs: what the last draw
+    // to that target left. A change is logged with that draw; the last draw of a pass is read
+    // when a draw to another target follows.
+    struct Probed {
+        VideoCommon::Nx2PassDump::Surface surface{};
+        std::vector<std::optional<std::array<f32, 4>>> values;
+        std::string draw;
+    };
+    static Probed last{};
+    const auto& regs = maxwell3d->regs;
+    const auto read = [&](const VideoCommon::Nx2PassDump::Surface& surface) {
+        std::vector<std::optional<std::array<f32, 4>>> values;
+        for (const auto& [x, y] : VideoCommon::Nx2PassDump::ProbePoints()) {
+            values.push_back(VideoCommon::Nx2PassDump::ReadPixel(*this, *gpu_memory, surface, x, y));
+        }
+        return values;
+    };
+    const auto compare = [&](const std::vector<std::optional<std::array<f32, 4>>>& now) {
+        const auto points = VideoCommon::Nx2PassDump::ProbePoints();
+        for (size_t i = 0; i < now.size() && i < last.values.size(); ++i) {
+            if (!now[i] || now[i] == last.values[i]) {
+                continue;
+            }
+            const auto before = last.values[i].value_or(std::array<f32, 4>{});
+            LOG_INFO(HW_GPU, "  probe {},{} of {:#x}: draw {} wrote {} (was {})", points[i].first,
+                     points[i].second, last.surface.address, last.draw, fmt::join(*now[i], " "),
+                     fmt::join(before, " "));
+        }
+    };
+    if (regs.rt_control.count.Value() == 0) {
+        return;
+    }
+    const auto& target = regs.rt[0];
+    const VideoCommon::Nx2PassDump::Surface surface{
+        .address = target.Address(),
+        .width = target.width,
+        .height = target.height,
+        .format = VideoCore::Surface::PixelFormatFromRenderTargetFormat(target.format),
+        .block_height = target.tile_mode.block_height.Value(),
+        .block_depth = target.tile_mode.block_depth.Value(),
+        .pitch_linear = target.tile_mode.is_pitch_linear.Value() != 0,
+    };
+    if (!last.values.empty() && last.surface.address != surface.address) {
+        compare(read(last.surface));
+        last.values.clear();
+    }
+    auto now = read(surface);
+    if (!last.values.empty()) {
+        compare(now);
+    }
+    last = Probed{surface, std::move(now), draw};
+}
+
 void RasterizerVulkan::TraceDraw(bool indirect, bool is_indexed, u32 instance_count) {
     --Tegra::Engines::g_nx2_trace_draws_after_upscale;
     const auto& regs = maxwell3d->regs;
@@ -1650,13 +1704,18 @@ void RasterizerVulkan::TraceDraw(bool indirect, bool is_indexed, u32 instance_co
             });
         }
     }
+    static u64 draw_number{};
+    ++draw_number;
+    if (VideoCommon::Nx2PassDump::Enabled() && !VideoCommon::Nx2PassDump::ProbePoints().empty()) {
+        TraceProbe(fmt::format("#{} vs {:#x} ps {:#x}", draw_number, vs, ps));
+    }
     for (u32 rt = 0; rt < std::min<u32>(regs.rt_control.count.Value(), 8); ++rt) {
         Tegra::Engines::Nx2RecordTracedTarget(regs.rt[rt].Address(), regs.rt[rt].width,
                                               regs.rt[rt].height,
                                               static_cast<u32>(regs.rt[rt].format));
     }
-    LOG_INFO(HW_GPU, "after upscale: draw rt0 {:#x} {}x{} fmt {:#x} block {}/{}/{} pitch_linear {} depth {} array_pitch {:#x} ctrl {:#x} vs {:#x} ps {:#x}",
-             regs.rt[0].Address(), regs.rt[0].width, regs.rt[0].height,
+    LOG_INFO(HW_GPU, "after upscale: draw #{} rt0 {:#x} {}x{} fmt {:#x} block {}/{}/{} pitch_linear {} depth {} array_pitch {:#x} ctrl {:#x} vs {:#x} ps {:#x}",
+             draw_number, regs.rt[0].Address(), regs.rt[0].width, regs.rt[0].height,
              static_cast<u32>(regs.rt[0].format), regs.rt[0].tile_mode.block_width.Value(),
              regs.rt[0].tile_mode.block_height.Value(), regs.rt[0].tile_mode.block_depth.Value(),
              regs.rt[0].tile_mode.is_pitch_linear.Value(), regs.rt[0].depth.Value(),

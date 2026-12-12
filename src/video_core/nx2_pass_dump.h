@@ -3,7 +3,11 @@
 
 #pragma once
 
+#include <array>
+#include <optional>
+#include <span>
 #include <string>
+#include <utility>
 
 #include "common/common_types.h"
 #include "video_core/surface.h"
@@ -49,5 +53,14 @@ void Add(const Surface& surface);
 
 /// Reads back and writes out the current pass's surfaces, and starts a new pass
 void Flush(VideoCore::RasterizerInterface& rasterizer, Tegra::MemoryManager& memory);
+
+/// EDEN_NX2_TRACE_PROBE=x,y[;x,y...]: render target pixels whose every change in the trace is
+/// logged with the draw that made it
+std::span<const std::pair<u32, u32>> ProbePoints();
+
+/// One pixel of a surface as the dump decodes it, after reading the surface back
+std::optional<std::array<float, 4>> ReadPixel(VideoCore::RasterizerInterface& rasterizer,
+                                              Tegra::MemoryManager& memory, const Surface& surface,
+                                              u32 x, u32 y);
 
 } // namespace VideoCommon::Nx2PassDump
