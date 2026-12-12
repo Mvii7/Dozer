@@ -1206,9 +1206,11 @@ namespace Kernel {
             RestorePriority(kernel, this);
         }
         if (boost_note) {
-            LockBoost::Note(this, LockBoost::Priority(this));
-            if (LockBoost::Mode() == 1) {
-                RestorePriority(kernel, this);
+            if (const s32 boost = LockBoost::Priority(this); boost != LockBoost::None) {
+                LockBoost::Note(this, boost);
+                if (LockBoost::Mode() == 1) {
+                    RestorePriority(kernel, this);
+                }
             }
         }
     }
@@ -1280,9 +1282,11 @@ namespace Kernel {
             // highest priority waiter on the lock.
             }
         if (*out_has_waiters && LockBoost::Mode() != 0 && !is_kernel_address_key_) {
-            LockBoost::Note(next_lock_owner, LockBoost::Priority(next_lock_owner));
-            if (LockBoost::Mode() == 1) {
-                RestorePriority(kernel, next_lock_owner);
+            if (const s32 boost = LockBoost::Priority(next_lock_owner); boost != LockBoost::None) {
+                LockBoost::Note(next_lock_owner, boost);
+                if (LockBoost::Mode() == 1) {
+                    RestorePriority(kernel, next_lock_owner);
+                }
             }
         }
 

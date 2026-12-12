@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cstdlib>
 #include <array>
+#include <source_location>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -92,6 +93,12 @@ inline int Nx2SyncSets() {
 inline int Nx2SsboFast() {
     static std::atomic<s8> mode{-1};
     return ReadNx2Mode(mode, "EDEN_NX2_SSBO_FAST");
+}
+/// EDEN_NX2_NATIVE_SSBO_SIZE=0: a native compute program's storage pointer takes the word after it
+/// as its size, as an NVN descriptor's (StorageBufferBindingAt).
+inline bool Nx2NativeSsboSize() {
+    static std::atomic<s8> mode{-1};
+    return ReadNx2Mode(mode, "EDEN_NX2_NATIVE_SSBO_SIZE") != 0;
 }
 /// EDEN_NX2_GPU_WRITTEN_FILTER: the GPU-written ranges and the download range sets answer queries
 /// far from their ranges from a summary instead of their trees (SummarizedRangeSet: hull, and for
@@ -487,6 +494,8 @@ public:
 
     void BindHostGeometryBuffers(bool is_indexed);
 
+    void RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 bound_tick);
+
     void BindHostStageBuffers(size_t stage);
 
     void BindHostComputeBuffers();
@@ -821,7 +830,8 @@ private:
 
     void TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept;
 
-    bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size);
+    bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size,
+                           std::source_location caller = std::source_location::current());
 
     void UploadMemory(Buffer& buffer, u64 total_size_bytes, u64 largest_copy,
                       std::span<BufferCopy> copies);
@@ -841,15 +851,17 @@ private:
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
 
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                               bool is_written) const;
+                                               bool is_written, bool native = false) const;
 
     /// StorageBufferBinding from the two words already read at ssbo_addr (gpu_addr non-zero).
+    /// `native`: a native compute program's bare pointer, with no NVN size word after it.
     [[nodiscard]] Binding StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword,
-                                                 u32 cbuf_index, bool is_written) const;
+                                                 u32 cbuf_index, bool is_written,
+                                                 bool native = false) const;
 
     /// StorageBufferBinding through storage_binding_memo (EDEN_NX2_SSBO_MEMO).
     [[nodiscard]] Binding MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                   bool is_written);
+                                                   bool is_written, bool native = false);
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);
@@ -867,6 +879,9 @@ private:
     void UpdateVertexBufferSlot(u32 index, const Binding& binding);
 
     void ClearDownload(DAddr base_addr, u64 size);
+
+    /// EDEN_NX2_SYNC_AUDIT: hashes the pages a sync reads to find CPU writes it missed.
+    void AuditSync(DAddr device_addr, u32 size, u32 caller_line);
 
     void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                     std::span<const u8> inlined_buffer);
@@ -1014,6 +1029,7 @@ private:
         size_t owner;
         Binding binding;
         bool is_written;
+        bool native;
     };
     static constexpr size_t STORAGE_BINDING_MEMO_SIZE = 256;
     std::array<StorageBindingMemo, STORAGE_BINDING_MEMO_SIZE> storage_binding_memo{};

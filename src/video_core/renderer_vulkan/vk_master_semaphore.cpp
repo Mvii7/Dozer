@@ -5,9 +5,16 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <thread>
+#include <array>
+#include <map>
+#include <mutex>
+#include <tuple>
+#include <vector>
+#include <atomic>
 
 #include <ranges>
 #include "common/settings.h"
+#include "video_core/renderer_vulkan/vk_gpu_breadcrumbs.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -77,6 +84,41 @@ void MasterSemaphore::Refresh() {
                                              std::memory_order_relaxed));
 }
 
+namespace {
+struct TickWork {
+    u64 tick, compute, vertex, pixel;
+};
+std::mutex tick_work_mutex;
+// Large enough to still hold the stuck tick with dozens of heavy ticks queued behind it.
+std::vector<TickWork> tick_work(262144);
+size_t tick_work_next = 0;
+
+void ReportTickWork(u64 tick) {
+    std::scoped_lock lock{tick_work_mutex};
+    std::map<std::tuple<u64, u64, u64>, u32> seen;
+    for (const TickWork& work : tick_work) {
+        if (work.tick == tick) ++seen[{work.compute, work.vertex, work.pixel}];
+    }
+    LOG_ERROR(Render_Vulkan, "Tick {} recorded {} distinct programs:", tick, seen.size());
+    u32 listed = 0;
+    for (const auto& [programs, count] : seen) {
+        if (listed++ == 96) break;
+        const auto [compute, vertex, pixel] = programs;
+        if (compute) {
+            LOG_ERROR(Render_Vulkan, "  compute {:#x} x{}", compute, count);
+        } else {
+            LOG_ERROR(Render_Vulkan, "  draw vs={:#x} ps={:#x} x{}", vertex, pixel, count);
+        }
+    }
+}
+} // Anonymous namespace
+
+void NoteTickWork(u64 tick, u64 compute, u64 vertex, u64 pixel) {
+    std::scoped_lock lock{tick_work_mutex};
+    tick_work[tick_work_next] = {tick, compute, vertex, pixel};
+    tick_work_next = (tick_work_next + 1) % tick_work.size();
+}
+
 void MasterSemaphore::Wait(u64 tick) {
     if (!semaphore) {
         // Fast check: already reached the requested tick?
@@ -106,7 +148,19 @@ void MasterSemaphore::Wait(u64 tick) {
 
     // If none of the above is hit, fallback to a regular wait
     try {
-        while (!semaphore.Wait(tick)) {
+        // An unbounded wait hides a hung GPU: report the stall every two seconds.
+        constexpr u64 report_ns = 2'000'000'000;
+        for (u32 waited = 0; !semaphore.Wait(tick, report_ns);) {
+            const u64 counter = semaphore.GetCounter();
+            LOG_ERROR(Render_Vulkan,
+                      "GPU has not reached tick {} for {} s (counter {}, submitted {}, host tick {})",
+                      tick, 2 * ++waited, counter, submitted_tick.load(std::memory_order_acquire),
+                      CurrentTick());
+            static std::atomic<u64> reported{0};
+            if (reported.exchange(counter + 1) != counter + 1) {
+                for (u64 next = counter + 1; next <= counter + 3; ++next) ReportTickWork(next);
+                Breadcrumbs::Report();
+            }
         }
     } catch (const vk::Exception& exception) {
         // The throw ends the process; say why first (a device loss reached nothing else here).
@@ -120,12 +174,15 @@ void MasterSemaphore::Wait(u64 tick) {
 VkResult MasterSemaphore::SubmitQueue(vk::CommandBuffer& cmdbuf, vk::CommandBuffer& upload_cmdbuf,
                                       VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
                                       u64 host_tick) {
-    if (semaphore) {
-        return SubmitQueueTimeline(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
-                                   host_tick);
-    } else {
-        return SubmitQueueFence(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore, host_tick);
+    const VkResult result =
+        semaphore ? SubmitQueueTimeline(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
+                                        host_tick)
+                  : SubmitQueueFence(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
+                                     host_tick);
+    if (result == VK_SUCCESS) {
+        submitted_tick.store(host_tick, std::memory_order_release);
     }
+    return result;
 }
 
 static constexpr VkPipelineStageFlags wait_stage_mask = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |

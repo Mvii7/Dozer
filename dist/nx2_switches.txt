@@ -23,8 +23,8 @@
 #EDEN_NX2_SPLIT_SKIP=1
 #EDEN_NX2_AUTO_STUB=1
 # UNDEF_ZERO: shader registers read before any write are zero instead of OpUndef (zero is what
-# NVIDIA gives; AMD showed garbage, e.g. green patches near glowing objects). On for AMD drivers
-# only; =1 forces it on for every GPU, =0 turns it off.
+# the Switch's GPU gives; AMD showed garbage, e.g. green patches near glowing objects). On for
+# every GPU; =0 turns it off.
 #EDEN_NX2_UNDEF_ZERO=1
 # SPARSE_UNBACKED: large Switch 2 sparse images may be created with no memory and sampled. Off on
 # AMD drivers (they sample black or fault on unbound memory, which left Mario Kart World's terrain
@@ -234,6 +234,8 @@
 # AMPERE_REJECT=<hex opcodes, comma separated> (diagnostic, none): native programs using one of
 # them are rejected as before, so their draws and dispatches are skipped. Finds which lowering a
 # rendering fault comes from, e.g. EDEN_NX2_AMPERE_REJECT=419 or =419,3a1,b9b,a19,f63,f60.
+# Unset it rejects b97 (SULD), 59f (SURED) and 38c (ATOMS), which hang the GPU in Orbitals; an empty value
+# (EDEN_NX2_AMPERE_REJECT=) lowers them again.
 #EDEN_NX2_AMPERE_REJECT=419
 
 # --- draws, buffers and descriptors: shortcuts on by default; =0 as before, and for most of
@@ -266,6 +268,10 @@
 #EDEN_NX2_UBO_KEEP=0
 #EDEN_NX2_SSBO_FAST=0
 #EDEN_NX2_SSBO_MEMO=0
+# NATIVE_SSBO_SIZE (on): a native compute program's storage pointer is bound up to 8 MiB (to the
+# end of its mapping), not to the word after it, which is another parameter there, not a size.
+# =0 takes that word as the size again.
+#EDEN_NX2_NATIVE_SSBO_SIZE=0
 #EDEN_NX2_SYNC_SETS=0
 #EDEN_NX2_SYNC_SKIP=0
 #EDEN_NX2_SYNC_EXACT=0
@@ -508,6 +514,11 @@
 # flushed as trapped ones; =2: none is, they read what memory holds as without the check (it shows
 # what reads were stale when something looks wrong); =3: only those that may find older data are.
 #EDEN_NX2_TRAP_CHECK=1
+# SYNC_AUDIT=1 (diagnostic, slow): hashes the guest pages buffer syncs read once a frame and
+# warns ("Sync audit") when one changed while no sync saw its CPU-modified bit: a CPU write the
+# buffer cache missed, so draws read older data there. Pages the emulator or the GPU wrote are
+# left out. Every 600 frames it logs its counts.
+#EDEN_NX2_SYNC_AUDIT=1
 # COPYBACK_WAIT=0: a read trap that finds GPU writes not in guest memory yet always sync flushes
 # (the CPU waits for the GPU thread to reach it and for a new download). Unset (on): when all of
 # them are in copies back already committed at a fence, it waits for those to land instead
@@ -686,3 +697,26 @@
 #EDEN_NX2_PROBE_FRONT_US=100
 # AUTO_INPUT_FILE=<file>: timed presses on a virtual pad. AUTO_EXIT=<s>[@boot|@present|@album]:
 # close the window that many seconds later (dozer-cli, for unattended measuring).
+
+# Write every lowered native program to this folder as lowered-<address>.bin (native words), to
+# read the programs a "Tick N recorded" stall report names. Off when unset.
+#EDEN_NX2_SHADER_DUMP_ALL=C:\nx2dump
+
+# The GPU SM mapping (nvhost_ctrl_gpu 0x13) and engine support bits for every title, not only the
+# Duskbloods network test that needs them. Orbitals' gameplay hangs the GPU with them. Off unset.
+#EDEN_NX2_DUSKBLOODS_GPU_INFO=1
+
+# Orbitals freeze bisect: 1 drain and play sysmix audio (default), 2 drain silently, 0 never drain.
+# EDEN_NX2_SYSMIX_MODE=1
+
+# Reject only compute programs that use these opcodes (comma separated hex, no spaces).
+# EDEN_NX2_AMPERE_REJECT_COMPUTE=305
+
+# COMPUTE_DRAW_BARRIER (default on; =0 only on AMD as before): a render pass after a compute
+# dispatch waits for what the dispatch wrote (Orbitals' objects popping in and out on NVIDIA).
+#EDEN_NX2_COMPUTE_DRAW_BARRIER=0
+
+# GPU_BREADCRUMBS=1 (diagnostic, slow): the GPU writes a marker before and after each render pass
+# and after each compute dispatch; a "GPU has not reached tick" stall then logs the last marker it
+# completed and the work recorded after it (what the GPU is stuck on).
+#EDEN_NX2_GPU_BREADCRUMBS=1

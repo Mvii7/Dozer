@@ -14,7 +14,9 @@
 #include <vector>
 #include <fmt/ranges.h>
 
+#include "common/cityhash.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_sync_audit.h"
 #include "common/nx2_sync_serial.h"
 #include "common/range_sets.inc"
 #include "video_core/buffer_cache/buffer_cache_base.h"
@@ -108,6 +110,7 @@ void BufferCache<P>::RunGarbageCollector(bool aggressive_gc) {
 
 template <class P>
 void BufferCache<P>::TickFrame() {
+    Common::Nx2SyncAudit::NextFrame();
     fence_accurate = Settings::IsGPUFenceBehaviorAccurate();
     // Homebrew console apps don't create or bind any channels, so this will be nullptr.
     if (!channel_state) {
@@ -979,7 +982,83 @@ bool BufferCache<P>::RecordEarlyDownloads() {
 }
 
 template <class P>
+void BufferCache<P>::AuditSync(DAddr device_addr, u32 size, u32 caller_line) {
+    namespace Audit = Common::Nx2SyncAudit;
+    auto& state = Audit::Get();
+    const u64 first = device_addr >> Audit::PageBits;
+    const u64 last = (device_addr + size - 1) >> Audit::PageBits;
+    constexpr u64 page_size = u64{1} << Audit::PageBits;
+    const bool cpu_modified = memory_tracker.IsRegionCpuModified(device_addr, size);
+    std::array<u8, page_size> bytes;
+    std::scoped_lock lock{state.mutex};
+    for (u64 page = first; page <= last; ++page) {
+        if (state.tainted.contains(page)) {
+            continue;
+        }
+        const DAddr page_addr = page << Audit::PageBits;
+        if (memory_tracker.IsRegionGpuModified(page_addr, page_size)) {
+            state.tainted.insert(page);
+            state.pages.erase(page);
+            continue;
+        }
+        const bool page_cpu = cpu_modified && memory_tracker.IsRegionCpuModified(page_addr, page_size);
+        Audit::Page& entry = state.pages[page];
+        entry.dirty_seen |= page_cpu;
+        const bool hashed = entry.frame != 0;
+        // Large ranges (storage buffers bound up to 8 MiB) only note CPU bits; their pages are
+        // hashed when a smaller range reads them.
+        if ((hashed && entry.frame == state.frame) || (!hashed && size > 1_MiB)) {
+            continue;
+        }
+        device_memory.ReadBlockUnsafe(page_addr, bytes.data(), bytes.size());
+        const u64 hash = Common::CityHash64(reinterpret_cast<const char*>(bytes.data()), bytes.size());
+        ++state.audits;
+        if (hashed && entry.hash != hash) {
+            if (entry.dirty_seen) {
+                ++state.changed;
+            } else {
+                ++state.misses;
+                // A page that missed before keeps a copy, so its next miss names the words.
+                auto [copy, first_miss] = state.copies.try_emplace(page);
+                std::string words;
+                if (!first_miss) {
+                    u32 shown = 0, differ = 0;
+                    for (u32 offset = 0; offset < page_size; offset += 4) {
+                        u32 before, after;
+                        std::memcpy(&before, copy->second.data() + offset, 4);
+                        std::memcpy(&after, bytes.data() + offset, 4);
+                        if (before != after) {
+                            ++differ;
+                            if (shown++ < 6) {
+                                words += fmt::format(" +{:#x}: {:#x}->{:#x}", offset, before, after);
+                            }
+                        }
+                    }
+                    words = fmt::format("; {} words changed:{}", differ, words);
+                }
+                copy->second.assign(bytes.begin(), bytes.end());
+                u32& page_logs = state.logs[page];
+                if (page_logs < 4 && state.logged < 256) {
+                    ++page_logs;
+                    ++state.logged;
+                    LOG_WARNING(HW_GPU,
+                                "Sync audit: page {:#x} changed with no CPU-modified bit seen; the "
+                                "host buffer keeps older bytes (sync of {:#x}, {} bytes, from "
+                                "buffer_cache.h:{}; report words written there: {}){}",
+                                page_addr, device_addr, size, caller_line,
+                                state.reports.contains(page) ? "yes" : "no", words);
+                }
+            }
+        }
+        entry.hash = hash;
+        entry.frame = state.frame;
+        entry.dirty_seen = false;
+    }
+}
+
+template <class P>
 void BufferCache<P>::ClearDownload(DAddr device_addr, u64 size) {
+    Common::Nx2SyncAudit::Taint(device_addr, size);
     async_downloads.DeleteAll(device_addr, size);
     if (!read_downloads.empty()) [[unlikely]] {
         // Guest memory gets newer bytes there (a CPU write, a synchronous download, an inline
@@ -1245,6 +1324,20 @@ void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
 }
 
 template <class P>
+void BufferCache<P>::RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 bound_tick) {
+    if constexpr (!IS_OPENGL) {
+        if (runtime.CurrentTick() == bound_tick) {
+            return;
+        }
+        BindHostGeometryBuffers(is_indexed);
+        if (any_buffer_uploaded) {
+            runtime.PostCopyBarrier();
+            any_buffer_uploaded = false;
+        }
+    }
+}
+
+template <class P>
 void BufferCache<P>::BindHostStageBuffers(size_t stage) {
     BindHostGraphicsUniformBuffers(stage);
     BindHostGraphicsStorageBuffers(stage);
@@ -1400,9 +1493,10 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
 
     const auto& cbufs = launch_desc.const_buffer_config;
     const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
+    const bool native = kepler_compute->IsNativeMode() && Nx2NativeSsboSize();
     channel_state->compute_storage_buffers[ssbo_index] =
-        g_nx2_ssbo_memo ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written)
-                        : StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+        g_nx2_ssbo_memo ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written, native)
+                        : StorageBufferBinding(ssbo_addr, cbuf_index, is_written, native);
 }
 
 template <class P>
@@ -3479,7 +3573,11 @@ void BufferCache<P>::TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
 }
 
 template <class P>
-bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size) {
+bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size,
+                                       std::source_location caller) {
+    if (Common::Nx2SyncAudit::Enabled() && size != 0) [[unlikely]] {
+        AuditSync(device_addr, size, caller.line());
+    }
 #ifdef __ANDROID__
     const bool use_optimized_vertex_buffers = Settings::values.use_optimized_vertex_buffers.GetValue();
 #else
@@ -4054,7 +4152,7 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                             bool is_written) const {
+                                             bool is_written, bool native) const {
     const GPUVAddr gpu_addr = gpu_memory->Read<u64>(ssbo_addr);
 
     if (gpu_addr == 0) {
@@ -4062,12 +4160,12 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
     }
 
     const u64 next_qword = gpu_memory->Read<u64>(ssbo_addr + 8);
-    return StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written);
+    return StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written, native);
 }
 
 template <class P>
 Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                 bool is_written) {
+                                                 bool is_written, bool native) {
     // EDEN_NX2_SSBO_MEMO: each draw resolved every storage buffer again (~1.4% of the split back
     // on the wide view, mostly GetMemoryLayoutSize: a lock and a range map walk). The constant
     // buffer words are still read every time; only what they resolve to is remembered.
@@ -4088,11 +4186,13 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
         LOG_INFO(HW_GPU, "Storage binding memo: {} of {} bindings reused", reused, bindings);
     }
     if (memo.gpu_addr == gpu_addr && memo.next_qword == next_qword &&
-        memo.map_epoch == map_epoch && memo.owner == owner && memo.is_written == is_written) {
+        memo.map_epoch == map_epoch && memo.owner == owner && memo.is_written == is_written &&
+        memo.native == native) {
         ++reused;
         return memo.binding;
     }
-    const Binding binding = StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written);
+    const Binding binding =
+        StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written, native);
     if (binding.buffer_id != NULL_BUFFER_ID) {
         memo = StorageBindingMemo{
             .gpu_addr = gpu_addr,
@@ -4101,6 +4201,7 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
             .owner = owner,
             .binding = binding,
             .is_written = is_written,
+            .native = native,
         };
     }
     return binding;
@@ -4108,7 +4209,7 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword, u32 cbuf_index,
-                                               bool is_written) const {
+                                               bool is_written, bool native) const {
     const int fast = Nx2SsboFast();
     const auto layout_size = [&]() -> u64 {
         if (fast == 0) {
@@ -4138,12 +4239,33 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
         layout_runs.Store(owner, epoch, gpu_addr, looked_up);
         return looked_up;
     };
-    const auto size = [&]() {
+    const auto size = [&]() -> u32 {
         const u32 memory_layout_size = static_cast<u32>(layout_size());
         const u32 packed_size = static_cast<u32>(next_qword);
         const bool next_qword_is_size = static_cast<u32>(next_qword >> 32) == 0 &&
                                         packed_size != 0 &&
                                         packed_size <= memory_layout_size;
+        if (native) {
+            // A native compute program's pointer is bare: the word after it is another parameter
+            // (a count, stride or handle), not a size, and taking it as one cut the binding short
+            // (Lichii). A larger one still extends a read-only binding.
+            const u32 bare = (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
+            const u32 wanted = !is_written && next_qword_is_size && packed_size > bare
+                                   ? packed_size
+                                   : bare;
+            const u32 native_size =
+                static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr, wanted));
+            if (next_qword_is_size && packed_size < native_size) {
+                static std::atomic<u32> logged{};
+                if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
+                    LOG_INFO(HW_GPU,
+                             "Native compute storage pointer {:#x}: bound {:#x} bytes, the word "
+                             "after it ({:#x}) would have cut it short{}",
+                             gpu_addr, native_size, packed_size, is_written ? " (written)" : "");
+                }
+            }
+            return native_size;
+        }
         if (next_qword_is_size) {
             return packed_size;
         }

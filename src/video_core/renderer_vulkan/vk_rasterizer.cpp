@@ -4,10 +4,18 @@
 // SPDX-FileCopyrightText: Copyright 2019 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
+#include <chrono>
+#include <condition_variable>
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
@@ -25,6 +33,7 @@
 
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
+#include "common/nx2_switch.h"
 #include "common/assert.h"
 #include "shader_recompiler/exception.h"
 #include "common/logging.h"
@@ -44,6 +53,7 @@
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
+#include "video_core/renderer_vulkan/vk_gpu_breadcrumbs.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pipeline.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
@@ -436,6 +446,7 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
         VideoCommon::Nx2Stages::SetStageHooks(&BeginStagesHook, &EndStagesHook, this);
         VideoCommon::Nx2Stages::SetCbWriteCheck(&CbWriteCheckHook, this);
     }
+    Breadcrumbs::Init(memory_allocator);
 }
 
 RasterizerVulkan::~RasterizerVulkan() {
@@ -445,6 +456,32 @@ RasterizerVulkan::~RasterizerVulkan() {
     }
     scheduler.WaitWorker();
     scheduler.Finish();
+}
+
+// EDEN_NX2_HANG_TRACE=<file>: finds the dispatch or draw that hangs the host GPU. Every compute
+// dispatch is written before it is recorded and then waited for ("done"); every draw is written
+// with the programs of its stages and the tick it is recorded under.
+static std::FILE* HangTraceFile() {
+    static const char* const path = std::getenv("EDEN_NX2_HANG_TRACE");
+    if (!path) return nullptr;
+    static std::FILE* file{};
+    static u64 lines{};
+    static bool second{};
+    if (!file || ++lines % 200000 == 0) {
+        if (file) {
+            std::fclose(file);
+            second = !second;
+        }
+        file = std::fopen(second ? (std::string{path} + ".1").c_str() : path, "w");
+    }
+    if (file && lines % 4096 == 0) {
+#ifdef _WIN32
+        _commit(_fileno(file));
+#else
+        fsync(fileno(file));
+#endif
+    }
+    return file;
 }
 
 template <typename Func>
@@ -467,6 +504,21 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         Profile::Scope scope{Profile::Zone::FlushWork};
         FlushWork();
         invalidated = gpu_memory->FlushCaching();
+    }
+    if (std::FILE* const hang_trace = HangTraceFile()) {
+        const auto& regs = maxwell3d->regs;
+        const auto program = [&](size_t stage) {
+            return static_cast<unsigned long long>(
+                (u64{regs.pipelines[stage].reserved[0] & 0xff} << 32) |
+                regs.pipelines[stage].reserved[1]);
+        };
+        static u64 draw_count{};
+        std::fprintf(hang_trace,
+                     "draw #%llu tick %llu programs %#llx %#llx %#llx %#llx %#llx %#llx\n",
+                     static_cast<unsigned long long>(++draw_count),
+                     static_cast<unsigned long long>(scheduler.CurrentTick()), program(0),
+                     program(1), program(2), program(3), program(4), program(5));
+        std::fflush(hang_trace);
     }
     // EDEN_NX2_LIGHT_DRAW: what the next draw compares with, taken before this one binds
     // anything; it becomes the anchor however this draw ends (armed only if it was recorded and
@@ -531,6 +583,12 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         Profile::Scope scope{Profile::Zone::PipelineLookup};
         return pipeline_cache.CurrentGraphicsPipeline();
     }()};
+    if (pipeline) {
+        const auto& stage_regs = maxwell3d->regs;
+        NoteTickWork(scheduler.CurrentTick(), 0,
+                     (u64{stage_regs.pipelines[1].reserved[0] & 0xff} << 32) | stage_regs.pipelines[1].reserved[1],
+                     (u64{stage_regs.pipelines[5].reserved[0] & 0xff} << 32) | stage_regs.pipelines[5].reserved[1]);
+    }
     if (!pipeline) {
         report_failure("no pipeline");
         return;
@@ -1966,15 +2024,58 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
     }
 }
 
+// Breadcrumb details of a dispatch: its grid (x | y << 21 | z << 42) and the first four words of
+// constant buffer 4 at 0x10 (Orbitals' copy loop count is c[4][0x10] / 2), 0 when not bound.
+static std::pair<u64, u64> DispatchCrumbDetails(const Tegra::Engines::KeplerCompute& kepler,
+                                                Tegra::MemoryManager& memory) {
+    const auto& qmd = kepler.launch_description;
+    const u64 grid = u64{qmd.grid_dim_x} | (u64{qmd.grid_dim_y} << 21) | (u64{qmd.grid_dim_z} << 42);
+    const auto& bank = qmd.const_buffer_config[4];
+    if (((qmd.const_buffer_enable_mask >> 4) & 1) == 0 || bank.size < 0x18) {
+        return {grid, 0};
+    }
+    return {grid, u64{memory.Read<u32>(bank.Address() + 0x10)} |
+                      (u64{memory.Read<u32>(bank.Address() + 0x14)} << 32)};
+}
+
 void RasterizerVulkan::DispatchCompute() {
     NoteLightWork();
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Compute};
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ComputeDispatches, 1);
     FlushWork(true);
+    std::FILE* const hang_trace = HangTraceFile();
+    static u64 hang_trace_count{};
+    const auto hang_trace_start = std::chrono::steady_clock::now();
+    if (hang_trace) {
+        const auto& launch = kepler_compute->launch_description;
+        std::fprintf(hang_trace,
+                     "compute #%llu tick %llu program %#llx grid %ux%ux%u block %ux%ux%u indirect %d\n",
+                     static_cast<unsigned long long>(++hang_trace_count),
+                     static_cast<unsigned long long>(scheduler.CurrentTick()),
+                     static_cast<unsigned long long>(kepler_compute->regs.code_loc.Address()),
+                     static_cast<u32>(launch.grid_dim_x), static_cast<u32>(launch.grid_dim_y),
+                     static_cast<u32>(launch.grid_dim_z), static_cast<u32>(launch.block_dim_x),
+                     static_cast<u32>(launch.block_dim_y), static_cast<u32>(launch.block_dim_z),
+                     kepler_compute->GetIndirectComputeAddress().has_value() ? 1 : 0);
+        std::fflush(hang_trace);
+    }
+    // Declared before the cache locks below, so the wait runs after they are released.
+    SCOPE_EXIT {
+        if (!hang_trace) return;
+        static const bool sync = std::getenv("EDEN_NX2_HANG_TRACE_SYNC") != nullptr;
+        if (sync) scheduler.Finish();
+        const auto elapsed = std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - hang_trace_start);
+        std::fprintf(hang_trace, "done #%llu %lld us\n",
+                     static_cast<unsigned long long>(hang_trace_count),
+                     static_cast<long long>(elapsed.count()));
+        std::fflush(hang_trace);
+    };
     gpu_memory->FlushCaching();
 
     u64 native_key = 0;
-    ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key)};
+    u64 program_address = 0;
+    ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key, &program_address)};
     if (!pipeline) {
         if (kepler_compute->IsNativeMode()) throw Shader::RuntimeError("Native compute pipeline unavailable");
         return;
@@ -2000,6 +2101,7 @@ void RasterizerVulkan::DispatchCompute() {
         if (kepler_compute->IsNativeMode()) throw Shader::RuntimeError("Native compute resources unavailable");
         return;
     }
+    NoteTickWork(scheduler.CurrentTick(), program_address ? program_address : native_key, 0, 0);
     // EDEN_NX2_EARLY_DOWNLOADS: downloads of the pages it writes go right behind it.
     SCOPE_EXIT {
         if (VideoCommon::Nx2AsyncReadback::EarlyDownloads()) {
@@ -2035,22 +2137,37 @@ void RasterizerVulkan::DispatchCompute() {
         .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
         .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
     };
+    // EDEN_NX2_COMPUTE_DRAW_BARRIER (default on, =0 AMD only): order what a dispatch writes before
+    // the next render pass reads it. NVIDIA needs it too: Orbitals' GPU-driven draws read indirect
+    // arguments and instance data the culling dispatches write.
+    static const bool order_compute_for_draws =
+        is_amd_dispatch || Common::Nx2SwitchMode("EDEN_NX2_COMPUTE_DRAW_BARRIER", 1) != 0;
     static constexpr VkPipelineStageFlags dst_stages =
         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     if (indirect_address) {
+        static std::atomic<u64> indirect_dispatches{};
+        if (const u64 count = ++indirect_dispatches; count == 1 || count == 1000 || count == 100000) {
+            LOG_INFO(Render_Vulkan, "Indirect compute dispatches so far: {}", count);
+        }
         // DispatchIndirect
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
         const auto post_op = VideoCommon::ObtainBufferOperation::DiscardWrite;
         const auto [buffer, offset] =
             buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
         scheduler.RequestOutsideRenderPassOperationContext();
-        if (is_amd_dispatch) {
+        if (order_compute_for_draws) {
             scheduler.NoteComputeWrites();
         }
         const bool bind_descriptor_buffer =
             pipeline->UsesDescriptorBuffer() &&
             scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
-        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer,
+        u32 crumb = 0;
+        if (Breadcrumbs::Enabled()) {
+            const auto [grid, cbuf] = DispatchCrumbDetails(*kepler_compute, *gpu_memory);
+            crumb = Breadcrumbs::Note("indirect dispatch", program_address, native_key,
+                                      scheduler.CurrentTick(), grid, cbuf);
+        }
+        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, crumb,
                           indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
             if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
@@ -2059,6 +2176,7 @@ void RasterizerVulkan::DispatchCompute() {
             cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
                                    READ_BARRIER);
             cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
+            Breadcrumbs::Write(cmdbuf, crumb);
         });
         publish_collision_map();
         return;
@@ -2069,20 +2187,27 @@ void RasterizerVulkan::DispatchCompute() {
         return;
     }
     scheduler.RequestOutsideRenderPassOperationContext();
-    if (is_amd_dispatch) {
+    if (order_compute_for_draws) {
         scheduler.NoteComputeWrites();
     }
     const bool bind_descriptor_buffer =
         pipeline->UsesDescriptorBuffer() &&
         scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
+    u32 crumb = 0;
+    if (Breadcrumbs::Enabled()) {
+        const auto [grid, cbuf] = DispatchCrumbDetails(*kepler_compute, *gpu_memory);
+        crumb = Breadcrumbs::Note("dispatch", program_address, native_key, scheduler.CurrentTick(),
+                                  grid, cbuf);
+    }
     scheduler.Record(
-        [pipeline, bind_state, bind_descriptor_buffer, dim](vk::CommandBuffer cmdbuf) {
+        [pipeline, bind_state, bind_descriptor_buffer, dim, crumb](vk::CommandBuffer cmdbuf) {
             if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
                 return;
             }
             cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
                                    READ_BARRIER);
             cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
+            Breadcrumbs::Write(cmdbuf, crumb);
         });
     publish_collision_map();
 
@@ -2683,7 +2808,13 @@ void RasterizerVulkan::ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) {
 void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
     // The puller's deferred fences come here on B without the proxy (T9c, R2 F3): FenceJoinsB.
     if (SplitOnB() && FenceJoins(FenceCall::Signal, true)) [[unlikely]] {
-        JoinB([&] { SignalFence(std::move(func)); });
+        // A query report's fence flag is per thread: carry it to the thread that signals.
+        const bool report_fence = VideoCore::g_signaling_query_report_fence;
+        JoinB([&, report_fence] {
+            VideoCore::g_signaling_query_report_fence = report_fence;
+            SignalFence(std::move(func));
+            VideoCore::g_signaling_query_report_fence = false;
+        });
         return;
     }
     NoteLightWork();
@@ -2718,6 +2849,40 @@ void RasterizerVulkan::SignalReference() {
     NoteLightWork();
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FencesSignaled, 1);
     fence_manager.SignalReference();
+}
+
+void RasterizerVulkan::FlushQueryResults(DAddr addr, u64 size) {
+    if (addr == 0 || size == 0) {
+        return;
+    }
+    if (SplitOnB()) [[unlikely]] {
+        const DAddr begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
+        const size_t span = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE) - begin;
+        if (HoldsGpuWrittenDataB(begin, span)) {
+            JoinB([&] { FlushQueryResults(addr, size); });
+            return;
+        }
+        NoteLightWork();
+        return;
+    }
+    NoteLightWork();
+    if (!query_cache.SemiFlushRegion(addr, size)) {
+        return;
+    }
+    // Below High GPU accuracy a plain fence runs its callback at once: signal it as a report's,
+    // so the callback waits behind the pending report writes.
+    std::mutex wait_mutex;
+    std::condition_variable wait_cv;
+    bool written{};
+    VideoCore::g_signaling_query_report_fence = true;
+    fence_manager.SignalFence([&] {
+        std::scoped_lock lock{wait_mutex};
+        written = true;
+        wait_cv.notify_all();
+    });
+    VideoCore::g_signaling_query_report_fence = false;
+    std::unique_lock lock{wait_mutex};
+    wait_cv.wait(lock, [&written] { return written; });
 }
 
 void RasterizerVulkan::ReleaseFences(bool force) {
@@ -5299,6 +5464,12 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
         Profile::Scope scope{Profile::Zone::PipelineLookup};
         return pipeline_cache.CurrentGraphicsPipeline();
     }()};
+    if (pipeline) {
+        const auto& stage_regs = maxwell3d->regs;
+        NoteTickWork(scheduler.CurrentTick(), 0,
+                     (u64{stage_regs.pipelines[1].reserved[0] & 0xff} << 32) | stage_regs.pipelines[1].reserved[1],
+                     (u64{stage_regs.pipelines[5].reserved[0] & 0xff} << 32) | stage_regs.pipelines[5].reserved[1]);
+    }
     if (!pipeline) {
         thread_local u32 logged{};
         if (logged < 16) {

@@ -121,7 +121,8 @@ public:
     /// texture_cache_locked: the caller holds texture_cache.mutex.
     [[nodiscard]] GraphicsPipeline* CurrentGraphicsPipeline(bool texture_cache_locked = false);
 
-    [[nodiscard]] ComputePipeline* CurrentComputePipeline(u64* native_key = nullptr);
+    [[nodiscard]] ComputePipeline* CurrentComputePipeline(u64* native_key = nullptr,
+                                                          u64* program_address = nullptr);
 
     /// Gives native draws their per-frame wait budget again.
     void TickFrame() noexcept;
@@ -271,6 +272,7 @@ private:
         std::array<u32, 3> workgroup_size{};
         ComputePipeline* pipeline{};
         u64 native_key{};
+        u64 program_address{};
     };
     std::array<ComputePipelineMruEntry, 4> compute_mru{};
     size_t compute_mru_next{};

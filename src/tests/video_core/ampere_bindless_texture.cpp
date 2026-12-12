@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <cstdlib>
 #include <string_view>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
@@ -14,6 +15,16 @@ using Shader::Ampere::Instruction;
 using Shader::Ampere::LowerToMaxwell;
 
 constexpr Instruction EXIT{{0x0000794d, 0, 0x03800000, 0}};
+
+// SULD and ATOMS are rejected by default; the tests lower them.
+[[maybe_unused]] const bool lowers_all = [] {
+#ifdef _WIN32
+    _putenv_s("EDEN_NX2_AMPERE_REJECT", "");
+#else
+    setenv("EDEN_NX2_AMPERE_REJECT", "", 1);
+#endif
+    return true;
+}();
 
 // The first entry of the Maxwell decoder's table that matches, as Shader::Maxwell::Decode picks it.
 std::string_view MaxwellOpcode(u64 word) {
@@ -138,3 +149,62 @@ TEST_CASE("Ampere: a linked NOINC call ends the capture at its callee's RET", "[
     REQUIRE(end == 3);
     REQUIRE(LowerToMaxwell(std::span{program}.first(4)));
 }
+
+// Compute shaders from an Orbitals gameplay log, whose dispatches were skipped.
+TEST_CASE("Ampere: the surface, gradient, reduction and conversion forms of Orbitals' compute lower",
+          "[video_core]") {
+    constexpr std::array<Instruction, 17> instructions{{
+        {{0x04057b97, 0x20c00400, 0x001e0100, 0x000f6200}}, // SULD, buffer
+        {{0x00047b97, 0xa0c00000, 0x001e0f00, 0x000f6400}}, // SULD, 3D
+        {{0x04008b97, 0x20c00000, 0x001e0100, 0x00016200}}, // SULD under a guard
+        {{0x06067f6c, 0x20000400, 0x0c1e01ff, 0x000fc200}}, // TXD, uniform handle
+        {{0x0c0c7f6c, 0x20000400, 0x081e02ff, 0x00014400}},
+        {{0x0100759f, 0x20c00400, 0x0010e000, 0x001fe200}}, // SURED
+        {{0x070573c4, 0x00000000, 0x00004000, 0x000e6a00}}, // REDUX.OR
+        {{0x04060899, 0x0000001c, 0x0800063f, 0x000fe200}}, // USHF under a UP guard
+        {{0x06047b6f, 0x00c00000, 0x00000703, 0x000f4400}}, // TXQ, three channels
+        {{0xff007387, 0x00000000, 0x00100a00, 0x0001e400}}, // local spill
+        {{0x001b7305, 0x4000002b, 0x00207000, 0x000e7000}}, // F2I
+        {{0x000d7306, 0x10000000, 0x00001000, 0x000e6200}}, // I2F
+        {{0x00057306, 0x10000003, 0x00001000, 0x000e6200}},
+        {{0x00037306, 0x20000000, 0x00001000, 0x000e7000}},
+        {{0x040a7b97, 0x20c00400, 0x001e0100, 0x000f6200}},
+        {{0xffff138c, 0x00000008, 0x03000000, 0x0001e200}}, // ATOMS with an operation
+        {{0x38147a11, 0x01008c00, 0x078e08ff, 0x001fc800}}, // LEA with a constant, no carry
+    }};
+    for (const auto& instruction : instructions) {
+        const auto lowered = Lower(instruction);
+        INFO(lowered.error);
+        REQUIRE(lowered);
+    }
+}
+
+TEST_CASE("Ampere: three-source immediate IADD3 preserves negative literals", "[video_core]") {
+    const auto lowered = Lower({{0x04047810, 0xffffffffU, 0x07ffe007, 0x000fc400}});
+    REQUIRE(lowered);
+    bool checked_add = false;
+    for (const u64 word : lowered.instructions) {
+        if ((word >> 52) == 0x5c1) {
+            REQUIRE(((word >> 48) & 1) == 0);
+            REQUIRE(((word >> 49) & 1) == 0);
+            checked_add = true;
+            break;
+        }
+    }
+    REQUIRE(checked_add);
+}
+
+TEST_CASE("Ampere: register IMAD with negated addend lowers", "[video_core]") {
+    const auto lowered = Lower({{0x02037224, 0x00000003, 0x078e0a05, 0x000fca00}});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+}
+
+TEST_CASE("Ampere: uniform-handle TEX rejects spans crossing into the uniform bank",
+          "[video_core]") {
+    // 2D 4-component sample (mask 0xf): dest=R215 would write R215..R216, touching UR0 (R216).
+    REQUIRE_FALSE(Lower({{0x03d77f60, 0x30000402, 0x0c1e0f06, 0x10014200}}));
+    // 3D source coordinate pair (in_a=2) starting at R215 reads R215..R216, touching UR0 (R216).
+    REQUIRE_FALSE(Lower({{0xd7047f60, 0x50000402, 0x0c1e0f06, 0x10014200}}));
+}
+

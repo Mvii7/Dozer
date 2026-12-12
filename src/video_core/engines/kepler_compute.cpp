@@ -412,6 +412,12 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                                 device.value_or(0), 0, value, 1U << 26);
                         }
                     });
+                } else if (four_words) {
+                    // A four-word release (payload and timestamp) stays a query, even with bit 19:
+                    // as before #143's review change, which Orbitals' gameplay hangs after.
+                    rasterizer->Query(address, VideoCommon::QueryType::Payload,
+                        VideoCommon::QueryPropertiesFlags::IsAFence | VideoCommon::QueryPropertiesFlags::HasTimeout,
+                        payload, 0);
                 } else if (flags & (1U << 19)) {
                     // NVN2 tracks QMD completion with a max release (bit 19) into a word other
                     // releases also advance: a plain write would move it backwards and leave
@@ -429,12 +435,6 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                                                                 Tegra::Nx2LatchSource::QmdMax);
                         }
                     });
-                } else if (four_words) {
-                    VideoCommon::Nx2AcquireWho::Note(address,
-                                                     VideoCommon::Nx2AcquireWho::Kind::QmdQuery);
-                    rasterizer->Query(address, VideoCommon::QueryType::Payload,
-                        VideoCommon::QueryPropertiesFlags::IsAFence | VideoCommon::QueryPropertiesFlags::HasTimeout,
-                        payload, 0);
                 } else {
                     static const u64 watch = [] {
                         const char* text = std::getenv("EDEN_NX2_SEM_WATCH");
@@ -616,7 +616,37 @@ void KeplerCompute::CallMethodBatch(Core::System& system, const u64* writes, u32
     }
 }
 
-bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& qmd) {
+bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& captured) {
+    // A grid no program here launches (Orbitals: 8717x3411x3412 on a copy shader; guest memory
+    // holds it too) may be one the GPU rewrites and the write has not reached guest memory: read
+    // it again with GPU writes flushed. One still that large keeps the host GPU busy for good and
+    // is skipped.
+    const auto groups = [](const NativeQmdScheduler::Descriptor& words) {
+        return u64{words[12]} * (words[13] & 0xffff) * (words[14] & 0xffff);
+    };
+    NativeQmdScheduler::Descriptor flushed;
+    const NativeQmdScheduler::Descriptor* source = &captured;
+    if (groups(captured) > (u64{1} << 24)) {
+        const GPUVAddr address = native_qmd.running;
+        flushed = captured;
+        if (memory_manager.IsFullyMappedRange(address, sizeof(flushed))) {
+            memory_manager.ReadBlock(address, flushed.data(), sizeof(flushed));
+        }
+        static std::atomic<u32> logged{};
+        if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
+            LOG_ERROR(HW_GPU,
+                      "Native QMD {:#x} grid {}x{}x{} ({} at execution); after a flush {}x{}x{}{}",
+                      address, captured[12], captured[13] & 0xffff, captured[14] & 0xffff,
+                      native_qmd.running_reread ? "read" : "not read again", flushed[12],
+                      flushed[13] & 0xffff, flushed[14] & 0xffff,
+                      groups(flushed) > (u64{1} << 24) ? ", skipped" : "");
+        }
+        if (groups(flushed) > (u64{1} << 24)) {
+            return true;
+        }
+        source = &flushed;
+    }
+    const NativeQmdScheduler::Descriptor& qmd = *source;
     // A native launch consumes the uploads made for it (the register launch does the same).
     uploads.clear();
     launch_description = {};

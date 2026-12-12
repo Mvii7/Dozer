@@ -45,6 +45,8 @@ struct LoweredNativeCode {
     bool matrix_multiply{};
     /// FNV-1a of the captured native instructions (Shader::Ampere::NativeProgramKey).
     u64 native_program_key{};
+    /// GPU address of the native program (0 when loaded from the disk cache).
+    u64 program_address{};
 };
 
 class GenericEnvironment : public Shader::Environment {

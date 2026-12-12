@@ -252,6 +252,9 @@ struct Info {
     bool uses_is_helper_invocation{};
     bool uses_subgroup_invocation_id{};
     bool uses_subgroup_shuffles{};
+    /// Set when WarpSharedOrderPass ordered a shared load after stores with no barrier between: the
+    /// program relies on its guest warp running in step.
+    bool orders_warp_shared_memory{};
     bool uses_quad_shuffles{};
     std::array<bool, 30> uses_patches{};
 

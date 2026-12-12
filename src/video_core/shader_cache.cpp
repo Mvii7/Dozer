@@ -79,6 +79,28 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
 
     const GPUVAddr base_addr{maxwell3d->regs.program_region.Address()};
     const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
+    // Diagnostic: task/mesh mode (MeshControl, 0x114c bit 0), which this cache does not handle.
+    if (native && (maxwell3d->regs.reg_array[0x114c / 4] & 1) != 0) {
+        static u32 mesh_logs{};
+        if (mesh_logs < 8) {
+            ++mesh_logs;
+            std::array<u64, Tegra::Engines::Maxwell3D::Regs::MaxShaderProgram> programs{};
+            for (size_t index = 0; index < programs.size(); ++index) {
+                if (maxwell3d->regs.IsShaderConfigEnabled(index)) {
+                    const auto& config{maxwell3d->regs.pipelines[index]};
+                    programs[index] = (static_cast<u64>(config.reserved[0] & 0xff) << 32) |
+                                      config.reserved[1];
+                }
+            }
+            LOG_WARNING(HW_GPU,
+                        "Task/mesh mode is on (0x114c = {:#x}, 0x1150..0x1158 = {:#x} {:#x} {:#x}), "
+                        "drawn as a vertex pipeline; programs by slot: {:#x}",
+                        maxwell3d->regs.reg_array[0x114c / 4],
+                        maxwell3d->regs.reg_array[0x1150 / 4],
+                        maxwell3d->regs.reg_array[0x1154 / 4],
+                        maxwell3d->regs.reg_array[0x1158 / 4], fmt::join(programs, " "));
+        }
+    }
     for (size_t index = 0; index < Tegra::Engines::Maxwell3D::Regs::MaxShaderProgram; ++index) {
         if (!maxwell3d->regs.IsShaderConfigEnabled(index)) {
             unique_hashes[index] = 0;

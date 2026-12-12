@@ -210,8 +210,25 @@ public:
         last_accumulation_checkpoint = (std::max)(last_accumulation_checkpoint, num_slots_used);
     }
 
+    // Called at each submission. The running query carries the count across it: a guest's
+    // reset-to-report window can span one.
     void CloseCounter() override {
         PauseCounter();
+        // A title that counts without resetting or reporting grows the query by a slot at every
+        // submission and render pass, and the query keeps every bank it touches alive. Past 4
+        // banks (1,024 slots), drop the count as a reset would.
+        static constexpr size_t MaxRunningQuerySlots = 4 * SamplesQueryBank::BANK_SIZE;
+        if (current_query && current_query->size_slots > MaxRunningQuerySlots) {
+            // It drops a real count. Logged on the 1st, 2nd, 4th, 8th... drop.
+            ++bank_bound_resets;
+            if ((bank_bound_resets & (bank_bound_resets - 1)) == 0) {
+                LOG_WARNING(Render_Vulkan,
+                            "Samples query ran {} slots with no reset or report, dropped its "
+                            "count (drop {})",
+                            current_query->size_slots, bank_bound_resets);
+            }
+            ResetCounter();
+        }
     }
 
     bool HasPendingSync() const override {
@@ -640,6 +657,7 @@ private:
     bool accumulation_since_last_sync{};
     VideoCommon::HostQueryBase* current_query;
     bool has_started{};
+    u64 bank_bound_resets{}; ///< Counts CloseCounter dropped once a query outgrew the bank bound.
     std::mutex flush_guard;
     std::optional<QueriesPrefixScanPass> queries_prefix_scan_pass;
 };

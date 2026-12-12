@@ -313,6 +313,8 @@ private:
     /// registers.
     void Blit();
 
+    bool CopyVolumeSliceInMemory(const Surface& src, const Surface& dst, const Config& config);
+
     void ConsumeSinkImpl(Core::System& system) override;
 };
 

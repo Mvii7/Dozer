@@ -458,6 +458,46 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
         if (status == Shader::Ampere::ProgramCaptureState::Result::Complete) break;
     }
     auto lowered = Shader::Ampere::LowerToMaxwell(native);
+    if (static const char* all_dir = std::getenv("EDEN_NX2_SHADER_DUMP_ALL"); all_dir && lowered) {
+        static const bool made = [] {
+            std::error_code error;
+            std::filesystem::create_directories(all_dir, error);
+            LOG_INFO(HW_GPU, "Writing lowered native programs to {} ({})", all_dir,
+                     error ? error.message() : "ok");
+            return true;
+        }();
+        const auto path = fmt::format("{}/lowered-{:x}.bin", all_dir, program_base);
+        if (std::FILE* file = std::fopen(path.c_str(), "wb")) {
+            std::fwrite(native.data(), sizeof(Instruction), native.size(), file);
+            std::fclose(file);
+        }
+    }
+    if (lowered) {
+        // Name the opcodes of the less proven lowerings a compute program uses, so a log that ends
+        // in a lost device points at the programs built last (EDEN_NX2_REJECT=<address> drops one).
+        std::string used;
+        for (const u32 op : {0xb97U, 0xf6cU, 0x59fU, 0x3a0U, 0x3c4U, 0xb6fU, 0x370U, 0xf6fU, 0x387U,
+                             0x983U, 0x987U, 0x305U, 0xb05U, 0xd05U, 0x306U, 0xd06U, 0x899U, 0x38cU, 0xa11U,
+                             0xf60U, 0xb60U, 0xb6cU, 0xb66U, 0x947U}) {
+            if (std::any_of(native.begin(), native.end(),
+                            [op](const auto& insn) { return insn.Bits(0, 12) == op; })) {
+                used += fmt::format(" {:x}", op);
+            }
+        }
+        if (!used.empty()) {
+            LOG_INFO(HW_GPU, "Native {} shader at {:#x} lowered, uses{}",
+                     source_header_size == 0 ? "compute" : "graphics", program_base, used);
+        }
+        // The raw words of the memory-touching ones (SULD, ATOMS, SURED, TXD, TXQ), at most eight.
+        u32 listed = 0;
+        for (const auto& insn : native) {
+            const u32 op = insn.Bits(0, 12);
+            if ((op == 0xb97 || op == 0x38c || op == 0x59f || op == 0xf6c || op == 0xb6f) && listed++ < 8) {
+                LOG_INFO(HW_GPU, "  {:#x}: {:08x} {:08x} {:08x} {:08x}", program_base, insn.words[0],
+                         insn.words[1], insn.words[2], insn.words[3]);
+            }
+        }
+    }
     // EDEN_NX2_REJECT=<hex address>,...: treat these programs as rejected (to find which newly
     // lowered program changes a game's behaviour without rebuilding).
     if (static const std::string reject_list = [] {
@@ -467,6 +507,22 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
         !reject_list.empty() &&
         reject_list.find(fmt::format(",{:x},", program_base)) != std::string::npos) {
         throw Shader::RuntimeError("Native shader at {:#x} rejected by EDEN_NX2_REJECT", program_base);
+    }
+    // EDEN_NX2_AMPERE_REJECT_COMPUTE=<hex opcodes>: reject only compute programs using them, so a
+    // lowering can be ruled out for compute without losing the menu's graphics shaders.
+    if (source_header_size == 0) {
+        static const std::string compute_reject = [] {
+            const char* text = std::getenv("EDEN_NX2_AMPERE_REJECT_COMPUTE");
+            return text ? "," + std::string{text} + "," : std::string{};
+        }();
+        for (const auto& insn : native) {
+            if (!compute_reject.empty() && insn.Bits(12, 4) != 15 &&
+                compute_reject.find(fmt::format(",{:x},", insn.Bits(0, 12))) != std::string::npos) {
+                throw Shader::RuntimeError("Native compute shader at {:#x} rejected by "
+                                           "EDEN_NX2_AMPERE_REJECT_COMPUTE [op {:x}]",
+                                           program_base, insn.Bits(0, 12));
+            }
+        }
     }
     // EDEN_NX2_SHADER_DUMP=<dir>: keep every captured native program (named by its key) so the
     // lowering can be tested offline against all of a game's shaders.
@@ -545,6 +601,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
     VideoCommon::ApplyMkwZeroDepthFallback(native, lowered);
     auto result = std::make_shared<LoweredNativeCode>();
     result->native_program_key = Shader::Ampere::NativeProgramKey(native);
+    result->program_address = program_base;
     result->texture_bound = lowered.required_texture_buffer;
     result->matrix_multiply = lowered.matrix_multiply;
     result->source_size = native_header_size + lowered.source_size;

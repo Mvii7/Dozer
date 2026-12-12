@@ -369,6 +369,33 @@ public:
         return properties.properties.limits.minStorageBufferOffsetAlignment;
     }
 
+    /// Returns the texel buffer view offset alignment.
+    VkDeviceSize GetMinTexelBufferOffsetAlignment() const {
+        return properties.properties.limits.minTexelBufferOffsetAlignment;
+    }
+
+    /// The offset alignment a texel buffer view of texels this size needs, sampled or stored.
+    /// Vulkan 1.3 (texel buffer alignment) lowers it to the texel size where the driver allows;
+    /// before, minTexelBufferOffsetAlignment applies.
+    VkDeviceSize GetTexelBufferOffsetAlignment(VkDeviceSize texel_size) const {
+        if (instance_version < VK_API_VERSION_1_3) {
+            return GetMinTexelBufferOffsetAlignment();
+        }
+        const auto& texel = properties.texel_buffer_alignment;
+        const auto effective = [texel_size](VkDeviceSize bytes, VkBool32 single_texel) {
+            return single_texel ? (std::min)(bytes, texel_size) : bytes;
+        };
+        return (std::max)(effective(texel.storageTexelBufferOffsetAlignmentBytes,
+                                    texel.storageTexelBufferOffsetSingleTexelAlignment),
+                          effective(texel.uniformTexelBufferOffsetAlignmentBytes,
+                                    texel.uniformTexelBufferOffsetSingleTexelAlignment));
+    }
+
+    /// Returns the most texels a texel buffer view can hold.
+    u32 GetMaxTexelBufferElements() const {
+        return properties.properties.limits.maxTexelBufferElements;
+    }
+
     /// Returns the maximum range for storage buffers.
     VkDeviceSize GetMaxStorageBufferRange() const {
         return properties.properties.limits.maxStorageBufferRange;
@@ -1250,6 +1277,7 @@ private:
         VkPhysicalDeviceTransformFeedbackPropertiesEXT transform_feedback{};
         VkPhysicalDeviceMaintenance5PropertiesKHR maintenance5{};
         VkPhysicalDeviceDepthStencilResolveProperties depth_stencil_resolve{};
+        VkPhysicalDeviceTexelBufferAlignmentProperties texel_buffer_alignment{};
         VkPhysicalDeviceCustomBorderColorPropertiesEXT custom_border_color{};
 
         VkPhysicalDeviceProperties properties{};

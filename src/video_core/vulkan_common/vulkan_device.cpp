@@ -1300,6 +1300,11 @@ bool Device::GetSuitability(bool requires_swapchain) {
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES;
         SetNext(next, properties.depth_stencil_resolve);
     }
+    if (instance_version >= VK_API_VERSION_1_3) {
+        properties.texel_buffer_alignment.sType =
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TEXEL_BUFFER_ALIGNMENT_PROPERTIES;
+        SetNext(next, properties.texel_buffer_alignment);
+    }
     if (extensions.descriptor_buffer) {
         properties.descriptor_buffer.sType =
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DESCRIPTOR_BUFFER_PROPERTIES_EXT;
@@ -1331,6 +1336,17 @@ bool Device::GetSuitability(bool requires_swapchain) {
 
     // Store base properties
     properties.properties = properties2.properties;
+    if (instance_version >= VK_API_VERSION_1_3) {
+        const auto& texel = properties.texel_buffer_alignment;
+        LOG_INFO(Render_Vulkan,
+                 "Texel buffer offset alignment: storage {} (single texel {}), uniform {} (single "
+                 "texel {}), legacy limit {}",
+                 texel.storageTexelBufferOffsetAlignmentBytes,
+                 texel.storageTexelBufferOffsetSingleTexelAlignment != VK_FALSE,
+                 texel.uniformTexelBufferOffsetAlignmentBytes,
+                 texel.uniformTexelBufferOffsetSingleTexelAlignment != VK_FALSE,
+                 properties2.properties.limits.minTexelBufferOffsetAlignment);
+    }
 
     // Unload extensions if feature support is insufficient.
     RemoveUnsuitableExtensions();

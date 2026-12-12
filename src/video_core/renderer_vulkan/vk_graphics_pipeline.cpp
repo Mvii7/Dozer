@@ -844,6 +844,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         scheduler.RequestOutsideRenderPassOperationContext();
     }
 
+    const u64 geometry_tick = scheduler.CurrentTick();
     {
         Profile::Scope scope{Profile::Zone::UpdateBuffers};
         buffer_cache.UpdateGraphicsBuffers(is_indexed);
@@ -920,6 +921,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     views_repeat = LightDrawOn() &&
                    texture_cache.ViewsNeedRepeat(
                        std::span<const VideoCommon::ImageViewInOut>{views.data(), views.size()});
+    buffer_cache.RebindHostGeometryBuffersIfSubmitted(is_indexed, geometry_tick);
     Profile::Scope scope{Profile::Zone::ConfigureDraw};
     return ConfigureDraw(rescaling, render_area);
 }

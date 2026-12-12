@@ -18,6 +18,7 @@
 
 #include <fmt/ranges.h>
 
+#include "common/nx2_switch.h"
 #include "audio_core/audio_core.h"
 #include "audio_core/common/common.h"
 #include "audio_core/sink/sink.h"
@@ -399,7 +400,10 @@ public:
                 Drain(system, *streams, owner);
                 return std::nullopt;
             });
-        system.CoreTiming().ScheduleLoopingEvent(DrainInterval, DrainInterval, drain_timer);
+        // EDEN_NX2_SYSMIX_MODE: 1 drain and play (default), 2 drain silently, 0 no drain.
+        if (Common::Nx2SwitchMode("EDEN_NX2_SYSMIX_MODE", 1) != 0) {
+            system.CoreTiming().ScheduleLoopingEvent(DrainInterval, DrainInterval, drain_timer);
+        }
     }
 
     ~INx2SysmixUserSession() override {
@@ -425,7 +429,7 @@ private:
         auto& memory = system.ApplicationMemory();
         if (!Sysmix::ReadRing(raw, read, count, capacity, frame_bytes,
                              [&](u64 offset, std::span<u8> out) {
-                                 return memory.ReadBlock(stream.buffer + PayloadOffset + offset,
+                                 return memory.ReadBlockUnsafe(stream.buffer + PayloadOffset + offset,
                                                          out.data(), out.size());
                              })) {
             return;
@@ -443,8 +447,10 @@ private:
                 continue;
             }
             const u32 capacity = stream->frames + 1;
-            const u32 write = memory.Read32(stream->buffer + WriteIndexOffset);
-            const u32 read = memory.Read32(stream->buffer + ReadIndexOffset);
+            // Unsafe accessors: the drain runs on the timing thread and must not sync with the GPU.
+            u32 write{}, read{};
+            memory.ReadBlockUnsafe(stream->buffer + WriteIndexOffset, &write, sizeof(write));
+            memory.ReadBlockUnsafe(stream->buffer + ReadIndexOffset, &read, sizeof(read));
             if (write >= capacity || read >= capacity) {
                 continue;
             }
@@ -459,10 +465,12 @@ private:
                     taken = 0;
                 }
                 if (taken != 0) {
-                    if (stream->host) {
+                    static const bool silent = Common::Nx2SwitchMode("EDEN_NX2_SYSMIX_MODE", 1) == 2;
+                    if (stream->host && !silent) {
                         PlayFrames(system, *stream, read, taken, capacity);
                     }
-                    memory.Write32(stream->buffer + ReadIndexOffset, (read + taken) % capacity);
+                    const u32 next = (read + taken) % capacity;
+                    memory.WriteBlockUnsafe(stream->buffer + ReadIndexOffset, &next, sizeof(next));
                     filled -= taken;
                 }
             }
