@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <cstdlib>
 #include <span>
 #include <vector>
 
@@ -73,7 +75,14 @@ public:
             minimum_latency = TargetSampleCount * 2;
         }
 
-        minimum_latency = (std::max)(minimum_latency, TargetSampleCount * 2);
+        // 10 ms of device buffer is too little when the host is busy (a frame cap that spins
+        // takes a core): a late callback glitches the output without the queue ever running dry.
+        // EDEN_AUDIO_LATENCY_FRAMES sets it (48000 frames per second).
+        u32 floor_latency = TargetSampleCount * 4;
+        if (const char* env = std::getenv("EDEN_AUDIO_LATENCY_FRAMES"); env != nullptr) {
+            floor_latency = static_cast<u32>(std::strtoul(env, nullptr, 10));
+        }
+        minimum_latency = (std::max)(minimum_latency, (std::max)(floor_latency, TargetSampleCount * 2));
 
         LOG_INFO(Service_Audio,
                  "Opening cubeb stream {} type {} with: rate {} channels {} (system channels {}) "
