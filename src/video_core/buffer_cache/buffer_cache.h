@@ -1334,9 +1334,11 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
     const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
     const bool table = indirect_offset != ~0U;
     const u32 nvn_slots = 0x110 + static_cast<u32>(stage) * 0x100;
+    const auto& cbuf = cbufs.const_buffers[cbuf_index];
     const bool sized = native && !table && !is_written && cbuf_index == 0 &&
                        cbuf_offset >= nvn_slots && cbuf_offset < nvn_slots + 0x100 &&
-                       (cbuf_offset - nvn_slots) % 0x10 == 0;
+                       (cbuf_offset - nvn_slots) % 0x10 == 0 && cbuf.enabled &&
+                       cbuf.size >= cbuf_offset + 2 * sizeof(u64);
     const u32 sizing = (native ? STORAGE_NATIVE : 0U) | (table ? STORAGE_TABLE : 0U) |
                        (sized ? STORAGE_SIZED : 0U);
     channel_state->storage_buffers[stage][ssbo_index] =
