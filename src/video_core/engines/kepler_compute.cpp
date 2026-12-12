@@ -1271,6 +1271,21 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
                     source, surface(*output), Fermi2D::Surface{}, jitter, {0.0f, 0.0f}, false,
                     std::array{width, height});
             }
+            // The sizes change with the docked mode; logged on each change, with this region.
+            const u64 sizes = (u64{input->Width()} << 48) | (u64{input->Height()} << 32) |
+                              (u64{output->Width()} << 16) | output->Height();
+            const u32 motion_size = prepass && prepass->motion
+                                        ? (prepass->motion->Width() << 16) |
+                                              prepass->motion->Height()
+                                        : 0;
+            if (static std::pair<u64, u32> last{}; std::pair{sizes, motion_size} != last) {
+                last = {sizes, motion_size};
+                LOG_INFO(HW_GPU,
+                         "Duskbloods upscale: region {}x{} of {}x{} to {}x{}, motion {}x{}, {}",
+                         width, height, input->Width(), input->Height(), output->Width(),
+                         output->Height(), motion_size >> 16, motion_size & 0xffff,
+                         temporal ? (use_history ? "temporal" : "no history") : "blit");
+            }
             if (static bool reported{}; !reported && (!temporal || !use_history)) {
                 reported = true;
                 LOG_WARNING(HW_GPU,
