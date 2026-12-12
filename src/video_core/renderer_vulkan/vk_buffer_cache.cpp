@@ -63,7 +63,7 @@ size_t BytesPerIndex(VkIndexType index_type) {
 }
 
 vk::Buffer CreateBuffer(const Device& device, const MemoryAllocator& memory_allocator, u64 size,
-                        VkDeviceSize sparse_alignment) {
+                        VkDeviceSize sparse_alignment, u32 sparse_memory_types = ~0u) {
     VkBufferUsageFlags flags =
         VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT |
         VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT | VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT |
@@ -90,7 +90,8 @@ vk::Buffer CreateBuffer(const Device& device, const MemoryAllocator& memory_allo
         .pQueueFamilyIndices = nullptr,
     };
     if (sparse_alignment > 1) {
-        return memory_allocator.CreateBuffer(buffer_ci, MemoryUsage::DeviceLocal, sparse_alignment);
+        return memory_allocator.CreateBuffer(buffer_ci, MemoryUsage::DeviceLocal, sparse_alignment,
+                                             sparse_memory_types);
     }
     return memory_allocator.CreateBuffer(buffer_ci, MemoryUsage::DeviceLocal);
 }
@@ -131,7 +132,8 @@ Buffer::Buffer(BufferCacheRuntime& runtime, DAddr cpu_addr_, u64 size_bytes_,
     : VideoCommon::BufferBase(cpu_addr_, size_bytes_), device{&runtime.device},
       scheduler{&runtime.scheduler}, owner{&runtime},
       buffer{CreateBuffer(*device, runtime.memory_allocator, SizeBytes(),
-                          runtime.SparseAlignmentFor(sparse_compatible_))},
+                          runtime.SparseAlignmentFor(sparse_compatible_),
+                          runtime.SparseMemoryTypesFor(sparse_compatible_))},
       tracker{SizeBytes()} {
     sparse_compatible = sparse_compatible_;
     if (runtime.device.HasDebuggingToolAttached()) {
@@ -804,6 +806,10 @@ u32 BufferCacheRuntime::GetStorageBufferAlignment() const {
     return static_cast<u32>(device.GetStorageBufferAlignment());
 }
 
+u64 BufferCacheRuntime::GetMaxStorageBufferRange() const {
+    return device.GetMaxStorageBufferRange();
+}
+
 void BufferCacheRuntime::TickFrame(Common::SlotVector<Buffer>& slot_buffers) noexcept {
     for (auto it = slot_buffers.begin(); it != slot_buffers.end(); it++) {
         if (IsFree(it->LastUsageTick())) {
@@ -1193,7 +1199,8 @@ void BufferCacheRuntime::ClearBuffer(VkBuffer dest_buffer, u32 offset, size_t si
     });
 }
 
-bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
+bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written, u64 offset,
+                                                     u64 size) {
     if (multi_range_sources.empty() || multi_range_total == 0) {
         return false;
     }
@@ -1202,11 +1209,11 @@ bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
         // It retires entries and may wait on the scheduler (vk_multi_range_buffer)
         JoinRecordOwner(StageJoin::MultiRange, [&] {
             ref = multi_range_buffers.Get(device, scheduler, memory_allocator, key,
-                                          multi_range_sources, multi_range_total);
+                                          multi_range_sources, multi_range_total, !is_written);
         });
     } else {
         ref = multi_range_buffers.Get(device, scheduler, memory_allocator, key,
-                                      multi_range_sources, multi_range_total);
+                                      multi_range_sources, multi_range_total, !is_written);
     }
     if (ref.handle == VK_NULL_HANDLE) {
         return false;
@@ -1230,7 +1237,11 @@ bool BufferCacheRuntime::BindMultiRangeStorageBuffer(u64 key, bool is_written) {
         PostCopyBarrier();
         multi_range_buffers.MarkGathered(key);
     }
-    descriptor_queue->AddBuffer(ref.handle, ref.address, 0, ref.size);
+    if (offset >= ref.size) {
+        return false;
+    }
+    const u64 range = size == 0 ? ref.size - offset : (std::min)(size, ref.size - offset);
+    descriptor_queue->AddBuffer(ref.handle, ref.address, offset, range);
     return true;
 }
 

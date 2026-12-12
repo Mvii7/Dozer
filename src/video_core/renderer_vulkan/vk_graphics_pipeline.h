@@ -122,6 +122,12 @@ public:
     bool WritesMemory() const noexcept {
         return writes_memory;
     }
+
+    /// Whether a stage reads texture handles from GPU memory: its descriptors depend on more than
+    /// the descriptor words, so every draw is set up in full.
+    bool ReadsMemoryHandles() const noexcept {
+        return reads_memory_handles;
+    }
     GraphicsPipeline& operator=(GraphicsPipeline&&) noexcept = delete;
     GraphicsPipeline(GraphicsPipeline&&) noexcept = delete;
 
@@ -469,6 +475,7 @@ private:
     u32 num_textures{};
     bool fragment_has_color0_output{};
     bool writes_memory{};
+    bool reads_memory_handles{};
 
     /// A constant buffer word Configure reads descriptors from, in the order ConfigureImpl reads
     /// them: per stage the storage buffer descriptors (4 words each: address and size, see

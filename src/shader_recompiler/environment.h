@@ -66,6 +66,8 @@ struct ConstBufferAddr {
     IR::U32 dynamic_offset;
     u32 count;
     bool has_secondary;
+    /// Not ~0U: the handle is the word this far past the 64-bit pointer at index/offset
+    u32 memory_offset{~0U};
 };
 
 class Environment {

@@ -162,6 +162,10 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     u64 gc_deletes{};
     u64 gc_costly_deletes{};
     u64 gc_download_deletes{}; ///< Evictions that downloaded the image first (a full GPU wait)
+    u64 stale_joins{};      ///< New images loaded over GPU-written bad overlaps (periodic log)
+    u64 stale_join_bytes{};
+    u64 join_writebacks{};      ///< Bad overlaps written back before a join loaded guest memory
+    u64 join_writeback_bytes{};
     u64 async_decodes_queued{};
     u64 images_created{};
     u64 images_uploaded{};   ///< Image contents uploaded from guest memory (last 600 frames)
@@ -255,8 +259,18 @@ public:
     /// Get the imageview from the graphics descriptor table in the specified index
     [[nodiscard]] ImageView& GetImageView(u32 index) noexcept;
 
+    /// Return the layout of the given image
+    [[nodiscard]] const ImageInfo& GetImageInfo(ImageId id) const noexcept {
+        return slot_images[id].info;
+    }
+
     [[nodiscard]] Runtime& GetRuntime() noexcept {
         return runtime;
+    }
+
+    /// The bound render targets
+    [[nodiscard]] const RenderTargets& GetRenderTargets() const noexcept {
+        return render_targets;
     }
 
     /// The views the draw's color targets render into; null for slots it does not use.
@@ -334,6 +348,13 @@ public:
     /// Download contents of host images to guest memory in a region
     void DownloadMemory(DAddr cpu_addr, size_t size);
 
+    /// Join write-back (EDEN_NX2_JOIN_WRITEBACK): GPU-written bad overlaps of a new image go to
+    /// guest memory before it loads from there.
+    [[nodiscard]] static bool JoinWritebackEnabled();
+    void WriteBackBadOverlaps(ImageId new_image_id);
+    /// Guest memory still holds the image as it is now, from a join write-back.
+    [[nodiscard]] bool WrittenBackForJoins(const ImageBase& image) const noexcept;
+
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr cpu_addr, u64 size);
 
     /// Images a guest CPU read latched forced_flushed and still has (EDEN_NX2_READ_LATCH_AGE or
@@ -349,9 +370,24 @@ public:
     void UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t size);
 
     /// Blit an image with the given parameters
+    /// Copy one depth slice between two cached 3D images, for a 2D-engine copy that names it
+    bool CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& dst,
+                         const Tegra::Engines::Fermi2D::Surface& src,
+                         const Tegra::Engines::Fermi2D::Config& copy);
+
     bool BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
                    const Tegra::Engines::Fermi2D::Surface& src,
                    const Tegra::Engines::Fermi2D::Config& copy);
+
+    /// Stand-in for a DLSS evaluation: temporal upscale of src into dst (see the runtime's
+    /// TemporalUpscale). False when unsupported; the caller keeps its own fallback.
+    bool TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& dst,
+                         const Tegra::Engines::Fermi2D::Surface& src,
+                         const Tegra::Engines::Fermi2D::Surface& motion_vectors,
+                         std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
+                         bool use_history,
+                         std::optional<std::array<u32, 2>> render_region = std::nullopt,
+                         std::optional<std::array<u32, 2>> output_region = std::nullopt);
 
     /// Try to find a cached image view in the given CPU address
     [[nodiscard]] std::pair<ImageView*, bool> TryFindFramebufferImageView(

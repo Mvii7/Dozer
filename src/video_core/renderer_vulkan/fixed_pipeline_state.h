@@ -20,6 +20,10 @@ namespace Vulkan {
 
 using Maxwell = Tegra::Engines::Maxwell3D::Regs;
 
+/// Guest cull state, unless EDEN_NX2_CULL is "none" (no culling) or "flip" (cull the other face).
+bool EffectiveCullEnabled(const Maxwell& regs);
+Maxwell::CullFace EffectiveCullFace(const Maxwell& regs);
+
 struct DynamicFeatures {
     u32 driver_id; // Not part of the pipeline key
     bool has_extended_dynamic_state;

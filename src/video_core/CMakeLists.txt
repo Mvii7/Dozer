@@ -106,6 +106,7 @@ add_library(video_core STATIC
     guest_memory.h
     invalidation_accumulator.h
     memory_manager.cpp
+    memory_handle.h
     memory_manager.h
     mkw_wave_workaround.h
     page_filter.h
@@ -125,9 +126,12 @@ add_library(video_core STATIC
     nx2_indirect_diag.h
     nx2_cond_diag.h
     nx2_sync_diag.h
+    nx2_high_parts.h
     nx2_hle_render_enable.h
     nx2_hle_direct.h
     nx2_macro_dump.h
+    nx2_pass_dump.cpp
+    nx2_pass_dump.h
     nx2_profile.h
     nx2_read_budget.h
     nx2_stage_api.cpp

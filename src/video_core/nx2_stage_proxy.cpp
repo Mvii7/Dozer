@@ -280,13 +280,15 @@ void Nx2StageProxy::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
 // the query cache's, the scheduler's flush) run in a join from B, C parked, B the record owner;
 // as SignalSyncPoint. K1 (BC): at once, as before.
 
-void Nx2StageProxy::SignalFence(std::function<void()>&& func) {
+void Nx2StageProxy::SignalFence(std::function<void()>&& func, bool query_report) {
     if (!Forwarding()) {
-        return real.SignalFence(std::move(func));
+        return real.SignalFence(std::move(func), query_report);
     }
     auto* const heap = new std::function<void()>(std::move(func));
-    Post(Ring::ToB, [heap] {
-        JoinFromB([heap] { OnBc("Nx2StageProxy::SignalFence").SignalFence(std::move(*heap)); });
+    Post(Ring::ToB, [heap, query_report] {
+        JoinFromB([heap, query_report] {
+            OnBc("Nx2StageProxy::SignalFence").SignalFence(std::move(*heap), query_report);
+        });
         delete heap;
     });
 }
@@ -563,6 +565,24 @@ bool Nx2StageProxy::AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface
     bool result{};
     JoinFromA(JoinReason::Value,
               [&] { result = real.AccelerateSurfaceCopy(src, dst, copy_config); });
+    return result;
+}
+
+bool Nx2StageProxy::AccelerateTemporalUpscale(
+    const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
+    const Tegra::Engines::Fermi2D::Surface& motion_vectors, std::array<f32, 2> jitter,
+    std::array<f32, 2> motion_scale, bool use_history,
+    std::optional<std::array<u32, 2>> render_region,
+    std::optional<std::array<u32, 2>> output_region) {
+    if (!Forwarding()) {
+        return real.AccelerateTemporalUpscale(src, dst, motion_vectors, jitter, motion_scale,
+                                              use_history, render_region, output_region);
+    }
+    bool result{};
+    JoinFromA(JoinReason::Value, [&] {
+        result = real.AccelerateTemporalUpscale(src, dst, motion_vectors, jitter, motion_scale,
+                                                use_history, render_region, output_region);
+    });
     return result;
 }
 

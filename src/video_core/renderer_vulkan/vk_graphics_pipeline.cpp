@@ -30,6 +30,8 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
+#include "video_core/engines/kepler_compute.h"
+#include "video_core/memory_handle.h"
 #include "video_core/shader_notify.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -47,6 +49,25 @@
 
 namespace Vulkan {
 namespace {
+// The after-upscale trace: the textures and images a draw binds, as handle -> image (debug aid)
+void TraceBoundViews(TextureCache& texture_cache,
+                     std::span<const VideoCommon::ImageViewInOut> views, size_t first_fragment) {
+    std::string text;
+    for (size_t i = 0; i < views.size() && i < 32; ++i) {
+        const auto& view{views[i]};
+        text += i == first_fragment ? " | fs" : "";
+        if (!view.id || view.id == VideoCommon::NULL_IMAGE_VIEW_ID) {
+            text += fmt::format(" [{}] {:#x} null", i, view.index);
+            continue;
+        }
+        const ImageView& image_view{texture_cache.GetImageView(view.id)};
+        text += fmt::format(" [{}] {:#x} {:#x} {}x{} f{:#x}", i, view.index, image_view.gpu_addr,
+                            image_view.size.width, image_view.size.height,
+                            static_cast<u32>(image_view.format));
+    }
+    LOG_INFO(HW_GPU, "  bound:{}", text);
+}
+
 using boost::container::small_vector;
 using boost::container::static_vector;
 using Shader::ImageBufferDescriptor;
@@ -375,6 +396,7 @@ GraphicsPipeline::GraphicsPipeline(
             continue;
         }
         stage_infos[stage] = *info;
+        reads_memory_handles |= VideoCommon::ReadsMemoryHandles(*info);
         enabled_uniform_buffer_masks[stage] = info->constant_buffer_mask;
         std::ranges::copy(info->constant_buffer_used_sizes, uniform_buffer_sizes[stage].begin());
         num_image_elements += Shader::NumDescriptors(info->texture_buffer_descriptors);
@@ -628,9 +650,13 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                     for (u32 word = 0; word < 4; ++word) {
                         capture_value(gpu_memory->Read<u32>(ssbo_addr + word * 4));
                     }
+                    // Its descriptor is in memory these words point to: no light draws.
+                    values_fit &= desc.indirect_offset == ~0U;
                 }
                 buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                       desc.cbuf_offset, desc.is_written);
+                                                       desc.cbuf_offset, desc.is_written,
+                                                       desc.indirect_offset,
+                                                       desc.indirect_offset2);
                 ++ssbo_index;
             }
         }
@@ -651,6 +677,28 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             const u32 index_offset{index << desc.size_shift};
             const u32 offset{desc.cbuf_offset + index_offset};
             const GPUVAddr addr{cbufs[desc.cbuf_index].address + offset};
+            if constexpr (requires { desc.memory_offset; }) {
+                GPUVAddr secondary_addr{};
+                if constexpr (requires { desc.has_secondary; }) {
+                    secondary_addr = cbufs[desc.secondary_cbuf_index].address +
+                                     desc.secondary_cbuf_offset + index_offset;
+                }
+                if (const std::optional<u32> handle{VideoCommon::MemoryHandle(
+                        desc, addr, secondary_addr, index_offset,
+                        [&](GPUVAddr at) { return gpu_memory->Read<u32>(at); },
+                        [&](GPUVAddr at) { return gpu_memory->Read<u64>(at); })}) {
+                    if (capture) {
+                        // descriptor_words' order; such pipelines take no light draws.
+                        capture_value(gpu_memory->Read<u32>(addr));
+                        if constexpr (requires { desc.has_secondary; }) {
+                            if (desc.has_secondary) {
+                                capture_value(gpu_memory->Read<u32>(secondary_addr));
+                            }
+                        }
+                    }
+                    return TexturePair(*handle, via_header_index);
+                }
+            }
             if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||
                           std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {
                 if (desc.has_secondary) {
@@ -765,6 +813,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         Profile::Scope scope{Profile::Zone::FillImageViews};
         texture_cache.FillImageViews(std::span(views.data(), views.size()), false,
                                      Spec::has_images);
+    }
+    if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
+        TraceBoundViews(texture_cache, views, first_fragment_view);
     }
     if (use_memo) {
         if (!memo_hit) {
@@ -971,7 +1022,9 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
                         *value_it++ = gpu_memory->Read<u32>(ssbo_addr + word * 4);
                     }
                     buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                           desc.cbuf_offset, desc.is_written);
+                                                           desc.cbuf_offset, desc.is_written,
+                                                           desc.indirect_offset,
+                                                           desc.indirect_offset2);
                     ++ssbo_index;
                 }
             }};
@@ -1149,9 +1202,13 @@ GraphicsPipeline::BufferHalf GraphicsPipeline::ConfigureBuffersImpl(bool is_inde
                     for (u32 word = 0; word < 4; ++word) {
                         capture_value(gpu_memory->Read<u32>(ssbo_addr + word * 4));
                     }
+                    // Its descriptor is in memory these words point to: no light draws.
+                    values_fit &= desc.indirect_offset == ~0U;
                 }
                 buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                       desc.cbuf_offset, desc.is_written);
+                                                       desc.cbuf_offset, desc.is_written,
+                                                       desc.indirect_offset,
+                                                       desc.indirect_offset2);
                 ++ssbo_index;
             }
         }
@@ -1160,6 +1217,28 @@ GraphicsPipeline::BufferHalf GraphicsPipeline::ConfigureBuffersImpl(bool is_inde
             const u32 index_offset{index << desc.size_shift};
             const u32 offset{desc.cbuf_offset + index_offset};
             const GPUVAddr addr{cbufs[desc.cbuf_index].address + offset};
+            if constexpr (requires { desc.memory_offset; }) {
+                GPUVAddr secondary_addr{};
+                if constexpr (requires { desc.has_secondary; }) {
+                    secondary_addr = cbufs[desc.secondary_cbuf_index].address +
+                                     desc.secondary_cbuf_offset + index_offset;
+                }
+                if (const std::optional<u32> handle{VideoCommon::MemoryHandle(
+                        desc, addr, secondary_addr, index_offset,
+                        [&](GPUVAddr at) { return gpu_memory->Read<u32>(at); },
+                        [&](GPUVAddr at) { return gpu_memory->Read<u64>(at); })}) {
+                    if (capture) {
+                        // descriptor_words' order; such pipelines take no light draws.
+                        capture_value(gpu_memory->Read<u32>(addr));
+                        if constexpr (requires { desc.has_secondary; }) {
+                            if (desc.has_secondary) {
+                                capture_value(gpu_memory->Read<u32>(secondary_addr));
+                            }
+                        }
+                    }
+                    return TexturePair(*handle, via_header_index);
+                }
+            }
             if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||
                           std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {
                 if (desc.has_secondary) {
@@ -1376,6 +1455,9 @@ bool GraphicsPipeline::ConfigureTexturesImpl(const StageDrawReader& in,
         texture_cache.FillImageViews(std::span(views.data(), views.size()), false,
                                      Spec::has_images);
     }
+    if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
+        TraceBoundViews(texture_cache, views, first_fragment_view);
+    }
     {
         Profile::Scope scope{Profile::Zone::DescriptorAcquire};
         guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
@@ -1470,7 +1552,9 @@ bool GraphicsPipeline::ConfigureUniformsBuffersImpl(bool is_indexed, bool rebind
                         *value_it++ = gpu_memory->Read<u32>(ssbo_addr + word * 4);
                     }
                     buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                           desc.cbuf_offset, desc.is_written);
+                                                           desc.cbuf_offset, desc.is_written,
+                                                           desc.indirect_offset,
+                                                           desc.indirect_offset2);
                     ++ssbo_index;
                 }
             }};

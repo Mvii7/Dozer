@@ -46,7 +46,8 @@ TEST_CASE("Ampere BRA capture takes offset flag 1 as a plain branch", "[video_co
 }
 
 TEST_CASE("Ampere BRA with other offset flags is still rejected", "[video_core][ampere]") {
-    for (const u32 flag : {2U, 3U, 4U, 8U, 15U}) {
+    // 2 and 3 are the .DIV and .CONV modes (tested below).
+    for (const u32 flag : {4U, 8U, 15U}) {
         const auto program = Program(0x30 | flag);
         REQUIRE(!static_cast<bool>(LowerToMaxwell(program)));
         ProgramCaptureState capture;
@@ -60,5 +61,21 @@ TEST_CASE("Ampere BRA without flags is unchanged", "[video_core][ampere]") {
     REQUIRE(static_cast<bool>(LowerToMaxwell(program)));
     ProgramCaptureState capture;
     REQUIRE(capture.Observe(Branch(0x30), 1) == ProgramCaptureState::Result::Continue);
+}
+
+TEST_CASE("Ampere BRA.CONV always branches and BRA.DIV never does", "[video_core][ampere]") {
+    // The Duskbloods: BRA.CONV UR6 over an EXIT, its offset's low bits holding the mode.
+    constexpr Instruction CONV{{0x06007947, 0x13, 0x0b800000, 0}};
+    constexpr Instruction DIV{{0x00007947, 0x12, 0x03800000, 0}};
+    constexpr Instruction EXIT{{0x0000794d, 0, 0x03800000, 0}};
+    for (const auto& branch : {CONV, DIV}) {
+        ProgramCaptureState capture;
+        REQUIRE(capture.Observe(branch, 0) == ProgramCaptureState::Result::Continue);
+        const std::array<Instruction, 3> code{branch, EXIT, EXIT};
+        const auto lowered = LowerToMaxwell(code);
+        REQUIRE(static_cast<bool>(lowered));
+        // .CONV emits a branch; .DIV is dropped, leaving the EXIT first.
+        REQUIRE((lowered.instructions.front() >> 52 == 0xe24) == (branch.words[1] == 0x13));
+    }
 }
 } // namespace

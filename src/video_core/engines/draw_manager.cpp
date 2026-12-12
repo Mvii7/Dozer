@@ -7,12 +7,43 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "common/logging.h"
 #include "common/settings.h"
 #include "video_core/dirty_flags.h"
+#include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/nx2_cond_diag.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/rasterizer_interface.h"
+
+namespace {
+// Whether a draw or clear runs under render enable (conditional rendering).
+// EDEN_NX2_IGNORE_RENDER_ENABLE=1 runs those it turned off too (debug aid: shows geometry that a
+// wrong query result hides). The draw trace after an upscale logs each one turned off.
+bool ExecuteUnderRenderEnable(const Tegra::Engines::Maxwell3D& maxwell3d, const char* what) {
+    if (maxwell3d.ShouldExecute()) {
+        return true;
+    }
+    if (std::strcmp(what, "clear") == 0) {
+        VideoCommon::Nx2CondDiag::NoteSkippedClear();
+    } else {
+        VideoCommon::Nx2CondDiag::NoteSkippedDraw();
+    }
+    static const bool ignore = [] {
+        const char* value = std::getenv("EDEN_NX2_IGNORE_RENDER_ENABLE");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
+        const auto& regs = maxwell3d.regs;
+        const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
+        LOG_INFO(HW_GPU, "after upscale: {} turned off by render enable: override {} mode {} at {:#x}, vs {:#x}, rt0 {:#x}{}",
+                 what, static_cast<u32>(regs.render_enable_override),
+                 static_cast<u32>(regs.render_enable.mode), regs.render_enable.Address(), vs,
+                 regs.rt[0].Address(), ignore ? " (run anyway)" : "");
+    }
+    return ignore;
+}
+} // namespace
 
 namespace Tegra::Engines {
 
@@ -70,10 +101,8 @@ void Maxwell3D::DrawManager::ProcessMethodCall(Maxwell3D& maxwell3d, u32 method,
 }
 
 void Maxwell3D::DrawManager::Clear(Maxwell3D& maxwell3d, u32 layer_count) {
-    if (maxwell3d.ShouldExecute()) {
+    if (ExecuteUnderRenderEnable(maxwell3d, "clear")) {
         maxwell3d.rasterizer->Clear(layer_count);
-    } else {
-        VideoCommon::Nx2CondDiag::NoteSkippedClear();
     }
 }
 
@@ -322,20 +351,16 @@ void Maxwell3D::DrawManager::ProcessDraw(Maxwell3D& maxwell3d, bool draw_indexed
         }
     }
     UpdateTopology(maxwell3d);
-    if (maxwell3d.ShouldExecute()) {
+    if (ExecuteUnderRenderEnable(maxwell3d, "draw")) {
         maxwell3d.rasterizer->Draw(draw_indexed, instance_count);
-    } else {
-        VideoCommon::Nx2CondDiag::NoteSkippedDraw();
     }
 }
 
 void Maxwell3D::DrawManager::ProcessDrawIndirect(Maxwell3D& maxwell3d) {
     LOG_TRACE(HW_GPU, "called, topology={}, is_indexed={}, includes_count={}, buffer_size={}, max_draw_count={}", draw_state.topology, indirect_state.is_indexed, indirect_state.include_count, indirect_state.buffer_size, indirect_state.max_draw_counts);
     UpdateTopology(maxwell3d);
-    if (maxwell3d.ShouldExecute()) {
+    if (ExecuteUnderRenderEnable(maxwell3d, "indirect draw")) {
         maxwell3d.rasterizer->DrawIndirect();
-    } else {
-        VideoCommon::Nx2CondDiag::NoteSkippedDraw();
     }
 }
 } // namespace Tegra::Engines

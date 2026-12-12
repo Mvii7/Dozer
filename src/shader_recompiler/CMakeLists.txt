@@ -58,9 +58,11 @@ add_library(shader_recompiler STATIC
     frontend/ir/type.h
     frontend/ir/value.cpp
     frontend/ir/value.h
+    frontend/ampere/instruction.h
     frontend/ampere/lower_to_maxwell.h
     frontend/ampere/program_override.h
     frontend/ampere/program_address_map.h
+    frontend/ampere/register_pressure.h
     frontend/maxwell/control_flow.cpp
     frontend/maxwell/control_flow.h
     frontend/maxwell/decode.cpp
@@ -171,6 +173,7 @@ add_library(shader_recompiler STATIC
     frontend/maxwell/translate_program.cpp
     frontend/maxwell/translate_program.h
     host_translate_info.h
+    ir_opt/carried_value.h
     ir_opt/collect_shader_info_pass.cpp
     ir_opt/conditional_barrier_pass.cpp
     ir_opt/constant_propagation_pass.cpp

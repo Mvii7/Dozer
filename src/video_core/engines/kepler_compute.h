@@ -12,6 +12,7 @@
 #include <memory>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 #include "common/bit_field.h"
 #include "common/common_funcs.h"
@@ -42,6 +43,11 @@ namespace Tegra::Engines {
 
 /// Draws left to trace after an upscale fallback (debug aid).
 extern std::atomic<u32> g_nx2_trace_draws_after_upscale;
+
+/// Records a render target drawn while tracing after an upscale, to be read back one frame later.
+void Nx2RecordTracedTarget(GPUVAddr address, u32 width, u32 height, u32 format);
+/// Records a storage image a traced dispatch wrote (pixel_format is a VideoCore::Surface::PixelFormat).
+void Nx2RecordTracedImage(GPUVAddr address, u32 width, u32 height, u32 pixel_format);
 
 /**
  * This Engine is known as GK104_Compute. Documentation can be found in:
@@ -245,6 +251,9 @@ public:
 
     bool IsNativeMode() const { return native_mode; }
 
+    /// The rasterizer reports the native program (its Ampere program key) a dispatch runs.
+    void NoteNativeProgram(u64 native_key);
+
     /// GPU thread split with macros on its front half (gpu_split.h, EDEN_NX2_SPLIT=2), called by
     /// the front instead of CallMethod for native compute engines: runs their macros and macro
     /// uploads against a copy of the registers and sends the register writes to the back.
@@ -275,7 +284,18 @@ private:
     void DescribeNativeResources(const NativeQmdScheduler::Descriptor& qmd);
     void DescribeUpscaleInputs(const NativeQmdScheduler::Descriptor& qmd);
     bool UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Descriptor& qmd);
+    /// The Duskbloods' DLSS prepass inputs, taken by the output pass's stand-in.
+    struct DlssPrepass {
+        std::optional<std::array<f32, 2>> jitter;
+        std::optional<Texture::TICEntry> motion;
+    };
+    std::optional<DlssPrepass> dlss_prepass;
+    /// The size of the last prepass's motion target, the DLSS output's size (see
+    /// UpscaleInsteadOfNativeProgram).
+    std::array<u32, 2> dlss_motion_size{};
+    const std::pair<std::vector<u32>, std::vector<u32>>& NativeImageHandles(GPUVAddr program);
     bool UpscaleBySizes(const NativeQmdScheduler::Descriptor& qmd);
+    void SampleTracedTargets();
     /// The words of a bound constant bank of the current launch, at most max_bytes of them.
     std::vector<u32> ReadNativeBank(u32 slot, u32 max_bytes);
     bool ProcessNativeMethod(Core::System& system, u32 method, u32 argument, bool is_last_call);

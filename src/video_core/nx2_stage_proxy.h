@@ -21,7 +21,7 @@ namespace VideoCommon::Nx2Stages {
 ///   applies it to that primary's replica, then draws.
 /// - Join: the members returning a value (MustFlushRegion, HoldsGpuWrittenData, GetFlushArea,
 ///   PendingSemaphoreRelease, TryCacheInvalidation, OnCPUWrite, AccelerateSurfaceCopy,
-///   WorkEpoch, BoundGeometryBuffer); FlushRegion, FlushAll, FlushAndInvalidateRegion (S7);
+///   AccelerateTemporalUpscale, WorkEpoch, BoundGeometryBuffer); FlushRegion, FlushAll, FlushAndInvalidateRegion (S7);
 ///   AccelerateConditionalRendering (S1); InitializeChannel, BindChannel, ReleaseChannel.
 /// - The real one directly: HasDrawTransformFeedback (a device constant), LoadDiskResources.
 /// - Only expected in a join (ring level for the engines but Maxwell3D), reported from A outside
@@ -49,7 +49,7 @@ public:
                VideoCommon::QueryPropertiesFlags flags, u32 payload, u32 subreport) override;
     void BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr gpu_addr, u32 size) override;
     void DisableGraphicsUniformBuffer(size_t stage, u32 index) override;
-    void SignalFence(std::function<void()>&& func) override;
+    void SignalFence(std::function<void()>&& func, bool query_report = false) override;
     void SyncOperation(std::function<void()>&& func) override;
     void SignalSyncPoint(u32 value) override;
     void SignalReference() override;
@@ -92,6 +92,12 @@ public:
     [[nodiscard]] bool AccelerateSurfaceCopy(
         const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
         const Tegra::Engines::Fermi2D::Config& copy_config) override;
+    [[nodiscard]] bool AccelerateTemporalUpscale(
+        const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
+        const Tegra::Engines::Fermi2D::Surface& motion_vectors, std::array<f32, 2> jitter,
+        std::array<f32, 2> motion_scale, bool use_history,
+        std::optional<std::array<u32, 2>> render_region,
+        std::optional<std::array<u32, 2>> output_region) override;
     [[nodiscard]] Tegra::Engines::AccelerateDMAInterface& AccessAccelerateDMA() override;
     void AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
                                   std::span<const u8> memory) override;

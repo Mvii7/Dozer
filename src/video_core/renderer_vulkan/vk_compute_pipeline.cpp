@@ -5,11 +5,17 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
 #include <optional>
 #include <vector>
 
 #include <boost/container/small_vector.hpp>
 #include <fmt/format.h>
+
+#include "common/logging.h"
+#include "video_core/engines/kepler_compute.h"
+#include "video_core/memory_handle.h"
+#include "video_core/nx2_pass_dump.h"
 
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
@@ -190,7 +196,15 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
     for (const auto& desc : info.storage_buffers_descriptors) {
         ASSERT(desc.count == 1);
         buffer_cache.BindComputeStorageBuffer(ssbo_index, desc.cbuf_index, desc.cbuf_offset,
-                                              desc.is_written);
+                                              desc.is_written, desc.indirect_offset,
+                                              desc.indirect_offset2);
+        if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
+            const auto& binding{buffer_cache.ComputeStorageBufferBinding(ssbo_index)};
+            LOG_INFO(HW_GPU, "  ssbo [{}] c{}+{:#x} ind {:#x}/{:#x} w{}: {:#x} size {:#x}",
+                     ssbo_index, desc.cbuf_index, desc.cbuf_offset, desc.indirect_offset,
+                     desc.indirect_offset2, desc.is_written ? 1 : 0, binding.gpu_addr,
+                     binding.size);
+        }
         ++ssbo_index;
     }
 
@@ -210,6 +224,26 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
             const u32 index_offset{index << desc.size_shift};
             const u32 offset{desc.cbuf_offset + index_offset};
             const GPUVAddr addr{cbufs[desc.cbuf_index].Address() + offset};
+            if constexpr (requires { desc.memory_offset; }) {
+                GPUVAddr secondary_addr{};
+                if constexpr (requires { desc.has_secondary; }) {
+                    secondary_addr = cbufs[desc.secondary_cbuf_index].Address() +
+                                     desc.secondary_cbuf_offset + index_offset;
+                }
+                if (const std::optional<u32> handle{VideoCommon::MemoryHandle(
+                        desc, addr, secondary_addr, index_offset,
+                        [&](GPUVAddr at) { return gpu_memory.Read<u32>(at); },
+                        [&](GPUVAddr at) { return gpu_memory.Read<u64>(at); })}) {
+                    static std::atomic<int> logged{};
+                    if (logged.fetch_add(1, std::memory_order_relaxed) < 32) {
+                        LOG_INFO(Render_Vulkan,
+                                 "Compute handle from memory: cbuf{}+{:#x} -> {:#x}+{:#x} = {:#x}",
+                                 desc.cbuf_index, offset, gpu_memory.Read<u64>(addr),
+                                 desc.memory_offset, *handle);
+                    }
+                    return TexturePair(*handle, via_header_index);
+                }
+            }
             if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||
                           std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {
                 if (desc.has_secondary) {
@@ -254,6 +288,52 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
             add_image(desc, desc.is_written);
         }
         texture_cache.FillImageViews(std::span(views.data(), views.size()), true);
+        if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
+            std::string bound;
+            for (size_t i = 0; i < views.size() && i < 32; ++i) {
+                if (!views[i].id || views[i].id == VideoCommon::NULL_IMAGE_VIEW_ID) {
+                    bound += fmt::format(" [{}] {:#x} null", i, views[i].index);
+                    continue;
+                }
+                const auto& view{texture_cache.GetImageView(views[i].id)};
+                bound += fmt::format(" [{}] {:#x} {:#x} {}x{}x{} f{:#x}", i, views[i].index,
+                                     view.gpu_addr, view.size.width, view.size.height,
+                                     view.size.depth, static_cast<u32>(view.format));
+            }
+            LOG_INFO(HW_GPU, "  bound:{}", bound);
+            // Storage images come last in views: read back what the traced dispatch wrote.
+            size_t view_index = views.size();
+            for (const auto& desc : info.image_descriptors) {
+                view_index -= desc.count;
+            }
+            for (const auto& desc : info.image_descriptors) {
+                for (u32 i = 0; i < desc.count; ++i, ++view_index) {
+                    if (!desc.is_written) {
+                        continue;
+                    }
+                    const auto& view{texture_cache.GetImageView(views[view_index].id)};
+                    Tegra::Engines::Nx2RecordTracedImage(view.gpu_addr, view.size.width,
+                                                         view.size.height * view.size.depth,
+                                                         static_cast<u32>(view.format));
+                    if (VideoCommon::Nx2PassDump::Enabled()) {
+                        const auto& image_info{texture_cache.GetImageInfo(view.image_id)};
+                        const bool linear{image_info.type == VideoCommon::ImageType::Linear};
+                        VideoCommon::Nx2PassDump::Add({
+                            .address = view.gpu_addr,
+                            .width = view.size.width,
+                            .height = view.size.height,
+                            .format = view.format,
+                            .block_height = linear ? 0 : image_info.block.height,
+                            .block_depth = linear ? 0 : image_info.block.depth,
+                            .pitch_linear = linear,
+                            .depth = image_info.type == VideoCommon::ImageType::e3D
+                                         ? view.size.depth
+                                         : 1U,
+                        });
+                    }
+                }
+            }
+        }
 
         size_t index{};
         const auto add_buffer{[&](const auto& desc) {
