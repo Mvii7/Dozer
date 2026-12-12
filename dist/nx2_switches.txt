@@ -269,6 +269,9 @@
 # RANGE_RUNS: a storage range inside a mapping run an earlier walk found is taken as one segment
 # without walking the GPU page table again. =0 walks it.
 #EDEN_NX2_RANGE_RUNS=0
+# TABLE_REACH: a read-only storage pointer read from a table is bound to the end of its device
+# range (at most ~1 GiB), as Lichii does. =0 caps it at 8 MiB as other bindings.
+#EDEN_NX2_TABLE_REACH=0
 #EDEN_NX2_SYNC_SETS=0
 #EDEN_NX2_SYNC_SKIP=0
 #EDEN_NX2_SYNC_EXACT=0

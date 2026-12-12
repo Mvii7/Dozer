@@ -514,6 +514,11 @@ public:
                                   bool is_written, u32 indirect_offset = ~0U,
                                   u32 indirect_offset2 = ~0U);
 
+    /// The binding BindComputeStorageBuffer made at ssbo_index (for traces)
+    [[nodiscard]] const Binding& ComputeStorageBufferBinding(size_t ssbo_index) const {
+        return channel_state->compute_storage_buffers[ssbo_index];
+    }
+
     void UnbindComputeTextureBuffers();
 
     void BindComputeTextureBuffer(size_t tbo_index, GPUVAddr gpu_addr, u32 size, PixelFormat format,
@@ -848,16 +853,25 @@ private:
     [[nodiscard]] GPUVAddr StorageDescriptorAddress(GPUVAddr cbuf_addr, u32 indirect_offset,
                                                     u32 indirect_offset2) const;
 
+    /// How StorageBufferBindingAt sizes a binding
+    enum StorageSizing : u32 {
+        STORAGE_NATIVE = 1U << 0,  ///< A native program's pointer: the next word is not a size
+        STORAGE_TABLE = 1U << 1,   ///< A pointer read from a table in memory
+        STORAGE_COMPUTE = 1U << 2, ///< Bound for a dispatch
+        STORAGE_SIZED = 1U << 3,   ///< In an NVN descriptor slot, which declares a size
+    };
+
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                               bool is_written) const;
+                                               bool is_written, u32 sizing) const;
 
     /// StorageBufferBinding from the two words already read at ssbo_addr (gpu_addr non-zero).
     [[nodiscard]] Binding StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword,
-                                                 u32 cbuf_index, bool is_written) const;
+                                                 u32 cbuf_index, bool is_written,
+                                                 u32 sizing) const;
 
     /// StorageBufferBinding through storage_binding_memo (EDEN_NX2_SSBO_MEMO).
     [[nodiscard]] Binding MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                   bool is_written);
+                                                   bool is_written, u32 sizing);
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);
@@ -1022,6 +1036,7 @@ private:
         size_t owner;
         Binding binding;
         u32 cbuf_index;
+        u32 sizing;
         bool is_written;
     };
     static constexpr size_t STORAGE_BINDING_MEMO_SIZE = 256;
