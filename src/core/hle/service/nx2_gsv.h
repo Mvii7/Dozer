@@ -3148,6 +3148,10 @@ private:
             // the timer reads again on every tick (not with EDEN_NX2_VBLANK_GRID: its grid keeps
             // the origin of the rate at the start).
             const u32 vblank_hz = VblankHz();
+            LOG_INFO(Service, "nx2:vi2 vblank rate: reflex active {}, FPS limit {}, rate {} Hz",
+                     Common::nx2_reflex_active.load(std::memory_order_relaxed),
+                     Settings::values.nvidia_reflex_fps_limit.GetValue(),
+                     vblank_hz != 0 ? vblank_hz : 60);
             if (vblank_hz != 0) {
                 LOG_INFO(Service, "nx2:vi2 vblank rate {} Hz", vblank_hz);
             }
