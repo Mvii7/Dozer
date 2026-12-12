@@ -136,5 +136,7 @@ const std::vector<std::string>& Nx2SwitchesFromFile() {
 #pragma init_seg(lib)
 EarlySwitches g_nx2_early_switches;
 #else
+// ELF sorts the priority across objects. Mach-O does not: initializers run in link order, which
+// works because yuzu's objects are linked ahead of the core and video_core archives.
 __attribute__((init_priority(101))) EarlySwitches g_nx2_early_switches;
 #endif
