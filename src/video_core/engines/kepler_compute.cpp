@@ -1369,28 +1369,31 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         const char* value = std::getenv("EDEN_NX2_TRACE_DRAWS");
         return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 4000U;
     }();
+    // EDEN_NX2_TRACE_FRAMES: frames each trace covers, one after another (a transient glitch
+    // can last a frame or two)
+    static const u32 trace_frames = [] {
+        const char* value = std::getenv("EDEN_NX2_TRACE_FRAMES");
+        return value ? (std::max)(1U, static_cast<u32>(std::strtoul(value, nullptr, 10))) : 1U;
+    }();
     static u32 upscale_count{};
     static u32 trace_start = trace_at;
     ++upscale_count;
+    const bool in_trace = upscale_count > trace_start && upscale_count - trace_start <= trace_frames;
     // EDEN_NX2_TRACE_DUMP: a "now" file in its directory traces this frame (Nx2PassDump).
-    if (upscale_count != trace_start + 1 && VideoCommon::Nx2PassDump::TakeTrigger()) {
+    if (!in_trace && VideoCommon::Nx2PassDump::TakeTrigger()) {
         trace_start = upscale_count;
     }
-    if (upscale_count == trace_start) {
-        {
-            std::scoped_lock lock{traced_targets_mutex};
-            traced_targets.clear();
-        }
-        g_nx2_trace_draws_after_upscale = trace_draws;
-    } else if (upscale_count == trace_start + 1) {
+    const u32 traced_frame = upscale_count - trace_start;
+    if (upscale_count >= trace_start && traced_frame > 0 && traced_frame <= trace_frames) {
         g_nx2_trace_draws_after_upscale = 0;
         // This upscale's input and output (B10G11R11 or as the blit wrote them).
         if (const auto format = BlitFormat(output->format.Value())) {
             Nx2RecordTracedTarget(output->Address(), output->Width(), output->Height(),
                                   static_cast<u32>(*format));
         }
-        LOG_INFO(HW_GPU, "Traced upscale: {:#x} region {}x{} -> {:#x}", input->Address(),
-                 config.src_x1, config.src_y1, output->Address());
+        LOG_INFO(HW_GPU, "Traced upscale (frame {} of {}): {:#x} region {}x{} -> {:#x}",
+                 traced_frame, trace_frames, input->Address(), config.src_x1, config.src_y1,
+                 output->Address());
         if (const auto format = BlitFormat(output->format.Value());
             format && VideoCommon::Nx2PassDump::Enabled()) {
             VideoCommon::Nx2PassDump::Flush(*rasterizer, memory_manager);
@@ -1407,6 +1410,13 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             VideoCommon::Nx2PassDump::Flush(*rasterizer, memory_manager);
         }
         SampleTracedTargets();
+    }
+    if (upscale_count >= trace_start && traced_frame < trace_frames) {
+        {
+            std::scoped_lock lock{traced_targets_mutex};
+            traced_targets.clear();
+        }
+        g_nx2_trace_draws_after_upscale = trace_draws;
     }
     static u32 logged{};
     if (logged++ < 4) {
