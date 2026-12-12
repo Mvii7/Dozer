@@ -67,6 +67,8 @@ public:
 
     VkDeviceSize block_size{DEFAULT_BLOCK_SIZE};
     bool use_sparse{};
+    /// The memory types a sparse buffer can bind; a source in another type is gathered.
+    u32 sparse_memory_type_bits{};
 
 private:
     struct Retired {
@@ -113,7 +115,6 @@ private:
     VkDeviceSize gathered_bytes{};
     VkDeviceSize retired_gathered_bytes{};
     u64 use_counter{};
-    u32 sparse_memory_type_bits{};
     VkBufferUsageFlags sparse_usage{};
 };
 

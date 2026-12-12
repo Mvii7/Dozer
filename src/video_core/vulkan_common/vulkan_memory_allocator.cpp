@@ -408,7 +408,7 @@ vk::Buffer MemoryAllocator::CreateBuffer(const VkBufferCreateInfo &ci, MemoryUsa
 }
 
 vk::Buffer MemoryAllocator::CreateBuffer(const VkBufferCreateInfo &ci, MemoryUsage usage,
-                                         VkDeviceSize min_alignment) const {
+                                         VkDeviceSize min_alignment, u32 memory_types) const {
     if (min_alignment <= 1) {
         return CreateBuffer(ci, usage);
     }
@@ -437,8 +437,18 @@ vk::Buffer MemoryAllocator::CreateBuffer(const VkBufferCreateInfo &ci, MemoryUsa
     VmaAllocation allocation{};
     VkMemoryPropertyFlags property_flags{};
 
-    vk::Check(vmaCreateBufferWithAlignment(allocator, &ci, &alloc_ci, min_alignment, &handle,
-                                           &allocation, &alloc_info));
+    VkResult result = VK_ERROR_FEATURE_NOT_PRESENT;
+    const u32 narrowed = (memory_type_bits != 0 ? memory_type_bits : ~0u) & memory_types;
+    if (memory_types != ~0u && narrowed != 0) {
+        VmaAllocationCreateInfo narrowed_ci = alloc_ci;
+        narrowed_ci.memoryTypeBits = narrowed;
+        result = vmaCreateBufferWithAlignment(allocator, &ci, &narrowed_ci, min_alignment, &handle,
+                                              &allocation, &alloc_info);
+    }
+    if (result != VK_SUCCESS) {
+        vk::Check(vmaCreateBufferWithAlignment(allocator, &ci, &alloc_ci, min_alignment, &handle,
+                                               &allocation, &alloc_info));
+    }
     vmaGetAllocationMemoryProperties(allocator, allocation, &property_flags);
 
     u8 *data = reinterpret_cast<u8 *>(alloc_info.pMappedData);

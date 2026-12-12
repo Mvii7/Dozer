@@ -290,6 +290,13 @@ public:
         return multi_range_buffers.block_size;
     }
 
+    [[nodiscard]] u32 SparseMemoryTypesFor(bool sparse_compatible) const noexcept {
+        if (!sparse_compatible || !multi_range_buffers.use_sparse) {
+            return ~0u;
+        }
+        return multi_range_buffers.sparse_memory_type_bits;
+    }
+
     [[nodiscard]] bool PrefersSparseSources() const noexcept {
         return multi_range_buffers.use_sparse;
     }

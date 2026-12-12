@@ -3452,6 +3452,13 @@ BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u32 wanted_size,
         LOG_INFO(HW_GPU, "Buffer cache: creating a {} MiB buffer at 0x{:x} for 0x{:x} + {} KiB, joining {} buffers",
                  size >> 20, overlap.begin, device_addr, wanted_size >> 10, overlap.ids.size());
     }
+    // A buffer joined from a sparse-compatible one stays sparse-compatible, or the storage
+    // bindings that made it so would be gathered again.
+    if constexpr (requires(Buffer& b) { b.IsSparseCompatible(); }) {
+        for (const BufferId overlap_id : overlap.ids) {
+            sparse_compatible = sparse_compatible || slot_buffers[overlap_id].IsSparseCompatible();
+        }
+    }
     const BufferId new_buffer_id =
         slot_buffers.insert(runtime, overlap.begin, size, sparse_compatible);
     auto& new_buffer = slot_buffers[new_buffer_id];
