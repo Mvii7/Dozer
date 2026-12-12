@@ -2142,7 +2142,7 @@ void RasterizerVulkan::DispatchCompute() {
     // arguments and instance data the culling dispatches write.
     static const bool order_compute_for_draws =
         is_amd_dispatch || Common::Nx2SwitchMode("EDEN_NX2_COMPUTE_DRAW_BARRIER", 1) != 0;
-    const VkPipelineStageFlags dst_stages =
+    static constexpr VkPipelineStageFlags dst_stages =
         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     if (indirect_address) {
         static std::atomic<u64> indirect_dispatches{};
@@ -2167,7 +2167,7 @@ void RasterizerVulkan::DispatchCompute() {
             crumb = Breadcrumbs::Note("indirect dispatch", program_address, native_key,
                                       scheduler.CurrentTick(), grid, cbuf);
         }
-        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, dst_stages, crumb,
+        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer, crumb,
                           indirect_buffer = buffer->Handle(),
                           indirect_offset = offset](vk::CommandBuffer cmdbuf) {
             if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
@@ -2200,7 +2200,7 @@ void RasterizerVulkan::DispatchCompute() {
                                   grid, cbuf);
     }
     scheduler.Record(
-        [pipeline, bind_state, bind_descriptor_buffer, dst_stages, dim, crumb](vk::CommandBuffer cmdbuf) {
+        [pipeline, bind_state, bind_descriptor_buffer, dim, crumb](vk::CommandBuffer cmdbuf) {
             if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
                 return;
             }

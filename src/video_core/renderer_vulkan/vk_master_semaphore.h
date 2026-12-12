@@ -51,6 +51,12 @@ public:
         return current_tick.fetch_add(1, std::memory_order_release);
     }
 
+    /// NVIDIA Reflex (nx2_reflex.h): the present id of the frame whose commands are being
+    /// submitted; the submissions carry it (0: none).
+    void SetLatencyPresentId(u64 id) noexcept {
+        latency_present_id.store(id, std::memory_order_relaxed);
+    }
+
     /// Refresh the known GPU tick
     void Refresh();
 
@@ -79,6 +85,7 @@ private:
     std::atomic<u64> gpu_tick{0};       ///< Current known GPU tick.
     std::atomic<u64> submitted_tick{0}; ///< Last tick submitted to the Vulkan queue.
     std::atomic<u64> current_tick{1};   ///< Current logical tick.
+    std::atomic<u64> latency_present_id{0}; ///< SetLatencyPresentId
     std::mutex wait_mutex;
     std::mutex free_mutex;
     std::condition_variable_any wait_cv;
