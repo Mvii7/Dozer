@@ -469,9 +469,22 @@ std::optional<IndirectAddr> TrackIndirect(IR::Inst& inst, const LowAddrInfo& low
         return std::nullopt;
     }
     // A loop can keep the table's address in a register
-    const IR::Value table_addr{ResolveCarriedValue(load_addr->value)};
+    IR::Value table_addr{ResolveCarriedValue(load_addr->value)};
     if (table_addr.IsImmediate()) {
         return std::nullopt;
+    }
+    // The entry's offset can be added to the low word before the loop that carries it: The
+    // Duskbloods' light tiling reads its tiles per row through c0[0x60] + 0x20, and untracked the
+    // read came back zero, so every tile row was culled into the first.
+    s64 carried_offset{0};
+    if (const IR::Inst* const add{table_addr.InstRecursive()};
+        add->GetOpcode() == IR::Opcode::IAdd32 && add->Arg(1).IsImmediate() &&
+        !add->Arg(0).IsImmediate()) {
+        carried_offset = add->Arg(1).U32();
+        table_addr = add->Arg(0).Resolve();
+        if (table_addr.IsImmediate()) {
+            return std::nullopt;
+        }
     }
     const IR::Inst* cbuf{table_addr.InstRecursive()};
     u32 element_index{0};
@@ -480,10 +493,11 @@ std::optional<IndirectAddr> TrackIndirect(IR::Inst& inst, const LowAddrInfo& low
         element_index = cbuf->Arg(1).U32();
         cbuf = cbuf->Arg(0).InstRecursive();
     }
-    if (load_addr->imm_offset < 0) {
+    const s64 imm_offset{load_addr->imm_offset + carried_offset};
+    if (imm_offset < 0) {
         return std::nullopt;
     }
-    const u32 entry_offset{static_cast<u32>(load_addr->imm_offset) + element * 4};
+    const u32 entry_offset{static_cast<u32>(imm_offset) + element * 4};
     if ((cbuf->GetOpcode() != IR::Opcode::GetCbufU32 &&
          cbuf->GetOpcode() != IR::Opcode::GetCbufU32x2) ||
         element_index != 0 || !cbuf->Arg(0).IsImmediate() || !cbuf->Arg(1).IsImmediate() ||
