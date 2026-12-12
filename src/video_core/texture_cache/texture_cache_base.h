@@ -63,16 +63,21 @@ namespace VideoCommon {
 // SynchronizeAliases walks an image's aliases only when one of them may have a newer tick
 // (ImageBase::alias_check). EDEN_NX2_ALIAS_LAZY=0 walks them on every use (for comparisons),
 // EDEN_NX2_ALIAS_LAZY=2 also checks every skip against the full walk. Unset, Yoshi and the
-// Mysterious Book walks them on every use: its book flashed white with the lazy walk and not
-// without it (with reactive flushing; with read traps it still flashes). The cause is a timing
-// race not found yet (=2 logged no miss and hid it too; see dist/nx2_switches.txt for what was
-// ruled out). Add a title here if it shows the same.
+// Mysterious Book walks them on every use: with reactive flushing its textures flashed with the
+// lazy walk and not without it (with read traps they flash either way). The cause is not found
+// yet. Add a title here if it shows the same. Read when the cache is made, after main() set
+// nx2_switches.txt's variables, so the file sets it.
 inline bool Nx2AliasLazy() {
     const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
     if (value != nullptr) {
         return value[0] != '0';
     }
     return Settings::GetCurrentProgramID() != Settings::YoshiMysteriousBookProgramID;
+}
+
+inline bool Nx2AliasVerify() {
+    const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
+    return value != nullptr && value[0] == '2';
 }
 
 using Tegra::Texture::TICEntry;
@@ -709,6 +714,7 @@ private:
     const u64 read_latch_age = Nx2Reactive::ReadLatchAge();
     /// Nx2AliasLazy, read when the cache is made (the title is known by then)
     const bool nx2_alias_lazy = Nx2AliasLazy();
+    const bool nx2_alias_verify = Nx2AliasVerify();
     /// EDEN_NX2_RX_NO_RT_LATCH (diagnostic: CPU reads latch no image)
     const bool no_rt_latch = Nx2Reactive::NoRtLatch();
     /// EDEN_NX2_RX_MASKED_TARGETS: a draw marks only the render targets it can write
