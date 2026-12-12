@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <fstream>
 #include <atomic>
 #include <chrono>
 #include <memory>
@@ -257,6 +258,9 @@ private:
     u64 rebuffer_waited{};
     u64 smooth_frames{};
     u64 underrun_count{};
+    /// EDEN_AUDIO_DUMP=<prefix>: raw interleaved s16 of what is handed to the device, for finding clicks
+    std::ofstream dump_file;
+    bool dump_checked{};
     bool rebuffering{};
     bool has_played{};
     /// The ring size for audio out buffers (usually 4, rarely 2 or 8)

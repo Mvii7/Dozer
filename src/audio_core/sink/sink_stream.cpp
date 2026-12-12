@@ -12,6 +12,8 @@
 #include <span>
 #include <vector>
 
+#include <fmt/format.h>
+
 #include "audio_core/audio_core.h"
 #include "audio_core/common/common.h"
 #include "audio_core/sink/sink_stream.h"
@@ -191,6 +193,21 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
     constexpr u64 MaxRebufferWait = 3000;
     constexpr u64 SmoothFramesToShrink = u64{TargetSampleRate} * 10;
 
+    const auto dump = [&] {
+        if (!dump_checked) {
+            dump_checked = true;
+            if (const char* prefix = std::getenv("EDEN_AUDIO_DUMP"); prefix != nullptr) {
+                const auto file = fmt::format("{}-{}.{}ch.raw", prefix, name, num_channels);
+                dump_file.open(file, std::ios::binary);
+                LOG_INFO(Audio_Sink, "stream {}: dumping the output to {} (48000 Hz s16)", name, file);
+            }
+        }
+        if (dump_file.is_open()) {
+            dump_file.write(reinterpret_cast<const char*>(output_buffer.data()),
+                            static_cast<std::streamsize>(num_frames * frame_size_bytes));
+        }
+    };
+
     if (rebuffering) {
         rebuffer_waited += num_frames;
         if (samples_buffer.Size() / frame_size >= jitter_target_frames ||
@@ -199,6 +216,7 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
         } else {
             for (size_t i = 0; i < num_frames; i++)
                 std::memcpy(&output_buffer[i * frame_size], last_frame.data(), frame_size_bytes);
+            dump();
             return;
         }
     }
@@ -244,6 +262,8 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
     }
 
     std::memcpy(last_frame.data(), &output_buffer[(frames_written - 1) * frame_size], frame_size_bytes);
+
+    dump();
 
     if (jitter_target_frames != 0 && !rebuffering) {
         smooth_frames += num_frames;
