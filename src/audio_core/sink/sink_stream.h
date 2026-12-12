@@ -250,6 +250,8 @@ private:
     u64 level_frames{};
     /// Number of buffers waiting to be played
     std::atomic<u32> queued_buffers{};
+    /// Buffers still to stretch after the device ran dry (the guest is running slower than real time)
+    std::atomic<u32> underrun_stretch{};
     /// The ring size for audio out buffers (usually 4, rarely 2 or 8)
     u32 max_queue_size{};
     /// Locks access to sample count tracking info

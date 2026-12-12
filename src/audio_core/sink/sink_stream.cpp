@@ -36,6 +36,36 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
         yuzu_volume = 0.6f + 20.0f * std::log10(yuzu_volume);
     auto const volume = system_volume * device_volume * yuzu_volume;
 
+    // A capped frame rate (Reflex limit) holds the guest back, so the game hands over less audio
+    // than real time plays and the device runs dry, which crackles. After an underrun, stretch the
+    // next buffers a little (linear resampling) while the queue is short.
+    const auto enqueue = [&](std::span<const s16> out) {
+        const u32 channels = device_channels;
+        const std::size_t in_frames = channels != 0 ? out.size() / channels : 0;
+        if (in_frames > 1 && queued_buffers.load() <= 1 && underrun_stretch.load() > 0) {
+            underrun_stretch.fetch_sub(1);
+            constexpr f32 ratio = 1.05f;
+            const auto out_frames = static_cast<std::size_t>(static_cast<f32>(in_frames) * ratio);
+            std::vector<s16> stretched(out_frames * channels);
+            for (std::size_t i = 0; i < out_frames; ++i) {
+                const f32 pos = static_cast<f32>(i) / ratio;
+                const std::size_t i0 = (std::min)(static_cast<std::size_t>(pos), in_frames - 1);
+                const std::size_t i1 = (std::min)(i0 + 1, in_frames - 1);
+                const f32 frac = pos - static_cast<f32>(i0);
+                for (u32 c = 0; c < channels; ++c) {
+                    const f32 x0 = out[i0 * channels + c];
+                    const f32 x1 = out[i1 * channels + c];
+                    stretched[i * channels + c] = static_cast<s16>(x0 + (x1 - x0) * frac);
+                }
+            }
+            buffer.frames = out_frames;
+            samples_buffer.Push(stretched);
+        } else {
+            samples_buffer.Push(out);
+        }
+        queue.EmplaceWait(buffer);
+    };
+
     // Samples go in before the buffer is queued: the audio thread reads them as soon as it can
     // pop the buffer, and a short read there shifts every later buffer and pops.
     if (system_channels > device_channels) {
@@ -61,24 +91,21 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
             samples[w_offs + 1] = s16(std::clamp(s32(right * volume), min, max));
         }
 
-        samples_buffer.Push(samples.subspan(0, samples.size() / system_channels * device_channels));
-        queue.EmplaceWait(buffer);
+        enqueue(samples.subspan(0, samples.size() / system_channels * device_channels));
     } else if (system_channels < device_channels) {
         std::vector<s16> new_samples(samples.size() / system_channels * device_channels);
         for (u32 r_offs = 0, w_offs = 0; r_offs < samples.size(); r_offs += system_channels, w_offs += device_channels)
             for (u32 channel = 0; channel < system_channels; ++channel)
                 new_samples[w_offs + channel] = s16(std::clamp(s32(f32(samples[r_offs + channel]) * volume), min, max));
 
-        samples_buffer.Push(new_samples);
-        queue.EmplaceWait(buffer);
+        enqueue(new_samples);
     } else {
         if (volume != 1.0f) {
             for (u32 i = 0; i < samples.size(); ++i)
                 samples[i] = s16(std::clamp(s32(f32(samples[i]) * volume), min, max));
         }
 
-        samples_buffer.Push(samples);
-        queue.EmplaceWait(buffer);
+        enqueue(samples);
     }
 
     ++queued_buffers;
@@ -192,6 +219,7 @@ void SinkStream::ProcessAudioOutAndRender(std::span<s16> output_buffer, std::siz
 
             if (!queue.TryPop(playing_buffer)) {
                 lk.unlock();
+                underrun_stretch.store(16);
                 for (size_t i = frames_written; i < num_frames; i++)
                     std::memcpy(&output_buffer[i * frame_size], last_frame.data(), frame_size_bytes);
                 frames_written = num_frames;
