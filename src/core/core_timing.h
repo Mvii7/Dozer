@@ -125,6 +125,12 @@ public:
     /// Returns the current CNTPCT tick value.
     u64 GetClockTicks() const;
 
+#if defined(ARCHITECTURE_x86_64)
+    /// Non-null while inline RDTSC CNTPCT is active; value is 0 when inline RDTSC is valid.
+    [[nodiscard]] const std::atomic<u32>* InlineCntpctMode() const noexcept;
+    void RefreshInlineCntpct();
+#endif
+
     /// Returns the current GPU tick value.
     u64 GetGPUTicks() const;
 
@@ -164,6 +170,10 @@ public:
     std::atomic<bool> wait_set{};
     std::atomic<bool> has_started{};
     bool is_multicore{};
+#if defined(ARCHITECTURE_x86_64)
+    static constexpr u32 InlineCntpctDisabled = ~u32{0};
+    std::atomic<u32> inline_cntpct_mode{InlineCntpctDisabled};
+#endif
 };
 
 /// Creates a core timing event with the given name and callback.

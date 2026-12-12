@@ -5,11 +5,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdlib>
 #include <mutex>
 #include <string>
 #include <tuple>
 #include "common/cpu_features.h"
-#include "common/cpu_features.h"
+#include "common/logging/log.h"
 
 #ifdef _WIN32
 #include "common/windows/timer_resolution.h"
@@ -37,6 +38,29 @@ constexpr u32 CpuClockTargetMhz(Settings::CpuClock clock) {
         return CPU_CLOCK_BASE_MHZ;
     }
 }
+
+#if defined(ARCHITECTURE_x86_64)
+namespace {
+u32 ReadInlineCntpctMode() {
+    const bool scaled = CpuClockTargetMhz(Settings::values.cpu_clock.GetValue()) !=
+                            CPU_CLOCK_BASE_MHZ ||
+                        Settings::values.sync_core_speed.GetValue();
+    return scaled ? 1U : 0U;
+}
+} // namespace
+
+const std::atomic<u32>* CoreTiming::InlineCntpctMode() const noexcept {
+    return inline_cntpct_mode.load(std::memory_order_relaxed) == InlineCntpctDisabled
+               ? nullptr
+               : &inline_cntpct_mode;
+}
+
+void CoreTiming::RefreshInlineCntpct() {
+    if (inline_cntpct_mode.load(std::memory_order_relaxed) != InlineCntpctDisabled) {
+        inline_cntpct_mode.store(ReadInlineCntpctMode(), std::memory_order_relaxed);
+    }
+}
+#endif
 
 std::shared_ptr<EventType> CreateEvent(std::string name, TimedCallback&& callback) {
     return std::make_shared<EventType>(std::move(callback), std::move(name));
@@ -70,6 +94,19 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
     on_thread_init = std::move(on_thread_init_);
     event_fifo_id = 0;
     cpu_ticks = 0;
+#if defined(ARCHITECTURE_x86_64)
+    {
+        const char* value = std::getenv("EDEN_NX2_JIT_INLINE_CNTPCT");
+        const bool enabled = (value == nullptr || value[0] != '0') && is_multicore &&
+                             Common::g_wall_clock.IsNative();
+        inline_cntpct_mode.store(enabled ? ReadInlineCntpctMode() : InlineCntpctDisabled,
+                                 std::memory_order_relaxed);
+        if (enabled) {
+            LOG_INFO(Core_Timing,
+                     "Inline JIT guest counter enabled (EDEN_NX2_JIT_INLINE_CNTPCT=0 turns it off)");
+        }
+    }
+#endif
     if (is_multicore) {
         timer_thread = std::jthread([this](std::stop_token stop_token) {
             Common::SetCurrentThreadName("HostTiming");
@@ -244,6 +281,9 @@ u64 CoreTiming::GetGPUTicks() const {
 }
 
 std::optional<s64> CoreTiming::Advance() {
+#if defined(ARCHITECTURE_x86_64)
+    RefreshInlineCntpct();
+#endif
     std::scoped_lock lock{advance_lock, basic_lock};
     global_timer = GetGlobalTimeNs().count();
 

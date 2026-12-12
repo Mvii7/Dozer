@@ -30,6 +30,7 @@
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #include "core/arm/dynarmic/arm_dynarmic_64.h"
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
+#include "common/cpu_features.h"
 #include "core/core_timing.h"
 #include "core/hardware_properties.h"
 #include "core/hle/kernel/k_process.h"
@@ -1097,13 +1098,27 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // EDEN_NX2_JIT_FCMP_FLAGS=1: FCMP also leaves its result in the host flags for an FCSEL,
         // CSEL or B.cond right after it, which then skip reloading NZCV from the guest state.
         config.fp_compare_host_flags = Common::Nx2SwitchMode("EDEN_NX2_JIT_FCMP_FLAGS", 0) == 1;
+        if (m_uses_wall_clock) {
+            if (const auto* mode = m_system.CoreTiming().InlineCntpctMode()) {
+                config.inline_cntpct_mode = mode;
+                config.inline_cntpct_factor = &Common::g_wall_clock.cntpct_rdtsc_factor;
+                config.inline_cntpct_last = &m_cb->m_last_cntpct;
+                static const bool pause_spins = [] {
+                    const char* value = std::getenv("EDEN_NX2_CNTPCT_PAUSE");
+                    return value == nullptr || value[0] != '0';
+                }();
+                config.inline_cntpct_spin_ticks =
+                    pause_spins ? static_cast<u16>(m_cb->m_spin_ticks) : 0;
+            }
+        }
         static std::once_flag jit_switches_logged;
         std::call_once(jit_switches_logged, [&] {
             LOG_INFO(Core_ARM,
                      "JIT switches: EDEN_NX2_JIT_SCALAR_FWD={} EDEN_NX2_JIT_FCMP_FLAGS={} "
-                     "EDEN_NX2_MEMSET_HLE={} EDEN_NX2_MEMCPY_HLE={} (host flag reuse {}, SDK "
-                     "functions as host code {})",
+                     "EDEN_NX2_JIT_INLINE_CNTPCT={} EDEN_NX2_MEMSET_HLE={} EDEN_NX2_MEMCPY_HLE={} "
+                     "(host flag reuse {}, SDK functions as host code {})",
                      config.scalar_vector_forwarding ? 1 : 0, config.fp_compare_host_flags ? 1 : 0,
+                     config.inline_cntpct_mode != nullptr ? 1 : 0,
                      SdkHle::Mode(SdkHle::Function::Memset), SdkHle::Mode(SdkHle::Function::Memcpy),
                      config.reuse_host_flags ? "on" : "off",
                      m_uses_wall_clock ? "on" : "off with cycle counting");

@@ -9,6 +9,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -365,6 +366,14 @@ struct UserConfig {
     /// This tells the translator a wall clock will be used, thus allowing it
     /// to avoid writting certain unnecessary code only needed for cycle timers.
     bool wall_clock_cntpct = false;
+
+    /// x64 backend: when set with wall_clock_cntpct, MRS CNTPCT_EL0 reads RDTSC inline
+    /// while *inline_cntpct_mode == 0, multiplying by *inline_cntpct_factor, and falls back
+    /// to GetCNTPCT() otherwise.
+    const std::atomic<std::uint32_t>* inline_cntpct_mode = nullptr;
+    const std::atomic<std::uint64_t>* inline_cntpct_factor = nullptr;
+    std::uint64_t* inline_cntpct_last = nullptr;
+    std::uint16_t inline_cntpct_spin_ticks = 0;
 
     /// This allows accurately emulating protection fault handlers. If true, we check
     /// for exit after every data memory access by the emulated program.
