@@ -446,7 +446,9 @@ GraphicsPipeline::GraphicsPipeline(
             any_non_sampled = true;
         }
         for (const auto& desc : info.texture_descriptors) {
-            if (desc.has_secondary) {
+            // The memo checks only the constant buffer words: a handle or'ed from a second word,
+            // or loaded through a pointer there (memory_offset), changes without them.
+            if (desc.has_secondary || desc.memory_offset != ~0U) {
                 any_secondary_tex = true;
             }
         }
