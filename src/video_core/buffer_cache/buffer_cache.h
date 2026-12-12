@@ -4291,7 +4291,14 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
     }();
     if ((sizing & (STORAGE_NATIVE | STORAGE_TABLE)) != 0 && size != 0) {
         // Stop where the mapping's device range does: the binding is one device range.
-        size = static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr, size));
+        const size_t owner = gpu_memory->GetID();
+        const u64 epoch = gpu_memory->MappingEpoch();
+        u64 continuous{};
+        if (!continuous_runs.Find(owner, epoch, gpu_addr, size, continuous)) {
+            continuous = gpu_memory->MaxContinuousRange(gpu_addr, size);
+            continuous_runs.Store(owner, epoch, gpu_addr, size, continuous);
+        }
+        size = static_cast<u32>(continuous);
     }
 
     // Alignment only applies to the offset of the buffer

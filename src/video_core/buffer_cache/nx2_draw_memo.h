@@ -168,6 +168,58 @@ private:
     u32 next{};
 };
 
+/// MemoryManager::MaxContinuousRange walks the page table page by page: up to ~1 GiB for a sized
+/// native or table storage binding, again for each new start in it. An answer r for [q, q + s) is
+/// a run of [q, q + r) contiguous in device space, ending at a gap when r < s, while the manager
+/// (owner) and its mapping epoch are the same.
+class ContinuousRunMemo {
+public:
+    static constexpr size_t NUM_RUNS = 8;
+
+    /// MaxContinuousRange(addr, size) from a remembered run.
+    bool Find(size_t owner, u64 epoch, u64 addr, u64 size, u64& result) const noexcept {
+        for (const Run& run : runs) {
+            if (run.begin > addr || addr >= run.end || run.owner != owner || run.epoch != epoch) {
+                continue;
+            }
+            if (size <= run.end - addr) {
+                result = size;
+                return true;
+            }
+            if (run.end_is_gap) {
+                result = run.end - addr;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /// MaxContinuousRange(addr, size) returned `result`, with `epoch` read before it.
+    void Store(size_t owner, u64 epoch, u64 addr, u64 size, u64 result) noexcept {
+        if (result == 0 || result > ~u64{0} - addr) {
+            return;
+        }
+        runs[next++ % NUM_RUNS] = Run{
+            .owner = owner,
+            .epoch = epoch,
+            .begin = addr,
+            .end = addr + result,
+            .end_is_gap = result < size,
+        };
+    }
+
+private:
+    struct Run {
+        size_t owner;
+        u64 epoch;
+        u64 begin;
+        u64 end; ///< Equal to begin: empty
+        bool end_is_gap;
+    };
+    std::array<Run, NUM_RUNS> runs{};
+    u32 next{};
+};
+
 /// EDEN_NX2_PAGE_RANGES (on unless =0): a PageRangeSet in place of a Common::RangeSet. The
 /// GPU-written set holds about 20000 ranges in Donkey Kong Bananza, and each draw's written
 /// storage bindings and inline writes add and subtract some, a tree walk each.
