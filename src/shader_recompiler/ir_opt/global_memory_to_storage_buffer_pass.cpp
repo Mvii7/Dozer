@@ -480,7 +480,7 @@ std::optional<IndirectAddr> TrackIndirect(IR::Inst& inst, const LowAddrInfo& low
     if (const IR::Inst* const add{table_addr.InstRecursive()};
         add->GetOpcode() == IR::Opcode::IAdd32 && add->Arg(1).IsImmediate() &&
         !add->Arg(0).IsImmediate()) {
-        carried_offset = add->Arg(1).U32();
+        carried_offset = static_cast<s32>(add->Arg(1).U32());
         table_addr = add->Arg(0).Resolve();
         if (table_addr.IsImmediate()) {
             return std::nullopt;
