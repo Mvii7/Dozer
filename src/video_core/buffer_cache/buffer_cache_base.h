@@ -1043,7 +1043,7 @@ private:
     std::array<StorageBindingMemo, STORAGE_BINDING_MEMO_SIZE> storage_binding_memo{};
     /// EDEN_NX2_SSBO_FAST: GetMemoryLayoutSize answers (StorageBufferBindingAt).
     mutable LayoutRunMemo layout_runs;
-    mutable ContinuousRunMemo continuous_runs;
+    mutable ContinuousRunIndex continuous_runs;
 
     MemoryTracker memory_tracker;
     SummarizedRangeSet<false> uncommitted_gpu_modified_ranges;

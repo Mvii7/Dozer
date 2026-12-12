@@ -7,6 +7,7 @@
 #include <array>
 #include <bit>
 #include <cstdlib>
+#include <map>
 #include <memory>
 #include <span>
 #include <type_traits>
@@ -169,55 +170,101 @@ private:
 };
 
 /// MemoryManager::MaxContinuousRange walks the page table page by page: up to ~1 GiB for a sized
-/// native or table storage binding, again for each new start in it. An answer r for [q, q + s) is
-/// a run of [q, q + r) contiguous in device space, ending at a gap when r < s, while the manager
-/// (owner) and its mapping epoch are the same.
-class ContinuousRunMemo {
+/// native or table storage binding, again for each new start in it. The Duskbloods binds about
+/// 300,000 storage buffers a second from object pools; with an answer kept for only 8 starts the
+/// walks took ~300 ms a second of the memory stage. Kept here: disjoint runs [begin, end)
+/// contiguous in device space, `gap` when a discontinuity or an unmapped page is known to follow,
+/// while the manager (owner) and its mapping epoch are the same. A start inside a run needs no
+/// walk; a new start walks only up to the next known run, and joins it when the two continue.
+class ContinuousRunIndex {
 public:
-    static constexpr size_t NUM_RUNS = 8;
+    static constexpr size_t MAX_RUNS = 4096;
 
-    /// MaxContinuousRange(addr, size) from a remembered run.
-    bool Find(size_t owner, u64 epoch, u64 addr, u64 size, u64& result) const noexcept {
-        for (const Run& run : runs) {
-            if (run.begin > addr || addr >= run.end || run.owner != owner || run.epoch != epoch) {
-                continue;
-            }
-            if (size <= run.end - addr) {
-                result = size;
-                return true;
-            }
-            if (run.end_is_gap) {
-                result = run.end - addr;
-                return true;
+    /// MaxContinuousRange(addr, size): `walk(a, s)` is MaxContinuousRange itself and
+    /// `translate(a)` the device address of a mapped `a`.
+    template <typename Walk, typename Translate>
+    u64 Query(size_t owner, u64 epoch, u64 addr, u64 size, Walk&& walk, Translate&& translate) {
+        if (size == 0 || size > ~u64{0} - addr) {
+            return walk(addr, size);
+        }
+        if (owner != current_owner || epoch != current_epoch || runs.size() > MAX_RUNS) {
+            runs.clear();
+            current_owner = owner;
+            current_epoch = epoch;
+        }
+        auto next = runs.upper_bound(addr);
+        if (next != runs.begin()) {
+            const auto run = std::prev(next);
+            if (addr < run->second.end) {
+                const u64 available = run->second.end - addr;
+                if (size <= available) {
+                    return size;
+                }
+                if (run->second.gap) {
+                    return available;
+                }
+                // Known contiguous but not far enough: walk the run again, further
+                return Extend(run, addr, addr + size, walk);
             }
         }
-        return false;
-    }
-
-    /// MaxContinuousRange(addr, size) returned `result`, with `epoch` read before it.
-    void Store(size_t owner, u64 epoch, u64 addr, u64 size, u64 result) noexcept {
-        if (result == 0 || result > ~u64{0} - addr) {
-            return;
+        // A new start: walk up to the next known run, and join it if they continue
+        const bool reaches_next = next != runs.end() && next->first < addr + size;
+        const u64 limit = reaches_next ? next->first - addr : size;
+        const u64 walked = walk(addr, limit);
+        if (walked == limit && reaches_next) {
+            const auto here = translate(addr);
+            const auto there = translate(next->first);
+            if (here && there && *here + limit == *there) {
+                const Run joined = next->second;
+                runs.erase(next);
+                const auto run = runs.emplace(addr, joined).first;
+                const u64 available = joined.end - addr;
+                if (size <= available) {
+                    return size;
+                }
+                if (joined.gap) {
+                    return available;
+                }
+                return Extend(run, addr, addr + size, walk);
+            }
         }
-        runs[next++ % NUM_RUNS] = Run{
-            .owner = owner,
-            .epoch = epoch,
-            .begin = addr,
-            .end = addr + result,
-            .end_is_gap = result < size,
-        };
+        if (walked != 0) {
+            runs.emplace(addr, Run{
+                                   .end = addr + walked,
+                                   .gap = walked < limit || reaches_next,
+                               });
+        }
+        return walked;
     }
 
 private:
     struct Run {
-        size_t owner;
-        u64 epoch;
-        u64 begin;
-        u64 end; ///< Equal to begin: empty
-        bool end_is_gap;
+        u64 end;
+        bool gap;
     };
-    std::array<Run, NUM_RUNS> runs{};
-    u32 next{};
+    using Runs = std::map<u64, Run>;
+
+    /// Walks `run` from its start to `want_end` and answers for `addr` inside it; runs it now
+    /// covers become part of it.
+    template <typename Walk>
+    u64 Extend(typename Runs::iterator run, u64 addr, u64 want_end, Walk&& walk) {
+        const u64 begin = run->first;
+        const u64 walked = walk(begin, want_end - begin);
+        run->second.end = begin + walked;
+        run->second.gap = walked < want_end - begin;
+        for (auto it = std::next(run); it != runs.end() && it->first < run->second.end;) {
+            if (it->second.end > run->second.end) {
+                run->second.end = it->second.end;
+                run->second.gap = it->second.gap;
+            }
+            it = runs.erase(it);
+        }
+        return (std::min)(run->second.end, want_end) - addr;
+    }
+
+    Runs runs;
+    size_t current_owner{~size_t{0}};
+    u64 current_epoch{~u64{0}};
 };
 
 /// EDEN_NX2_PAGE_RANGES (on unless =0): a PageRangeSet in place of a Common::RangeSet. The

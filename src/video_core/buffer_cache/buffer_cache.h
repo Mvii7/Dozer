@@ -4295,11 +4295,10 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
         // Stop where the mapping's device range does: the binding is one device range.
         const size_t owner = gpu_memory->GetID();
         const u64 epoch = gpu_memory->MappingEpoch();
-        u64 continuous{};
-        if (!continuous_runs.Find(owner, epoch, gpu_addr, size, continuous)) {
-            continuous = gpu_memory->MaxContinuousRange(gpu_addr, size);
-            continuous_runs.Store(owner, epoch, gpu_addr, size, continuous);
-        }
+        const u64 continuous = continuous_runs.Query(
+            owner, epoch, gpu_addr, size,
+            [&](u64 addr, u64 length) { return u64{gpu_memory->MaxContinuousRange(addr, length)}; },
+            [&](u64 addr) { return gpu_memory->GpuToCpuAddress(addr); });
         size = static_cast<u32>(continuous);
     }
 
