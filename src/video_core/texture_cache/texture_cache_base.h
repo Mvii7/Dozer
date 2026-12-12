@@ -164,6 +164,8 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     u64 gc_download_deletes{}; ///< Evictions that downloaded the image first (a full GPU wait)
     u64 stale_joins{};      ///< New images loaded over GPU-written bad overlaps (periodic log)
     u64 stale_join_bytes{};
+    u64 join_writebacks{};      ///< Bad overlaps written back before a join loaded guest memory
+    u64 join_writeback_bytes{};
     u64 async_decodes_queued{};
     u64 images_created{};
     u64 images_uploaded{};   ///< Image contents uploaded from guest memory (last 600 frames)
@@ -345,6 +347,13 @@ public:
 
     /// Download contents of host images to guest memory in a region
     void DownloadMemory(DAddr cpu_addr, size_t size);
+
+    /// Join write-back (EDEN_NX2_JOIN_WRITEBACK): GPU-written bad overlaps of a new image go to
+    /// guest memory before it loads from there.
+    [[nodiscard]] static bool JoinWritebackEnabled();
+    void WriteBackBadOverlaps(ImageId new_image_id);
+    /// Guest memory still holds the image as it is now, from a join write-back.
+    [[nodiscard]] bool WrittenBackForJoins(const ImageBase& image) const noexcept;
 
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr cpu_addr, u64 size);
 

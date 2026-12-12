@@ -551,10 +551,11 @@ void TextureCache<P>::TickFrame() {
                  images_created, images_deleted, gc_deletes + gc_costly_deletes, gc_costly_deletes,
                  gc_download_deletes,
                  async_decodes_queued, astc_opaque_images, astc_alpha_images);
-        LOG_INFO(HW_GPU, "Texture cache last 600 frames: {} uploads from guest memory, {} MiB (largest {} MiB, {} by layer); {} made over GPU-written images without their data ({} KiB)",
+        LOG_INFO(HW_GPU, "Texture cache last 600 frames: {} uploads from guest memory, {} MiB (largest {} MiB, {} by layer); {} made over GPU-written images without their data ({} KiB); {} images written back for joins ({} KiB)",
                  images_uploaded, uploaded_bytes >> 20, largest_upload >> 20, layer_uploads,
-                 stale_joins, stale_join_bytes >> 10);
+                 stale_joins, stale_join_bytes >> 10, join_writebacks, join_writeback_bytes >> 10);
         stale_joins = stale_join_bytes = 0;
+        join_writebacks = join_writeback_bytes = 0;
         images_uploaded = uploaded_bytes = largest_upload = layer_uploads = 0;
         astc_opaque_images = astc_alpha_images = 0;
         std::vector<std::pair<u32, u64>> shapes;
@@ -1293,6 +1294,74 @@ bool TextureCache<P>::IsDownloadable(const ImageBase& image) const noexcept {
     } else {
         return false;
     }
+}
+
+template <class P>
+bool TextureCache<P>::JoinWritebackEnabled() {
+    // EDEN_NX2_JOIN_WRITEBACK: 1 on, 0 off; unset, on for The Duskbloods network test on Vulkan.
+    static const bool enabled = [] {
+        if (const char* value = std::getenv("EDEN_NX2_JOIN_WRITEBACK")) {
+            return value[0] != '0';
+        }
+        return Settings::GetCurrentProgramID() == 0x0400D1D02399A000ULL &&
+               Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
+    }();
+    return enabled;
+}
+
+template <class P>
+bool TextureCache<P>::WrittenBackForJoins(const ImageBase& image) const noexcept {
+    return image.nx2_written_back_tick == image.modification_tick &&
+           False(image.flags & ImageFlagBits::CpuModified);
+}
+
+template <class P>
+void TextureCache<P>::WriteBackBadOverlaps(ImageId new_image_id) {
+    // Oldest first, so where they overlap the newest data lands last. Written through the bound
+    // address space, so only overlaps it maps at their own address.
+    boost::container::small_vector<ImageId, 8> ids;
+    for (const ImageId overlap_id : join_bad_overlap_ids) {
+        if (overlap_id == new_image_id) {
+            continue;
+        }
+        const ImageBase& overlap = slot_images[overlap_id];
+        if (False(overlap.flags & ImageFlagBits::GpuModified) || !IsDownloadable(overlap) ||
+            True(overlap.flags & (ImageFlagBits::IsDecoding | ImageFlagBits::Sparse)) ||
+            WrittenBackForJoins(overlap) ||
+            gpu_memory->GpuToCpuAddress(overlap.gpu_addr) != std::optional{overlap.cpu_addr}) {
+            continue;
+        }
+        ids.push_back(overlap_id);
+    }
+    if (ids.empty()) {
+        return;
+    }
+    std::ranges::sort(ids, [this](ImageId lhs, ImageId rhs) {
+        return slot_images[lhs].modification_tick < slot_images[rhs].modification_tick;
+    });
+    struct Pending {
+        ImageId id;
+        decltype(FullDownloadCopies(std::declval<const ImageInfo&>())) copies;
+        decltype(runtime.DownloadStagingBuffer(size_t{})) map;
+    };
+    boost::container::small_vector<Pending, 8> pending;
+    for (const ImageId id : ids) {
+        Image& overlap = slot_images[id];
+        auto map = runtime.DownloadStagingBuffer(overlap.unswizzled_size_bytes);
+        auto copies = FullDownloadCopies(overlap.info);
+        overlap.DownloadMemory(map, copies);
+        pending.push_back(Pending{id, std::move(copies), map});
+    }
+    runtime.Finish();
+    for (auto& item : pending) {
+        ImageBase& overlap = slot_images[item.id];
+        SwizzleImage(*gpu_memory, overlap.gpu_addr, overlap.info, item.copies,
+                     item.map.mapped_span, swizzle_data_buffer);
+        // Guest memory holds this image as it is now: a later join over it need not wait again.
+        overlap.nx2_written_back_tick = overlap.modification_tick;
+        join_writeback_bytes += overlap.guest_size_bytes;
+    }
+    join_writebacks += pending.size();
 }
 
 template <class P>
@@ -3098,14 +3167,18 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     }
 
     // A new image loads guest memory, which holds none of what bad overlaps (kept, not copied
-    // in) drew on the GPU. Lichii writes those back first for The Duskbloods (purple and black
-    // characters); count how often it happens here.
+    // in) drew on the GPU. The Duskbloods reuses render target memory for other images (its UI
+    // and detail maps), which then showed garbage: write those overlaps back first (Lichii's
+    // join write-back, synchronous here). Elsewhere, count how often it happens.
     if (True(new_image.flags & ImageFlagBits::CpuModified)) {
+        if (JoinWritebackEnabled()) {
+            WriteBackBadOverlaps(new_image_id);
+        }
         u32 written_overlaps = 0;
         for (const ImageId overlap_id : join_bad_overlap_ids) {
             const ImageBase& overlap = slot_images[overlap_id];
             if (overlap_id != new_image_id && True(overlap.flags & ImageFlagBits::GpuModified) &&
-                IsDownloadable(overlap)) {
+                IsDownloadable(overlap) && !WrittenBackForJoins(overlap)) {
                 ++written_overlaps;
                 stale_join_bytes += overlap.guest_size_bytes;
                 static u32 reported{};
