@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdlib>
 #include <memory>
 #include <span>
@@ -37,6 +38,17 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
     auto const volume = system_volume * device_volume * yuzu_volume;
 
     if (system_channels > device_channels) {
+        // The summed channels can reach well past full scale; a hard clamp there crackles, so
+        // compress the peaks above a knee instead.
+        constexpr f32 knee = 0.7f * max;
+        constexpr f32 headroom = max - knee;
+        const auto soft_clip = [](f32 x) {
+            const f32 a = std::abs(x);
+            if (a <= knee) {
+                return x;
+            }
+            return std::copysign(knee + headroom * std::tanh((a - knee) / headroom), x);
+        };
         static constexpr std::array<f32, 4> tcoeff{1.0f, 0.596f, 0.354f, 0.707f};
         for (u32 r_offs = 0, w_offs = 0; r_offs < samples.size(); r_offs += system_channels, w_offs += device_channels) {
             std::array<f32, 6> ccoeff{0.f};
@@ -55,8 +67,8 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
             const f32 left  = rcoeff[0] * tcoeff[0] + rcoeff[2] * tcoeff[1] + rcoeff[3] * tcoeff[2] + rcoeff[1] * tcoeff[3];
             const f32 right = rcoeff[5] * tcoeff[0] + rcoeff[2] * tcoeff[1] + rcoeff[3] * tcoeff[2] + rcoeff[4] * tcoeff[3];
 
-            samples[w_offs + 0] = s16(std::clamp(s32(left * volume),  min, max));
-            samples[w_offs + 1] = s16(std::clamp(s32(right * volume), min, max));
+            samples[w_offs + 0] = s16(std::clamp(s32(soft_clip(left * volume)), min, max));
+            samples[w_offs + 1] = s16(std::clamp(s32(soft_clip(right * volume)), min, max));
         }
 
         queue.EmplaceWait(buffer);
