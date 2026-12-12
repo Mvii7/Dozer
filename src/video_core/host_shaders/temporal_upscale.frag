@@ -30,6 +30,18 @@ layout(location = 0) out vec4 color;
 
 // The blit helper's samplers take unnormalized (texel) coordinates.
 
+// A broken draw can leave NaN or infinity in the input or motion vectors. The neighbourhood clip
+// can't remove those (every comparison with NaN is false), so once in the history they stayed
+// there for good: such samples count as black, and such a history as none.
+bool Finite(vec3 c) {
+    return !any(isnan(c)) && !any(isinf(c));
+}
+
+vec3 FetchInput(ivec2 texel) {
+    const vec3 c = texelFetch(input_color, texel, 0).rgb;
+    return Finite(c) ? c : vec3(0.0);
+}
+
 // Blending in a range-compressed space keeps bright pixels from dominating the average.
 vec3 Compress(vec3 c) {
     return c / (1.0 + max(max(c.r, c.g), c.b));
@@ -78,7 +90,7 @@ vec3 SampleHistory(vec2 position) {
     sum += textureLod(history, vec2(texel3.x, texel12.y), 0.0).rgb * (w3.x * w12.y);
     sum += textureLod(history, vec2(texel12.x, texel3.y), 0.0).rgb * (w12.x * w3.y);
     const float weight = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
-    return max(sum / weight, vec3(0.0));
+    return sum / weight;
 }
 
 void main() {
@@ -86,7 +98,8 @@ void main() {
     if (current_weight < 0.0) {
         const vec2 position = clamp(texcoord * vec2(input_size) + jitter,
                                     vec2(0.5), vec2(input_size) - vec2(0.5));
-        color = vec4(textureLod(input_color, position, 0.0).rgb, 1.0);
+        const vec3 sampled = textureLod(input_color, position, 0.0).rgb;
+        color = vec4(Finite(sampled) ? sampled : vec3(0.0), 1.0);
         imageStore(next_history, ivec2(gl_FragCoord.xy), color);
         return;
     }
@@ -111,7 +124,7 @@ void main() {
                                       ivec2(0), motion_size - 1);
             const vec2 candidate = texelFetch(motion_vectors, texel, 0).rg;
             const float length_squared = dot(candidate, candidate);
-            if (length_squared > longest) {
+            if (!isnan(length_squared) && !isinf(length_squared) && length_squared > longest) {
                 longest = length_squared;
                 motion = candidate;
             }
@@ -125,7 +138,9 @@ void main() {
     // moving object has just uncovered has no motion of its own but a history of that object.
     const vec2 history_position = previous * vec2(textureSize(history, 0));
     const float moved = smoothstep(0.02, 0.25, length(motion * motion_scale * vec2(textureSize(history, 0))));
-    const float moving = max(moved, texture(history, history_position).a);
+    const float history_motion = texture(history, history_position).a;
+    const float moving =
+        isnan(history_motion) || isinf(history_motion) ? 1.0 : max(moved, history_motion);
     const float kernel = mix(kernel_scale, kernel_motion, moving);
     const float clip = mix(clip_width, clip_motion, moving);
 
@@ -137,7 +152,7 @@ void main() {
     for (int y = -1; y <= 1; ++y) {
         for (int x = -1; x <= 1; ++x) {
             const ivec2 texel = clamp(nearest + ivec2(x, y), ivec2(0), input_size - 1);
-            const vec3 sample_color = RgbToYCoCg(Compress(texelFetch(input_color, texel, 0).rgb));
+            const vec3 sample_color = RgbToYCoCg(Compress(FetchInput(texel)));
             // A Blackman-Harris-like window over the sample's distance to the output pixel.
             const vec2 distance = (vec2(texel) + 0.5 - jitter - target) * kernel;
             const float weight = exp(-2.29 * dot(distance, distance));
@@ -159,8 +174,9 @@ void main() {
     float weight = current_weight * nearest_weight;
     vec3 result = current;
     float remembered = max(moved, 0.85 * moving);
+    const vec3 history_color = SampleHistory(history_position);
     if (current_weight >= 1.0 || any(lessThan(previous, vec2(0.0))) ||
-        any(greaterThan(previous, vec2(1.0)))) {
+        any(greaterThan(previous, vec2(1.0))) || !Finite(history_color)) {
         // No usable history: the wide kernel, as a narrow one would show the input's pixels.
         vec3 wide = vec3(0.0);
         float wide_total = 0.0;
@@ -169,14 +185,14 @@ void main() {
                 const ivec2 texel = clamp(nearest + ivec2(x, y), ivec2(0), input_size - 1);
                 const vec2 distance = vec2(texel) + 0.5 - jitter - target;
                 const float wide_weight = exp(-2.29 * dot(distance, distance));
-                wide += RgbToYCoCg(Compress(texelFetch(input_color, texel, 0).rgb)) * wide_weight;
+                wide += RgbToYCoCg(Compress(FetchInput(texel))) * wide_weight;
                 wide_total += wide_weight;
             }
         }
         result = wide / wide_total;
         remembered = 1.0;
     } else {
-        const vec3 unclipped = RgbToYCoCg(Compress(SampleHistory(history_position)));
+        const vec3 unclipped = RgbToYCoCg(Compress(max(history_color, vec3(0.0))));
         const vec3 past = ClipToBox(unclipped, low, high);
         result = mix(past, current, weight);
         // A history far outside the neighbourhood means the content changed without
