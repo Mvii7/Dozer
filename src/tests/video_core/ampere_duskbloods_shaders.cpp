@@ -180,3 +180,13 @@ TEST_CASE("Ampere registers above the uniform bank are shadowed", "[video_core][
     };
     REQUIRE(std::count_if(lowered.instructions.begin(), lowered.instructions.end(), is_bank_copy) == 16);
 }
+
+TEST_CASE("Ampere LDG with a memory descriptor loads from the register address alone",
+          "[video_core][ampere]") {
+    // LDG.E R2, desc[UR4][R2.64]: UR4 holds c[0x0][0x118], a cache policy descriptor, not an
+    // offset to add to the address.
+    const auto words = Lower({{0x02027981, 0x00000004, 0x0c1e1900, 0x000ea200}});
+    REQUIRE(words.size() == 1);
+    REQUIRE((words[0] >> 52) == 0xeed);       // LDG
+    REQUIRE(((words[0] >> 8) & 0xff) == 2);   // from R2:R3
+}

@@ -1834,6 +1834,9 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
         case 0x381: case 0x981: { // LDG.E of 8 to 128 bits, register or uniform 64-bit address.
             // Sizes as Maxwell's: U8, S8, U16, S16, 32, 64, 128.
             const u32 size = insn.Bits(73, 3);
+            const bool scoped_descriptor = opcode == 0x981 && insn.words[2] == 0x0c1ebd00;
+            // Memory order 7 in bits 77-80 (Mesa NAK, SM80+) is .STRONG.GPU: a coherent load, as LDG.CG.
+            const bool strong_gpu = opcode == 0x981 && insn.Bits(77, 4) == 7;
             u32 address = insn.Bits(24, 8);
             if (size > 6 || (opcode == 0x381 && insn.Bits(32, 8)) ||
                 (size == 5 && (dest & 1)) || (size == 6 && (dest & 3)))
@@ -1846,10 +1849,17 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 // The uniform base sits where a register source would (bits 32-37).
                 const u32 uniform_address =
                     insn.Bits(38, 2) ? ~0U : uniform_register(insn.Bits(32, 6));
+                // desc[URn][Ra.64] (as Lichii): the uniform pair is a memory (cache policy)
+                // descriptor, not part of the address, and Ra the whole address.
+                const bool descriptor_address =
+                    scoped_descriptor || (insn.words[2] & ~(0x3fU | 0xe00U)) == 0x0c1e1100;
                 if ((insn.words[2] & ~(0x04000000U | 0x3fU | 0xe00U | 0xf000U)) != 0x081e0100 ||
                     uniform_address == ~0U || (uniform_address & 1))
                     return fail(index, "native global load uniform addressing mode");
-                if (address == 255) {
+                if (descriptor_address) {
+                    if ((address & 1) || address >= 246)
+                        return fail(index, "native global load register address pair");
+                } else if (address == 255) {
                     address = uniform_address;
                 } else {
                     if (insn.Bits(90, 1) && ((address & 1) || address >= 246))
@@ -1862,7 +1872,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 }
             }
             emit(base(0xeed0000000000000ULL) | (u64{address} << 8) |
-                 (u64{insn.Bits(40, 24)} << 20) | (u64{1} << 45) | (u64{size} << 48));
+                 (u64{insn.Bits(40, 24)} << 20) | (u64{1} << 45) |
+                 (u64{scoped_descriptor || strong_gpu} << 46) | (u64{size} << 48));
             break;
         }
         case 0x386: case 0x986: { // Global store of 32/64/128 bits, 64-bit address.
