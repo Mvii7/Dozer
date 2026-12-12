@@ -98,8 +98,10 @@ void ConfigureNx2Perf::Show(const Perf::Switches& switches) {
 
 void ConfigureNx2Perf::ShowSetups() {
     ui->setup_text->setText(
-        tr("Default: the fastest settings, like start-default.bat. Experimental: Reactive "
-           "Flushing instead of read traps, like start-reactive-experimental.bat. Safe: "
+        tr("Default: the fastest settings, like start-default.bat: read traps, and Reactive "
+           "Flushing for the games that need it (Yoshi and the Mysterious Book). Experimental: "
+           "Reactive Flushing instead of read traps for every game, like "
+           "start-reactive-experimental.bat. Safe: "
            "everything off, like start-safe.bat. A preset only ticks the boxes below; change "
            "any of them afterwards."));
 }

@@ -32,6 +32,7 @@
 #include "video_core/texture_cache/eviction_age.h"
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/texture_cache/samples_helper.h"
+#include "video_core/texture_cache/physical_alias.h"
 #include "video_core/texture_cache/texture_cache_base.h"
 #include "video_core/texture_cache/util.h"
 #include "video_core/nx2.h"
@@ -52,13 +53,7 @@ using VideoCore::Surface::PixelFormat;
 using VideoCore::Surface::SurfaceType;
 using namespace Common::Literals;
 
-// SynchronizeAliases walks an image's aliases only when one of them may have a newer tick
-// (ImageBase::alias_check). EDEN_NX2_ALIAS_LAZY=0 walks them on every use (for comparisons),
-// EDEN_NX2_ALIAS_LAZY=2 also checks every skip against the full walk.
-inline const bool g_nx2_alias_lazy = [] {
-    const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
-    return value == nullptr || value[0] != '0';
-}();
+// EDEN_NX2_ALIAS_LAZY: see Nx2AliasLazy (texture_cache_base.h).
 inline const bool g_nx2_alias_verify = [] {
     const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
     return value != nullptr && value[0] == '2';
@@ -184,7 +179,7 @@ TextureCache<P>::TextureCache(Runtime& runtime_, Tegra::MaxwellDeviceMemoryManag
     void(slot_samplers.insert(runtime, sampler_descriptor));
 
     LOG_INFO(HW_GPU, "Texture cache: alias checks {}",
-             !g_nx2_alias_lazy ? "full (EDEN_NX2_ALIAS_LAZY=0)"
+             !nx2_alias_lazy ? "full (EDEN_NX2_ALIAS_LAZY=0)"
              : g_nx2_alias_verify ? "lazy, verified (EDEN_NX2_ALIAS_LAZY=2)"
                                   : "lazy");
 
@@ -685,6 +680,10 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
             if (blacklist) {
                 if (view.blacklist && view.id != NULL_IMAGE_VIEW_ID) {
                     const ImageViewBase& image_view = slot_image_views[view.id];
+                    // Buffer views have no backing image.
+                    if (image_view.image_id == NULL_IMAGE_ID) {
+                        continue;
+                    }
                     auto& image = slot_images[image_view.image_id];
                     has_blacklisted |= ScaleDown(image);
                     image.scale_rating = 0;
@@ -1040,7 +1039,8 @@ bool TextureCache<P>::RescaleRenderTargets() {
             }
             check_rescale(color_buffer_id, tmp_color_images[index]);
         }
-        if (flags[Dirty::ZetaBuffer] || force) {
+        // The surface clip, which a padded depth target's size depends on, has no flag of its own.
+        if (flags[Dirty::ZetaBuffer] || force || depth_target_padded) {
             flags[Dirty::ZetaBuffer] = false;
             BindRenderTarget(&render_targets.depth_buffer_id, FindDepthBuffer());
         }
@@ -1406,10 +1406,20 @@ template <class P>
 bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
                                 const Tegra::Engines::Fermi2D::Surface& src,
                                 const Tegra::Engines::Fermi2D::Config& copy) {
+    // A deferred clear parked before this copy has to land before it: realizing it afterwards
+    // starts its clear pass after the copy and wipes what the copy wrote. That is what made
+    // Ocarina of Time draw its terrain layer over the scene (#101): the game clears the
+    // occlusion depth, blits the scene depth over it, and reads it back during the layer draw.
+    // GetFramebufferId only flushes when it creates a framebuffer, so the bug starts on the
+    // second frame. Texture cache copies bypass render passes and keep stream order here.
+    // Only when the copy proceeds: a rejected blit writes nothing and must not realize the
+    // clear ahead of the next draw that consumes it as its load-op. GetBlitImages cannot
+    // invalidate the parked clear: framebuffer removal flushes first (RemoveFramebuffers).
     const auto result = GetBlitImages(dst, src, copy);
     if (!result) {
         return false;
     }
+    runtime.FlushDeferredClear();
     const BlitImages images = *result;
     const ImageId dst_id = images.dst_id;
     const ImageId src_id = images.src_id;
@@ -1511,11 +1521,6 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
 template <class P>
 std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImageView(
     const Tegra::FramebufferConfig& config, DAddr cpu_addr) {
-    // TODO: Properly implement this
-    const auto it = page_table.find(cpu_addr >> YUZU_PAGEBITS);
-    if (it == page_table.end()) {
-        return {};
-    }
     const auto view_format = [&]() {
         switch (config.pixel_format) {
         case Service::android::PixelFormat::Rgb565:
@@ -1531,26 +1536,64 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
         }
     }();
 
-    const auto& image_map_ids = it->second;
     boost::container::small_vector<ImageId, 4> valid_image_ids;
-    for (const ImageMapId map_id : image_map_ids) {
-        const ImageMapView& map = slot_map_views[map_id];
-        const ImageBase& image = slot_images[map.image_id];
-        if (image.cpu_addr != cpu_addr) {
-            continue;
+    u32 incompatible{};
+    // The game may render the present image through another GPU mapping of the same memory: an
+    // image at another device address counts when it covers exactly that memory (port from
+    // Orchid).
+    const auto add_candidates = [&](DAddr address, bool physical_alias) {
+        const auto it = page_table.find(address >> YUZU_PAGEBITS);
+        if (it == page_table.end()) {
+            return;
         }
-        if (image.image_view_ids.empty()) {
-            continue;
-        }
-        if (!VideoCore::Surface::IsViewCompatible(image.info.format, view_format, false, true)) {
-            static u32 rejected_alias_count{};
-            if (std::getenv("EDEN_NATIVE_DRAW_DIAGNOSTICS") && rejected_alias_count++ < 8) {
-                LOG_WARNING(HW_GPU, "Ignoring incompatible framebuffer alias: address={:#x}, image={}, view={}",
-                            cpu_addr, image.info.format, view_format);
+        for (const ImageMapId map_id : it->second) {
+            const ImageMapView& map = slot_map_views[map_id];
+            const ImageBase& image = slot_images[map.image_id];
+            if (image.cpu_addr != address || image.image_view_ids.empty()) {
+                continue;
             }
-            continue;
+            if (!VideoCore::Surface::IsViewCompatible(image.info.format, view_format, false, true)) {
+                ++incompatible;
+                continue;
+            }
+            if (physical_alias) {
+                if (image.info.type != ImageType::e2D || image.info.num_samples != 1 ||
+                    True(image.flags & (ImageFlagBits::Sparse | ImageFlagBits::SparseLayers |
+                                        ImageFlagBits::Unbacked)) ||
+                    image.info.resources.levels != 1 || image.info.resources.layers != 1 ||
+                    image.info.block.width != 0 || image.info.block.depth != 0 ||
+                    !config.block_height_log2 ||
+                    image.info.block.height != *config.block_height_log2 ||
+                    image.info.tile_width_spacing != 0 || config.allocation_size == 0 ||
+                    image.guest_size_bytes != config.allocation_size ||
+                    u64{config.stride} * BytesPerBlock(view_format) !=
+                        Common::AlignUp(u64{config.width} * BytesPerBlock(view_format), u64{64}) ||
+                    image.info.size.width != config.width || image.info.size.height != config.height ||
+                    image.info.size.depth != 1 ||
+                    !IsSamePhysicalRange(cpu_addr, address, config.allocation_size, [&](DAddr value) {
+                        return value < (DAddr{1} << Tegra::MaxwellDeviceMemoryManager::AS_BITS)
+                                   ? device_memory.GetPhysicalRawAddressFromDAddr(value) : PAddr{0};
+                    })) {
+                    continue;
+                }
+            }
+            if (std::ranges::find(valid_image_ids, map.image_id) == valid_image_ids.end()) {
+                valid_image_ids.push_back(map.image_id);
+            }
         }
-        valid_image_ids.push_back(map.image_id);
+    };
+    add_candidates(cpu_addr, false);
+    const bool direct = !valid_image_ids.empty();
+    if (!direct && config.allocation_size != 0) {
+        if (const PAddr backing = device_memory.GetPhysicalRawAddressFromDAddr(cpu_addr);
+            backing != 0) {
+            Common::ScratchBuffer<u32> aliases;
+            device_memory.ApplyOpOnPAddr(backing, aliases, [&](DAddr alias) {
+                if (alias != cpu_addr) {
+                    add_candidates(alias, true);
+                }
+            });
+        }
     }
 
     const auto GetImageViewForFramebuffer = [&](ImageId image_id) {
@@ -1565,18 +1608,32 @@ std::pair<typename P::ImageView*, bool> TextureCache<P>::TryFindFramebufferImage
                               slot_images[image_id].IsRescaled());
     };
 
+    if (valid_image_ids.empty()) {
+        // The presenter then shows guest memory, which a render target the GPU keeps leaves black.
+        static std::atomic<u32> fallbacks{};
+        if (const u32 count = fallbacks.fetch_add(1, std::memory_order_relaxed);
+            count < 8 || (count & (count - 1)) == 0) {
+            LOG_WARNING(HW_GPU,
+                        "Present image at {:#x} ({}x{} {}) has no GPU image ({} incompatible), "
+                        "shown from guest memory (#{})",
+                        cpu_addr, config.width, config.height, view_format, incompatible,
+                        count + 1);
+        }
+        return {};
+    }
+    if (!direct) {
+        static std::atomic<u32> aliased{};
+        if (aliased.fetch_add(1, std::memory_order_relaxed) < 4) {
+            LOG_INFO(HW_GPU, "Present image at {:#x} found through a physical alias", cpu_addr);
+        }
+    }
     if (valid_image_ids.size() == 1) [[likely]] {
         return GetImageViewForFramebuffer(valid_image_ids.front());
     }
-
-    if (valid_image_ids.size() > 0) [[unlikely]] {
-        auto most_recent = std::ranges::max_element(valid_image_ids, [&](auto a, auto b) {
-            return slot_images[a].modification_tick < slot_images[b].modification_tick;
-        });
-        return GetImageViewForFramebuffer(*most_recent);
-    }
-
-    return {};
+    auto most_recent = std::ranges::max_element(valid_image_ids, [&](auto a, auto b) {
+        return slot_images[a].modification_tick < slot_images[b].modification_tick;
+    });
+    return GetImageViewForFramebuffer(*most_recent);
 }
 
 template <class P>
@@ -1676,7 +1733,11 @@ void TextureCache<P>::PopAsyncFlushes() {
                 download_buffer.offset -= Common::AlignUp(image.unswizzled_size_bytes, 64);
                 std::span<u8> download_span =
                     download_buffer.mapped_span.subspan(download_buffer.offset);
-                SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, download_span, swizzle_data_buffer);
+                // Written by the CPU since the download was taken: these bytes are older.
+                if (False(image.flags & ImageFlagBits::CpuModified)) {
+                    SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, download_span,
+                                 swizzle_data_buffer);
+                }
             } else {
                 const BufferDownload& buffer_info = slot_buffer_downloads[download_info.object_id];
                 std::span<u8> download_span =
@@ -1724,7 +1785,10 @@ void TextureCache<P>::PopAsyncFlushes() {
             }
             const ImageBase& image = download_info.GetImage(slot_images);
             const auto copies = FullDownloadCopies(image.info);
-            SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, download_span, swizzle_data_buffer);
+            if (False(image.flags & ImageFlagBits::CpuModified)) {
+                SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, download_span,
+                             swizzle_data_buffer);
+            }
             download_map.offset += image.unswizzled_size_bytes;
             download_span = download_span.subspan(image.unswizzled_size_bytes);
         }
@@ -2338,7 +2402,13 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config) {
         return NULL_IMAGE_VIEW_ID;
     }
     ImageBase& image = slot_images[image_id];
-    const SubresourceBase base = image.TryFindBase(config.Address()).value();
+    const std::optional<SubresourceBase> found_base = image.TryFindBase(config.Address());
+    if (!found_base) {
+        LOG_WARNING(HW_GPU, "No subresource of image {:#x} at {:#x}, dropping the view",
+                    image.gpu_addr, config.Address());
+        return NULL_IMAGE_VIEW_ID;
+    }
+    const SubresourceBase base = *found_base;
     ASSERT(base.level == 0);
     const ImageViewInfo view_info(config, base.layer);
     const ImageViewId image_view_id = FindOrEmplaceImageView(image_id, view_info);
@@ -3127,6 +3197,11 @@ ImageId TextureCache<P>::FindDMAImage(const ImageInfo& info, GPUVAddr gpu_addr) 
 template <class P>
 std::pair<u32, u32> TextureCache<P>::PrepareDmaImage(ImageId dst_id, GPUVAddr base_addr,
                                                      bool mark_as_modified) {
+    // As in BlitImage: land a parked deferred clear before the DMA write, but only when the
+    // write happens (mark_as_modified); a read-only access writes nothing.
+    if (mark_as_modified) {
+        runtime.FlushDeferredClear();
+    }
     const auto& image = slot_images[dst_id];
     const auto base = image.TryFindBase(base_addr);
     PrepareImage(dst_id, mark_as_modified, false);
@@ -3168,6 +3243,7 @@ ImageViewId TextureCache<P>::FindColorBuffer(size_t index) {
 template <class P>
 ImageViewId TextureCache<P>::FindDepthBuffer() {
     const auto& regs = maxwell3d->regs;
+    depth_target_padded = false;
     if (!regs.zeta_enable) {
         return ImageViewId{};
     }
@@ -3175,7 +3251,16 @@ ImageViewId TextureCache<P>::FindDepthBuffer() {
     if (gpu_addr == 0) {
         return ImageViewId{};
     }
-    const ImageInfo info(regs.zeta, regs.zeta_size, regs.anti_alias_samples_mode);
+    ImageInfo info(regs.zeta, regs.zeta_size, regs.anti_alias_samples_mode);
+    depth_target_padded = IsPaddedSquare(info);
+    // Ocarina of Time draws its shadow maps into depth targets padded to whole GOBs (800x793) and
+    // samples them as the square texture they are (793x793). The padding is not part of the
+    // image: the surface clip bounds rendering, so a clip inside the square never reaches it.
+    // One image then serves both, instead of two with a copy for each new size.
+    const u32 clip_right = regs.surface_clip.x.Value() + regs.surface_clip.width.Value();
+    if (depth_target_padded && clip_right <= info.size.height) {
+        info.size.width = info.size.height;
+    }
     return FindRenderTargetView(info, gpu_addr);
 }
 
@@ -3262,7 +3347,9 @@ ImageViewId TextureCache<P>::FindRenderTargetView(const ImageInfo& info, GPUVAdd
         has_deleted_images = delete_state;
     }
     if (!image_id) {
-        return NULL_IMAGE_VIEW_ID;
+        // No attachment rather than the null view: it has no render target view, and a
+        // framebuffer made with it hands the driver a null handle (AMD: access violation).
+        return ImageViewId{};
     }
     Image& image = slot_images[image_id];
     const ImageViewType view_type = RenderTargetImageViewType(info);
@@ -3444,8 +3531,16 @@ void TextureCache<P>::ForEachSparseSegment(ImageBase& image, Func&& func) {
     constexpr bool RETURNS_BOOL = std::is_same_v<FuncReturn, bool>;
     const auto segments = gpu_memory->GetSubmappedRange(image.gpu_addr, image.guest_size_bytes);
     for (const auto& [gpu_addr, size] : segments) {
-        std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
-        ASSERT(cpu_addr);
+        const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
+        if (!cpu_addr) {
+            static std::atomic<u32> logged{};
+            if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+                LOG_WARNING(HW_GPU,
+                            "Skipping sparse texture segment {:#x}+{:#x}: no device address",
+                            gpu_addr, size);
+            }
+            continue;
+        }
         if constexpr (RETURNS_BOOL) {
             if (func(gpu_addr, *cpu_addr, size)) {
                 break;
@@ -3953,6 +4048,7 @@ void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     alloc_images.erase(alloc_image_it);
     if (alloc_images.empty()) {
         image_allocs_table.erase(alloc_it);
+        slot_image_allocs.erase(alloc_id);
     }
     for (size_t c : active_channel_ids) {
         auto& channel_info = channel_storage[c];
@@ -3999,6 +4095,7 @@ void TextureCache<P>::RemoveFramebuffers(std::span<const ImageViewId> removed_vi
                 last_framebuffer_serial = 0;
             }
             sentenced_framebuffers.Push(std::move(slot_framebuffers[framebuffer_id]));
+            slot_framebuffers.erase(framebuffer_id);
             it = framebuffers.erase(it);
         } else {
             ++it;
@@ -4054,7 +4151,7 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     }
     // The aliases are now older than this image: flag them for SynchronizeAliases, once until one
     // of them walks again (ImageBase::aliases_flagged).
-    if (g_nx2_alias_lazy && !image.aliases_flagged && !image.aliased_images.empty()) {
+    if (nx2_alias_lazy && !image.aliases_flagged && !image.aliased_images.empty()) {
         image.aliases_flagged = true;
         for (const AliasedImage& alias : image.aliased_images) {
             slot_images[alias.id].alias_check = true;
@@ -4066,7 +4163,7 @@ template <class P>
 void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     boost::container::small_vector<const AliasedImage*, 8> aliased_images;
     Image& image = slot_images[image_id];
-    if (g_nx2_alias_lazy) {
+    if (nx2_alias_lazy) {
         // No alias got a newer tick since the last walk (ImageBase::alias_check): the walk would
         // find nothing to copy. EDEN_NX2_ALIAS_LAZY=2 checks that (logs a miss and walks).
         if (!image.alias_check) {
@@ -4092,7 +4189,7 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     u64 most_recent_tick = image.modification_tick;
     for (const AliasedImage& aliased : image.aliased_images) {
         ImageBase& aliased_image = slot_images[aliased.id];
-        if (g_nx2_alias_lazy) {
+        if (nx2_alias_lazy) {
             // This image's check is clear again: the alias flags it on its next modification.
             aliased_image.aliases_flagged = false;
         }
@@ -4106,7 +4203,14 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     if (aliased_images.empty()) {
         return;
     }
-    const bool can_rescale = ImageCanRescale(image);
+    bool can_rescale = ImageCanRescale(image);
+    if constexpr (requires { runtime.GetMaxScaledExtent(); }) {
+        for (const AliasedImage* const aliased : aliased_images) {
+            can_rescale &= ScaledImageFits(slot_images[aliased->id].info,
+                                           Settings::values.resolution_info,
+                                           runtime.GetMaxScaledExtent());
+        }
+    }
     if (any_rescaled) {
         if (can_rescale) {
             ScaleUp(image);
@@ -4116,7 +4220,7 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     }
     image.modification_tick = most_recent_tick;
     ++alias_syncs;
-    if (g_nx2_alias_lazy) {
+    if (nx2_alias_lazy) {
         // This image is now newer than the aliases it did not copy from: they copy from it on
         // their next use, as their full walk would.
         for (const AliasedImage& aliased : image.aliased_images) {
@@ -4283,7 +4387,8 @@ void TextureCache<P>::PrepareImageView(ImageViewId image_view_id, bool is_modifi
         return;
     }
     const ImageViewBase& image_view = slot_image_views[image_view_id];
-    if (image_view.IsBuffer()) {
+    // Views of empty descriptors point at the null image: there is nothing to upload or track.
+    if (image_view.IsBuffer() || image_view.image_id == NULL_IMAGE_ID) {
         return;
     }
     PrepareImage(image_view.image_id, is_modification, invalidate);
@@ -4298,6 +4403,8 @@ void TextureCache<P>::CopyImage(ImageId dst_id, ImageId src_id, std::vector<Imag
         // same guest data, which is uploaded from guest memory instead.
         return;
     }
+    // As in BlitImage: land a parked deferred clear before the copy overwrites the image.
+    runtime.FlushDeferredClear();
     const bool is_rescaled = True(src.flags & ImageFlagBits::Rescaled);
     if (is_rescaled) {
         ASSERT(True(dst.flags & ImageFlagBits::Rescaled));

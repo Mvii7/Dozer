@@ -27,6 +27,7 @@
 #include <ranges>
 #include "common/settings.h"
 #include "common/settings_enums.h"
+#include "video_core/renderer_vulkan/vk_gpu_ring.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
 #include "common/nx2_reflex_active.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
@@ -992,6 +993,9 @@ VkFormat Device::GetSupportedFormat(VkFormat wanted_format, VkFormatFeatureFlags
 
 void Device::ReportLoss() const {
     LOG_CRITICAL(Render_Vulkan, "Device loss occurred!");
+    LOG_CRITICAL(Render_Vulkan,
+                 "Last recorded GPU work (t=tick D draw vs ps w h fmt, C dispatch key 0 grid):{}",
+                 GpuWorkRing::DumpRecentIfEnabled());
 
     // Wait for the log to flush and for Nsight Aftermath to dump the results
     std::this_thread::sleep_for(std::chrono::seconds{15});

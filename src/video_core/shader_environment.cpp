@@ -80,6 +80,10 @@ static Shader::TextureType ConvertTextureType(const Tegra::Texture::TICEntry& en
 }
 
 static Shader::TexturePixelFormat ConvertTexturePixelFormat(const Tegra::Texture::TICEntry& entry) {
+    if (entry.HasNoFormat()) {
+        // The texture cache binds the null view for it (IsValidEntry), an RGBA8 texture.
+        return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
+    }
     return static_cast<Shader::TexturePixelFormat>(
         PixelFormatFromTextureInfo(entry.format, entry.r_type, entry.g_type, entry.b_type,
                                    entry.a_type, entry.srgb_conversion));
@@ -175,6 +179,10 @@ u32 GenericEnvironment::TranslateProgramAddress(u32 address) const {
     if (native_source_size || Shader::Ampere::HasNativeAddressMap(code))
         throw Shader::RuntimeError("Invalid native indirect branch address {:#x}", address);
     return address;
+}
+
+bool GenericEnvironment::HasNativeInstructions() const {
+    return native_source_size || Shader::Ampere::HasNativeAddressMap(code);
 }
 
 std::optional<u64> GenericEnvironment::Analyze() {
@@ -347,9 +355,9 @@ Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr, 
 namespace {
 
 // Reads a native program a 4 KiB page at a time instead of one 16-byte instruction at a time.
-// The reads do not flush the GPU caches first (ReadBlockUnsafe): the previous per-instruction
-// ReadBlock did, once per instruction. An instruction that is not inside a fully mapped page is
-// left to the caller.
+// Each page is read with ReadBlock, so GPU-written code is flushed first, once per page instead
+// of once per instruction. An instruction that is not inside a fully mapped page is left to the
+// caller.
 class NativeInstructionReader {
 public:
     using Instruction = Shader::Ampere::Instruction;
@@ -384,7 +392,7 @@ private:
         page_begin = address;
         page_end = address;
         if (length >= sizeof(Instruction) && gpu_memory.IsFullyMappedRange(address, length)) {
-            gpu_memory.ReadBlockUnsafe(address, page.data(), length);
+            gpu_memory.ReadBlock(address, page.data(), length);
             page_end = next_page;
         }
     }
@@ -438,7 +446,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
                 if (!native.empty()) break;
                 throw Shader::RuntimeError("Unmapped native shader instruction at {:#x}", address);
             }
-            gpu_memory->ReadBlockUnsafe(address, &instruction, sizeof(instruction));
+            gpu_memory->ReadBlock(address, &instruction, sizeof(instruction));
         }
         native.push_back(instruction);
         const auto status = capture.Observe(instruction, index);
@@ -541,6 +549,15 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
             "Native shader at {:#x}, instruction {:#x}: {} [op {:03x} {:08x} {:08x} {:08x} {:08x}]",
             program_base, lowered.error_offset, lowered.error, words[0] & 0xfff, words[0],
             words[1], words[2], words[3]);
+    }
+    // Yoshi and the Mysterious Book's upscaler network smears with the HMMA emulation, and after a
+    // pause one of its pipelines never finished building (black screen). Take the upscale
+    // stand-in as with EDEN_NX2_TENSOR=off; setting EDEN_NX2_TENSOR runs the network.
+    if (lowered.matrix_multiply && std::getenv("EDEN_NX2_TENSOR") == nullptr &&
+        Settings::GetCurrentProgramID() == Settings::YoshiMysteriousBookProgramID) {
+        throw Shader::RuntimeError("Native shader at {:#x}: native matrix multiply (upscale stand-in "
+                                   "for this title)",
+                                   program_base);
     }
     VideoCommon::ApplyMkwZeroDepthFallback(native, lowered);
     auto result = std::make_shared<LoweredNativeCode>();
@@ -924,6 +941,10 @@ u32 FileEnvironment::TranslateProgramAddress(u32 address) const {
     if (Shader::Ampere::HasNativeAddressMap(code))
         throw Shader::RuntimeError("Invalid cached native indirect branch address {:#x}", address);
     return address;
+}
+
+bool FileEnvironment::HasNativeInstructions() const {
+    return Shader::Ampere::HasNativeAddressMap(code);
 }
 
 u64 FileEnvironment::ReadInstruction(u32 address) {

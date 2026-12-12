@@ -1,6 +1,6 @@
 @echo off
 setlocal DisableDelayedExpansion
-rem Dozer - DEFAULT: the fastest settings, read traps on, reactive flushing off. Bananza: low foliage.
+rem Dozer - DEFAULT: the fastest settings, read traps on; reactive flushing only for games that need it. Bananza: low foliage.
 rem Dozer launcher for dozer-cli.exe (Dozer's program without menus).
 rem Put this file next to dozer-cli.exe.
 rem Start: put your game (.nsp .xci .nsz .xcz .nup .nx) in the Games folder next to this file and double-click
@@ -220,20 +220,14 @@ echo            the menu program (dozer.exe) are used.
 :sdlready
 if not defined FRESH goto checkrx
 set "NX2_INI=%SDL%"
-set "NX2_SET=use_reactive_flushing\default=false|use_reactive_flushing=false"
+set "NX2_SET=use_reactive_flushing\default=false|use_reactive_flushing=true"
 call :psset
 if errorlevel 1 goto checkrx
-echo  [Dozer] Reactive flushing off in the new copy (the measured setup).
+echo  [Dozer] Reactive flushing on in the new copy: only games that need it use it, the others read traps.
 exit /b 0
 :checkrx
-set "NX2_INI=%SDL%"
-set "NX2_MODE=check"
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%HERE%dozer-config.ps1"
-rem exit code 42 = reactive flushing on; anything else (0, or PowerShell not found) = no note
-if errorlevel 43 exit /b 0
-if not errorlevel 42 exit /b 0
-echo  [Dozer] Note: reactive flushing is on in your sdl2-config.ini; this launcher was measured with
-echo            it off. The file was not changed.
+rem An existing sdl2-config.ini is left as it is: with reactive flushing off there, every game
+rem uses read traps, Yoshi and the Mysterious Book too (its textures can flash).
 exit /b 0
 :noini
 echo.

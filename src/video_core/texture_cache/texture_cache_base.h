@@ -7,6 +7,7 @@
 #pragma once
 
 #include <atomic>
+#include <cstdlib>
 #include <deque>
 #include <limits>
 #include <map>
@@ -26,6 +27,7 @@
 #include <queue>
 
 #include "common/common_types.h"
+#include "common/settings.h"
 #include "common/spin_recursive_mutex.h"
 #include "common/hash.h"
 #include "common/literals.h"
@@ -57,6 +59,21 @@ struct ChannelState;
 } // namespace Tegra
 
 namespace VideoCommon {
+
+// SynchronizeAliases walks an image's aliases only when one of them may have a newer tick
+// (ImageBase::alias_check). EDEN_NX2_ALIAS_LAZY=0 walks them on every use (for comparisons),
+// EDEN_NX2_ALIAS_LAZY=2 also checks every skip against the full walk. Unset, Yoshi and the
+// Mysterious Book walks them on every use: its book flashed white with the lazy walk and not
+// without it (with reactive flushing; with read traps it still flashes). The cause is a timing
+// race not found yet (=2 logged no miss and hid it too; see dist/nx2_switches.txt for what was
+// ruled out). Add a title here if it shows the same.
+inline bool Nx2AliasLazy() {
+    const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
+    if (value != nullptr) {
+        return value[0] != '0';
+    }
+    return Settings::GetCurrentProgramID() != Settings::YoshiMysteriousBookProgramID;
+}
 
 using Tegra::Texture::TICEntry;
 using Tegra::Texture::TSCEntry;
@@ -679,6 +696,8 @@ private:
 
     bool has_deleted_images = false;
     bool is_rescaling = false;
+    /// The bound depth target is wider than tall by padding only (see FindDepthBuffer).
+    bool depth_target_padded = false;
     u64 total_used_memory = 0;
     u64 minimum_memory;
     u64 expected_memory;
@@ -734,6 +753,8 @@ private:
     u64 frame_tick = 0;
     /// EDEN_NX2_READ_LATCH_AGE (0: off; nx2_reactive_flush.h)
     const u64 read_latch_age = Nx2Reactive::ReadLatchAge();
+    /// Nx2AliasLazy, read when the cache is made (the title is known by then)
+    const bool nx2_alias_lazy = Nx2AliasLazy();
     /// EDEN_NX2_RX_NO_RT_LATCH (diagnostic: CPU reads latch no image)
     const bool no_rt_latch = Nx2Reactive::NoRtLatch();
     /// EDEN_NX2_RX_MASKED_TARGETS: a draw marks only the render targets it can write
@@ -774,7 +795,7 @@ private:
     std::vector<std::unique_ptr<AsyncDecodeContext>> async_decodes;
 
     std::deque<PendingUnswizzle> unswizzle_queue;
-    u8 current_unswizzle_frame;
+    u8 current_unswizzle_frame{};
 
     // Join caching
     boost::container::small_vector<ImageId, 4> join_overlap_ids;

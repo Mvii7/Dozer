@@ -262,14 +262,27 @@ TEST_CASE("Nx2PerfSettings: setups fill in the launchers' boxes", "[core]") {
         REQUIRE(!Apply(setup, mine).dk_dyn);
         REQUIRE(!Apply(setup, mine).mkw_dyn);
     }
-    // Reactive Flushing: Default off, Experimental on, Safe leaves it.
-    REQUIRE(ReactiveFlushing(Setup::Default) == false);
+    // Reactive Flushing: Default and Experimental on, Safe leaves it.
+    REQUIRE(ReactiveFlushing(Setup::Default) == true);
     REQUIRE(ReactiveFlushing(Setup::Experimental) == true);
     REQUIRE(!ReactiveFlushing(Setup::Safe).has_value());
     // Barrier feedback loops: on with Experimental (it needs them), the others leave it.
     REQUIRE(BarrierFeedbackLoops(Setup::Experimental) == true);
     REQUIRE(!BarrierFeedbackLoops(Setup::Default).has_value());
     REQUIRE(!BarrierFeedbackLoops(Setup::Safe).has_value());
+}
+
+TEST_CASE("Nx2PerfSettings: Reactive Flushing only for the games that need it", "[core]") {
+    constexpr u64 yoshi = Settings::YoshiMysteriousBookProgramID;
+    constexpr u64 bananza = Loader::Nx2DkDynamicFps::ProgramId;
+    // With read traps on, only a listed game keeps Reactive Flushing.
+    REQUIRE(ReactiveFlushingFor(yoshi, true, true));
+    REQUIRE(!ReactiveFlushingFor(bananza, true, true));
+    REQUIRE(!ReactiveFlushingFor(0, true, true));
+    // With read traps off, every game has it; with the setting off, none.
+    REQUIRE(ReactiveFlushingFor(bananza, true, false));
+    REQUIRE(!ReactiveFlushingFor(yoshi, false, true));
+    REQUIRE(!ReactiveFlushingFor(yoshi, false, false));
 }
 
 TEST_CASE("Nx2PerfSettings: setups set the launchers' variables", "[core]") {

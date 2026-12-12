@@ -22,6 +22,32 @@
 #EDEN_NX2_INLINE_DEFER=0
 #EDEN_NX2_SPLIT_SKIP=1
 #EDEN_NX2_AUTO_STUB=1
+# ORDERED_READS: a guest CPU read flushes only after the GPU work queued before it. On for Yoshi
+# and the Mysterious Book only; =1 on for every title, =0 off.
+#EDEN_NX2_ORDERED_READS=0
+# SYNC_MOVIE_SUBMITS (on; =0 off): while a video plays, Yoshi and the Mysterious Book's GPU
+# submissions run synchronously (Eglantine #976).
+#EDEN_NX2_SYNC_MOVIE_SUBMITS=0
+# TENSOR: unset, Yoshi and the Mysterious Book takes the upscale stand-in for its tensor (HMMA)
+# programs, which smeared when emulated, and other titles emulate them. =off (or =0) takes the
+# stand-in in every title; =stub and =unguarded are the lowering's other modes; any other value
+# emulates them in Yoshi too.
+#EDEN_NX2_TENSOR=off
+# REJECT_RECHECK (on; =0 off): a rejected native shader is looked at again when its bytes change
+# (Yoshi binds programs before it has finished writing them).
+#EDEN_NX2_REJECT_RECHECK=0
+# PB_SNAPSHOT (on; =0 off): command lists run from the words as submitted, not from memory the
+# game may already be refilling.
+#EDEN_NX2_PB_SNAPSHOT=0
+# FLUSH_COALESCE (on; =0 off): adjacent device pages of a GPU range are flushed together.
+#EDEN_NX2_FLUSH_COALESCE=0
+# HOISTED_CALL=1 (off): the shader lowering looks further back for a CALL's return-address move.
+#EDEN_NX2_HOISTED_CALL=1
+# Diagnostics. SYNC_DISPATCH=1: each compute dispatch is submitted on its own GPU tick.
+# WORK_RING=1: the last draws and dispatches are recorded, and a stalled GPU tick or a device
+# loss logs them.
+#EDEN_NX2_SYNC_DISPATCH=1
+#EDEN_NX2_WORK_RING=1
 # UNDEF_ZERO: shader registers read before any write are zero instead of OpUndef (zero is what
 # NVIDIA gives; AMD showed garbage, e.g. green patches near glowing objects). On for AMD drivers
 # only; =1 forces it on for every GPU, =0 turns it off.
@@ -273,6 +299,14 @@
 #EDEN_NX2_INLINE_FIX=0
 #EDEN_NX2_TOUCH_SKIP=0
 #EDEN_NX2_TEX_TOUCH_SKIP=0
+# ALIAS_LAZY=0: walk an image's aliases on every use instead of only when one may be newer.
+# Off by default for Yoshi and the Mysterious Book, whose book flashed white with it on; =1
+# turns it back on there. Try =0 in another game that flashes white or shows stale textures
+# where textures overlap in memory. Yoshi needs reactive flushing too: with read traps it still
+# flashes, and not from stale CPU reads (TRAP_CHECK=3 found none while it flashed; read traps on
+# images did not help). The cause is a timing race not found yet: =2 (checks every
+# skip, real environment only) logged no missed alias and still hid it, and turning off
+# SPLIT, BACK_STAGES, ORDERED_READS, ACQUIRE_PEEK or RX_RT_FIT did not.
 #EDEN_NX2_ALIAS_LAZY=0
 #EDEN_NX2_USAGE_SKIP=0
 #EDEN_NX2_USAGE_RESET_SKIP=0
@@ -457,6 +491,9 @@
 # reactive flushing are both off. With reactive flushing on they do nothing. 0 turns them off.
 # Performance and Quality leave this unset; Experimental and Safe set 0
 # (start-reactive-experimental.bat, start-safe.bat). With Bananza's foliage off, on is faster.
+# With this on and reactive flushing on (Default), only the games that need reactive flushing
+# keep it (Yoshi and the Mysterious Book, core/nx2_perf_settings.h ReactiveFlushingGames); the
+# others run with read traps. Set 0 for reactive flushing in every game.
 #EDEN_NX2_READ_TRAPS=0
 # READ_TRAP_BUDGET_US=<n> (test switch; unset or 0: off): with read traps, reads of GPU-written
 # buffer memory wait for its data at most n microseconds in each 1/60 s; past that a read goes on
