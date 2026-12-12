@@ -17,6 +17,7 @@
 #include "audio_core/sink/sink_stream.h"
 #include "common/common_types.h"
 #include "common/fixed_point.h"
+#include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -56,7 +57,12 @@ void SinkStream::AppendBuffer(SinkBuffer& buffer, std::span<s16> samples) {
         const double rate = static_cast<double>(supply_frames) /
                             std::chrono::duration<double>(elapsed).count();
         const double need = std::clamp(static_cast<double>(TargetSampleRate) / rate, 1.0, 1.5);
+        const double previous_ratio = stretch_ratio;
         stretch_ratio = need < 1.01 ? 1.0 : (stretch_ratio * 0.5 + need * 0.5);
+        if ((previous_ratio > 1.0) != (stretch_ratio > 1.0)) {
+            LOG_INFO(Audio_Sink, "stream {}: guest supplies {:.0f} frames/s, stretch {}", name, rate,
+                     stretch_ratio > 1.0 ? "on" : "off");
+        }
         calm_windows = need < 1.01 ? calm_windows + 1 : 0;
         supply_start = now;
         supply_frames = 0;
