@@ -2008,6 +2008,21 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
     if (ClearVolumeSlices(framebuffer, base_array_layer, layer_count)) {
         return;
     }
+    if (base_array_layer + layer_count > framebuffer->Layers()) {
+        // Layers past the framebuffer's are left as they were: their old contents stay
+        static u32 reported{};
+        if (reported++ < 32) {
+            const u32 rt = (std::min)(regs.clear_surface.RT.Value(), u32{Maxwell::NumRenderTargets - 1});
+            LOG_WARNING(Render_Vulkan,
+                        "Clear of layers {}-{} reaches past the framebuffer's {}: rt{} {:#x} "
+                        "{}x{} depth {} format {:#x}, surface {:#x}, colour {} {} {} {}",
+                        base_array_layer, base_array_layer + layer_count - 1,
+                        framebuffer->Layers(), rt, regs.rt[rt].Address(), regs.rt[rt].width,
+                        regs.rt[rt].height, regs.rt[rt].depth, static_cast<u32>(regs.rt[rt].format),
+                        regs.clear_surface.raw, regs.clear_color[0], regs.clear_color[1],
+                        regs.clear_color[2], regs.clear_color[3]);
+        }
+    }
     if (base_array_layer >= framebuffer->Layers() || layer_count == 0) {
         return;
     }
