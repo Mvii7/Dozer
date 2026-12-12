@@ -90,6 +90,12 @@ inline const int g_nx2_sync_skip_mode = [] {
     const char* value = std::getenv("EDEN_NX2_SYNC_SKIP");
     return value == nullptr ? 1 : (value[0] == '0' ? 0 : (value[0] == '2' ? 2 : 1));
 }();
+/// EDEN_NX2_SYNC_REGIONS=0: ForEachUploadRange visits every 4 MiB region of the range, as before,
+/// instead of only those MemoryTrackerBase::maybe_cpu_dirty marks.
+inline const bool g_nx2_sync_regions = [] {
+    const char* value = std::getenv("EDEN_NX2_SYNC_REGIONS");
+    return value == nullptr || value[0] != '0';
+}();
 /// EDEN_NX2_SYNC_EXACT=0: MayHaveCpuDirtyWords tests whole words only, as before.
 inline const bool g_nx2_sync_exact = [] {
     const char* value = std::getenv("EDEN_NX2_SYNC_EXACT");

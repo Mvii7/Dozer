@@ -32,7 +32,9 @@ class MemoryTrackerBase {
     using Manager = WordManager<DeviceTracker, WORDS_STACK_NEEDED, HIGHER_PAGE_SIZE>;
 
 public:
-    MemoryTrackerBase(DeviceTracker& device_tracker_) : device_tracker{&device_tracker_} {}
+    MemoryTrackerBase(DeviceTracker& device_tracker_) : device_tracker{&device_tracker_} {
+        maybe_cpu_dirty.fill(~u64{0});
+    }
     ~MemoryTrackerBase() = default;
 
     /// Returns the inclusive CPU modified range in a begin end pair
@@ -106,7 +108,7 @@ public:
     void MarkRegionAsCpuModified(VAddr dirty_cpu_addr, u64 query_size) {
         ++cpu_set_epoch;
         IteratePages<true>(dirty_cpu_addr, query_size, [this](Manager* manager, u64 offset, size_t size) {
-            manager->cpu_set_stamp = cpu_set_epoch;
+            Stamp(manager);
             manager->ChangeRegionState(Type::CPU, true, manager->cpu_addr + offset, size);
         });
     }
@@ -117,7 +119,7 @@ public:
     void MarkRegionAsWrittenTracked(VAddr dirty_cpu_addr, u64 query_size) {
         ++cpu_set_epoch;
         IteratePages<true>(dirty_cpu_addr, query_size, [this](Manager* manager, u64 offset, size_t size) {
-            manager->cpu_set_stamp = cpu_set_epoch;
+            Stamp(manager);
             manager->MarkWrittenTracked(manager->cpu_addr + offset, size);
         });
     }
@@ -163,7 +165,7 @@ public:
         ++cpu_set_epoch;
         IteratePages<true>(dirty_cpu_addr, query_size, [this](Manager* manager, u64 offset, size_t size) {
             const VAddr cpu_address = manager->cpu_addr + offset;
-            manager->cpu_set_stamp = cpu_set_epoch;
+            Stamp(manager);
             manager->ChangeRegionState(Type::CachedCPU, true, cpu_address, size);
             cached_pages.insert(u32(cpu_address >> HIGHER_PAGE_BITS));
         });
@@ -173,7 +175,7 @@ public:
     void FlushCachedWrites(VAddr query_cpu_addr, u64 query_size) noexcept {
         ++cpu_set_epoch;
         IteratePages<false>(query_cpu_addr, query_size, [this](Manager* manager, [[maybe_unused]] u64 offset, [[maybe_unused]] size_t size) {
-            manager->cpu_set_stamp = cpu_set_epoch;
+            Stamp(manager);
             manager->FlushCachedWrites();
         });
     }
@@ -181,7 +183,7 @@ public:
     void FlushCachedWrites() noexcept {
         ++cpu_set_epoch;
         for (auto id : cached_pages) {
-            top_tier[id]->cpu_set_stamp = cpu_set_epoch;
+            Stamp(top_tier[id]);
             top_tier[id]->FlushCachedWrites();
         }
         cached_pages.clear();
@@ -190,13 +192,42 @@ public:
     /// Call 'func' for each CPU modified range and unmark those pages as CPU modified
     template <typename Func>
     void ForEachUploadRange(VAddr query_cpu_range, u64 query_size, Func&& func) {
-        IteratePages<true>(query_cpu_range, query_size, [&func](Manager* manager, u64 offset, size_t size) {
+        const auto visit = [this, &func](Manager* manager, u64 offset, size_t size) {
             // EDEN_NX2_SYNC_SKIP: no call when no covered word can hold CPU or Untracked bits.
-            if (!manager->MayHaveCpuDirtyWords(offset, size)) {
-                return;
+            if (manager->MayHaveCpuDirtyWords(offset, size)) {
+                manager->ForEachModifiedRange(Type::CPU, true, manager->cpu_addr + offset, size,
+                                              func);
             }
-            manager->ForEachModifiedRange(Type::CPU, true, manager->cpu_addr + offset, size, func);
-        });
+            if (Manager::num_words <= 64 && manager->cpu_dirty_words == 0) {
+                const size_t index = static_cast<size_t>(manager->cpu_addr >> HIGHER_PAGE_BITS);
+                maybe_cpu_dirty[index / 64] &= ~(u64{1} << (index % 64));
+            }
+        };
+        const u64 query_end = query_cpu_range + query_size;
+        const size_t last = static_cast<size_t>((query_end - 1) >> HIGHER_PAGE_BITS);
+        if (!g_nx2_sync_regions || query_size == 0 || last >= NUM_HIGH_PAGES) {
+            IteratePages<true>(query_cpu_range, query_size, visit);
+            return;
+        }
+        // EDEN_NX2_SYNC_REGIONS: only the regions that may hold CPU or Untracked bits. A table
+        // binding spans ~256 of them, and a synchronization the memo could not skip walked them
+        // all for the one or two written since.
+        size_t index = static_cast<size_t>(query_cpu_range >> HIGHER_PAGE_BITS);
+        while (index <= last) {
+            const u64 bits = maybe_cpu_dirty[index / 64] >> (index % 64);
+            if (bits == 0) {
+                index = (index / 64 + 1) * 64;
+                continue;
+            }
+            index += static_cast<size_t>(std::countr_zero(bits));
+            if (index > last) {
+                break;
+            }
+            const VAddr begin = (std::max)(query_cpu_range, VAddr{index} << HIGHER_PAGE_BITS);
+            const VAddr end = (std::min)(query_end, VAddr{index + 1} << HIGHER_PAGE_BITS);
+            IteratePages<true>(begin, end - begin, visit);
+            ++index;
+        }
     }
 
     /// Call 'func' for each GPU modified range and unmark those pages as GPU modified
@@ -292,7 +323,8 @@ private:
     void CreateRegion(std::size_t page_index) {
         const VAddr base_cpu_addr = page_index << HIGHER_PAGE_BITS;
         top_tier[page_index] = GetNewManager(base_cpu_addr);
-        top_tier[page_index]->cpu_set_stamp = ++cpu_set_epoch;
+        ++cpu_set_epoch;
+        Stamp(top_tier[page_index]);
     }
 
     Manager* GetNewManager(VAddr base_cpu_address) {
@@ -310,7 +342,17 @@ private:
         return new_manager;
     }
 
+    /// Stamps a region a call that may set CPU, CachedCPU or Untracked bits visits (CpuSetEpoch).
+    void Stamp(Manager* manager) noexcept {
+        manager->cpu_set_stamp = cpu_set_epoch;
+        const size_t index = static_cast<size_t>(manager->cpu_addr >> HIGHER_PAGE_BITS);
+        maybe_cpu_dirty[index / 64] |= u64{1} << (index % 64);
+    }
+
     std::array<Manager*, NUM_HIGH_PAGES> top_tier{};
+    /// EDEN_NX2_SYNC_REGIONS: bit i is clear only while region i exists and holds no CPU or
+    /// Untracked bit (Stamp sets it, ForEachUploadRange clears it on a clean region).
+    std::array<u64, NUM_HIGH_PAGES / 64> maybe_cpu_dirty{};
     std::deque<std::array<Manager, MANAGER_POOL_SIZE>> manager_pool;
     std::deque<Manager*> free_managers;
     ::Common::unordered_set<u32> cached_pages;

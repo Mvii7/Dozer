@@ -3054,8 +3054,13 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
     }
     Nx2Profile::Add(Nx2Profile::Counter::VertexMemoMisses, 1);
     if (!gpu_memory->IsWithinGPUAddressRange(gpu_addr_end) || size >= 64_MiB) {
+        // A native stream can name a whole pool (64 MiB and more): the page walk took ~100 ms a
+        // second of the memory stage in The Duskbloods. Its answer from the storage buffers' index.
         Nx2Profile::Add(Nx2Profile::Counter::VertexWalks, 1);
-        size = static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr_begin, size));
+        size = static_cast<u32>(continuous_runs.Query(
+            gpu_memory->GetID(), gpu_memory->MappingEpoch(), gpu_addr_begin, size,
+            [&](u64 addr, u64 length) { return u64{gpu_memory->MaxContinuousRange(addr, length)}; },
+            [&](u64 addr) { return gpu_memory->GpuToCpuAddress(addr); }));
     }
     const BufferId buffer_id = FindBuffer(*device_addr, size, false);
     const Binding binding{
