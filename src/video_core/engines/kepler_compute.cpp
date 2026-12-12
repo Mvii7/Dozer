@@ -1165,14 +1165,32 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     const auto surface = [&](const Texture::TICEntry& tic) {
         return BlitSurface(tic, *BlitFormat(tic.format));
     };
+    // The Duskbloods' motion target is as large as its render region can be, and that is also the
+    // DLSS output's size: 1920x1080 docked, 1536x864 in handheld, where a later pass scales the
+    // top-left 1536x864 of the output to the 1080p panel; filling all of the output showed
+    // handheld zoomed into the top-left corner.
+    std::optional<std::array<u32, 2>> output_region;
+    if (region) {
+        if (dlss_prepass && dlss_prepass->motion) {
+            dlss_motion_size = {dlss_prepass->motion->Width(), dlss_prepass->motion->Height()};
+        }
+        const auto [motion_width, motion_height] = dlss_motion_size;
+        if (motion_width >= region->first && motion_height >= region->second &&
+            (motion_width < output->Width() || motion_height < output->Height()) &&
+            motion_width <= output->Width() && motion_height <= output->Height()) {
+            output_region = dlss_motion_size;
+        }
+    }
+    const u32 output_width = output_region ? (*output_region)[0] : output->Width();
+    const u32 output_height = output_region ? (*output_region)[1] : output->Height();
     const Fermi2D::Config config{
         .operation = Fermi2D::Operation::SrcCopy,
         .filter = Fermi2D::Filter::Bilinear,
         .must_accelerate = true,
         .dst_x0 = 0,
         .dst_y0 = 0,
-        .dst_x1 = static_cast<s32>(output->Width()),
-        .dst_y1 = static_cast<s32>(output->Height()),
+        .dst_x1 = static_cast<s32>(output_width),
+        .dst_y1 = static_cast<s32>(output_height),
         .src_x0 = 0,
         .src_y0 = 0,
         .src_x1 = static_cast<s32>(region ? region->first : input->Width()),
@@ -1258,18 +1276,19 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
                                     ? BlitSurface(*prepass->motion, RTFormat::R16G16_FLOAT)
                                     : Fermi2D::Surface{};
             // The motion vectors are in output pixels and point to the previous position.
-            const std::array motion_scale{1.0f / static_cast<f32>(output->Width()),
-                                          1.0f / static_cast<f32>(output->Height())};
+            const std::array motion_scale{1.0f / static_cast<f32>(output_width),
+                                          1.0f / static_cast<f32>(output_height)};
             const std::array jitter = prepass && prepass->jitter ? *prepass->jitter
                                                                  : std::array{0.0f, 0.0f};
             temporal = use_history &&
                        rasterizer->AccelerateTemporalUpscale(source, surface(*output), motion,
                                                              jitter, motion_scale, true,
-                                                             std::array{width, height});
+                                                             std::array{width, height},
+                                                             output_region);
             if (!temporal) {
                 temporal = rasterizer->AccelerateTemporalUpscale(
                     source, surface(*output), Fermi2D::Surface{}, jitter, {0.0f, 0.0f}, false,
-                    std::array{width, height});
+                    std::array{width, height}, output_region);
             }
             // The sizes change with the docked mode; logged on each change, with this region.
             const u64 sizes = (u64{input->Width()} << 48) | (u64{input->Height()} << 32) |
@@ -1280,11 +1299,18 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
                                         : 0;
             if (static std::pair<u64, u32> last{}; std::pair{sizes, motion_size} != last) {
                 last = {sizes, motion_size};
+                std::string words;
+                for (u32 offset = 0x380; offset < 0x3c0 && offset + 4 <= cbuf.size.Value();
+                     offset += 4) {
+                    words += fmt::format(" {:x}", memory_manager.Read<u32>(cbuf_address + offset));
+                }
                 LOG_INFO(HW_GPU,
-                         "Duskbloods upscale: region {}x{} of {}x{} to {}x{}, motion {}x{}, {}",
-                         width, height, input->Width(), input->Height(), output->Width(),
-                         output->Height(), motion_size >> 16, motion_size & 0xffff,
-                         temporal ? (use_history ? "temporal" : "no history") : "blit");
+                         "Duskbloods upscale: region {}x{} of {}x{} to {}x{} of {}x{}, motion "
+                         "{}x{}, {}; bank 0 +0x380:{}",
+                         width, height, input->Width(), input->Height(), output_width,
+                         output_height, output->Width(), output->Height(), motion_size >> 16,
+                         motion_size & 0xffff,
+                         temporal ? (use_history ? "temporal" : "no history") : "blit", words);
             }
             if (static bool reported{}; !reported && (!temporal || !use_history)) {
                 reported = true;

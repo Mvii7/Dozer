@@ -92,11 +92,12 @@ public:
                    Tegra::Engines::Fermi2D::Operation operation);
 
     /// Stands in for a DLSS evaluation: temporal upscale of input_color (render_size on the host)
-    /// into dst. False when dst cannot take it.
+    /// into dst, or into its top-left output_size (host pixels). False when dst cannot take it.
     bool TemporalUpscale(Framebuffer* dst_framebuffer, ImageView& dst, ImageView& input_color,
                          ImageView& motion_vectors, std::array<u32, 2> render_size,
                          std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
-                         bool use_history);
+                         bool use_history,
+                         std::optional<std::array<u32, 2>> output_size = std::nullopt);
 
     void CopyImage(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
 

@@ -377,7 +377,8 @@ public:
                          const Tegra::Engines::Fermi2D::Surface& motion_vectors,
                          std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
                          bool use_history,
-                         std::optional<std::array<u32, 2>> render_region = std::nullopt);
+                         std::optional<std::array<u32, 2>> render_region = std::nullopt,
+                         std::optional<std::array<u32, 2>> output_region = std::nullopt);
 
     /// Try to find a cached image view in the given CPU address
     [[nodiscard]] std::pair<ImageView*, bool> TryFindFramebufferImageView(

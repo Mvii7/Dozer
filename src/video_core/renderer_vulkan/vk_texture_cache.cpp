@@ -1677,7 +1677,8 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
                                           ImageView& input_color, ImageView& motion_vectors,
                                           std::array<u32, 2> render_size,
                                           std::array<f32, 2> jitter,
-                                          std::array<f32, 2> motion_scale, bool use_history) {
+                                          std::array<f32, 2> motion_scale, bool use_history,
+                                          std::optional<std::array<u32, 2>> output_size) {
     // How the DLSS output was drawn, logged when that changes. A rejection is not logged: the
     // caller may retry without history, and the retry reports what drew.
     const auto report = [this](std::string_view backend, std::string_view reason) {
@@ -1719,7 +1720,15 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
         return view_extent && requested[0] <= (*view_extent)[0] &&
                requested[1] <= (*view_extent)[1];
     };
-    const VkExtent2D output_extent = dst_framebuffer->RenderArea();
+    const VkExtent2D render_area = dst_framebuffer->RenderArea();
+    if (output_size && ((*output_size)[0] == 0 || (*output_size)[1] == 0 ||
+                        (*output_size)[0] > render_area.width ||
+                        (*output_size)[1] > render_area.height)) {
+        return declined("output region does not fit the output");
+    }
+    // The part of the output drawn: all of it, or its top-left output_size.
+    const VkExtent2D output_extent =
+        output_size ? VkExtent2D{(*output_size)[0], (*output_size)[1]} : render_area;
     if (!plain(dst) || !plain(input_color)) {
         return declined("input or output is not a plain 2D view");
     }
@@ -1750,8 +1759,8 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
     }
     const VkFormat format =
         MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, false, dst.format).format;
-    // The framebuffer's area is the output's size on the host (scaled with resolution scaling).
-    const VkExtent2D extent = dst_framebuffer->RenderArea();
+    // The part of the output drawn, on the host (scaled with resolution scaling).
+    const VkExtent2D extent = output_extent;
     // The history is kept at half-float precision: in the output's format (B10G11R11 here, 5-6
     // mantissa bits) a frame's small share of the blend rounded away, so the history never
     // converged on the detail the jittered frames add.

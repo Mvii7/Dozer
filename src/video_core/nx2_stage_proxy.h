@@ -96,7 +96,8 @@ public:
         const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
         const Tegra::Engines::Fermi2D::Surface& motion_vectors, std::array<f32, 2> jitter,
         std::array<f32, 2> motion_scale, bool use_history,
-        std::optional<std::array<u32, 2>> render_region) override;
+        std::optional<std::array<u32, 2>> render_region,
+        std::optional<std::array<u32, 2>> output_region) override;
     [[nodiscard]] Tegra::Engines::AccelerateDMAInterface& AccessAccelerateDMA() override;
     void AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
                                   std::span<const u8> memory) override;

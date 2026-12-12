@@ -290,6 +290,9 @@ private:
         std::optional<Texture::TICEntry> motion;
     };
     std::optional<DlssPrepass> dlss_prepass;
+    /// The size of the last prepass's motion target, the DLSS output's size (see
+    /// UpscaleInsteadOfNativeProgram).
+    std::array<u32, 2> dlss_motion_size{};
     const std::pair<std::vector<u32>, std::vector<u32>>& NativeImageHandles(GPUVAddr program);
     bool UpscaleBySizes(const NativeQmdScheduler::Descriptor& qmd);
     void SampleTracedTargets();

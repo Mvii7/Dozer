@@ -570,15 +570,16 @@ bool Nx2StageProxy::AccelerateTemporalUpscale(
     const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
     const Tegra::Engines::Fermi2D::Surface& motion_vectors, std::array<f32, 2> jitter,
     std::array<f32, 2> motion_scale, bool use_history,
-    std::optional<std::array<u32, 2>> render_region) {
+    std::optional<std::array<u32, 2>> render_region,
+    std::optional<std::array<u32, 2>> output_region) {
     if (!Forwarding()) {
         return real.AccelerateTemporalUpscale(src, dst, motion_vectors, jitter, motion_scale,
-                                              use_history, render_region);
+                                              use_history, render_region, output_region);
     }
     bool result{};
     JoinFromA(JoinReason::Value, [&] {
         result = real.AccelerateTemporalUpscale(src, dst, motion_vectors, jitter, motion_scale,
-                                                use_history, render_region);
+                                                use_history, render_region, output_region);
     });
     return result;
 }

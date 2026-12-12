@@ -1494,7 +1494,8 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
                                       const Tegra::Engines::Fermi2D::Surface& motion_vectors,
                                       std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
                                       bool use_history,
-                                      std::optional<std::array<u32, 2>> render_region) {
+                                      std::optional<std::array<u32, 2>> render_region,
+                                      std::optional<std::array<u32, 2>> output_region) {
     if constexpr (FRAMEBUFFER_BLITS) {
         return false;
     } else {
@@ -1572,6 +1573,13 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
             const f32 factor = Settings::values.resolution_info.up_factor;
             jitter = {jitter[0] * factor, jitter[1] * factor};
         }
+        std::optional<std::array<u32, 2>> output_size;
+        if (output_region) {
+            output_size = rescaled(dst_id)
+                              ? std::array{Settings::values.resolution_info.ScaleUp((*output_region)[0]),
+                                           Settings::values.resolution_info.ScaleUp((*output_region)[1])}
+                              : *output_region;
+        }
         const auto view = [&](ImageId id, const Tegra::Engines::Fermi2D::Surface& surface,
                               PixelFormat format) -> std::optional<std::pair<FramebufferId, ImageViewId>> {
             const std::optional base = slot_images[id].TryFindBase(surface.Address());
@@ -1592,7 +1600,7 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
         return runtime.TemporalUpscale(
             dst_framebuffer, slot_image_views[dst_view->second], slot_image_views[src_view->second],
             slot_image_views[motion_view->second], render_size, jitter, motion_scale,
-            use_history);
+            use_history, output_size);
     }
 }
 
