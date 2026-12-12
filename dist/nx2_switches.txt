@@ -11,7 +11,7 @@
 # Restart the emulator after editing.
 #
 # A few switches are read before this file is loaded, so only the real environment (a
-# launcher .bat) sets them: EDEN_NX2_3D_METHODS, PROFILE_TSC, RANGE_SKIP,
+# launcher .bat) sets them: EDEN_NX2_3D_METHODS, ALIAS_LAZY, PROFILE_TSC, RANGE_SKIP,
 # SAME_SKIP, SMALL_WRITE, SSBO_MEMO, SYNC_EXACT, SYNC_SKIP, TEX_TOUCH_SKIP, and the
 # pusher's EDEN_NX2_PB_CHECK and SEM_WATCH (all EDEN_NX2_...).
 
@@ -297,14 +297,13 @@
 #EDEN_NX2_TOUCH_SKIP=0
 #EDEN_NX2_TEX_TOUCH_SKIP=0
 # ALIAS_LAZY=0: walk an image's aliases on every use instead of only when one may be newer.
-# Off by default for Yoshi and the Mysterious Book, whose textures flashed with it on; =1
+# Off by default for Yoshi and the Mysterious Book, whose book flashed white with it on; =1
 # turns it back on there. Try =0 in another game that flashes white or shows stale textures
 # where textures overlap in memory. Yoshi needs reactive flushing too: with read traps it still
 # flashes, and not from stale CPU reads (TRAP_CHECK=3 found none while it flashed; read traps on
-# images did not help). The cause is not found yet. =2 checks every skip against the full walk
-# and logs a miss. This file sets =0 and =1 since ee1944e8fe and =2 since the commit after
-# 4f0bd3280a; before, they were read before the file was loaded, so only the environment set
-# them. The "alias checks" lines show which: 0 skipped means the walk was full.
+# images did not help). The cause is a timing race not found yet: =2 (checks every
+# skip, real environment only) logged no missed alias and still hid it, and turning off
+# SPLIT, BACK_STAGES, ORDERED_READS, ACQUIRE_PEEK or RX_RT_FIT did not.
 #EDEN_NX2_ALIAS_LAZY=0
 #EDEN_NX2_USAGE_SKIP=0
 #EDEN_NX2_USAGE_RESET_SKIP=0

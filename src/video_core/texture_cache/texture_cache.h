@@ -53,6 +53,10 @@ using VideoCore::Surface::SurfaceType;
 using namespace Common::Literals;
 
 // EDEN_NX2_ALIAS_LAZY: see Nx2AliasLazy (texture_cache_base.h).
+inline const bool g_nx2_alias_verify = [] {
+    const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
+    return value != nullptr && value[0] == '2';
+}();
 // Back stages, cut c or STAGE_CHECK: the page summary B asks instead of this cache whether a page
 // holds GPU-written data (Nx2Stages::GpuPages, nx2_gpu_pages.h). The hooks keep a mark on every
 // page an image marked GPU-modified covers (ImageBase::nx2_pages_set: once until it is unmarked)
@@ -4011,7 +4015,7 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
         // No alias got a newer tick since the last walk (ImageBase::alias_check): the walk would
         // find nothing to copy. EDEN_NX2_ALIAS_LAZY=2 checks that (logs a miss and walks).
         if (!image.alias_check) {
-            const bool missed = nx2_alias_verify &&
+            const bool missed = g_nx2_alias_verify &&
                                 std::ranges::any_of(image.aliased_images, [&](const AliasedImage& aliased) {
                                     return image.modification_tick <
                                            slot_images[aliased.id].modification_tick;
