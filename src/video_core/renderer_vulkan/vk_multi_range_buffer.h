@@ -47,6 +47,8 @@ public:
     static constexpr VkDeviceSize GATHER_BUDGET = 2ULL << 30;
     /// Gathered copies alive or waiting on the GPU; no new copy is made past this.
     static constexpr VkDeviceSize GATHER_LIMIT = 4ULL << 30;
+    /// Sparse buffers kept at once: a binding whose start moves gets one per start.
+    static constexpr size_t SPARSE_LIMIT = 256;
 
     explicit MultiRangeBufferCache(const Device& device);
 
@@ -104,6 +106,7 @@ private:
 
     /// Retires the least recently used gathered copies until `wanted` more bytes fit the budget.
     void EvictGathered(Scheduler& scheduler, VkDeviceSize wanted);
+    void EvictSparse(Scheduler& scheduler);
 
     ::Common::unordered_map<u64, Entry> entries;
     boost::container::static_vector<Retired, MAX_RETIRED> retired;

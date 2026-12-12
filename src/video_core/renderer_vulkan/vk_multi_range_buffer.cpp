@@ -215,6 +215,24 @@ void MultiRangeBufferCache::EvictGathered(Scheduler& scheduler, VkDeviceSize wan
     }
 }
 
+void MultiRangeBufferCache::EvictSparse(Scheduler& scheduler) {
+    size_t count = 0;
+    auto oldest = entries.end();
+    for (auto it = entries.begin(); it != entries.end(); ++it) {
+        if (!it->second.sparse_handle) {
+            continue;
+        }
+        ++count;
+        if (oldest == entries.end() || it->second.last_use < oldest->second.last_use) {
+            oldest = it;
+        }
+    }
+    if (count >= SPARSE_LIMIT && oldest != entries.end()) {
+        RetireEntry(scheduler, oldest->second);
+        entries.erase(oldest);
+    }
+}
+
 void MultiRangeBufferCache::DrainRetired(Scheduler& scheduler) {
     size_t index = 0;
     while (index < retired.size()) {
@@ -279,6 +297,7 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
     entry.content = content;
     entry.size = total;
     if (can_bind_sparse) {
+        EvictSparse(scheduler);
         entry.sparse_handle = CreateSparse(device, scheduler, sources, total);
         if (entry.sparse_handle) {
             entry.owners.reserve(sources.size());
