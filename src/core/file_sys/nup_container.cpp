@@ -49,6 +49,15 @@ constexpr u8 CodecZstd = 1;
 constexpr u8 PackageFlagStandaloneUpdate = 0x01;
 constexpr u32 MaxDirDepth = 128;
 
+bool HasSwitch2ResourceTable(const VirtualDir& dir) {
+    return std::ranges::any_of(dir->GetFiles(),
+                               [](const VirtualFile& file) {
+                                   return file->GetName().find(".Nin_Ounce") !=
+                                          std::string::npos;
+                               }) ||
+           std::ranges::any_of(dir->GetSubdirectories(), HasSwitch2ResourceTable);
+}
+
 #pragma pack(push, 1)
 struct Superblock {
     std::array<u8, 4> magic;
@@ -935,6 +944,19 @@ std::optional<NupContainer::EditionProgram> NupContainer::FindEditionProgram() {
     if (!expected_id) {
         return std::nullopt;
     }
+    // A Base package of its own whose ExeFS is the edition's.
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        if (packages[i].kind != PackageKind::Base || (base && i == *base)) {
+            continue;
+        }
+        auto exefs = GetExeFSDir(i);
+        const auto npdm = exefs != nullptr ? exefs->GetFile("main.npdm") : nullptr;
+        ProgramMetadata metadata;
+        if (npdm != nullptr && metadata.Load(npdm) == Loader::ResultStatus::Success &&
+            metadata.IsSwitch2() && metadata.GetTitleID() == *expected_id) {
+            return EditionProgram{i, *expected_id, std::move(exefs), GetRomFSDir(i)};
+        }
+    }
     for (const auto package : {update, base}) {
         if (!package) {
             continue;
@@ -953,6 +975,30 @@ std::optional<NupContainer::EditionProgram> NupContainer::FindEditionProgram() {
         }
     }
     return std::nullopt;
+}
+
+std::optional<std::size_t> NupContainer::FindUpgradePack(u64 program_id) {
+    const u64 own_base = GetBaseTitleID(program_id);
+    const u64 switch1_base = GetSwitch1ApplicationID(own_base);
+    if (switch1_base == own_base) {
+        return std::nullopt;
+    }
+    const u64 aoc_base = GetAOCBaseTitleID(switch1_base);
+    std::optional<std::size_t> pack;
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        const auto& package = packages[i];
+        if (package.kind != PackageKind::Addon || package.title_id < aoc_base ||
+            package.title_id > aoc_base + AOC_TITLE_ID_MASK ||
+            (pack && package.version <= packages[*pack].version)) {
+            continue;
+        }
+        const auto romfs = GetRomFSDir(i);
+        if (romfs != nullptr && (romfs->GetFileRelative("System/AoCUpgradeVersion.txt") ||
+                                 HasSwitch2ResourceTable(romfs))) {
+            pack = i;
+        }
+    }
+    return pack;
 }
 
 VirtualFile NupContainer::OpenFile(std::size_t file_index) {

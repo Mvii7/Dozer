@@ -107,8 +107,13 @@ public:
         VirtualDir romfs; ///< Null when the program has no RomFS of its own.
     };
 
-    /// The Switch 2 Edition program embedded in the newest update or the base package, if any.
+    /// The Switch 2 Edition program of the container, if any: a Base package of its own, or one
+    /// embedded in the newest update or the base package.
     std::optional<EditionProgram> FindEditionProgram();
+
+    /// Newest add-on package of the application's Switch 1 ID that carries Switch 2 data (the
+    /// upgrade pack of a Switch 2 Edition), for the RomFS of `program_id`.
+    std::optional<std::size_t> FindUpgradePack(u64 program_id);
 
     /// Opens a member file by node index; raw extents are zero-copy views into
     /// the container, zstd extents are decompressed only as far as reads reach,

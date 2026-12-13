@@ -8,8 +8,10 @@
 #include <cstring>
 
 #include "common/logging.h"
+#include "common/settings.h"
 #include "common/string_util.h"
 #include "core/core.h"
+#include "core/file_sys/common_funcs.h"
 #include "core/file_sys/nup_container.h"
 #include "core/file_sys/program_metadata.h"
 #include "core/file_sys/control_metadata.h"
@@ -302,8 +304,22 @@ ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
     // A standalone update carries the complete merged tree; a base+update pair
     // overlays the update onto the base (SPEC §4.1.4).
     auto merged = FileSys::NupContainer::MergeShadowDirs(base_romfs, update_romfs);
-    if (edition && edition->romfs != nullptr) {
-        merged = FileSys::NupContainer::MergeShadowDirs(merged, edition->romfs);
+    if (edition) {
+        // The edition's upgrade pack carries its data; its own RomFS goes on top.
+        const auto& disabled = Settings::values.disabled_addons;
+        const auto it = disabled.find(FileSys::GetBaseTitleID(base_title_id));
+        const bool dlc_disabled =
+            it != disabled.end() && std::ranges::find(it->second, "DLC") != it->second.end();
+        if (!dlc_disabled) {
+            if (const auto pack = nup->FindUpgradePack(edition->program_id)) {
+                merged = FileSys::NupContainer::MergeShadowDirs(merged, nup->GetRomFSDir(*pack));
+                LOG_INFO(Loader, "NUP upgrade pack {:016X} included in the program RomFS",
+                         nup->GetPackages()[*pack].title_id);
+            }
+        }
+        if (edition->romfs != nullptr) {
+            merged = FileSys::NupContainer::MergeShadowDirs(merged, edition->romfs);
+        }
     }
     if (merged == nullptr) {
         return ResultStatus::ErrorNoRomFS;
