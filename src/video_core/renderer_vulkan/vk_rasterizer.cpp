@@ -42,6 +42,7 @@
 #include "video_core/textures/texture.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
+#include "video_core/renderer_vulkan/nx2_vertex_check.h"
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
@@ -444,6 +445,7 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
       fence_manager(*this, gpu, texture_cache, buffer_cache, query_cache, device, scheduler),
       wfi_event(device.GetLogical().CreateEvent()) {
     scheduler.SetQueryCache(query_cache);
+    Nx2VertexCheck::Init(device, memory_allocator);
     // Back stages, cut c (T7): the buffer cache and the pipeline lookup are B's (its replica),
     // the rest C's (Role::Record, the default).
     const VideoCommon::Nx2Stages::Config& stages = VideoCommon::Nx2Stages::Get();
@@ -553,6 +555,13 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
     if (!pipeline) {
         report_failure("no pipeline");
         return;
+    }
+    if (Nx2VertexCheck::Enabled()) [[unlikely]] {
+        const auto& regs = maxwell3d->regs;
+        Nx2VertexCheck::NoteDraw(
+            pipeline->Key().unique_hashes,
+            (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1],
+            (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1]);
     }
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     // Donkey Kong Bananza's terrain: a GPU program run over points resets each rock/dirt piece's
@@ -3230,6 +3239,9 @@ void RasterizerVulkan::TickFrame() {
     }
     NoteLightWork();
     draw_counter = 0;
+    if (Nx2VertexCheck::Enabled()) [[unlikely]] {
+        Nx2VertexCheck::Check();
+    }
     pipeline_cache.TickFrame();
     guest_descriptor_queue.TickFrame();
     compute_pass_descriptor_queue.TickFrame();

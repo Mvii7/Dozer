@@ -114,6 +114,11 @@ struct RuntimeInfo {
 
     /// Dual source blending
     bool dual_source_blend{};
+
+    /// EDEN_NX2_VERTEX_CHECK: device address of this program's record (0 when off) and the
+    /// |position| floor, as float bits
+    u64 vertex_check_address{};
+    u32 vertex_check_floor{};
 };
 
 } // namespace Shader

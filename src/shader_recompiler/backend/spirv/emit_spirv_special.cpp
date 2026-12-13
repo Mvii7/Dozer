@@ -20,6 +20,51 @@ void ConvertDepthMode(EmitContext& ctx) {
     ctx.OpStore(ctx.output_position, vector);
 }
 
+// Atomically raises the program's record to the largest |position| component past the floor
+// (NaN/Inf as NaN) and counts such vertices.
+void VertexCheck(EmitContext& ctx) {
+    const u64 address{ctx.runtime_info.vertex_check_address};
+    if (address == 0 || !Sirit::ValidId(ctx.output_position)) {
+        return;
+    }
+    ctx.AddCapability(spv::Capability::PhysicalStorageBufferAddresses);
+    ctx.AddExtension("SPV_KHR_physical_storage_buffer");
+    ctx.SetMemoryModel(spv::AddressingModel::PhysicalStorageBuffer64, spv::MemoryModel::GLSL450);
+    const Id type{ctx.F32[1]};
+    const Id position{ctx.OpLoad(ctx.F32[4], ctx.output_position)};
+    Id largest{};
+    Id not_finite{};
+    for (u32 i = 0; i < 4; ++i) {
+        const Id component{ctx.OpCompositeExtract(type, position, i)};
+        const Id magnitude{ctx.OpFAbs(type, component)};
+        const Id bad{ctx.OpLogicalOr(ctx.U1, ctx.OpIsNan(ctx.U1, component),
+                                     ctx.OpIsInf(ctx.U1, component))};
+        largest = i == 0 ? magnitude : ctx.OpFMax(type, largest, magnitude);
+        not_finite = i == 0 ? bad : ctx.OpLogicalOr(ctx.U1, not_finite, bad);
+    }
+    const Id bits{ctx.OpSelect(ctx.U32[1], not_finite, ctx.Const(0x7fc00000u),
+                               ctx.OpBitcast(ctx.U32[1], largest))};
+    const Id condition{
+        ctx.OpUGreaterThan(ctx.U1, bits, ctx.Const(ctx.runtime_info.vertex_check_floor))};
+    const Id record_label{ctx.OpLabel()};
+    const Id merge_label{ctx.OpLabel()};
+    ctx.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+    ctx.OpBranchConditional(condition, record_label, merge_label);
+    ctx.AddLabel(record_label);
+    const Id pointer_type{ctx.TypePointer(spv::StorageClass::PhysicalStorageBuffer, ctx.U32[1])};
+    const auto pointer = [&](u64 word_address) {
+        const Id words{ctx.ConstantComposite(ctx.U32[2], ctx.Const(static_cast<u32>(word_address)),
+                                             ctx.Const(static_cast<u32>(word_address >> 32)))};
+        return ctx.OpBitcast(pointer_type, words);
+    };
+    const Id device_scope{ctx.Const(static_cast<u32>(spv::Scope::Device))};
+    ctx.OpAtomicUMax(ctx.U32[1], pointer(address), device_scope, ctx.u32_zero_value, bits);
+    ctx.OpAtomicIAdd(ctx.U32[1], pointer(address + 4), device_scope, ctx.u32_zero_value,
+                     ctx.Const(1u));
+    ctx.OpBranch(merge_label);
+    ctx.AddLabel(merge_label);
+}
+
 void SetFixedPipelinePointSize(EmitContext& ctx) {
     if (ctx.runtime_info.fixed_state_point_size) {
         const float point_size{*ctx.runtime_info.fixed_state_point_size};
@@ -144,6 +189,9 @@ void EmitEpilogue(EmitContext& ctx) {
         !ctx.profile.support_native_ndc) {
         ConvertDepthMode(ctx);
     }
+    if (ctx.stage == Stage::VertexB || ctx.stage == Stage::TessellationEval) {
+        VertexCheck(ctx);
+    }
     if (ctx.stage == Stage::Fragment) {
         AlphaTest(ctx);
     }
@@ -153,6 +201,7 @@ void EmitEmitVertex(EmitContext& ctx, const IR::Value& stream) {
     if (ctx.runtime_info.convert_depth_mode && !ctx.profile.support_native_ndc) {
         ConvertDepthMode(ctx);
     }
+    VertexCheck(ctx);
     if (!ctx.profile.support_geometry_streams) {
         throw NotImplementedException("Geometry streams");
     } else if (stream.IsImmediate()) {
