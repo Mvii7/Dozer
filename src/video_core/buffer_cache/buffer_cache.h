@@ -1247,9 +1247,18 @@ void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
 
 template <class P>
 void BufferCache<P>::BindHostStageBuffers(size_t stage) {
-    BindHostGraphicsUniformBuffers(stage);
-    BindHostGraphicsStorageBuffers(stage);
-    BindHostGraphicsTextureBuffers(stage);
+    {
+        Nx2Profile::FineScope scope{Nx2Profile::Zone::StageUniforms};
+        BindHostGraphicsUniformBuffers(stage);
+    }
+    {
+        Nx2Profile::FineScope scope{Nx2Profile::Zone::StageStorage};
+        BindHostGraphicsStorageBuffers(stage);
+    }
+    {
+        Nx2Profile::FineScope scope{Nx2Profile::Zone::StageTextureBuffers};
+        BindHostGraphicsTextureBuffers(stage);
+    }
 }
 
 template <class P>

@@ -100,6 +100,10 @@ enum class Zone : u32 {
     BufStorageRanges, ///< ResolveMultiRangeStorage (a storage range's GPU page segments)
     BufTexture,       ///< UpdateTextureBuffers
     BufCreate,        ///< CreateBuffer (overlaps joined, a buffer made)
+    // BindHostStageBuffers in parts (FineScope):
+    StageUniforms,       ///< BindHostGraphicsUniformBuffers
+    StageStorage,        ///< BindHostGraphicsStorageBuffers
+    StageTextureBuffers, ///< BindHostGraphicsTextureBuffers
     Count,
 };
 
@@ -116,7 +120,8 @@ inline constexpr std::array<const char*, static_cast<size_t>(Zone::Count)> zone_
     "mark streams", "light decide", "stage presets", "packet send", "join op", "cb data",
     "index bind", "vertex bind", "light queries", "uniform storage", "uniform update",
     "uniform binds", "uniform record", "buf index", "buf vertex", "buf uniform", "buf storage",
-    "buf storage ranges", "buf texture", "buf create",
+    "buf storage ranges", "buf texture", "buf create", "stage uniforms", "stage storage",
+    "stage texture buffers",
 };
 
 /// Report's thread names for the back stages (nx2_stages.h): A, B (BC with cut a alone), C.
