@@ -304,13 +304,14 @@ ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
     // A standalone update carries the complete merged tree; a base+update pair
     // overlays the update onto the base (SPEC §4.1.4).
     auto merged = FileSys::NupContainer::MergeShadowDirs(base_romfs, update_romfs);
-    // The Switch 2 upgrade pack carries the edition's data. Some editions have no program of
-    // their own and run the Switch 1 one on it, so it applies to either.
+    // The Switch 2 upgrade pack carries the edition's data. It goes with a Switch 2 program only:
+    // a Switch 1 program has no use for it.
+    const bool switch2_program = (base_title_id >> 56) == 0x04;
     const auto& disabled = Settings::values.disabled_addons;
     const auto it = disabled.find(FileSys::GetBaseTitleID(base_title_id));
     const bool dlc_disabled =
         it != disabled.end() && std::ranges::find(it->second, "DLC") != it->second.end();
-    if (!dlc_disabled) {
+    if (switch2_program && !dlc_disabled) {
         if (const auto pack = nup->FindUpgradePack(base_title_id)) {
             merged = FileSys::NupContainer::MergeShadowDirs(merged, nup->GetRomFSDir(*pack));
             LOG_INFO(Loader, "NUP upgrade pack {:016X} included in the program RomFS",
