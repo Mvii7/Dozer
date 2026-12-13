@@ -169,7 +169,15 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
     }
     has_program = true;
 
-    const auto exefs = nup->GetExeFSDir(*exefs_index);
+    // A Switch 2 Edition carries its own program inside the package; it runs in place of the
+    // Switch 1 one.
+    edition = nup->FindEditionProgram();
+    auto exefs = nup->GetExeFSDir(*exefs_index);
+    if (edition) {
+        LOG_INFO(Loader, "NUP: booting Switch 2 Edition program {:016X}", edition->program_id);
+        exefs = edition->exefs;
+        base_title_id = edition->program_id;
+    }
     if (exefs == nullptr || exefs->GetFile("main") == nullptr ||
         exefs->GetFile("main.npdm") == nullptr) {
         LOG_ERROR(Loader, "NUP package has no usable ExeFS");
@@ -260,7 +268,10 @@ ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
         update_index ? nup->GetRomFSDir(*update_index) : FileSys::VirtualDir{};
     // A standalone update carries the complete merged tree; a base+update pair
     // overlays the update onto the base (SPEC §4.1.4).
-    const auto merged = FileSys::NupContainer::MergeShadowDirs(base_romfs, update_romfs);
+    auto merged = FileSys::NupContainer::MergeShadowDirs(base_romfs, update_romfs);
+    if (edition && edition->romfs != nullptr) {
+        merged = FileSys::NupContainer::MergeShadowDirs(merged, edition->romfs);
+    }
     if (merged == nullptr) {
         return ResultStatus::ErrorNoRomFS;
     }

@@ -140,6 +140,12 @@ bool IsSwitch2Program(const FileSys::VirtualFile& file, u64& program_id) {
         if (nup.GetStatus() != Loader::ResultStatus::Success) {
             return false;
         }
+        if (const auto edition = nup.FindEditionProgram()) {
+            if (program_id == 0) {
+                program_id = edition->program_id;
+            }
+            return true;
+        }
         const auto base = nup.FindBasePackage();
         const auto update = nup.FindBestUpdatePackage();
         std::optional<std::size_t> program;
