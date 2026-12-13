@@ -1093,12 +1093,7 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         config.host_call_return = !config.enable_cycle_counting;
         // EDEN_NX2_JIT_SCALAR_FWD (on; =0 off): scalar FP results stay in host vector registers
         // between instructions instead of round-tripping through the guest state and a GPR.
-        // Off by default for The Duskbloods Network Test, whose skinning explodes with it.
-        const u64 program_id =
-            m_process != nullptr ? m_process->GetProgramId() : Settings::GetCurrentProgramID();
-        const bool scalar_fwd_default = program_id != 0x0400D1D02399A000ULL;
-        config.scalar_vector_forwarding =
-            Common::Nx2SwitchMode("EDEN_NX2_JIT_SCALAR_FWD", scalar_fwd_default ? 1 : 0) != 0;
+        config.scalar_vector_forwarding = Common::Nx2SwitchMode("EDEN_NX2_JIT_SCALAR_FWD", 1) != 0;
         // EDEN_NX2_JIT_SCALAR_ELEM=0: of that, keep only the vector reads of a scalar just written,
         // and extract element 0 again (to tell which half breaks The Duskbloods' skinning).
         config.scalar_element_forwarding = Common::Nx2SwitchMode("EDEN_NX2_JIT_SCALAR_ELEM", 1) != 0;
