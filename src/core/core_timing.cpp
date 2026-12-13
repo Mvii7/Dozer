@@ -177,6 +177,7 @@ void CoreTiming::RescheduleEvent(std::chrono::nanoseconds ns_into_future,
         bool updated = false;
         s64 previous_time = (std::numeric_limits<s64>::max)();
         std::optional<heap_t::handle_type> existing_handle;
+        boost::container::small_vector<heap_t::handle_type, 4> duplicates;
         for (auto itr = event_queue.begin(); itr != event_queue.end(); ++itr) {
             if (itr->type_ptr == target_ptr) {
                 if (!existing_handle) {
@@ -184,18 +185,13 @@ void CoreTiming::RescheduleEvent(std::chrono::nanoseconds ns_into_future,
                     previous_time = itr->time;
                 } else {
                     previous_time = (std::min)(previous_time, itr->time);
+                    duplicates.push_back(itr->handle);
                 }
             }
         }
         if (existing_handle) {
-            for (auto itr = event_queue.begin(); itr != event_queue.end();) {
-                if (itr->type_ptr == target_ptr && itr->handle != *existing_handle) {
-                    const auto to_erase = itr->handle;
-                    ++itr;
-                    event_queue.erase(to_erase);
-                } else {
-                    ++itr;
-                }
+            for (const auto& handle : duplicates) {
+                event_queue.erase(handle);
             }
             const s64 prev_top = event_queue.top().time;
             event_queue.update(
