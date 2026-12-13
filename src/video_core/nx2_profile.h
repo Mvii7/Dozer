@@ -104,12 +104,6 @@ enum class Zone : u32 {
     StageUniforms,       ///< BindHostGraphicsUniformBuffers
     StageStorage,        ///< BindHostGraphicsStorageBuffers
     StageTextureBuffers, ///< BindHostGraphicsTextureBuffers
-    // SynchronizeBuffer in parts (FineScope):
-    SyncCheck,     ///< The sync memo's lookup and check
-    SyncWalk,      ///< ForEachUploadRange over the range (a memo miss or no memo)
-    SyncGpuRanges, ///< The GPU-modified ranges looked up inside the walk
-    SyncMemoStore, ///< The range remembered after the walk
-    SyncUpload,    ///< UploadMemory of what the walk found
     Count,
 };
 
@@ -127,8 +121,7 @@ inline constexpr std::array<const char*, static_cast<size_t>(Zone::Count)> zone_
     "index bind", "vertex bind", "light queries", "uniform storage", "uniform update",
     "uniform binds", "uniform record", "buf index", "buf vertex", "buf uniform", "buf storage",
     "buf storage ranges", "buf texture", "buf create", "stage uniforms", "stage storage",
-    "stage texture buffers", "sync check", "sync walk", "sync gpu ranges",
-    "sync memo store", "sync upload",
+    "stage texture buffers",
 };
 
 /// Report's thread names for the back stages (nx2_stages.h): A, B (BC with cut a alone), C.

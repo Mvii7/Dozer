@@ -74,24 +74,6 @@ public:
         return nullptr;
     }
 
-    /// The way overlapping pages [first, end) the most (EDEN_NX2_SYNC_PARTIAL), else null.
-    static const Way* LargestOverlap(const Set& set, u32 first, u32 end) {
-        const Way* best = nullptr;
-        u32 best_pages = 0;
-        for (const Way& way : set.ways) {
-            if (way.epoch == 0) {
-                continue;
-            }
-            const u32 begin = (std::max)(way.begin_page, first);
-            const u32 stop = (std::min)(way.end_page, end);
-            if (begin < stop && stop - begin > best_pages) {
-                best = &way;
-                best_pages = stop - begin;
-            }
-        }
-        return best;
-    }
-
     /// Why Find found nothing (profiling): 0 the set is empty, 1 a way covers the pages (but no
     /// longer holds), 2 one overlaps or touches them, 3 none does.
     static int MissKind(const Set& set, u32 first, u32 end) {

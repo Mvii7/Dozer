@@ -573,40 +573,6 @@ TEST_CASE("MemoryTracker: FlushCachedWrites batching") {
     REQUIRE(std::get<1>(calls[0]) == PAGE * 3);
 }
 
-TEST_CASE("MemoryTracker: UnsetSince over region groups", "[video_core]") {
-    RasterizerInterface rasterizer;
-    std::optional<MemoryTracker> memory_track(rasterizer);
-    constexpr u64 GROUP_SIZE = HIGH_PAGE_SIZE * 64;
-    // 130 regions from the middle of a group: part of one, a whole one, part of a third.
-    const DAddr begin = GROUP_SIZE * 2 + HIGH_PAGE_SIZE * 40;
-    const u64 size = HIGH_PAGE_SIZE * 130;
-    const DAddr end = begin + size;
-    memory_track->UnmarkRegionAsCpuModified(begin, size);
-    memory_track->ForEachUploadRange(begin, size, [](u64, u64) {});
-    const u64 epoch = memory_track->CpuSetEpoch();
-    REQUIRE(memory_track->UnsetSince(begin, size, epoch));
-
-    // Another group, then the first and last groups outside the range: still unset.
-    memory_track->MarkRegionAsCpuModified(GROUP_SIZE * 8, PAGE);
-    REQUIRE(memory_track->UnsetSince(begin, size, epoch));
-    memory_track->MarkRegionAsCpuModified(begin - HIGH_PAGE_SIZE, PAGE);
-    memory_track->MarkRegionAsCpuModified(end, PAGE);
-    REQUIRE(memory_track->UnsetSince(begin, size, epoch));
-
-    // A range reaching a region never made is not known to be unset.
-    REQUIRE(!memory_track->UnsetSince(begin, size + HIGH_PAGE_SIZE * 2, epoch));
-
-    // A write in the whole group in the middle, then one in the last region.
-    const u64 later = memory_track->CpuSetEpoch();
-    memory_track->MarkRegionAsCpuModified(GROUP_SIZE * 3 + HIGH_PAGE_SIZE * 63, PAGE);
-    REQUIRE(!memory_track->UnsetSince(begin, size, later));
-    REQUIRE(memory_track->UnsetSince(begin, GROUP_SIZE * 3 - begin, later));
-    const u64 latest = memory_track->CpuSetEpoch();
-    memory_track->MarkRegionAsCpuModified(end - PAGE, PAGE);
-    REQUIRE(!memory_track->UnsetSince(begin, size, latest));
-    REQUIRE(memory_track->UnsetSince(begin, size - HIGH_PAGE_SIZE, latest));
-}
-
 TEST_CASE("DeviceMemoryManager: UpdatePagesCachedBatch basic") {
     Core::DeviceMemory device_memory;
     Tegra::MaxwellDeviceMemoryManager manager(device_memory);
