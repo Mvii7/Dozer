@@ -1574,7 +1574,9 @@ bool TextureCache<P>::CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& ds
         ImageId id;
         s32 depth;
     };
-    const auto find_slice = [&](const Fermi2D::Surface& surface) -> std::optional<Slice> {
+    // `covered`: a volume of the surface's shape covers the address (with or without a slice there).
+    const auto find_slice = [&](const Fermi2D::Surface& surface,
+                                bool* covered = nullptr) -> std::optional<Slice> {
         std::optional<Slice> found;
         const GPUVAddr address = surface.Address();
         ForEachImageInRegionGPU(channel_state->gpu_memory.GetID(), address, 1,
@@ -1584,6 +1586,9 @@ bool TextureCache<P>::CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& ds
                 image.info.size.height != surface.height ||
                 image.info.size.depth != surface.depth || address < image.gpu_addr) {
                 return false;
+            }
+            if (covered) {
+                *covered = true;
             }
             const auto offset = static_cast<u32>(address - image.gpu_addr);
             const auto it = std::ranges::find(image.slice_offsets, offset);
@@ -1600,13 +1605,53 @@ bool TextureCache<P>::CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& ds
         });
         return found;
     };
-    const auto src_slice = find_slice(src);
-    const auto dst_slice = find_slice(dst);
+    bool src_covered = false;
+    bool dst_covered = false;
+    auto src_slice = find_slice(src, &src_covered);
+    auto dst_slice = find_slice(dst, &dst_covered);
+    // A volume the cache doesn't hold (not sampled yet, or collected) is made here: falling back
+    // to the generic path turns each slice into a 2D image of its own, and the table sampled next
+    // misses what the copy wrote. Its base is the slice's address less the offset of the other
+    // volume's slice (slice 0 when neither is cached: the game copies slices in order).
+    if (!src_slice || !dst_slice) {
+        const s32 depth = src_slice ? src_slice->depth : dst_slice ? dst_slice->depth : 0;
+        const auto make_volume = [&](const Fermi2D::Surface& surface) {
+            ImageInfo info{surface};
+            info.type = ImageType::e3D;
+            info.size.depth = surface.depth;
+            info.rescaleable = false;
+            info.downscaleable = false;
+            const auto offsets = CalculateSliceOffsets(info);
+            if (static_cast<size_t>(depth) >= offsets.size() ||
+                surface.Address() < offsets[depth]) {
+                return;
+            }
+            const GPUVAddr base = surface.Address() - offsets[depth];
+            if (FindOrInsertImage(info, base)) {
+                static u32 made{};
+                if (made++ < 16) {
+                    LOG_INFO(HW_GPU, "2D copy between 3D surfaces: made volume {:#x} {}x{}x{} for slice {}",
+                             base, surface.width, surface.height, surface.depth, depth);
+                }
+            }
+        };
+        if (!src_slice && !src_covered) {
+            make_volume(src);
+            src_slice = find_slice(src);
+        }
+        if (!dst_slice && !dst_covered) {
+            make_volume(dst);
+            dst_slice = find_slice(dst);
+        }
+    }
     if (!src_slice || !dst_slice || src_slice->id == dst_slice->id) {
         static u32 reported{};
         if (reported++ < 16) {
-            LOG_WARNING(HW_GPU, "2D copy between 3D surfaces {:#x} -> {:#x} without cached volumes",
-                        src.Address(), dst.Address());
+            LOG_WARNING(HW_GPU,
+                        "2D copy between 3D surfaces {:#x} -> {:#x} without cached volumes "
+                        "(source {}, destination {})",
+                        src.Address(), dst.Address(), src_slice ? "found" : "missing",
+                        dst_slice ? "found" : "missing");
         }
         return false;
     }
