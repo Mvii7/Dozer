@@ -3,6 +3,7 @@
 
 #include "core/loader/nup.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <cstring>
 
@@ -10,6 +11,7 @@
 #include "common/string_util.h"
 #include "core/core.h"
 #include "core/file_sys/nup_container.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/romfs.h"
@@ -100,6 +102,20 @@ std::string DecodeVersion(u32 version) {
     return fmt::format("{}.{}.{}", version >> 16, (version >> 8) & 0xFF, version & 0xFF);
 }
 
+// One line per directory with its file count, to see how an edition is laid out in a package.
+void LogDirectoryTree(const FileSys::VirtualDir& dir, const std::string& path, u32 depth) {
+    if (dir == nullptr) {
+        return;
+    }
+    LOG_INFO(Loader, "NUP   {}/ ({} files)", path, dir->GetFiles().size());
+    if (depth == 0) {
+        return;
+    }
+    for (const auto& sub : dir->GetSubdirectories()) {
+        LogDirectoryTree(sub, path + "/" + sub->GetName(), depth - 1);
+    }
+}
+
 } // namespace
 
 AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
@@ -110,6 +126,23 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
 
     const auto base_index = nup->FindBasePackage();
     const auto update_index = nup->FindBestUpdatePackage();
+
+    // DOZER_NUP_TREE=1: log how each package is laid out and which ExeFS holds which program.
+    if (const char* tree = std::getenv("DOZER_NUP_TREE"); tree != nullptr && tree[0] == '1') {
+        for (std::size_t i = 0; i < nup->GetPackages().size(); ++i) {
+            const auto& package = nup->GetPackages()[i];
+            LOG_INFO(Loader, "NUP package {}: kind {} title {:016X} version {}", i,
+                     static_cast<int>(package.kind), package.title_id, package.version);
+            if (const auto exefs = nup->GetExeFSDir(i)) {
+                FileSys::ProgramMetadata metadata;
+                if (metadata.Load(exefs->GetFile("main.npdm")) == ResultStatus::Success) {
+                    LOG_INFO(Loader, "NUP   exefs program {:016X} switch2 {}",
+                             metadata.GetTitleID(), metadata.IsSwitch2());
+                }
+            }
+            LogDirectoryTree(nup->GetPackageDir(i), "package", 2);
+        }
+    }
 
     // The program comes from the base package; a standalone update container
     // (SPEC §4.1.2) carries a complete patched tree and boots on its own.
