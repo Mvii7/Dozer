@@ -768,7 +768,10 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         RemoveExtensionFeature(extensions.descriptor_buffer, features.descriptor_buffer,
                                VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME);
     }
-    if (!extensions.descriptor_buffer) {
+    // EDEN_NX2_VERTEX_CHECK writes its records through buffer device addresses.
+    if (!extensions.descriptor_buffer &&
+        (std::getenv("EDEN_NX2_VERTEX_CHECK") == nullptr ||
+         !features.buffer_device_address.bufferDeviceAddress)) {
         RemoveExtensionFeature(extensions.buffer_device_address, features.buffer_device_address,
                                VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
     }
