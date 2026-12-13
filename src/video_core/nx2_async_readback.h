@@ -72,9 +72,7 @@ namespace VideoCommon::Nx2AsyncReadback {
         }
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_EARLY_DOWNLOADS");
         if (value == nullptr || value[0] == '\0') {
-            const char* traps = Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_TRAPS");
-            const bool traps_disabled = traps != nullptr && traps[0] == '0';
-            return traps_disabled && Settings::values.use_reactive_flushing.GetValue();
+            return Settings::values.use_reactive_flushing.GetValue();
         }
         return value[0] != '0';
     }();

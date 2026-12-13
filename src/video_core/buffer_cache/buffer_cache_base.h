@@ -1340,8 +1340,8 @@ private:
     /// Writes in a row without a read that stop early downloads (matches Lichii).
     static constexpr u16 MaxUnreadWrites = 256;
     static constexpr size_t MaxReadBackPages = 512;
-    static constexpr u64 EarlyBytesPerFrame = 8ULL << 20;
-    static constexpr u32 MaxPendingEarlyDownloads = 512;
+    static constexpr u64 EarlyBytesPerFrame = 2ULL << 20;
+    static constexpr u32 MaxPendingEarlyDownloads = 64;
     std::vector<ReadBackPage> read_back_pages; ///< Sorted by page
     std::vector<DAddr> early_pages;            ///< Written since their last early download
     u64 read_back_reads{};

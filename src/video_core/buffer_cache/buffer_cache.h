@@ -940,7 +940,8 @@ void BufferCache<P>::NoteReadBackPoint(bool dispatch) {
         if (!runtime.CanSubmitForRead()) {
             return;
         }
-        if (RecordEarlyDownloads() && dispatch && AsyncReadback::EarlySubmit()) {
+        if ((!dispatch || AsyncReadback::EarlySubmit()) && RecordEarlyDownloads() && dispatch &&
+            AsyncReadback::EarlySubmit()) {
             runtime.SubmitForRead();
             AsyncReadback::Add(AsyncReadback::g_stats.early_submits, 1);
         }
