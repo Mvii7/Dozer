@@ -813,11 +813,12 @@ struct Memory::Impl {
         vaddr &= 0xffffffffffffULL;
         const u64 first_page = vaddr >> YUZU_PAGEBITS;
         const u64 page_end = ((vaddr + size - 1) >> YUZU_PAGEBITS) + 1;
+        bool any_cleared = false;
         u64 page = first_page;
         while (page < page_end) {
             const u64 l1 = page >> SwTrapL2Shift;
             if (l1 >= SwTrapL1Count) {
-                return;
+                break;
             }
             SwTrapBlock* block = sw_trap_l1[l1].load(std::memory_order_acquire);
             const u64 word_idx = (page >> 6) & 511;
@@ -826,10 +827,17 @@ struct Memory::Impl {
             if (block != nullptr) {
                 const u64 mask = take == 64 ? ~u64{0} : ((u64{1} << take) - 1) << bit;
                 if ((block->words[word_idx].load(std::memory_order_relaxed) & mask) != 0) {
-                    block->words[word_idx].fetch_and(~mask, std::memory_order_seq_cst);
+                    const u64 prev =
+                        block->words[word_idx].fetch_and(~mask, std::memory_order_seq_cst);
+                    if ((prev & mask) != 0) {
+                        any_cleared = true;
+                    }
                 }
             }
             page += take;
+        }
+        if (any_cleared) {
+            Common::Nx2Reactive::g_sw_trap_disarm_gen.fetch_add(1, std::memory_order_seq_cst);
         }
     }
 
@@ -841,6 +849,7 @@ struct Memory::Impl {
             }
         }
         sw_trap_any.store(false, std::memory_order_release);
+        Common::Nx2Reactive::g_sw_trap_disarm_gen.fetch_add(1, std::memory_order_seq_cst);
     }
 
     void RasterizerArmReadTraps(u64 vaddr, u64 size) {

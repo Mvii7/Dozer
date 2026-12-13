@@ -146,6 +146,10 @@ public:
     /// Traps the next guest CPU read of these pages, to learn which GPU writes the CPU reads.
     void ArmReadTraps(DAddr addr, size_t size);
 
+    /// Like ArmReadTraps for lock-free software read traps, memoized across caches and
+    /// invalidated by Common::Nx2Reactive::g_sw_trap_disarm_gen and translation_generation.
+    void ArmSoftwareReadTraps(DAddr addr, size_t size);
+
     /// Disarms the read traps of these pages: their GPU writes were copied back.
     void DisarmReadTraps(DAddr addr, size_t size);
 
