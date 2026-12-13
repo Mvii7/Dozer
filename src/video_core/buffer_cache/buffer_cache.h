@@ -3343,6 +3343,9 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
             memo_entry->cpu_set_epoch == cpu_set_epoch && memo_entry->recent_set == recent_set &&
             memo_entry->begin <= device_addr && end <= memo_entry->end &&
             (!memo_entry->has_cpu_read || memo_entry->flush_epoch == written_flush_epoch)) {
+            if (SoftwareReadTrapsActive()) {
+                ArmReadTraps(device_addr, size, "WrittenMemo");
+            }
             written_since_indirect = true;
             return;
         }

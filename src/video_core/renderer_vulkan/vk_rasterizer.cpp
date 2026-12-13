@@ -2483,11 +2483,6 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                     buffer_cache.RefreshCpuReadAge(page_start, page_end - page_start);
                 }
             }
-            if (buffer_cache.SoftwareReadTrapsActive()) {
-                buffer_cache.ForgetReadTraps(page_start, page_end - page_start);
-            }
-        } else if (buffer_cache.SoftwareReadTrapsActive()) {
-            buffer_cache.ForgetReadTraps(page_start, page_end - page_start);
         }
         if (AsyncReadback::Verify() && !flush_buffer &&
             buffer_cache.EarlyLandedIn(page_start, page_end - page_start)) [[unlikely]] {

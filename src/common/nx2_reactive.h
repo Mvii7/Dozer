@@ -67,9 +67,13 @@ namespace Common::Nx2Reactive {
     return !disabled && reactive_flushing && !is_nce;
 }
 
-/// Bumped (seq_cst) whenever DisarmSoftwareReadTraps or ClearSoftwareReadTraps clears any bit
-/// in sw_trap_l1, invalidating DeviceMemoryManager's per-thread software read-trap arm memo.
-inline std::atomic<u64> g_sw_trap_disarm_gen{1};
+/// Per-8MiB virtual-address-bucket disarm generations (seq_cst), bumped before and after
+/// DisarmSoftwareReadTraps clears any bit in that bucket so unrelated ranges stay cached in
+/// DeviceMemoryManager::ArmSoftwareReadTraps. ClearSoftwareReadTraps bumps g_sw_trap_clear_gen.
+inline constexpr size_t SwTrapBucketShift = 23;
+inline constexpr size_t SwTrapBucketCount = 64;
+inline std::array<std::atomic<u64>, SwTrapBucketCount> g_sw_trap_disarm_buckets{};
+inline std::atomic<u64> g_sw_trap_clear_gen{1};
 
 /// EDEN_NX2_TRAP_FASTMEM=0: a read trap fault takes the guest instruction off fastmem for good,
 /// as any other fastmem fault does. Unset: it keeps fastmem (dynarmic's
