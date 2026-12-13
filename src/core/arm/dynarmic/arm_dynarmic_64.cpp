@@ -1094,16 +1094,21 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // EDEN_NX2_JIT_SCALAR_FWD (on; =0 off): scalar FP results stay in host vector registers
         // between instructions instead of round-tripping through the guest state and a GPR.
         config.scalar_vector_forwarding = Common::Nx2SwitchMode("EDEN_NX2_JIT_SCALAR_FWD", 1) != 0;
+        // EDEN_NX2_JIT_SCALAR_ELEM=0: of that, keep only the vector reads of a scalar just written,
+        // and extract element 0 again (to tell which half breaks The Duskbloods' skinning).
+        config.scalar_element_forwarding = Common::Nx2SwitchMode("EDEN_NX2_JIT_SCALAR_ELEM", 1) != 0;
         // EDEN_NX2_JIT_FCMP_FLAGS=1: FCMP also leaves its result in the host flags for an FCSEL,
         // CSEL or B.cond right after it, which then skip reloading NZCV from the guest state.
         config.fp_compare_host_flags = Common::Nx2SwitchMode("EDEN_NX2_JIT_FCMP_FLAGS", 0) == 1;
         static std::once_flag jit_switches_logged;
         std::call_once(jit_switches_logged, [&] {
             LOG_INFO(Core_ARM,
-                     "JIT switches: EDEN_NX2_JIT_SCALAR_FWD={} EDEN_NX2_JIT_FCMP_FLAGS={} "
+                     "JIT switches: EDEN_NX2_JIT_SCALAR_FWD={} EDEN_NX2_JIT_SCALAR_ELEM={} "
+                     "EDEN_NX2_JIT_FCMP_FLAGS={} "
                      "EDEN_NX2_MEMSET_HLE={} EDEN_NX2_MEMCPY_HLE={} (host flag reuse {}, SDK "
                      "functions as host code {})",
-                     config.scalar_vector_forwarding ? 1 : 0, config.fp_compare_host_flags ? 1 : 0,
+                     config.scalar_vector_forwarding ? 1 : 0,
+                     config.scalar_element_forwarding ? 1 : 0, config.fp_compare_host_flags ? 1 : 0,
                      SdkHle::Mode(SdkHle::Function::Memset), SdkHle::Mode(SdkHle::Function::Memcpy),
                      config.reuse_host_flags ? "on" : "off",
                      m_uses_wall_clock ? "on" : "off with cycle counting");
