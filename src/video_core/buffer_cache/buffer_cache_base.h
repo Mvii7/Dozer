@@ -613,15 +613,15 @@ public:
                !AsyncBufferDownloads();
     }
 
-    /// On Switch 2 with software read traps active, skip eager fence copy-backs and flush
-    /// GPU-written buffer pages on demand via async read-back (EDEN_NX2_SW_TRAP_COPYBACK=1
-    /// re-enables eager fence copy-backs).
+    /// Optional Switch 2 experiment: skip eager fence copy-backs under software read traps and
+    /// flush GPU-written buffer pages on demand via async read-back (EDEN_NX2_SW_TRAP_COPYBACK=0
+    /// enables skipping; default keeps fence copy-backs on to avoid synchronous CPU reader stalls).
     [[nodiscard]] bool SkipFenceCopyBackForSwTraps() const {
-        static const bool force_copyback = [] {
+        static const bool skip_copyback = [] {
             const char* value = std::getenv("EDEN_NX2_SW_TRAP_COPYBACK");
-            return value != nullptr && value[0] == '1';
+            return value != nullptr && value[0] == '0';
         }();
-        return !force_copyback && SoftwareReadTrapsActive() &&
+        return skip_copyback && SoftwareReadTrapsActive() &&
                Tegra::g_nx2_ampere.load(std::memory_order_relaxed);
     }
 
