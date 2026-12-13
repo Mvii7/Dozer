@@ -559,9 +559,7 @@ public:
 
     /// Pop asynchronous downloads
     void PopAsyncFlushes();
-    void PopAsyncFlushes(size_t count);
     void PopAsyncBuffers();
-    void PopAsyncBuffersBatch(size_t count);
 
     bool DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount);
 

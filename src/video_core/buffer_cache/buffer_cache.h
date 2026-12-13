@@ -1676,11 +1676,6 @@ void BufferCache<P>::PopAsyncFlushes() {
 }
 
 template <class P>
-void BufferCache<P>::PopAsyncFlushes(size_t count) {
-    PopAsyncBuffersBatch(count);
-}
-
-template <class P>
 void BufferCache<P>::PopAsyncBuffers() {
     if (async_buffers.empty()) {
         return;
@@ -1740,118 +1735,6 @@ void BufferCache<P>::PopAsyncBuffers() {
     async_buffers_death_ring.emplace_back(*async_buffer);
     async_buffers.pop_front();
     pending_downloads.pop_front();
-    copy_back_cv.notify_all();
-}
-
-template <class P>
-void BufferCache<P>::PopAsyncBuffersBatch(size_t count) {
-    if (count <= 1 || !read_downloads.empty() || async_buffers.size() < count) {
-        for (size_t i = 0; i < count; ++i) {
-            PopAsyncBuffers();
-        }
-        return;
-    }
-    struct Entry {
-        size_t async_idx;
-        size_t dl_idx;
-    };
-    boost::container::small_vector<Entry, 16> entries;
-    size_t dl_cursor = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (async_buffers[i].has_value()) {
-            entries.push_back({i, dl_cursor++});
-        }
-    }
-    if (entries.size() <= 1) {
-        for (size_t i = 0; i < count; ++i) {
-            PopAsyncBuffers();
-        }
-        return;
-    }
-    const bool stats = Common::Nx2Reactive::StatsEnabled();
-    s64 part_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
-    const auto part = [&](Common::Nx2Reactive::Counter counter) {
-        if (stats) {
-            const s64 now = Common::Nx2Reactive::NowNs();
-            Common::Nx2Reactive::Add(counter, static_cast<u64>(now - part_ns));
-            part_ns = now;
-        }
-    };
-    // Write newest-to-oldest so copies overwritten by a newer already-signaled fence in the
-    // same batch are skipped instead of redundantly written to guest memory.
-    Common::RangeSet<DAddr> landed;
-    size_t total_copies = 0;
-    for (size_t e = entries.size(); e-- > 0;) {
-        const auto& downloads = pending_downloads[entries[e].dl_idx];
-        const auto& async_buffer = *async_buffers[entries[e].async_idx];
-        const u8* const base = async_buffer.mapped_span.data();
-        const size_t base_offset = async_buffer.offset;
-        const bool is_newest = (e + 1 == entries.size());
-        total_copies += downloads.size();
-        for (const auto& copy : downloads) {
-            const DAddr device_addr = static_cast<DAddr>(copy.src_offset);
-            const u64 dst_offset = copy.dst_offset - base_offset;
-            const u8* const read_mapped_memory = base + dst_offset;
-            async_downloads.ForEachInRange(device_addr, copy.size, [&](DAddr start, DAddr end, s32) {
-                if (is_newest) {
-                    Tegra::Nx2MarkUntrackedWrite(start, end - start);
-                    device_memory.WriteBlockUnsafe(start, &read_mapped_memory[start - device_addr],
-                                                   end - start);
-                    landed.Add(start, end - start);
-                    return;
-                }
-                DAddr cur = start;
-                landed.ForEachInRange(start, end - start, [&](DAddr lower, DAddr upper) {
-                    if (lower > cur) {
-                        Tegra::Nx2MarkUntrackedWrite(cur, lower - cur);
-                        device_memory.WriteBlockUnsafe(
-                            cur, &read_mapped_memory[cur - device_addr], lower - cur);
-                    }
-                    cur = (std::max)(cur, upper);
-                });
-                if (cur < end) {
-                    Tegra::Nx2MarkUntrackedWrite(cur, end - cur);
-                    device_memory.WriteBlockUnsafe(cur, &read_mapped_memory[cur - device_addr],
-                                                   end - cur);
-                }
-                landed.Add(start, end - start);
-            });
-        }
-    }
-    bool any_unmodified = false;
-    for (const Entry& entry : entries) {
-        const auto& downloads = pending_downloads[entry.dl_idx];
-        for (const auto& copy : downloads) {
-            const DAddr device_addr = static_cast<DAddr>(copy.src_offset);
-            async_downloads.Subtract(device_addr, copy.size, [&](DAddr start, DAddr end) {
-                gpu_modified_ranges.Subtract(start, end - start);
-                any_unmodified = true;
-            });
-        }
-    }
-    if (any_unmodified) {
-        ++written_state_epoch;
-    }
-    if (stats) {
-        Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::PopCopies, total_copies);
-    }
-    part(Common::Nx2Reactive::Counter::PopWriteNs);
-    if (ReadTrapsActive() && Nx2Reactive::TrapPopDisarm()) {
-        for (const Entry& entry : entries) {
-            for (const auto& copy : pending_downloads[entry.dl_idx]) {
-                DisarmCopiedReadTraps(static_cast<DAddr>(copy.src_offset), copy.size);
-            }
-        }
-        part(Common::Nx2Reactive::Counter::PopDisarmNs);
-    }
-    for (size_t i = 0; i < count; ++i) {
-        if (async_buffers.front().has_value()) {
-            async_buffers_death_ring.emplace_back(*async_buffers.front());
-            pending_downloads.pop_front();
-            pending_download_read_seqs.pop_front();
-        }
-        async_buffers.pop_front();
-    }
     copy_back_cv.notify_all();
 }
 
