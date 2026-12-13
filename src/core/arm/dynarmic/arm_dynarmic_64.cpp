@@ -1198,7 +1198,8 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
                      config.scalar_vector_forwarding ? 1 : 0,
                      config.scalar_element_forwarding ? 1 : 0, config.fp_compare_host_flags ? 1 : 0,
                      SdkHle::Mode(SdkHle::Function::Memset), SdkHle::Mode(SdkHle::Function::Memcpy),
-                     SdkHle::Mode(SdkHle::Function::Memmove), SdkHle::GpuCopyModeName(SdkHle::GpuCopyMode(m_process->GetProgramId())),
+                     SdkHle::Mode(SdkHle::Function::Memmove),
+                     SdkHle::GpuCopyModeName(SdkHle::GpuCopyMode(m_cb->m_process->GetProgramId())),
                      config.reuse_host_flags ? "on" : "off",
                      m_uses_wall_clock ? "on" : "off with cycle counting");
         });
