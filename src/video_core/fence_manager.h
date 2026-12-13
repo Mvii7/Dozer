@@ -328,9 +328,7 @@ private:
                 const s64 wait_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
                 std::scoped_lock lock{buffer_cache.mutex};
                 const s64 held_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
-                for (size_t i = 0; i < buffer_pops; ++i) {
-                    buffer_cache.PopAsyncFlushes();
-                }
+                buffer_cache.PopAsyncFlushes(buffer_pops);
                 if (stats) [[unlikely]] {
                     using Common::Nx2Reactive::Counter;
                     Common::Nx2Reactive::Add(Counter::PopBufferWaitNs,
