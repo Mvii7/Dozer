@@ -1097,6 +1097,7 @@ private:
     /// Copying every GPU-written range back instead (each written native storage binding is an
     /// 8 MiB window) dropped it from 60 to about 42 frames a second.
     SummarizedRangeSet<false> cpu_read_ranges;
+    AtomicPageBitmap cpu_read_bitmap;
     /// EDEN_NX2_READ_LATCH_AGE (0: off): the frame each of cpu_read_ranges' pages was last read in
     const u64 read_latch_age = Nx2Reactive::ReadLatchAge();
     /// Under software read traps without fence copy-backs, expire pages not read for 120 frames
@@ -1107,6 +1108,23 @@ private:
         }
         return SkipFenceCopyBackForSwTraps() ? u64{120} : u64{0};
     }
+
+public:
+    /// Lock-free fast-out for RasterizerVulkan::GetFlushArea under software read traps: returns
+    /// true when every page in [page_start, page_end) is already noted in cpu_read_ranges and is
+    /// definitely not GPU-modified, avoiding buffer_cache.mutex contention on clean CPU reads.
+    [[nodiscard]] bool CanSkipFlushAreaLockFree(DAddr page_start, DAddr page_end) const noexcept {
+        if (page_end <= page_start || !SoftwareReadTrapsActive() || SkipFenceCopyBackForSwTraps() ||
+            EffectiveReadLatchAge() != 0 || VideoCommon::Nx2AsyncReadback::EarlyDownloads() ||
+            VideoCommon::Nx2AsyncReadback::Verify() ||
+            VideoCommon::Nx2Reactive::FlushFirstRead()) {
+            return false;
+        }
+        return cpu_read_bitmap.ContainsAllLockFree(page_start, page_end) &&
+               gpu_modified_ranges.IsDefinitelyCleanLockFree(page_start, page_end - page_start);
+    }
+
+private:
     /// EDEN_NX2_RX_NO_COPYBACK (diagnostic: no CPU-read page, no copy back)
     const bool no_copy_back = Nx2Reactive::NoCopyBack();
     Nx2Reactive::ReadPageAges read_page_ages;

@@ -2405,7 +2405,7 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
     bool flush_buffer = false;
     bool read_trap = false;
     std::optional<VideoCore::ReadPoint> in_flight_point;
-    {
+    if (!buffer_cache.CanSkipFlushAreaLockFree(page_start, page_end)) {
         // Guest CPU reads of buffer memory decide which GPU-written buffer data is copied back.
         CheckBufferLockOffB("RasterizerVulkan::GetFlushArea");
         const s64 lock_ns = stats ? Common::Nx2Reactive::NowNs() : 0;

@@ -1906,6 +1906,7 @@ bool BufferCache<P>::NoteCpuRead(DAddr addr, size_t size) {
         return false;
     }
     cpu_read_ranges.Add(addr, size);
+    cpu_read_bitmap.SetPages(addr, size);
     ++written_state_epoch;
     if (Nx2Profile::Enabled()) {
         static u64 noted{};
@@ -1924,6 +1925,7 @@ void BufferCache<P>::AgeCpuReads() {
     }
     const bool sw_skip = SkipFenceCopyBackForSwTraps();
     const u64 dropped = read_page_ages.Expire(frame_tick, age, [this, sw_skip](DAddr page) {
+        cpu_read_bitmap.ClearPages(page, DEVICE_PAGESIZE);
         cpu_read_ranges.Subtract(page, DEVICE_PAGESIZE);
         if (!sw_skip) {
             // Neither copied back nor trapped any more: the next GPU write traps it again.
@@ -4117,6 +4119,8 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
     read_trapped_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(),
                                  slot_buffers[buffer_id].SizeBytes());
     if (SkipFenceCopyBackForSwTraps()) {
+        cpu_read_bitmap.ClearPages(slot_buffers[buffer_id].CpuAddr(),
+                                   slot_buffers[buffer_id].SizeBytes());
         cpu_read_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(),
                                  slot_buffers[buffer_id].SizeBytes());
     }
