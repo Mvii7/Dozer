@@ -10,7 +10,7 @@
 #include <string>
 #include <tuple>
 #include "common/cpu_features.h"
-#include "common/logging/log.h"
+#include "common/logging.h"
 
 #ifdef _WIN32
 #include "common/windows/timer_resolution.h"
