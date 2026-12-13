@@ -422,15 +422,18 @@ private:
 
     /// EDEN_NX2_RX_COALESCE: whether this fence commits the buffer cache's copy backs, else it
     /// leaves them for a later one (nx2_reactive_flush.h). A fence made anyway takes them along:
-    /// real for another cache's downloads or query flushes, or stubbed for query fence work,
-    /// queued operations or the skip limit (not with EDEN_NX2_RX_COALESCE_LOOSE).
+    /// real for another cache's downloads or query flushes, or stubbed for queued operations (not
+    /// with EDEN_NX2_RX_COALESCE_LOOSE). Fences made stubbed solely for the skip-limit heartbeat
+    /// or host-side query sync (GuestStreamer::HasPendingSync) have no queued operations waiting
+    /// on buffer copy backs and do not force a real submission.
     bool CommitBufferNow(bool delay_fence, const CacheFlushes& flushes) {
-        // A fence real without the copy back, or one made stubbed (asked only when it counts:
-        // EDEN_NX2_RX_COALESCE_LOOSE leaves the copy back off the latter, nx2_reactive_flush.h).
+        // A fence real without the copy back, or one with queued operations (asked only when it
+        // counts: EDEN_NX2_RX_COALESCE_LOOSE leaves the copy back off the latter,
+        // nx2_reactive_flush.h).
         const bool real_work = flushes.should_flush || flushes.committed != 0 ||
                                query_cache.HasUncommittedFlushes();
         const bool made_anyway = Nx2Reactive::CoalesceMadeAnyway(
-            coalesce_loose, real_work, [this] { return MadeStubbedAnyway(); });
+            coalesce_loose, real_work, [this] { return HasUncommittedOperations(); });
         const bool force = coalesce_force.exchange(false, std::memory_order_relaxed);
         u64 limit = coalesce_fences;
         if (coalesce_auto) {
@@ -459,17 +462,9 @@ private:
         return false;
     }
 
-    /// Whether a fence with nothing to download is made anyway (stubbed), as SkipEmptyFence
-    /// decides: the skip limit, query fence work or queued operations.
-    bool MadeStubbedAnyway() {
-        if (skipped_fences >= 64) {
-            return true;
-        }
-        if constexpr (requires { query_cache.HasPendingFenceWork(); }) {
-            if (query_cache.HasPendingFenceWork()) {
-                return true;
-            }
-        }
+    /// Whether this fence has queued operations that will run on it, so pending copy backs should
+    /// ride along unless EDEN_NX2_RX_COALESCE_LOOSE is set.
+    bool HasUncommittedOperations() {
         std::scoped_lock lock{uncommitted_guard};
         return !uncommitted_operations.empty();
     }
