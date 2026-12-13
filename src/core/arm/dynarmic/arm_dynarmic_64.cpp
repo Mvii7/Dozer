@@ -15,7 +15,9 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -369,14 +371,43 @@ int ReadMode(const char* name) {
 }
 
 // EDEN_NX2_MEMCPY_GPU=0: memcpy and memmove run as guest code when either range touches memory
-// the GPU caches. Off by default for The Duskbloods Network Test, whose skinning data still comes
-// out corrupted now and then with them as host code there.
-bool CopiesGpuMemory(u64 program_id) {
-    static const int mode = Common::Nx2SwitchMode("EDEN_NX2_MEMCPY_GPU", -1);
-    if (mode >= 0) {
-        return mode != 0;
+// the GPU caches (=src: only the source, =dst: only the destination). Off by default for The
+// Duskbloods Network Test, whose skinning data still comes out corrupted now and then with them
+// as host code there.
+enum class GpuCopies { Host, GuestSource, GuestDestination, Guest };
+
+GpuCopies GpuCopyMode(u64 program_id) {
+    static const std::optional<GpuCopies> forced = []() -> std::optional<GpuCopies> {
+        const char* value = std::getenv("EDEN_NX2_MEMCPY_GPU");
+        if (value == nullptr || value[0] == '\0') {
+            return std::nullopt;
+        }
+        const std::string_view text{value};
+        if (text == "src") {
+            return GpuCopies::GuestSource;
+        }
+        if (text == "dst") {
+            return GpuCopies::GuestDestination;
+        }
+        return text == "0" ? GpuCopies::Guest : GpuCopies::Host;
+    }();
+    if (forced) {
+        return *forced;
     }
-    return program_id != 0x0400D1D02399A000ULL;
+    return program_id == 0x0400D1D02399A000ULL ? GpuCopies::Guest : GpuCopies::Host;
+}
+
+const char* GpuCopyModeName(GpuCopies mode) {
+    switch (mode) {
+    case GpuCopies::GuestSource:
+        return "src";
+    case GpuCopies::GuestDestination:
+        return "dst";
+    case GpuCopies::Guest:
+        return "0";
+    default:
+        return "1";
+    }
 }
 
 int Mode(Function function) {
@@ -844,11 +875,14 @@ void DynarmicCallbacks64::RunSdkFunction(u32 svc) {
         SdkHle::LogMemcpyImport(m_memory, entry);
     }
     const bool overlap = dst < src + size && src < dst + size;
+    const SdkHle::GpuCopies gpu_copies = SdkHle::GpuCopyMode(m_process->GetProgramId());
     if (!can_host || (function == SdkHle::Function::Memcpy && overlap) ||
         !m_memory.IsValidVirtualAddressRange(dst, size) || !m_memory.IsValidVirtualAddressRange(src, size) ||
-        (!SdkHle::CopiesGpuMemory(m_process->GetProgramId()) &&
-         (m_memory.IsRangeRasterizerCached(dst, size) ||
-          m_memory.IsRangeRasterizerCached(src, size)))) {
+        (gpu_copies != SdkHle::GpuCopies::Host &&
+         ((gpu_copies != SdkHle::GpuCopies::GuestSource &&
+           m_memory.IsRangeRasterizerCached(dst, size)) ||
+          (gpu_copies != SdkHle::GpuCopies::GuestDestination &&
+           m_memory.IsRangeRasterizerCached(src, size))))) {
         SdkHle::Note(function, size, true, overlap && function == SdkHle::Function::Memcpy);
         run_guest();
         return;
@@ -1164,7 +1198,7 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
                      config.scalar_vector_forwarding ? 1 : 0,
                      config.scalar_element_forwarding ? 1 : 0, config.fp_compare_host_flags ? 1 : 0,
                      SdkHle::Mode(SdkHle::Function::Memset), SdkHle::Mode(SdkHle::Function::Memcpy),
-                     SdkHle::Mode(SdkHle::Function::Memmove), SdkHle::CopiesGpuMemory(m_process->GetProgramId()) ? 1 : 0,
+                     SdkHle::Mode(SdkHle::Function::Memmove), SdkHle::GpuCopyModeName(SdkHle::GpuCopyMode(m_process->GetProgramId())),
                      config.reuse_host_flags ? "on" : "off",
                      m_uses_wall_clock ? "on" : "off with cycle counting");
         });
