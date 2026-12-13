@@ -2358,7 +2358,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     }();
     const bool use_fast_buffer = needs_alignment_stream
         || (has_host_buffer && size <= channel_state->uniform_buffer_skip_cache_size
-            && (!gpu_modified_ranges.Intersects(device_addr, size)
+            && ((!fence_accurate && !gpu_modified_ranges.Intersects(device_addr, size))
                 || !memory_tracker.IsRegionGpuModified(device_addr, size)));
     if (use_fast_buffer) {
         Nx2UniformCensus::Add(Nx2UniformCensus::UniformFast, 1);
@@ -2726,7 +2726,7 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
         const bool use_fast_buffer =
             needs_alignment_stream ||
             (has_host_buffer && size <= channel_state->uniform_buffer_skip_cache_size &&
-             (!gpu_modified_ranges.Intersects(binding.device_addr, size) ||
+             ((!fence_accurate && !gpu_modified_ranges.Intersects(binding.device_addr, size)) ||
               !memory_tracker.IsRegionGpuModified(binding.device_addr, size)));
         if constexpr (!IS_OPENGL) {
             if (use_fast_buffer) {
