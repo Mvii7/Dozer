@@ -685,8 +685,8 @@ struct AppLoader_NX::Impl {
         const auto has_marker = [](const auto& self, const FileSys::VirtualDir& dir) -> bool {
             return dir->GetFileRelative("System/AoCUpgradeVersion.txt") != nullptr ||
                    std::ranges::any_of(dir->GetFiles(),
-                                       [](const FileSys::VirtualFile& file) {
-                                           return file->GetName().find(".Nin_Ounce") !=
+                                       [](const FileSys::VirtualFile& entry) {
+                                           return entry->GetName().find(".Nin_Ounce") !=
                                                   std::string::npos;
                                        }) ||
                    std::ranges::any_of(dir->GetSubdirectories(), [&](const auto& sub) {
