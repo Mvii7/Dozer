@@ -77,6 +77,10 @@ public:
         return is_switch2;
     }
 
+    /// Runs a Switch 1 program as Switch 2 (a Switch 2 Edition that has no program of its own).
+    void ForceSwitch2() {
+        is_switch2 = true;
+    }
     ProgramAddressSpaceType GetAddressSpaceType() const;
     u8 GetMainThreadPriority() const;
     u8 GetMainThreadCore() const;

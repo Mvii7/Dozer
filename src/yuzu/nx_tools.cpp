@@ -122,6 +122,9 @@ bool NupIsSwitch2(const FileSys::VirtualFile& file) {
     }
     const auto base = nup.FindBasePackage();
     const auto update = nup.FindBestUpdatePackage();
+    if (base && nup.FindUpgradePack(nup.GetPackages()[*base].title_id)) {
+        return true;
+    }
     std::optional<std::size_t> program;
     if (update && nup.GetExeFSDir(*update) != nullptr) {
         program = update;

@@ -148,6 +148,13 @@ bool IsSwitch2Program(const FileSys::VirtualFile& file, u64& program_id) {
         }
         const auto base = nup.FindBasePackage();
         const auto update = nup.FindBestUpdatePackage();
+        // An edition without a program of its own: the Switch 1 program plus the upgrade pack.
+        if (base && nup.FindUpgradePack(nup.GetPackages()[*base].title_id)) {
+            if (program_id == 0) {
+                program_id = nup.GetPackages()[*base].title_id;
+            }
+            return true;
+        }
         std::optional<std::size_t> program;
         if (update && nup.GetExeFSDir(*update) != nullptr) {
             program = update;
