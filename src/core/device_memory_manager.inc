@@ -730,14 +730,13 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
     }
     constexpr size_t NumSlots = 128;
     constexpr size_t NumLarge = 8;
+    constexpr size_t MaxBuckets = 4;
     struct SwTrapArmMemo {
         struct Range {
             DAddr begin{};
             DAddr end{};
-            u64 gen0{};
-            u64 gen1{};
-            u8 bucket0{};
-            u8 bucket1{};
+            std::array<u64, MaxBuckets> gens{};
+            std::array<u8, MaxBuckets> buckets{};
             u8 bucket_count{};
         };
         const void* owner{};
@@ -763,15 +762,11 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
         if (range.begin > begin || end > range.end) {
             return false;
         }
-        if (range.bucket_count >= 1 &&
-            Common::Nx2Reactive::g_sw_trap_disarm_buckets[range.bucket0].load(
-                std::memory_order_seq_cst) != range.gen0) {
-            return false;
-        }
-        if (range.bucket_count >= 2 &&
-            Common::Nx2Reactive::g_sw_trap_disarm_buckets[range.bucket1].load(
-                std::memory_order_seq_cst) != range.gen1) {
-            return false;
+        for (u8 i = 0; i < range.bucket_count; ++i) {
+            if (Common::Nx2Reactive::g_sw_trap_disarm_buckets[range.buckets[i]].load(
+                    std::memory_order_seq_cst) != range.gens[i]) {
+                return false;
+            }
         }
         return true;
     };
@@ -787,8 +782,8 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
         }
     }
     u64 bucket_mask = 0;
-    u64 bucket_gens[2]{};
-    u8 bucket_ids[2]{};
+    std::array<u64, MaxBuckets> bucket_gens{};
+    std::array<u8, MaxBuckets> bucket_ids{};
     u8 bucket_count = 0;
     bool too_many_buckets = false;
     ForEachCpuRun(begin, end - begin, [&](Memory::Memory* inter, VAddr vaddr, size_t run_size) {
@@ -799,7 +794,7 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
             const u64 bit = u64{1} << idx;
             if ((bucket_mask & bit) == 0) {
                 bucket_mask |= bit;
-                if (bucket_count < 2) {
+                if (bucket_count < MaxBuckets) {
                     bucket_ids[bucket_count] = idx;
                     bucket_gens[bucket_count] =
                         Common::Nx2Reactive::g_sw_trap_disarm_buckets[idx].load(
@@ -826,10 +821,8 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
     const SwTrapArmMemo::Range entry{
         .begin = begin,
         .end = end,
-        .gen0 = bucket_gens[0],
-        .gen1 = bucket_gens[1],
-        .bucket0 = bucket_ids[0],
-        .bucket1 = bucket_ids[1],
+        .gens = bucket_gens,
+        .buckets = bucket_ids,
         .bucket_count = bucket_count,
     };
     memo.slots[slot] = entry;

@@ -67,10 +67,10 @@ namespace Common::Nx2Reactive {
     return !disabled && reactive_flushing && !is_nce;
 }
 
-/// Per-8MiB virtual-address-bucket disarm generations (seq_cst), bumped before and after
+/// Per-16MiB virtual-address-bucket disarm generations (seq_cst), bumped before and after
 /// DisarmSoftwareReadTraps clears any bit in that bucket so unrelated ranges stay cached in
 /// DeviceMemoryManager::ArmSoftwareReadTraps. ClearSoftwareReadTraps bumps g_sw_trap_clear_gen.
-inline constexpr size_t SwTrapBucketShift = 23;
+inline constexpr size_t SwTrapBucketShift = 24;
 inline constexpr size_t SwTrapBucketCount = 64;
 inline std::array<std::atomic<u64>, SwTrapBucketCount> g_sw_trap_disarm_buckets{};
 inline std::atomic<u64> g_sw_trap_clear_gen{1};
