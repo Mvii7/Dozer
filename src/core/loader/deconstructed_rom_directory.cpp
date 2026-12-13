@@ -359,6 +359,14 @@ AppLoader_DeconstructedRomDirectory::LoadResult AppLoader_DeconstructedRomDirect
     std::uintptr_t aslr_offset = ((::Settings::values.rng_seed_enabled.GetValue()
         ? ::Settings::values.rng_seed.GetValue() : Common::Random::Random64(0)) << 12) & 0xfff000;
 
+    // A Switch 2 Edition that runs its Switch 1 program still gets the Switch 2 kernel and
+    // services.
+    if (::Settings::CurrentProgramIsSwitch2() && !metadata.IsSwitch2() &&
+        metadata.GetTitleID() >= 0x0100000000010000ULL) {
+        LOG_INFO(Loader, "Running the Switch 1 program of a Switch 2 Edition as Switch 2");
+        metadata.ForceSwitch2();
+    }
+
     // Setup the process code layout
     if (process.LoadFromMetadata(system.Kernel(), metadata, code_size, fastmem_base, aslr_offset).IsError()) {
         return {ResultStatus::ErrorUnableToParseKernelMetadata, {}};

@@ -501,6 +501,51 @@ u32 PreferredEdition(const nx::Archive& a) {
     return Absent;
 }
 
+// The RomFS of an application's Switch 2 upgrade pack (an add-on marked by
+// System/AoCUpgradeVersion.txt or a .Nin_Ounce resource table), if it has one. Editions that run
+// their Switch 1 program have only this pack.
+FileSys::VirtualDir FindUpgradePackRomFS(const nx::Archive& a, u32 application, u64 program_id,
+                                         const std::shared_ptr<nx::Session>& session) {
+    const auto& disabled = Settings::values.disabled_addons;
+    if (const auto it = disabled.find(program_id);
+        it != disabled.end() && std::ranges::find(it->second, "DLC") != it->second.end()) {
+        return nullptr;
+    }
+    const u64 aoc_base = FileSys::GetAOCBaseTitleID(
+        FileSys::GetSwitch1ApplicationID(FileSys::GetBaseTitleID(program_id)));
+    const auto has_marker = [](const auto& self, const FileSys::VirtualDir& dir) -> bool {
+        return dir->GetFileRelative("System/AoCUpgradeVersion.txt") != nullptr ||
+               std::ranges::any_of(dir->GetFiles(),
+                                   [](const FileSys::VirtualFile& entry) {
+                                       return entry->GetName().find(".Nin_Ounce") !=
+                                              std::string::npos;
+                                   }) ||
+               std::ranges::any_of(dir->GetSubdirectories(),
+                                   [&](const auto& sub) { return self(self, sub); });
+    };
+    const auto& owner = a.applications()[application];
+    FileSys::VirtualDir found;
+    u32 found_version = 0;
+    for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count; ++si) {
+        const auto& snapshot = a.snapshots()[si];
+        const auto title_id = snapshot.addon_title_id();
+        if (!title_id || *title_id < aoc_base || *title_id > aoc_base + FileSys::AOC_TITLE_ID_MASK ||
+            (found != nullptr && snapshot.numeric_version <= found_version)) {
+            continue;
+        }
+        const auto root = FileSys::NxSnapshotDirectory(session, si);
+        const auto romfs = root != nullptr ? root->GetSubdirectory("romfs") : nullptr;
+        if (romfs != nullptr && has_marker(has_marker, romfs)) {
+            found = romfs;
+            found_version = snapshot.numeric_version;
+        }
+    }
+    if (found != nullptr) {
+        LOG_INFO(Loader, "NX: Switch 2 upgrade pack found for {:016X}", program_id);
+    }
+    return found;
+}
+
 } // namespace
 
 struct AppLoader_NX::Impl {
@@ -671,51 +716,8 @@ struct AppLoader_NX::Impl {
         return FileSys::BuildPartitionFile(fmt::format("snapshot{}.nsp", si), std::move(files));
     }
 
-    // The RomFS of the application's Switch 2 upgrade pack (an add-on marked by
-    // System/AoCUpgradeVersion.txt or a .Nin_Ounce resource table), if it has one. Editions that
-    // run their Switch 1 program have only this pack.
     FileSys::VirtualDir UpgradePackRomFS() const {
-        const auto& disabled = Settings::values.disabled_addons;
-        if (const auto it = disabled.find(program_id);
-            it != disabled.end() && std::ranges::find(it->second, "DLC") != it->second.end()) {
-            return nullptr;
-        }
-        const u64 aoc_base = FileSys::GetAOCBaseTitleID(
-            FileSys::GetSwitch1ApplicationID(FileSys::GetBaseTitleID(program_id)));
-        const auto has_marker = [](const auto& self, const FileSys::VirtualDir& dir) -> bool {
-            return dir->GetFileRelative("System/AoCUpgradeVersion.txt") != nullptr ||
-                   std::ranges::any_of(dir->GetFiles(),
-                                       [](const FileSys::VirtualFile& entry) {
-                                           return entry->GetName().find(".Nin_Ounce") !=
-                                                  std::string::npos;
-                                       }) ||
-                   std::ranges::any_of(dir->GetSubdirectories(), [&](const auto& sub) {
-                       return self(self, sub);
-                   });
-        };
-        const auto& owner = Archive().applications()[app];
-        FileSys::VirtualDir found;
-        u32 found_version = 0;
-        for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count;
-             ++si) {
-            const auto& snapshot = Archive().snapshots()[si];
-            const auto title_id = snapshot.addon_title_id();
-            if (!title_id || *title_id < aoc_base ||
-                *title_id > aoc_base + FileSys::AOC_TITLE_ID_MASK ||
-                (found != nullptr && snapshot.numeric_version <= found_version)) {
-                continue;
-            }
-            const auto root = FileSys::NxSnapshotDirectory(session, si);
-            const auto romfs = root != nullptr ? root->GetSubdirectory("romfs") : nullptr;
-            if (romfs != nullptr && has_marker(has_marker, romfs)) {
-                found = romfs;
-                found_version = snapshot.numeric_version;
-            }
-        }
-        if (found != nullptr) {
-            LOG_INFO(Loader, "NX: Switch 2 upgrade pack included in the program RomFS");
-        }
-        return found;
+        return FindUpgradePackRomFS(Archive(), app, program_id, session);
     }
 
     void OpenNative(u32 pi, std::size_t program_index) {
@@ -930,6 +932,26 @@ std::optional<AppLoader_NX::ProgramPlatform> AppLoader_NX::ReadProgramPlatform(
         }
         if (edition) {
             found = edition;
+        }
+        // A Switch 1 program with the Switch 2 upgrade pack is a Switch 2 Edition. Only an
+        // archive with an add-on in the program's add-on range is opened to look.
+        if (matches && found && found->platform == 1) {
+            const u64 aoc_base = FileSys::GetAOCBaseTitleID(FileSys::GetBaseTitleID(found->program_id));
+            const bool has_addon = std::any_of(
+                a.snapshots().begin() + owner.first_snapshot,
+                a.snapshots().begin() + owner.first_snapshot + owner.snapshot_count,
+                [&](const nx::Snapshot& snapshot) {
+                    const auto title_id = snapshot.addon_title_id();
+                    return title_id && *title_id >= aoc_base &&
+                           *title_id <= aoc_base + FileSys::AOC_TITLE_ID_MASK;
+                });
+            if (has_addon) {
+                if (auto opened = FileSys::OpenNxSession(nx_file, HostPath(nx_file));
+                    opened && FindUpgradePackRomFS((*opened.value)->archive(), i, found->program_id,
+                                                   *opened.value) != nullptr) {
+                    found->platform = 2;
+                }
+            }
         }
         if (matches) {
             return found;
