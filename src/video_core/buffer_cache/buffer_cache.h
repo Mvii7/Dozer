@@ -179,6 +179,7 @@ void BufferCache<P>::TickFrame() {
     if (VideoCommon::Nx2AsyncReadback::Enabled()) [[unlikely]] {
         NoteReadBackPoint();
         early_bytes_this_frame = 0;
+        early_downloads_this_frame = 0;
         if (frame_tick % 600 == 599) {
             VideoCommon::Nx2AsyncReadback::Report();
         }
@@ -533,6 +534,7 @@ bool BufferCache<P>::RecordReadDownload(std::span<const std::pair<DAddr, u64>> r
         download.seq = ++read_download_seq;
         if (early) {
             ++pending_early_downloads;
+            ++early_downloads_this_frame;
             early_bytes_this_frame += total_size_bytes;
             AsyncReadback::Add(AsyncReadback::g_stats.early, 1);
             AsyncReadback::Add(AsyncReadback::g_stats.early_bytes, total_size_bytes);
@@ -1027,22 +1029,31 @@ bool BufferCache<P>::RecordEarlyDownloads() {
         if (early_pages.empty()) {
             return false;
         }
-        boost::container::small_vector<std::pair<DAddr, u64>, 16> pages;
+        std::ranges::sort(early_pages);
+        boost::container::small_vector<std::pair<DAddr, u64>, 16> ranges;
         for (const DAddr page : early_pages) {
             const auto it = std::ranges::lower_bound(read_back_pages, page, {}, &ReadBackPage::page);
             if (it != read_back_pages.end() && it->page == page) {
                 it->queued = false;
-                pages.emplace_back(page, Core::DEVICE_PAGESIZE);
+                if (!ranges.empty() && ranges.back().first + ranges.back().second == page) {
+                    ranges.back().second += Core::DEVICE_PAGESIZE;
+                } else {
+                    ranges.emplace_back(page, Core::DEVICE_PAGESIZE);
+                }
             }
         }
         early_pages.clear();
+        if (ranges.empty()) {
+            return false;
+        }
         // Bounded: past it, the reads of these pages download on demand.
         if (pending_early_downloads >= MaxPendingEarlyDownloads ||
+            early_downloads_this_frame >= EarlyDownloadsPerFrame ||
             early_bytes_this_frame >= EarlyBytesPerFrame) {
             AsyncReadback::Add(AsyncReadback::g_stats.early_capped, 1);
             return false;
         }
-        return RecordReadDownload(pages, true);
+        return RecordReadDownload(ranges, true);
     }
     return false;
 }
@@ -4064,6 +4075,20 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
     if (SkipFenceCopyBackForSwTraps()) {
         cpu_read_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(),
                                  slot_buffers[buffer_id].SizeBytes());
+    }
+    if (!read_back_pages.empty()) {
+        const DAddr begin =
+            Common::AlignDown(slot_buffers[buffer_id].CpuAddr(), Core::DEVICE_PAGESIZE);
+        const DAddr end = Common::AlignUp(
+            slot_buffers[buffer_id].CpuAddr() + slot_buffers[buffer_id].SizeBytes(),
+            Core::DEVICE_PAGESIZE);
+        const auto first =
+            std::ranges::lower_bound(read_back_pages, begin, {}, &ReadBackPage::page);
+        const auto last =
+            std::ranges::lower_bound(read_back_pages, end, {}, &ReadBackPage::page);
+        if (first != last) {
+            read_back_pages.erase(first, last);
+        }
     }
     ++written_state_epoch;
     bool dirty_index{false};

@@ -24,9 +24,7 @@
 //   GPU thread does).
 // - EDEN_NX2_EARLY_DOWNLOADS: pages the guest reads after each GPU write get their download
 //   recorded right behind the write (a dispatch, a fence), so the read finds them landed or on
-//   their way. Unset, on with reactive flushing only: with read traps the fences' copies back
-//   bring those pages already, and early downloads made their reads trap (Bananza: 30 to 40 fps
-//   with them off).
+//   their way. Unset, on with reactive flushing (bounded per frame and expired by unread writes).
 // - EDEN_NX2_RX_READBACK: with reactive flushing, a read of GPU-written buffer memory downloads
 //   it the same way (0: it waits for the fences' copies back, as before).
 // - EDEN_NX2_EARLY_SKIP_COPYBACK: pages early downloads cover are no longer copied back at
@@ -72,9 +70,7 @@ namespace VideoCommon::Nx2AsyncReadback {
         }
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_EARLY_DOWNLOADS");
         if (value == nullptr || value[0] == '\0') {
-            const char* traps = Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_TRAPS");
-            const bool traps_disabled = traps != nullptr && traps[0] == '0';
-            return traps_disabled && Settings::values.use_reactive_flushing.GetValue();
+            return Settings::values.use_reactive_flushing.GetValue();
         }
         return value[0] != '0';
     }();

@@ -1340,12 +1340,14 @@ private:
     /// Writes in a row without a read that stop early downloads (matches Lichii).
     static constexpr u16 MaxUnreadWrites = 256;
     static constexpr size_t MaxReadBackPages = 512;
-    static constexpr u64 EarlyBytesPerFrame = 8ULL << 20;
+    static constexpr u64 EarlyBytesPerFrame = 2ULL << 20;
+    static constexpr u32 EarlyDownloadsPerFrame = 32;
     static constexpr u32 MaxPendingEarlyDownloads = 512;
     std::vector<ReadBackPage> read_back_pages; ///< Sorted by page
     std::vector<DAddr> early_pages;            ///< Written since their last early download
     u64 read_back_reads{};
     u64 early_bytes_this_frame{};
+    u32 early_downloads_this_frame{};
     u32 pending_early_downloads{};
     /// A read (GetFlushArea) of [begin, end): learns the pages it finds GPU writes in.
     void NoteReadBack(DAddr begin, DAddr end, bool gpu_modified);
