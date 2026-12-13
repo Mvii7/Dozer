@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstdlib>
 #include <map>
@@ -361,6 +362,9 @@ public:
 
     void SetMode(int mode_) {
         mode = mode_;
+        if constexpr (PageBits) {
+            atomic_state.mode.store(mode_, std::memory_order_release);
+        }
         Rebuild();
     }
 
@@ -448,18 +452,58 @@ public:
 
     /// Makes the summary exact again (the ranges as they are now).
     void Rebuild() {
-        Reset();
-        if (mode == 0) {
-            return;
+        if constexpr (PageBits) {
+            atomic_state.rebuild_seq.fetch_add(1, std::memory_order_seq_cst);
         }
-        set.ForEach([this](u64 begin, u64 end) {
-            low = (std::min)(low, begin);
-            high = (std::max)(high, end);
-            if constexpr (PageBits) {
-                MarkPages(begin, end - begin);
+        Reset();
+        if (mode != 0) {
+            set.ForEach([this](u64 begin, u64 end) {
+                low = (std::min)(low, begin);
+                high = (std::max)(high, end);
+                if constexpr (PageBits) {
+                    MarkPages(begin, end - begin);
+                }
+            });
+            rebuild_false_positives = stats.false_positives;
+        }
+        if constexpr (PageBits) {
+            atomic_state.rebuild_seq.fetch_add(1, std::memory_order_release);
+        }
+    }
+
+    /// Lock-free check (safe without BufferCache::mutex): returns true only when every 4 KiB page
+    /// in [addr, addr + size) is definitely absent from the summary and no Rebuild is in flight.
+    [[nodiscard]] bool IsDefinitelyCleanLockFree(u64 addr, size_t size) const noexcept {
+        if constexpr (!PageBits) {
+            return false;
+        } else {
+            if (size == 0 || atomic_state.mode.load(std::memory_order_acquire) == 0) {
+                return false;
             }
-        });
-        rebuild_false_positives = stats.false_positives;
+            const u64 end = addr + size;
+            if (end <= addr || end > (u64{1} << SPACE_BITS)) {
+                return false;
+            }
+            const u64 seq = atomic_state.rebuild_seq.load(std::memory_order_acquire);
+            if ((seq & 1) != 0) {
+                return false;
+            }
+            const std::atomic<u64>* const p =
+                atomic_state.pages_ptr.load(std::memory_order_acquire);
+            if (p == nullptr) {
+                return atomic_state.rebuild_seq.load(std::memory_order_acquire) == seq;
+            }
+            const u64 last = (end - 1) >> PAGE_BITS;
+            for (u64 page = addr >> PAGE_BITS; page <= last;) {
+                const u64 word_end = (std::min)(last + 1, (page | 63) + 1);
+                if ((p[page >> 6].load(std::memory_order_seq_cst) &
+                     WordMask(page, word_end - page)) != 0) {
+                    return false;
+                }
+                page = word_end;
+            }
+            return atomic_state.rebuild_seq.load(std::memory_order_acquire) == seq;
+        }
     }
 
     /// Whether Rebuild is worth it: many queries the summary let through found nothing.
@@ -541,7 +585,10 @@ private:
             for (size_t word = 0; word < REGION_WORDS; ++word) {
                 for (u64 bits = regions[word]; bits != 0; bits &= bits - 1) {
                     const size_t region = word * 64 + static_cast<size_t>(std::countr_zero(bits));
-                    std::fill_n(pages.get() + region * WORDS_PER_REGION, WORDS_PER_REGION, 0);
+                    std::atomic<u64>* const base = pages.get() + region * WORDS_PER_REGION;
+                    for (size_t i = 0; i < WORDS_PER_REGION; ++i) {
+                        base[i].store(0, std::memory_order_release);
+                    }
                 }
                 regions[word] = 0;
             }
@@ -567,12 +614,17 @@ private:
             return;
         }
         if (!pages) {
-            pages = std::make_unique<u64[]>(PAGE_WORDS);
+            pages = std::make_unique<std::atomic<u64>[]>(PAGE_WORDS);
+            atomic_state.pages_ptr.store(pages.get(), std::memory_order_release);
         }
         const u64 last = (end - 1) >> PAGE_BITS;
         for (u64 page = addr >> PAGE_BITS; page <= last;) {
             const u64 word_end = (std::min)(last + 1, (page | 63) + 1);
-            pages[page >> 6] |= WordMask(page, word_end - page);
+            const u64 mask = WordMask(page, word_end - page);
+            const u64 cur = pages[page >> 6].load(std::memory_order_relaxed);
+            if ((cur & mask) != mask) {
+                pages[page >> 6].store(cur | mask, std::memory_order_seq_cst);
+            }
             const u64 region = page >> (REGION_BITS - PAGE_BITS);
             regions[region >> 6] |= u64{1} << (region & 63);
             page = word_end;
@@ -588,7 +640,11 @@ private:
         const u64 end_page = end >> PAGE_BITS;
         for (u64 page = (addr + (u64{1} << PAGE_BITS) - 1) >> PAGE_BITS; page < end_page;) {
             const u64 word_end = (std::min)(end_page, (page | 63) + 1);
-            pages[page >> 6] &= ~WordMask(page, word_end - page);
+            const u64 mask = WordMask(page, word_end - page);
+            const u64 cur = pages[page >> 6].load(std::memory_order_relaxed);
+            if ((cur & mask) != 0) {
+                pages[page >> 6].store(cur & ~mask, std::memory_order_release);
+            }
             page = word_end;
         }
     }
@@ -596,7 +652,8 @@ private:
     bool AnyPage(u64 begin, u64 end) const noexcept {
         for (u64 page = begin; page < end;) {
             const u64 word_end = (std::min)(end, (page | 63) + 1);
-            if ((pages[page >> 6] & WordMask(page, word_end - page)) != 0) {
+            if ((pages[page >> 6].load(std::memory_order_relaxed) &
+                 WordMask(page, word_end - page)) != 0) {
                 return true;
             }
             page = word_end;
@@ -605,6 +662,11 @@ private:
     }
 
     struct NoPages {};
+    struct AtomicSummaryState {
+        std::atomic<const std::atomic<u64>*> pages_ptr{nullptr};
+        std::atomic<u64> rebuild_seq{0};
+        std::atomic<int> mode{0};
+    };
 
     std::conditional_t<PageBits, PageOrTreeRangeSet, Common::RangeSet<u64>> set;
     int mode = 0;
@@ -614,9 +676,102 @@ private:
     u64 rebuild_false_positives = 0;
     std::array<Added, 4> added{}; ///< EDEN_NX2_ADD_MEMO: ranges the set holds whole
     u32 next_added = 0;
-    [[no_unique_address]] std::conditional_t<PageBits, std::unique_ptr<u64[]>, NoPages> pages{};
+    [[no_unique_address]] std::conditional_t<PageBits, std::unique_ptr<std::atomic<u64>[]>, NoPages>
+        pages{};
     [[no_unique_address]] std::conditional_t<PageBits, std::array<u64, REGION_WORDS>, NoPages>
         regions{};
+    [[no_unique_address]] std::conditional_t<PageBits, AtomicSummaryState, NoPages> atomic_state{};
+};
+
+/// Compact 2-level atomic page bitmap (4 KiB pages over 36-bit device address space = 64 GiB)
+/// updated under BufferCache::mutex and queried lock-free from GetFlushArea.
+class AtomicPageBitmap {
+public:
+    static constexpr u32 PAGE_BITS = 12;
+    static constexpr u32 SPACE_BITS = 36;
+    static constexpr u32 L2_WORDS = 512; // 512 * 64 = 32768 pages = 128 MiB per block
+    static constexpr u32 L2_SHIFT = 15;
+    static constexpr size_t L1_COUNT = size_t{1} << (SPACE_BITS - PAGE_BITS - L2_SHIFT); // 512
+
+    void SetPages(u64 addr, size_t size) {
+        const u64 end = (std::min)(addr + size < addr ? ~u64{0} : addr + size, u64{1} << SPACE_BITS);
+        if (size == 0 || addr >= end) {
+            return;
+        }
+        const u64 last = (end - 1) >> PAGE_BITS;
+        for (u64 page = addr >> PAGE_BITS; page <= last;) {
+            const size_t l1_idx = static_cast<size_t>(page >> L2_SHIFT);
+            Block* block = l1[l1_idx].load(std::memory_order_relaxed);
+            if (block == nullptr) {
+                auto owned = std::make_unique<Block>();
+                block = owned.get();
+                blocks.push_back(std::move(owned));
+                l1[l1_idx].store(block, std::memory_order_release);
+            }
+            const u64 word_idx = (page >> 6) & (L2_WORDS - 1);
+            const u64 word_end = (std::min)(last + 1, (page | 63) + 1);
+            const u64 count = word_end - page;
+            const u64 mask = (count == 64 ? ~u64{0} : ((u64{1} << count) - 1)) << (page & 63);
+            const u64 cur = block->words[word_idx].load(std::memory_order_relaxed);
+            if ((cur & mask) != mask) {
+                block->words[word_idx].store(cur | mask, std::memory_order_release);
+            }
+            page = word_end;
+        }
+    }
+
+    void ClearPages(u64 addr, size_t size) {
+        const u64 end = (std::min)(addr + size < addr ? ~u64{0} : addr + size, u64{1} << SPACE_BITS);
+        if (size == 0 || addr >= end) {
+            return;
+        }
+        const u64 last = (end - 1) >> PAGE_BITS;
+        for (u64 page = addr >> PAGE_BITS; page <= last;) {
+            const size_t l1_idx = static_cast<size_t>(page >> L2_SHIFT);
+            Block* const block = l1[l1_idx].load(std::memory_order_relaxed);
+            const u64 word_end = (std::min)(last + 1, (page | 63) + 1);
+            if (block != nullptr) {
+                const u64 word_idx = (page >> 6) & (L2_WORDS - 1);
+                const u64 count = word_end - page;
+                const u64 mask = (count == 64 ? ~u64{0} : ((u64{1} << count) - 1)) << (page & 63);
+                const u64 cur = block->words[word_idx].load(std::memory_order_relaxed);
+                if ((cur & mask) != 0) {
+                    block->words[word_idx].store(cur & ~mask, std::memory_order_release);
+                }
+            }
+            page = word_end;
+        }
+    }
+
+    [[nodiscard]] bool ContainsAllLockFree(u64 page_start, u64 page_end) const noexcept {
+        if (page_end <= page_start || page_end > (u64{1} << SPACE_BITS)) {
+            return false;
+        }
+        const u64 last = (page_end - 1) >> PAGE_BITS;
+        for (u64 page = page_start >> PAGE_BITS; page <= last;) {
+            const size_t l1_idx = static_cast<size_t>(page >> L2_SHIFT);
+            const Block* const block = l1[l1_idx].load(std::memory_order_acquire);
+            if (block == nullptr) {
+                return false;
+            }
+            const u64 word_idx = (page >> 6) & (L2_WORDS - 1);
+            const u64 word_end = (std::min)(last + 1, (page | 63) + 1);
+            const u64 count = word_end - page;
+            const u64 mask = (count == 64 ? ~u64{0} : ((u64{1} << count) - 1)) << (page & 63);
+            if ((block->words[word_idx].load(std::memory_order_acquire) & mask) != mask) {
+                return false;
+            }
+            page = word_end;
+        }
+        return true;
+    }
+
+private:
+    struct Block {
+        std::array<std::atomic<u64>, L2_WORDS> words{};
+    };
+    std::array<std::atomic<Block*>, L1_COUNT> l1{};
+    std::vector<std::unique_ptr<Block>> blocks;
 };
 
 /// EDEN_NX2_DESC_HULL (Vulkan::GraphicsPipeline::CheckDescriptorWords): a run of consecutive

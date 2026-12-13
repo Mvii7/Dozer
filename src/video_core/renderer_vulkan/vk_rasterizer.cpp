@@ -2387,17 +2387,31 @@ void RasterizerVulkan::DispatchCompute() {
         }
         const bool bind_descriptor_buffer =
             pipeline->UsesDescriptorBuffer() &&
-            scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
-        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer,
-                          indirect_buffer = buffer->Handle(),
-                          indirect_offset = offset](vk::CommandBuffer cmdbuf) {
-            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
-                return;
-            }
-            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                                   READ_BARRIER);
-            cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
-        });
+            scheduler.UpdateDescriptorBufferChunk(bind_state.header.descriptor_buffer_chunk);
+        if (bind_state.header.is_rescaling) {
+            scheduler.Record([pipeline, bind_state, bind_descriptor_buffer,
+                              indirect_buffer = buffer->Handle(),
+                              indirect_offset = offset](vk::CommandBuffer cmdbuf) {
+                if (!pipeline->RecordBind(cmdbuf, bind_state.header, &bind_state.rescaling_data,
+                                          bind_descriptor_buffer)) {
+                    return;
+                }
+                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                       READ_BARRIER);
+                cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
+            });
+        } else {
+            scheduler.Record([pipeline, bind_header = bind_state.header, bind_descriptor_buffer,
+                              indirect_buffer = buffer->Handle(),
+                              indirect_offset = offset](vk::CommandBuffer cmdbuf) {
+                if (!pipeline->RecordBind(cmdbuf, bind_header, nullptr, bind_descriptor_buffer)) {
+                    return;
+                }
+                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                       READ_BARRIER);
+                cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
+            });
+        }
         publish_collision_map();
         return;
     }
@@ -2412,16 +2426,29 @@ void RasterizerVulkan::DispatchCompute() {
     }
     const bool bind_descriptor_buffer =
         pipeline->UsesDescriptorBuffer() &&
-        scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
-    scheduler.Record(
-        [pipeline, bind_state, bind_descriptor_buffer, dim](vk::CommandBuffer cmdbuf) {
-            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
+        scheduler.UpdateDescriptorBufferChunk(bind_state.header.descriptor_buffer_chunk);
+    if (bind_state.header.is_rescaling) {
+        scheduler.Record(
+            [pipeline, bind_state, bind_descriptor_buffer, dim](vk::CommandBuffer cmdbuf) {
+                if (!pipeline->RecordBind(cmdbuf, bind_state.header, &bind_state.rescaling_data,
+                                          bind_descriptor_buffer)) {
+                    return;
+                }
+                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                       READ_BARRIER);
+                cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
+            });
+    } else {
+        scheduler.Record([pipeline, bind_header = bind_state.header, bind_descriptor_buffer,
+                          dim](vk::CommandBuffer cmdbuf) {
+            if (!pipeline->RecordBind(cmdbuf, bind_header, nullptr, bind_descriptor_buffer)) {
                 return;
             }
             cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
                                    READ_BARRIER);
             cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
         });
+    }
     publish_collision_map();
 
     // Log compute dispatch
@@ -2715,7 +2742,8 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
     // EDEN_NX2_FLUSH_FIRST_READ: newly noted pages the GPU wrote are flushed once (nx2_reactive_flush.h)
     bool flush_buffer = false;
     bool read_trap = false;
-    {
+    std::optional<VideoCore::ReadPoint> in_flight_point;
+    if (!buffer_cache.CanSkipFlushAreaLockFree(page_start, page_end)) {
         // Guest CPU reads of buffer memory decide which GPU-written buffer data is copied back.
         CheckBufferLockOffB("RasterizerVulkan::GetFlushArea");
         const s64 lock_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
@@ -2724,7 +2752,10 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
             Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::BufferLockUs,
                                      Common::Nx2Reactive::MicrosecondsSince(lock_ns));
         }
-        const bool newly_noted = buffer_cache.NoteCpuRead(page_start, page_end - page_start);
+        const bool sw_skip_copyback = buffer_cache.SkipFenceCopyBackForSwTraps();
+        const bool newly_noted =
+            sw_skip_copyback ? false
+                             : buffer_cache.NoteCpuRead(page_start, page_end - page_start);
         namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
         if (AsyncReadback::EarlyDownloads()) {
             buffer_cache.NoteCpuReadBack(
@@ -2773,7 +2804,22 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
             // read too, unless the fences' copies back bring all of it.
             flush_buffer = buffer_cache.IsRegionGpuModified(page_start, page_end - page_start);
             if (flush_buffer) {
+                buffer_cache.WriteRunReadDownloads(AsyncReadback::Landing::Reader);
+                flush_buffer = buffer_cache.IsRegionGpuModified(page_start, page_end - page_start);
+            }
+            if (flush_buffer) {
                 flush_buffer = !buffer_cache.WaitForCopyBack(lock, page_start, page_end - page_start);
+            }
+            if (flush_buffer && !AsyncReadback::Verify()) {
+                in_flight_point =
+                    buffer_cache.FindSubmittedReadDownload(page_start, page_end - page_start);
+            }
+            if (sw_skip_copyback) {
+                if (flush_buffer) {
+                    buffer_cache.NoteCpuRead(page_start, page_end - page_start);
+                } else {
+                    buffer_cache.RefreshCpuReadAge(page_start, page_end - page_start);
+                }
             }
         }
         if (AsyncReadback::Verify() && !flush_buffer &&
@@ -2787,6 +2833,10 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
         auto area = VideoCommon::Nx2Reactive::CombineFlushArea(std::nullopt, page_start,
                                                                page_end, flush_buffer);
         area.read_trap = read_trap;
+        if (in_flight_point) {
+            area.in_flight = true;
+            area.read_point = *in_flight_point;
+        }
         return area;
     }
     {
@@ -2800,6 +2850,10 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
         auto area = VideoCommon::Nx2Reactive::CombineFlushArea(texture_area, page_start,
                                                                page_end, flush_buffer);
         area.read_trap = read_trap;
+        if (in_flight_point && (!texture_area || texture_area->preemtive)) {
+            area.in_flight = true;
+            area.read_point = *in_flight_point;
+        }
         return area;
     }
 }
