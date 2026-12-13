@@ -483,6 +483,12 @@ u32 LinkedSwitch1App(const nx::Archive& a, u32 application) {
     return Absent;
 }
 
+// The Switch 2 Edition program of an application: program index 1 under the 04 platform byte.
+u64 EditionProgramId(u64 application_id) {
+    return 0x0400000000000000ULL |
+           (FileSys::GetBaseTitleIDWithProgramIndex(application_id, 1) & 0x00FFFFFFFFFFFFFFULL);
+}
+
 // With no program requested, a linked Switch 2 Edition is booted in place of its Switch 1
 // application.
 u32 PreferredEdition(const nx::Archive& a) {
@@ -745,6 +751,25 @@ struct AppLoader_NX::Impl {
                 pi = p;
             }
         }
+        for (u32 p = owner.first_program;
+             p != Absent && p < owner.first_program + owner.program_count; ++p) {
+            LOG_INFO(Loader, "NX program {:016X} kind {} snapshots {} (application {:016X} platform {})",
+                     a.programs()[p].id, a.programs()[p].kind, a.programs()[p].snapshot_count,
+                     owner.id, owner.platform);
+        }
+        // Nothing requested: the application's Switch 2 Edition program runs in place of its
+        // Switch 1 one, when it has its own snapshots.
+        if (requested == 0 || requested == owner.id) {
+            for (u32 p = owner.first_program;
+                 p != Absent && p < owner.first_program + owner.program_count; ++p) {
+                if (a.programs()[p].id == EditionProgramId(owner.id) && Latest(p) != Absent) {
+                    LOG_INFO(Loader, "NX: booting Switch 2 Edition program {:016X}",
+                             a.programs()[p].id);
+                    pi = p;
+                    break;
+                }
+            }
+        }
         if (pi == Absent) {
             status = ResultStatus::ErrorNSPMissingProgramNCA;
             return;
@@ -841,6 +866,7 @@ std::optional<AppLoader_NX::ProgramPlatform> AppLoader_NX::ReadProgramPlatform(
         const bool by_program = program_id != 0 && program_id != owner.id;
         bool matches = !by_program;
         std::optional<ProgramPlatform> found;
+        std::optional<ProgramPlatform> edition;
         for (u32 p = owner.first_program;
              p != Absent && p < owner.first_program + owner.program_count; ++p) {
             const auto& program = a.programs()[p];
@@ -848,6 +874,14 @@ std::optional<AppLoader_NX::ProgramPlatform> AppLoader_NX::ReadProgramPlatform(
             if (!found && (by_program ? program.id == program_id : program.kind == 0)) {
                 found = ProgramPlatform{program.id, owner.platform};
             }
+            // The same Switch 2 Edition program Impl::Open prefers.
+            if (!by_program && program.id == EditionProgramId(owner.id) &&
+                program.snapshot_count != 0) {
+                edition = ProgramPlatform{program.id, 2};
+            }
+        }
+        if (edition) {
+            found = edition;
         }
         if (matches) {
             return found;
