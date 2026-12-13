@@ -39,7 +39,7 @@ repository's Issues, not to them.</p>
 <td></td>
 </tr>
 <tr>
-<td>Super Mario Bros. Wonder</td>
+<td>Pokémon Pokopia</td>
 <td>60</td>
 <td></td>
 </tr>
