@@ -290,16 +290,18 @@ public:
     void FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist = true);
 
     [[nodiscard]] bool TextureMemoStillHolds(const SampledTextureMemo& memo,
-                                             std::span<const GPUVAddr> handle_addresses) const;
+                                             std::span<const GPUVAddr> handle_addresses,
+                                             bool is_compute = false) const;
 
     [[nodiscard]] bool ResolveMemoizedTextures(SampledTextureMemo& memo,
                                                std::span<const GPUVAddr> handle_addresses,
                                                std::span<ImageViewInOut> views,
-                                               std::span<SamplerId> samplers);
+                                               std::span<SamplerId> samplers,
+                                               bool is_compute = false);
 
     void MemoizeTextures(SampledTextureMemo& memo, std::span<const TextureHandleRead> reads,
                          std::span<const ImageViewInOut> views,
-                         std::span<const SamplerId> samplers);
+                         std::span<const SamplerId> samplers, bool is_compute = false);
 
     /// Handle feedback loops during draws. `first_fragment_view`: the index of the fragment
     /// stage's first view (views are in stage order; EDEN_NX2_RX_RT_FIT=3 orders those alone

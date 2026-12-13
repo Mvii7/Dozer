@@ -2049,17 +2049,31 @@ void RasterizerVulkan::DispatchCompute() {
         }
         const bool bind_descriptor_buffer =
             pipeline->UsesDescriptorBuffer() &&
-            scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
-        scheduler.Record([pipeline, bind_state, bind_descriptor_buffer,
-                          indirect_buffer = buffer->Handle(),
-                          indirect_offset = offset](vk::CommandBuffer cmdbuf) {
-            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
-                return;
-            }
-            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                                   READ_BARRIER);
-            cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
-        });
+            scheduler.UpdateDescriptorBufferChunk(bind_state.header.descriptor_buffer_chunk);
+        if (bind_state.header.is_rescaling) {
+            scheduler.Record([pipeline, bind_state, bind_descriptor_buffer,
+                              indirect_buffer = buffer->Handle(),
+                              indirect_offset = offset](vk::CommandBuffer cmdbuf) {
+                if (!pipeline->RecordBind(cmdbuf, bind_state.header, &bind_state.rescaling_data,
+                                          bind_descriptor_buffer)) {
+                    return;
+                }
+                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                       READ_BARRIER);
+                cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
+            });
+        } else {
+            scheduler.Record([pipeline, bind_header = bind_state.header, bind_descriptor_buffer,
+                              indirect_buffer = buffer->Handle(),
+                              indirect_offset = offset](vk::CommandBuffer cmdbuf) {
+                if (!pipeline->RecordBind(cmdbuf, bind_header, nullptr, bind_descriptor_buffer)) {
+                    return;
+                }
+                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                       READ_BARRIER);
+                cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
+            });
+        }
         publish_collision_map();
         return;
     }
@@ -2074,16 +2088,29 @@ void RasterizerVulkan::DispatchCompute() {
     }
     const bool bind_descriptor_buffer =
         pipeline->UsesDescriptorBuffer() &&
-        scheduler.UpdateDescriptorBufferChunk(bind_state.descriptor_buffer_chunk);
-    scheduler.Record(
-        [pipeline, bind_state, bind_descriptor_buffer, dim](vk::CommandBuffer cmdbuf) {
-            if (!pipeline->RecordBind(cmdbuf, bind_state, bind_descriptor_buffer)) {
+        scheduler.UpdateDescriptorBufferChunk(bind_state.header.descriptor_buffer_chunk);
+    if (bind_state.header.is_rescaling) {
+        scheduler.Record(
+            [pipeline, bind_state, bind_descriptor_buffer, dim](vk::CommandBuffer cmdbuf) {
+                if (!pipeline->RecordBind(cmdbuf, bind_state.header, &bind_state.rescaling_data,
+                                          bind_descriptor_buffer)) {
+                    return;
+                }
+                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                       READ_BARRIER);
+                cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
+            });
+    } else {
+        scheduler.Record([pipeline, bind_header = bind_state.header, bind_descriptor_buffer,
+                          dim](vk::CommandBuffer cmdbuf) {
+            if (!pipeline->RecordBind(cmdbuf, bind_header, nullptr, bind_descriptor_buffer)) {
                 return;
             }
             cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
                                    READ_BARRIER);
             cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
         });
+    }
     publish_collision_map();
 
     // Log compute dispatch

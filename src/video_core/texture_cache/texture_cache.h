@@ -696,12 +696,16 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
 
 template <class P>
 bool TextureCache<P>::TextureMemoStillHolds(const SampledTextureMemo& memo,
-                                            std::span<const GPUVAddr> handle_addresses) const {
-    const auto& image_table = channel_state->graphics_image_table;
-    const auto& sampler_table = channel_state->graphics_sampler_table;
+                                            std::span<const GPUVAddr> handle_addresses,
+                                            bool is_compute) const {
+    const auto& image_table =
+        is_compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
+    const auto& sampler_table =
+        is_compute ? channel_state->compute_sampler_table : channel_state->graphics_sampler_table;
     const bool via_header_index =
-        maxwell3d->regs.sampler_binding ==
-        Tegra::Engines::Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding;
+        is_compute ? (kepler_compute->launch_description.linked_tsc != 0)
+                   : (maxwell3d->regs.sampler_binding ==
+                      Tegra::Engines::Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding);
     if (!memo.valid || memo.memory != gpu_memory || memo.image_table != &image_table ||
         memo.image_changes != image_table.changes ||
         memo.sampler_changes != sampler_table.changes ||
@@ -731,9 +735,9 @@ template <class P>
 bool TextureCache<P>::ResolveMemoizedTextures(SampledTextureMemo& memo,
                                               std::span<const GPUVAddr> handle_addresses,
                                               std::span<ImageViewInOut> views,
-                                              std::span<SamplerId> samplers) {
+                                              std::span<SamplerId> samplers, bool is_compute) {
     if (views.size() != handle_addresses.size() || samplers.size() != handle_addresses.size() ||
-        !TextureMemoStillHolds(memo, handle_addresses)) {
+        !TextureMemoStillHolds(memo, handle_addresses, is_compute)) {
         return false;
     }
     has_deleted_images = false;
@@ -773,17 +777,20 @@ template <class P>
 void TextureCache<P>::MemoizeTextures(SampledTextureMemo& memo,
                                       std::span<const TextureHandleRead> reads,
                                       std::span<const ImageViewInOut> views,
-                                      std::span<const SamplerId> samplers) {
+                                      std::span<const SamplerId> samplers, bool is_compute) {
     memo.valid = false;
     memo.entries.clear();
-    auto& image_table = channel_state->graphics_image_table;
-    auto& sampler_table = channel_state->graphics_sampler_table;
+    auto& image_table =
+        is_compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
+    auto& sampler_table =
+        is_compute ? channel_state->compute_sampler_table : channel_state->graphics_sampler_table;
     if (reads.size() != views.size() || reads.size() != samplers.size()) {
         return;
     }
     const bool via_header_index =
-        maxwell3d->regs.sampler_binding ==
-        Tegra::Engines::Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding;
+        is_compute ? (kepler_compute->launch_description.linked_tsc != 0)
+                   : (maxwell3d->regs.sampler_binding ==
+                      Tegra::Engines::Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding);
     const auto host_of = [&](GPUVAddr address, size_t size) -> const u8* {
         if ((address & (Core::DEVICE_PAGESIZE - 1)) + size > Core::DEVICE_PAGESIZE) {
             return nullptr;

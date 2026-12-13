@@ -2358,7 +2358,8 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
     }();
     const bool use_fast_buffer = needs_alignment_stream
         || (has_host_buffer && size <= channel_state->uniform_buffer_skip_cache_size
-            && !memory_tracker.IsRegionGpuModified(device_addr, size));
+            && ((!fence_accurate && !gpu_modified_ranges.Intersects(device_addr, size))
+                || !memory_tracker.IsRegionGpuModified(device_addr, size)));
     if (use_fast_buffer) {
         Nx2UniformCensus::Add(Nx2UniformCensus::UniformFast, 1);
         Nx2UniformCensus::Add(Nx2UniformCensus::UniformBytes, size);
@@ -2688,12 +2689,24 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
         channel_state->fast_bound_uniform_buffers.fill(0);
     }
     u32 binding_index = 0;
+    const u32 fast_mask = channel_state->fast_compute_uniform_buffers;
     ForEachEnabledBit(channel_state->enabled_compute_uniform_buffer_mask, [&](u32 index) {
         const Binding& binding = channel_state->compute_uniform_buffers[index];
-        Buffer& buffer = slot_buffers[binding.buffer_id];
-        TouchBuffer(buffer, binding.buffer_id);
         const u32 size =
             (std::min)(binding.size, (*channel_state->compute_uniform_buffer_sizes)[index]);
+        if constexpr (!IS_OPENGL) {
+            if (((fast_mask >> index) & 1U) != 0) {
+                const std::span<u8> span =
+                    runtime.BindMappedUniformBuffer(0, binding_index, size);
+                device_memory.ReadBlockUnsafe(binding.device_addr, span.data(), size);
+                if constexpr (NEEDS_BIND_UNIFORM_INDEX) {
+                    ++binding_index;
+                }
+                return;
+            }
+        }
+        Buffer& buffer = slot_buffers[binding.buffer_id];
+        TouchBuffer(buffer, binding.buffer_id);
         const bool has_host_buffer = binding.buffer_id != NULL_BUFFER_ID;
         const u32 offset = has_host_buffer ? buffer.Offset(binding.device_addr) : 0;
         const bool needs_alignment_stream = [&]() {
@@ -2713,12 +2726,16 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
         const bool use_fast_buffer =
             needs_alignment_stream ||
             (has_host_buffer && size <= channel_state->uniform_buffer_skip_cache_size &&
-             !memory_tracker.IsRegionGpuModified(binding.device_addr, size));
+             ((!fence_accurate && !gpu_modified_ranges.Intersects(binding.device_addr, size)) ||
+              !memory_tracker.IsRegionGpuModified(binding.device_addr, size)));
         if constexpr (!IS_OPENGL) {
             if (use_fast_buffer) {
                 const std::span<u8> span =
                     runtime.BindMappedUniformBuffer(0, binding_index, size);
                 device_memory.ReadBlockUnsafe(binding.device_addr, span.data(), size);
+                if constexpr (NEEDS_BIND_UNIFORM_INDEX) {
+                    ++binding_index;
+                }
                 return;
             }
         }
@@ -3250,6 +3267,7 @@ void BufferCache<P>::UpdateTransformFeedbackBuffer(u32 index) {
 
 template <class P>
 void BufferCache<P>::UpdateComputeUniformBuffers() {
+    u32 fast_mask = 0;
     ForEachEnabledBit(channel_state->enabled_compute_uniform_buffer_mask, [&](u32 index) {
         Binding& binding = channel_state->compute_uniform_buffers[index];
         binding = NULL_BINDING;
@@ -3262,8 +3280,19 @@ void BufferCache<P>::UpdateComputeUniformBuffers() {
                 binding.size = cbuf.size;
             }
         }
+        if constexpr (!IS_OPENGL) {
+            const u32 bind_size =
+                (std::min)(binding.size, (*channel_state->compute_uniform_buffer_sizes)[index]);
+            if (!fence_accurate && binding.device_addr != 0 && bind_size != 0 &&
+                bind_size <= channel_state->uniform_buffer_skip_cache_size &&
+                !gpu_modified_ranges.Intersects(binding.device_addr, bind_size)) {
+                fast_mask |= 1U << index;
+                return;
+            }
+        }
         binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
     });
+    channel_state->fast_compute_uniform_buffers = fast_mask;
 }
 
 template <class P>
