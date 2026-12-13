@@ -1386,6 +1386,7 @@ void BufferCache<P>::UnbindGraphicsStorageBuffers(size_t stage) {
     channel_state->enabled_storage_buffers[stage] = 0;
     channel_state->written_storage_buffers[stage] = 0;
     channel_state->storage_resolved[stage].valid = false;
+    channel_state->graphics_storage_pre_resolved[stage].mask = 0;
 }
 
 template <class P>
@@ -1407,6 +1408,10 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
     channel_state->enabled_storage_buffers[stage] |= 1U << ssbo_index;
     channel_state->written_storage_buffers[stage] |= (is_written ? 1U : 0U) << ssbo_index;
     channel_state->storage_resolved[stage].valid = false;
+    auto& pre = channel_state->graphics_storage_pre_resolved[stage];
+    pre.mask &= ~(1U << ssbo_index);
+    u16 memo_slot = BufferCacheChannelInfo::NO_STORAGE_MEMO_SLOT;
+    bool pre_resolved = false;
     if constexpr (requires { runtime.ShouldLimitDynamicStorageBuffers(); }) {
         if (runtime.ShouldLimitDynamicStorageBuffers() && !already_enabled) {
             ++channel_state->total_graphics_storage_buffers;
@@ -1416,8 +1421,23 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
     const auto& cbufs = maxwell3d->state.shader_stages[stage];
     const GPUVAddr ssbo_addr = cbufs.const_buffers[cbuf_index].address + cbuf_offset;
     channel_state->storage_buffers[stage][ssbo_index] =
-        g_nx2_ssbo_memo ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written)
-                        : StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+        g_nx2_ssbo_memo
+            ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written, memo_slot, pre_resolved)
+            : StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+    channel_state->graphics_storage_memo_slots[stage][ssbo_index] = memo_slot;
+    if (pre_resolved) {
+        const u64 map_epoch = gpu_memory->MappingEpoch();
+        const size_t owner = gpu_memory->GetID();
+        if (pre.mask == 0) {
+            pre.layout_epoch = buffer_layout_epoch;
+            pre.map_epoch = map_epoch;
+            pre.owner = owner;
+        }
+        if (pre.layout_epoch == buffer_layout_epoch && pre.map_epoch == map_epoch &&
+            pre.owner == owner) {
+            pre.mask |= 1U << ssbo_index;
+        }
+    }
     return (channel_state->storage_buffers[stage][ssbo_index].buffer_id != NULL_BUFFER_ID);
 }
 
@@ -1452,6 +1472,7 @@ void BufferCache<P>::UnbindComputeStorageBuffers() {
     channel_state->enabled_compute_storage_buffers = 0;
     channel_state->written_compute_storage_buffers = 0;
     channel_state->image_compute_texture_buffers = 0;
+    channel_state->compute_storage_pre_resolved.mask = 0;
 }
 
 template <class P>
@@ -1477,6 +1498,10 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
     }
     channel_state->enabled_compute_storage_buffers |= 1U << ssbo_index;
     channel_state->written_compute_storage_buffers |= (is_written ? 1U : 0U) << ssbo_index;
+    auto& pre = channel_state->compute_storage_pre_resolved;
+    pre.mask &= ~(1U << ssbo_index);
+    u16 memo_slot = BufferCacheChannelInfo::NO_STORAGE_MEMO_SLOT;
+    bool pre_resolved = false;
     if constexpr (requires { runtime.ShouldLimitDynamicStorageBuffers(); }) {
         if (runtime.ShouldLimitDynamicStorageBuffers() && !already_enabled) {
             ++channel_state->total_compute_storage_buffers;
@@ -1493,8 +1518,23 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
     const auto& cbufs = launch_desc.const_buffer_config;
     const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
     channel_state->compute_storage_buffers[ssbo_index] =
-        g_nx2_ssbo_memo ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written)
-                        : StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+        g_nx2_ssbo_memo
+            ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written, memo_slot, pre_resolved)
+            : StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+    channel_state->compute_storage_memo_slots[ssbo_index] = memo_slot;
+    if (pre_resolved) {
+        const u64 map_epoch = gpu_memory->MappingEpoch();
+        const size_t owner = gpu_memory->GetID();
+        if (pre.mask == 0) {
+            pre.layout_epoch = buffer_layout_epoch;
+            pre.map_epoch = map_epoch;
+            pre.owner = owner;
+        }
+        if (pre.layout_epoch == buffer_layout_epoch && pre.map_epoch == map_epoch &&
+            pre.owner == owner) {
+            pre.mask |= 1U << ssbo_index;
+        }
+    }
 }
 
 template <class P>
@@ -3216,15 +3256,38 @@ void BufferCache<P>::UpdateStorageBuffers(size_t stage) {
             kept_ids[index] = channel_state->storage_buffers[stage][index].buffer_id;
         }
     }
+    const auto& pre = channel_state->graphics_storage_pre_resolved[stage];
+    const bool pre_valid = !fence_accurate && keep != 2 && pre.mask != 0 &&
+                           pre.layout_epoch == layout_epoch && pre.map_epoch == map_epoch &&
+                           pre.owner == owner;
     bool segmented = false;
     ForEachEnabledBit(channel_state->enabled_storage_buffers[stage], [&](u32 index) {
         // Resolve buffer
         Binding& binding = channel_state->storage_buffers[stage][index];
+        if (pre_valid && ((pre.mask >> index) & 1U) != 0 &&
+            buffer_layout_epoch == layout_epoch) {
+            binding.segment_first = 0;
+            binding.segment_count = 0;
+            return;
+        }
         const BufferId buffer_id = FindBuffer(binding.device_addr, binding.size, false);
         binding.buffer_id = buffer_id;
         const bool is_written = ((channel_state->written_storage_buffers[stage] >> index) & 1) != 0;
         ResolveMultiRangeStorage(binding, is_written, graphics_segments);
         segmented |= binding.segment_count != 0;
+        if (g_nx2_ssbo_memo && !fence_accurate && binding.segment_count == 0 &&
+            buffer_id != NULL_BUFFER_ID) {
+            const u16 slot = channel_state->graphics_storage_memo_slots[stage][index];
+            if (slot < STORAGE_BINDING_MEMO_SIZE) {
+                StorageBindingMemo& memo = storage_binding_memo[slot];
+                if (memo.binding.device_addr == binding.device_addr &&
+                    memo.binding.size == binding.size && memo.is_written == is_written) {
+                    memo.resolved_buffer_id = buffer_id;
+                    memo.layout_epoch = buffer_layout_epoch;
+                    memo.no_segments = true;
+                }
+            }
+        }
         if (unchanged && kept_ids[index] != buffer_id) {
             static u32 reported{};
             if (reported++ < 16) {
@@ -3314,13 +3377,37 @@ void BufferCache<P>::UpdateComputeUniformBuffers() {
 
 template <class P>
 void BufferCache<P>::UpdateComputeStorageBuffers() {
+    const auto& pre = channel_state->compute_storage_pre_resolved;
+    const u64 layout_epoch = buffer_layout_epoch;
+    const bool pre_valid = !fence_accurate && pre.mask != 0 && pre.layout_epoch == layout_epoch &&
+                           pre.map_epoch == gpu_memory->MappingEpoch() &&
+                           pre.owner == gpu_memory->GetID();
     ForEachEnabledBit(channel_state->enabled_compute_storage_buffers, [&](u32 index) {
         // Resolve buffer
         Binding& binding = channel_state->compute_storage_buffers[index];
+        if (pre_valid && ((pre.mask >> index) & 1U) != 0 &&
+            buffer_layout_epoch == layout_epoch) {
+            binding.segment_first = 0;
+            binding.segment_count = 0;
+            return;
+        }
         binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;
         ResolveMultiRangeStorage(binding, is_written, compute_segments);
+        if (g_nx2_ssbo_memo && !fence_accurate && binding.segment_count == 0 &&
+            binding.buffer_id != NULL_BUFFER_ID) {
+            const u16 slot = channel_state->compute_storage_memo_slots[index];
+            if (slot < STORAGE_BINDING_MEMO_SIZE) {
+                StorageBindingMemo& memo = storage_binding_memo[slot];
+                if (memo.binding.device_addr == binding.device_addr &&
+                    memo.binding.size == binding.size && memo.is_written == is_written) {
+                    memo.resolved_buffer_id = binding.buffer_id;
+                    memo.layout_epoch = buffer_layout_epoch;
+                    memo.no_segments = true;
+                }
+            }
+        }
     });
 }
 
@@ -4219,33 +4306,40 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
 template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
                                              bool is_written) const {
-    const GPUVAddr gpu_addr = gpu_memory->Read<u64>(ssbo_addr);
+    std::array<u64, 2> raw{};
+    gpu_memory->ReadBlockUnsafe(ssbo_addr, raw.data(), sizeof(raw));
+    const GPUVAddr gpu_addr = raw[0];
 
     if (gpu_addr == 0) {
         return NULL_BINDING;
     }
 
-    const u64 next_qword = gpu_memory->Read<u64>(ssbo_addr + 8);
+    const u64 next_qword = raw[1];
     return StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written);
 }
 
 template <class P>
 Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                 bool is_written) {
+                                                 bool is_written, u16& out_slot,
+                                                 bool& out_resolved) {
     // EDEN_NX2_SSBO_MEMO: each draw resolved every storage buffer again (~1.4% of the split back
     // on the wide view, mostly GetMemoryLayoutSize: a lock and a range map walk). The constant
     // buffer words are still read every time; only what they resolve to is remembered.
-    const GPUVAddr gpu_addr = gpu_memory->Read<u64>(ssbo_addr);
+    out_slot = BufferCacheChannelInfo::NO_STORAGE_MEMO_SLOT;
+    out_resolved = false;
+    std::array<u64, 2> raw{};
+    gpu_memory->ReadBlockUnsafe(ssbo_addr, raw.data(), sizeof(raw));
+    const GPUVAddr gpu_addr = raw[0];
     if (gpu_addr == 0) {
         return NULL_BINDING;
     }
-    const u64 next_qword = gpu_memory->Read<u64>(ssbo_addr + 8);
+    const u64 next_qword = raw[1];
     const size_t owner = gpu_memory->GetID();
     // Read before resolving: a page table change meanwhile leaves an entry no later call matches.
     const u64 map_epoch = gpu_memory->MappingEpoch();
-    StorageBindingMemo& memo =
-        storage_binding_memo[static_cast<size_t>((gpu_addr >> 8) ^ (gpu_addr >> 20)) &
-                             (STORAGE_BINDING_MEMO_SIZE - 1)];
+    const size_t slot = static_cast<size_t>((gpu_addr >> 8) ^ (gpu_addr >> 20)) &
+                        (STORAGE_BINDING_MEMO_SIZE - 1);
+    StorageBindingMemo& memo = storage_binding_memo[slot];
     static u64 bindings{};
     static u64 reused{};
     if ((++bindings & ((u64{1} << 22) - 1)) == 0) {
@@ -4254,7 +4348,14 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
     if (memo.gpu_addr == gpu_addr && memo.next_qword == next_qword &&
         memo.map_epoch == map_epoch && memo.owner == owner && memo.is_written == is_written) {
         ++reused;
-        return memo.binding;
+        out_slot = static_cast<u16>(slot);
+        Binding binding = memo.binding;
+        if (!fence_accurate && memo.no_segments && memo.resolved_buffer_id != NULL_BUFFER_ID &&
+            memo.layout_epoch == buffer_layout_epoch) {
+            binding.buffer_id = memo.resolved_buffer_id;
+            out_resolved = true;
+        }
+        return binding;
     }
     const Binding binding = StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written);
     if (binding.buffer_id != NULL_BUFFER_ID) {
@@ -4264,8 +4365,12 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
             .map_epoch = map_epoch,
             .owner = owner,
             .binding = binding,
+            .layout_epoch = 0,
+            .resolved_buffer_id = NULL_BUFFER_ID,
             .is_written = is_written,
+            .no_segments = false,
         };
+        out_slot = static_cast<u16>(slot);
     }
     return binding;
 }

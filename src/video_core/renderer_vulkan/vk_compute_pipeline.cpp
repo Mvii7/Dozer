@@ -58,18 +58,21 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
 
     uses_push_descriptor = builder.CanUsePushDescriptor();
     uses_descriptor_buffer = builder.CanUseDescriptorBuffer() && descriptor_buffer_ring.IsValid();
-    if (!info.texture_descriptors.empty() && info.texture_buffer_descriptors.empty() &&
-        info.image_buffer_descriptors.empty() && info.image_descriptors.empty()) {
-        size_t total_textures = 0;
+    if ((!info.texture_descriptors.empty() || !info.image_descriptors.empty()) &&
+        info.texture_buffer_descriptors.empty() && info.image_buffer_descriptors.empty()) {
+        size_t total_handles = 0;
         bool ok = true;
         for (const auto& desc : info.texture_descriptors) {
             if (desc.has_secondary) {
                 ok = false;
                 break;
             }
-            total_textures += desc.count;
+            total_handles += desc.count;
         }
-        can_memo_textures = ok && total_textures > 0 && total_textures <= 160;
+        for (const auto& desc : info.image_descriptors) {
+            total_handles += desc.count;
+        }
+        can_memo_textures = ok && total_handles > 0 && total_handles <= 160;
     }
     descriptor_set_layout =
         builder.CreateDescriptorSetLayout(uses_push_descriptor, uses_descriptor_buffer);
@@ -233,6 +236,14 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
                     handle_addresses.push_back(base + (index << desc.size_shift));
                 }
             }
+            const size_t num_textures = handle_addresses.size();
+            for (const auto& desc : info.image_descriptors) {
+                ASSERT(((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1) != 0);
+                const GPUVAddr base = cbufs[desc.cbuf_index].Address() + desc.cbuf_offset;
+                for (u32 index = 0; index < desc.count; ++index) {
+                    handle_addresses.push_back(base + (index << desc.size_shift));
+                }
+            }
             views.resize(handle_addresses.size());
             samplers.resize(handle_addresses.size());
             memo_hit = texture_cache.ResolveMemoizedTextures(
@@ -244,7 +255,8 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
                 reads.reserve(handle_addresses.size());
                 u32 prev_sampler_index = ~u32{0};
                 VideoCommon::SamplerId prev_sampler{};
-                for (const GPUVAddr addr : handle_addresses) {
+                for (size_t i = 0; i < num_textures; ++i) {
+                    const GPUVAddr addr = handle_addresses[i];
                     const u32 raw = gpu_memory.Read<u32>(addr);
                     reads.push_back({.address = addr, .raw = raw});
                     const auto handle = TexturePair(raw, via_header_index);
@@ -254,6 +266,21 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
                         prev_sampler = texture_cache.GetSamplerId(handle.second, true);
                     }
                     samplers.push_back(prev_sampler);
+                }
+                size_t image_idx = num_textures;
+                for (const auto& desc : info.image_descriptors) {
+                    for (u32 index = 0; index < desc.count; ++index) {
+                        const GPUVAddr addr = handle_addresses[image_idx++];
+                        const u32 raw = gpu_memory.Read<u32>(addr);
+                        reads.push_back({.address = addr, .raw = raw});
+                        const auto handle = TexturePair(raw, via_header_index);
+                        views.push_back({
+                            .index = handle.first,
+                            .blacklist = desc.is_written,
+                            .id = {},
+                        });
+                        samplers.push_back(VideoCommon::NULL_SAMPLER_ID);
+                    }
                 }
                 texture_cache.FillImageViews(std::span(views.data(), views.size()), true);
                 texture_cache.MemoizeTextures(texture_memo, reads, views, samplers, true);

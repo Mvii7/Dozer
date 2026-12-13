@@ -721,10 +721,13 @@ bool TextureCache<P>::TextureMemoStillHolds(const SampledTextureMemo& memo,
             std::memcmp(entry.handle_host, &entry.raw, sizeof(entry.raw)) != 0 ||
             entry.view_index >= image_table.bound_ids.size() ||
             image_table.bound_ids[entry.view_index] != entry.view ||
-            entry.sampler_index >= sampler_table.bound_ids.size() ||
-            sampler_table.bound_ids[entry.sampler_index] != entry.sampler ||
-            std::memcmp(entry.tic_host, &entry.tic, sizeof(entry.tic)) != 0 ||
-            std::memcmp(entry.tsc_host, &entry.tsc, sizeof(entry.tsc)) != 0) {
+            std::memcmp(entry.tic_host, &entry.tic, sizeof(entry.tic)) != 0) {
+            return false;
+        }
+        if (entry.tsc_host != nullptr &&
+            (entry.sampler_index >= sampler_table.bound_ids.size() ||
+             sampler_table.bound_ids[entry.sampler_index] != entry.sampler ||
+             std::memcmp(entry.tsc_host, &entry.tsc, sizeof(entry.tsc)) != 0)) {
             return false;
         }
     }
@@ -744,9 +747,13 @@ bool TextureCache<P>::ResolveMemoizedTextures(SampledTextureMemo& memo,
     ImageViewId prev_view = NULL_IMAGE_VIEW_ID;
     for (size_t i = 0; i < handle_addresses.size(); ++i) {
         const SampledTextureMemo::Entry& entry = memo.entries[i];
-        views[i] = ImageViewInOut{.index = entry.view_index, .blacklist = false, .id = entry.view};
+        views[i] = ImageViewInOut{
+            .index = entry.view_index,
+            .blacklist = entry.blacklist,
+            .id = entry.view,
+        };
         samplers[i] = entry.sampler;
-        if (entry.view == prev_view && !has_deleted_images) {
+        if (entry.view == prev_view && !entry.blacklist && !has_deleted_images) {
             continue;
         }
         prev_view = entry.view;
@@ -754,6 +761,13 @@ bool TextureCache<P>::ResolveMemoizedTextures(SampledTextureMemo& memo,
             const ImageViewBase& image_view = slot_image_views[entry.view];
             if (!image_view.IsBuffer()) {
                 Image& image = slot_images[image_view.image_id];
+                if (entry.blacklist) {
+                    if (True(image.flags & ImageFlagBits::Rescaled)) {
+                        memo.valid = false;
+                        return false;
+                    }
+                    image.scale_rating = 0;
+                }
                 if (False(image.flags & ImageFlagBits::CpuModified) &&
                     image.aliased_images.empty()) {
                     if (!g_nx2_tex_touch_skip || image.lru_tick < frame_tick) {
@@ -801,12 +815,17 @@ void TextureCache<P>::MemoizeTextures(SampledTextureMemo& memo,
     for (size_t i = 0; i < reads.size(); ++i) {
         const auto [view_index, sampler_index] =
             Tegra::Texture::TexturePair(reads[i].raw, via_header_index);
-        if (!views[i].id || !samplers[i] || !image_table.ContainsIndex(view_index) ||
-            !sampler_table.ContainsIndex(sampler_index) ||
+        const bool has_sampler = static_cast<bool>(samplers[i]);
+        if (!views[i].id || !image_table.ContainsIndex(view_index) ||
             view_index >= image_table.bound_ids.size() ||
-            sampler_index >= sampler_table.bound_ids.size() ||
-            image_table.bound_ids[view_index] != views[i].id ||
-            sampler_table.bound_ids[sampler_index] != samplers[i]) {
+            image_table.bound_ids[view_index] != views[i].id) {
+            memo.entries.clear();
+            return;
+        }
+        if (has_sampler &&
+            (!sampler_table.ContainsIndex(sampler_index) ||
+             sampler_index >= sampler_table.bound_ids.size() ||
+             sampler_table.bound_ids[sampler_index] != samplers[i])) {
             memo.entries.clear();
             return;
         }
@@ -816,22 +835,26 @@ void TextureCache<P>::MemoizeTextures(SampledTextureMemo& memo,
             .tic_host =
                 host_of(image_table.current_gpu_addr + view_index * sizeof(TICEntry),
                         sizeof(TICEntry)),
-            .tsc_host =
-                host_of(sampler_table.current_gpu_addr + sampler_index * sizeof(TSCEntry),
-                        sizeof(TSCEntry)),
+            .tsc_host = has_sampler
+                            ? host_of(sampler_table.current_gpu_addr +
+                                          sampler_index * sizeof(TSCEntry),
+                                      sizeof(TSCEntry))
+                            : nullptr,
             .tic = image_table.descriptors[view_index],
-            .tsc = sampler_table.descriptors[sampler_index],
+            .tsc = has_sampler ? sampler_table.descriptors[sampler_index] : TSCEntry{},
             .raw = reads[i].raw,
             .view_index = view_index,
-            .sampler_index = sampler_index,
+            .sampler_index = has_sampler ? sampler_index : 0U,
             .view = views[i].id,
             .sampler = samplers[i],
+            .blacklist = views[i].blacklist,
         };
         if (entry.handle_host == nullptr || entry.tic_host == nullptr ||
-            entry.tsc_host == nullptr ||
             std::memcmp(entry.handle_host, &entry.raw, sizeof(entry.raw)) != 0 ||
             std::memcmp(entry.tic_host, &entry.tic, sizeof(entry.tic)) != 0 ||
-            std::memcmp(entry.tsc_host, &entry.tsc, sizeof(entry.tsc)) != 0) {
+            (has_sampler &&
+             (entry.tsc_host == nullptr ||
+              std::memcmp(entry.tsc_host, &entry.tsc, sizeof(entry.tsc)) != 0))) {
             memo.entries.clear();
             return;
         }

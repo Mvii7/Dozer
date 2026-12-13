@@ -306,6 +306,19 @@ public:
     };
     std::array<StorageResolved, NUM_STAGES> storage_resolved{};
 
+    /// Storage bindings already resolved from StorageBindingMemo at the current layout/map epoch.
+    static constexpr u16 NO_STORAGE_MEMO_SLOT = 0xFFFF;
+    struct StoragePreResolved {
+        u64 layout_epoch{};
+        u64 map_epoch{};
+        size_t owner{};
+        u32 mask{};
+    };
+    std::array<StoragePreResolved, NUM_STAGES> graphics_storage_pre_resolved{};
+    StoragePreResolved compute_storage_pre_resolved{};
+    std::array<std::array<u16, NUM_STORAGE_BUFFERS>, NUM_STAGES> graphics_storage_memo_slots{};
+    std::array<u16, NUM_STORAGE_BUFFERS> compute_storage_memo_slots{};
+
     std::array<u32, NUM_STAGES> dirty_uniform_buffers{};
     std::array<u32, NUM_STAGES> fast_bound_uniform_buffers{};
     std::array<std::array<u32, NUM_GRAPHICS_UNIFORM_BUFFERS>, NUM_STAGES>
@@ -890,7 +903,8 @@ private:
 
     /// StorageBufferBinding through storage_binding_memo (EDEN_NX2_SSBO_MEMO).
     [[nodiscard]] Binding MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                   bool is_written);
+                                                   bool is_written, u16& out_slot,
+                                                   bool& out_resolved);
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);
@@ -1054,9 +1068,12 @@ private:
         u64 map_epoch;
         size_t owner;
         Binding binding;
+        u64 layout_epoch;
+        BufferId resolved_buffer_id;
         bool is_written;
+        bool no_segments;
     };
-    static constexpr size_t STORAGE_BINDING_MEMO_SIZE = 256;
+    static constexpr size_t STORAGE_BINDING_MEMO_SIZE = 512;
     std::array<StorageBindingMemo, STORAGE_BINDING_MEMO_SIZE> storage_binding_memo{};
     /// EDEN_NX2_SSBO_FAST: GetMemoryLayoutSize answers (StorageBufferBindingAt).
     mutable LayoutRunMemo layout_runs;

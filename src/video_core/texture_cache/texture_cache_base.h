@@ -95,6 +95,7 @@ struct SampledTextureMemo {
         u32 sampler_index{};
         ImageViewId view{};
         SamplerId sampler{};
+        bool blacklist{};
     };
     std::vector<Entry> entries;
     const void* memory{};
