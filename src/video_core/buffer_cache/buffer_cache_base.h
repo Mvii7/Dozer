@@ -270,6 +270,7 @@ public:
 
     std::array<u32, NUM_STAGES> enabled_uniform_buffer_masks{};
     u32 enabled_compute_uniform_buffer_mask = 0;
+    u32 fast_compute_uniform_buffers = 0;
 
     const UniformBufferSizes* uniform_buffer_sizes{};
     const ComputeUniformBufferSizes* compute_uniform_buffer_sizes{};
