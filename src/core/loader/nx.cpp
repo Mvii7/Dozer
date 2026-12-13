@@ -717,6 +717,10 @@ struct AppLoader_NX::Impl {
     }
 
     FileSys::VirtualDir UpgradePackRomFS() const {
+        // Only a Switch 2 program goes with the upgrade pack.
+        if (Archive().applications()[app].platform != 2) {
+            return nullptr;
+        }
         return FindUpgradePackRomFS(Archive(), app, program_id, session);
     }
 
@@ -932,26 +936,6 @@ std::optional<AppLoader_NX::ProgramPlatform> AppLoader_NX::ReadProgramPlatform(
         }
         if (edition) {
             found = edition;
-        }
-        // A Switch 1 program with the Switch 2 upgrade pack is a Switch 2 Edition. Only an
-        // archive with an add-on in the program's add-on range is opened to look.
-        if (matches && found && found->platform == 1) {
-            const u64 aoc_base = FileSys::GetAOCBaseTitleID(FileSys::GetBaseTitleID(found->program_id));
-            const bool has_addon = std::any_of(
-                a.snapshots().begin() + owner.first_snapshot,
-                a.snapshots().begin() + owner.first_snapshot + owner.snapshot_count,
-                [&](const nx::Snapshot& snapshot) {
-                    const auto title_id = snapshot.addon_title_id();
-                    return title_id && *title_id >= aoc_base &&
-                           *title_id <= aoc_base + FileSys::AOC_TITLE_ID_MASK;
-                });
-            if (has_addon) {
-                if (auto opened = FileSys::OpenNxSession(nx_file, HostPath(nx_file));
-                    opened && FindUpgradePackRomFS((*opened.value)->archive(), i, found->program_id,
-                                                   *opened.value) != nullptr) {
-                    found->platform = 2;
-                }
-            }
         }
         if (matches) {
             return found;
