@@ -728,9 +728,9 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
     if (end <= begin) {
         return;
     }
+    constexpr size_t NumSlots = 128;
+    constexpr size_t NumLarge = 8;
     struct SwTrapArmMemo {
-        static constexpr size_t NumSlots = 128;
-        static constexpr size_t NumLarge = 8;
         struct Range {
             DAddr begin{};
             DAddr end{};
@@ -756,7 +756,7 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
     }
     const size_t slot =
         ((begin >> Memory::YUZU_PAGEBITS) ^ (begin >> (Memory::YUZU_PAGEBITS + 8))) &
-        (SwTrapArmMemo::NumSlots - 1);
+        (NumSlots - 1);
     if (memo.slots[slot].begin <= begin && end <= memo.slots[slot].end) {
         return;
     }
@@ -770,7 +770,7 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
         translation_generation.load(std::memory_order_acquire) == translation_gen) {
         memo.slots[slot] = {begin, end};
         if (end - begin >= (64ULL << 10)) {
-            memo.large_ranges[memo.large_cursor++ & (SwTrapArmMemo::NumLarge - 1)] = {begin, end};
+            memo.large_ranges[memo.large_cursor++ & (NumLarge - 1)] = {begin, end};
         }
     }
 }
