@@ -273,6 +273,9 @@
 # range (at most ~1 GiB), as Lichii does. =0 caps it at 8 MiB as other bindings.
 #EDEN_NX2_TABLE_REACH=0
 #EDEN_NX2_SYNC_SETS=0
+# SYNC_REGIONS: a synchronization the sync memo cannot skip walks only the 4 MiB regions that may
+# hold CPU-written pages. =0 walks them all.
+#EDEN_NX2_SYNC_REGIONS=0
 #EDEN_NX2_SYNC_SKIP=0
 #EDEN_NX2_SYNC_EXACT=0
 #EDEN_NX2_INDEX_SKIP=0
@@ -628,6 +631,8 @@
 #EDEN_NX2_VDEC_EOS_RELEASE_NOW=1
 
 # --- diagnostics and unattended runs (logging only; leave them off for play) ---
+# MEMORY_WATCH=1: logs the process's memory every 10 s, and every second while it grows.
+#EDEN_NX2_MEMORY_WATCH=1
 #EDEN_NX2_PRESENT_DIAG=1
 #EDEN_NX2_MODE_DIAG=1
 #EDEN_NX2_MODE_DIAG_MAX=48

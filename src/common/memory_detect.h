@@ -32,7 +32,8 @@ struct ProcessMemoryUsage {
 
 /// Starts a thread that logs the process's memory once every few seconds, and every second while
 /// it grows by 128 MiB or more. A host that runs out of RAM stops the emulator without an error,
-/// so this shows what grew and when. Starting it again does nothing.
+/// so this shows what grew and when. Starting it again does nothing. Debug: only with
+/// EDEN_NX2_MEMORY_WATCH=1.
 void StartMemoryWatch();
 
 } // namespace Common

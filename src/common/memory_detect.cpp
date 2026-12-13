@@ -5,6 +5,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <thread>
 
 #ifdef _WIN32
@@ -118,6 +119,10 @@ ProcessMemoryUsage GetProcessMemoryUsage() {
 }
 
 void StartMemoryWatch() {
+    const char* enabled = std::getenv("EDEN_NX2_MEMORY_WATCH");
+    if (enabled == nullptr || enabled[0] != '1') {
+        return;
+    }
     static std::atomic_bool started{false};
     if (started.exchange(true)) {
         return;

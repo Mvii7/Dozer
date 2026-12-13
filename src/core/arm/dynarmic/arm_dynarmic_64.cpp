@@ -518,34 +518,6 @@ std::optional<Function> Identify(Core::Memory::Memory& memory, u64 pc, u32 word)
     return std::nullopt;
 }
 
-// Once, at the first memcpy run as host code: when its B leads to an import stub (adrp x16;
-// ldr x17, [x16, #off]; add x16; br x17), the function the stub's GOT entry holds.
-void LogMemcpyImport(Core::Memory::Memory& memory, u64 entry) {
-    static std::once_flag once;
-    std::call_once(once, [&] {
-        const u64 stub = BranchTarget(entry, memory.Read32(entry));
-        const u32 adrp = memory.Read32(stub);
-        const u32 ldr = memory.Read32(stub + 4);
-        if ((adrp & 0x9F00001FU) != 0x90000010U || (ldr & 0xFFC003FFU) != 0xF9400211U ||
-            memory.Read32(stub + 12) != 0xD61F0220U) {
-            LOG_INFO(Core_ARM, "memcpy at {:#x} leads to {:#x}, not an import stub", entry, stub);
-            return;
-        }
-        const u64 imm = ((u64{(adrp >> 5) & 0x7FFFFU} << 2) | ((adrp >> 29) & 3)) << 12;
-        const s64 offset = static_cast<s64>(imm << 31) >> 31;
-        const u64 got = (stub & ~u64{0xFFF}) + static_cast<u64>(offset) + ((ldr >> 10) & 0xFFF) * 8;
-        const u64 target = memory.IsValidVirtualAddressRange(got, 8) ? memory.Read64(got) : 0;
-        std::string words;
-        if (memory.IsValidVirtualAddressRange(target, 0x200)) {
-            for (u64 i = 0; i < 0x200; i += sizeof(u32)) {
-                words += fmt::format("{:08x}", memory.Read32(target + i));
-            }
-        }
-        LOG_INFO(Core_ARM, "memcpy at {:#x} imports through GOT {:#x}: {:#x} (memmove {}): {}",
-                 entry, got, target, WordsAt(memory, target, MemmoveHead) ? "yes" : "no", words);
-    });
-}
-
 struct Stats {
     std::atomic<u64> calls{};
     std::atomic<u64> bytes{};
@@ -836,9 +808,6 @@ void DynarmicCallbacks64::RunSdkFunction(u32 svc) {
         SdkHle::Note(function, size, false, false);
         do_return();
         return;
-    }
-    if (function == SdkHle::Function::Memcpy) {
-        SdkHle::LogMemcpyImport(m_memory, entry);
     }
     const bool overlap = dst < src + size && src < dst + size;
     if (!can_host || (function == SdkHle::Function::Memcpy && overlap) ||

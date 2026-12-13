@@ -24,6 +24,7 @@
 #include <utility>
 #include <vector>
 #include "common/assert.h"
+#include "common/cityhash.h"
 #include "common/logging.h"
 #include "shader_recompiler/exception.h"
 #include "core/core.h"
@@ -950,17 +951,23 @@ constexpr std::array<u32, 4> UpscaleFormats{
 // The bank 0 byte offsets of the texture handles a native program reads (TEX, TLD, TLD4, TXD)
 // and the surface handles it stores to (SUST.P), from its code up to the first unconditional EXIT
 // (from Eglantine).
+// Remembered per program address, with a hash of its first 4 KiB in case other code is put there.
 const std::pair<std::vector<u32>, std::vector<u32>>& KeplerCompute::NativeImageHandles(
     GPUVAddr program) {
-    static std::unordered_map<GPUVAddr, std::pair<std::vector<u32>, std::vector<u32>>> cache;
-    if (const auto it = cache.find(program); it != cache.end()) {
-        return it->second;
+    std::array<u32, 0x400> block{};
+    u64 head_hash = 0;
+    if (memory_manager.IsFullyMappedRange(program, sizeof(block))) {
+        memory_manager.ReadBlock(program, block.data(), sizeof(block));
+        head_hash = Common::CityHash64(reinterpret_cast<const char*>(block.data()), sizeof(block));
+    }
+    if (const auto it = native_image_handles.find(program);
+        it != native_image_handles.end() && it->second.head_hash == head_hash) {
+        return it->second.handles;
     }
     std::pair<std::vector<u32>, std::vector<u32>> handles;
     const auto add = [](std::vector<u32>& list, u32 offset) {
         if (std::find(list.begin(), list.end(), offset) == list.end()) list.push_back(offset);
     };
-    std::array<u32, 0x400> block{};
     bool exited = false;
     for (u64 offset = 0; offset < 0x40000 && !exited; offset += sizeof(block)) {
         if (!memory_manager.IsFullyMappedRange(program + offset, sizeof(block))) break;
@@ -984,7 +991,9 @@ const std::pair<std::vector<u32>, std::vector<u32>>& KeplerCompute::NativeImageH
             }
         }
     }
-    return cache.emplace(program, std::move(handles)).first->second;
+    auto& entry = native_image_handles[program];
+    entry = NativeHandles{.head_hash = head_hash, .handles = std::move(handles)};
+    return entry.handles;
 }
 
 // The Duskbloods' DLSS prepass (Lichii's capture) has its colour at cbuf0+0x278, its motion vectors
@@ -1360,10 +1369,15 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         LOG_INFO(HW_GPU, "Upscale fallback output after blit: {}/{} non-zero, {} changes", nonzero, samples,
                  changes);
     }
-    // Debug: trace the draws that follow one upscale (EDEN_NX2_RT_TRACE_AFTER_UPSCALE).
+    // Debug: trace the draws that follow one upscale (EDEN_NX2_TRACE_AFTER_UPSCALE, or the 30th
+    // with EDEN_NX2_TRACE_DRAWS alone). Off when neither is set.
     static const u32 trace_at = [] {
         const char* value = std::getenv("EDEN_NX2_TRACE_AFTER_UPSCALE");
-        return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 30U;
+        if (value != nullptr) {
+            return static_cast<u32>(std::strtoul(value, nullptr, 10));
+        }
+        return std::getenv("EDEN_NX2_TRACE_DRAWS") != nullptr ? 30U
+                                                             : (std::numeric_limits<u32>::max)();
     }();
     static const u32 trace_draws = [] {
         const char* value = std::getenv("EDEN_NX2_TRACE_DRAWS");
