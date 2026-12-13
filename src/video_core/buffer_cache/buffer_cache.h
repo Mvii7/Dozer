@@ -3657,6 +3657,8 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
         SyncMemoSets::Set* memo_set = nullptr;
         u32 first_page{};
         u32 end_page{};
+        std::optional<Nx2Profile::FineScope> check_scope{std::in_place,
+                                                         Nx2Profile::Zone::SyncCheck};
         if (Nx2SyncMemo() && size != 0) {
             static u64 syncs{};
             static u64 skipped{};
@@ -3716,6 +3718,7 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
                 }
             }
         }
+        check_scope.reset();
         upload_copies.clear();
         u64 total_size_bytes = 0;
         u64 largest_copy = 0;
@@ -3731,14 +3734,20 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
             total_size_bytes += range_size;
             largest_copy = (std::max)(largest_copy, range_size);
         };
-        memory_tracker.ForEachUploadRange(device_addr, size, [&](u64 device_addr_out, u64 range_size) {
-            DAddr upload_start = device_addr_out;
-            gpu_modified_ranges.ForEachInRange(device_addr_out, range_size, [&](DAddr gpu_start, DAddr gpu_end) {
-                add_upload(upload_start, gpu_start);
-                upload_start = gpu_end;
+        {
+            Nx2Profile::FineScope walk_scope{Nx2Profile::Zone::SyncWalk};
+            memory_tracker.ForEachUploadRange(device_addr, size, [&](u64 device_addr_out, u64 range_size) {
+                DAddr upload_start = device_addr_out;
+                Nx2Profile::FineScope ranges_scope{Nx2Profile::Zone::SyncGpuRanges};
+                gpu_modified_ranges.ForEachInRange(device_addr_out, range_size, [&](DAddr gpu_start, DAddr gpu_end) {
+                    add_upload(upload_start, gpu_start);
+                    upload_start = gpu_end;
+                });
+                add_upload(upload_start, device_addr_out + range_size);
             });
-            add_upload(upload_start, device_addr_out + range_size);
-        });
+        }
+        std::optional<Nx2Profile::FineScope> store_scope{std::in_place,
+                                                         Nx2Profile::Zone::SyncMemoStore};
         if (memo_set != nullptr && memory_tracker.CpuSetEpoch() == sync_epoch) {
             // ForEachUploadRange cleared the CPU and untracked bits of every page the range
             // touches (whole-page masks) and nothing could set one since.
@@ -3760,6 +3769,7 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
             }
             memo->epoch = sync_epoch;
         }
+        store_scope.reset();
         if (memo_missed && total_size_bytes != 0) {
             Nx2Profile::Add(Nx2Profile::Counter::SyncMemoMissUploaded, 1);
         }
@@ -3775,7 +3785,10 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
             return true;
         }
         const std::span<BufferCopy> copies_span(upload_copies.data(), upload_copies.size());
-        UploadMemory(buffer, total_size_bytes, largest_copy, copies_span);
+        {
+            Nx2Profile::FineScope upload_scope{Nx2Profile::Zone::SyncUpload};
+            UploadMemory(buffer, total_size_bytes, largest_copy, copies_span);
+        }
         any_buffer_uploaded = true;
         return false;
     } else {
