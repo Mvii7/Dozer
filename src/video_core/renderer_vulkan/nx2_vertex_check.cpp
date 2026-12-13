@@ -7,6 +7,7 @@
 #include <cstring>
 #include <map>
 #include <mutex>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -19,14 +20,16 @@
 namespace Vulkan::Nx2VertexCheck {
 namespace {
 constexpr size_t MaxRecords = 16384;
-// Largest |component| bits, then how many vertices went past the floor.
-constexpr size_t RecordSize = 2 * sizeof(u32);
+// Largest |component| bits, how many vertices went past the floor, then the vertex and instance
+// index of the vertex with the largest (vertex shaders only).
+constexpr size_t RecordSize = 4 * sizeof(u32);
 
 struct Record {
     u64 unique_hash{};
     size_t program_index{};
     u64 vs{};
     u64 ps{};
+    u64 native_key{};
     bool named{};
     u32 logged_bits{};
 };
@@ -112,7 +115,8 @@ u64 RecordAddress(u64 unique_hash, size_t program_index) {
     return state.base + u64{it->second} * RecordSize;
 }
 
-void NoteDraw(const std::array<u64, 6>& unique_hashes, u64 vs, u64 ps) {
+void NoteDraw(const std::array<u64, 6>& unique_hashes, const std::array<u64, 6>& native_keys,
+              u64 vs, u64 ps) {
     State& state = GetState();
     std::scoped_lock lock{state.mutex};
     for (const size_t index : {size_t{1}, size_t{3}, size_t{4}}) {
@@ -126,6 +130,7 @@ void NoteDraw(const std::array<u64, 6>& unique_hashes, u64 vs, u64 ps) {
         Record& record = state.records[it->second];
         record.vs = vs;
         record.ps = ps;
+        record.native_key = native_keys[index];
         record.named = true;
     }
 }
@@ -140,7 +145,7 @@ void Check() {
     const u8* const data = state.buffer.Mapped().data();
     static constexpr std::array stage_names{"va", "vs", "tcs", "tes", "gs", "ps"};
     for (size_t i = 0; i < state.records.size(); ++i) {
-        std::array<u32, 2> words;
+        std::array<u32, 4> words;
         std::memcpy(words.data(), data + i * RecordSize, sizeof(words));
         Record& record = state.records[i];
         const u32 bits = words[0];
@@ -153,11 +158,15 @@ void Check() {
             continue;
         }
         record.logged_bits = bits;
+        const std::string vertex =
+            record.program_index == 1
+                ? fmt::format(", largest at vertex index {} instance {}", words[2], words[3])
+                : std::string{};
         LOG_WARNING(Render_Vulkan,
-                    "Vertex check: {} of vs={:#x} ps={:#x} (program {:016x}) reached |position| {} "
-                    "(before {}), {} vertices past the floor so far",
-                    stage_names[record.program_index], record.vs, record.ps, record.unique_hash,
-                    value, before, words[1]);
+                    "Vertex check: {} of vs={:#x} ps={:#x} (native {:016x}, program {:016x}) "
+                    "reached |position| {} (before {}), {} vertices past the floor so far{}",
+                    stage_names[record.program_index], record.vs, record.ps, record.native_key,
+                    record.unique_hash, value, before, words[1], vertex);
     }
 }
 

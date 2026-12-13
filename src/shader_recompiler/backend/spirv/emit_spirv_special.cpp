@@ -58,9 +58,25 @@ void VertexCheck(EmitContext& ctx) {
         return ctx.OpBitcast(pointer_type, words);
     };
     const Id device_scope{ctx.Const(static_cast<u32>(spv::Scope::Device))};
-    ctx.OpAtomicUMax(ctx.U32[1], pointer(address), device_scope, ctx.u32_zero_value, bits);
+    const Id previous{
+        ctx.OpAtomicUMax(ctx.U32[1], pointer(address), device_scope, ctx.u32_zero_value, bits)};
     ctx.OpAtomicIAdd(ctx.U32[1], pointer(address + 4), device_scope, ctx.u32_zero_value,
                      ctx.Const(1u));
+    if (Sirit::ValidId(ctx.vertex_check_vertex)) {
+        // The vertex that raised the record names itself (racy among equal values).
+        const Id raised{ctx.OpUGreaterThanEqual(ctx.U1, bits, previous)};
+        const Id index_label{ctx.OpLabel()};
+        const Id index_merge{ctx.OpLabel()};
+        ctx.OpSelectionMerge(index_merge, spv::SelectionControlMask::MaskNone);
+        ctx.OpBranchConditional(raised, index_label, index_merge);
+        ctx.AddLabel(index_label);
+        ctx.OpAtomicExchange(ctx.U32[1], pointer(address + 8), device_scope, ctx.u32_zero_value,
+                             ctx.OpLoad(ctx.U32[1], ctx.vertex_check_vertex));
+        ctx.OpAtomicExchange(ctx.U32[1], pointer(address + 12), device_scope, ctx.u32_zero_value,
+                             ctx.OpLoad(ctx.U32[1], ctx.vertex_check_instance));
+        ctx.OpBranch(index_merge);
+        ctx.AddLabel(index_merge);
+    }
     ctx.OpBranch(merge_label);
     ctx.AddLabel(merge_label);
 }

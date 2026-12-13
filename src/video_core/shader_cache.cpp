@@ -62,6 +62,17 @@ void ShaderCache::OnCacheInvalidation(VAddr addr, size_t size) {
     InvalidatePagesInRegion(addr, size);
 }
 
+std::array<u64, ShaderCache::NUM_PROGRAMS> ShaderCache::BoundNativeProgramKeys() const noexcept {
+    std::array<u64, NUM_PROGRAMS> keys{};
+    for (size_t index = 0; index < NUM_PROGRAMS; ++index) {
+        const ShaderInfo* const info = shader_infos[index];
+        if (info != nullptr && info->lowered_native) {
+            keys[index] = info->lowered_native->native_program_key;
+        }
+    }
+    return keys;
+}
+
 void ShaderCache::SyncGuestHost() {
     std::scoped_lock lock{invalidation_mutex};
     RemovePendingShaders();

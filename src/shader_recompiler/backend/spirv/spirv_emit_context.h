@@ -296,6 +296,9 @@ public:
     Id base_instance{};
     Id vertex_id{};
     Id vertex_index{};
+    // EDEN_NX2_VERTEX_CHECK: the vertex and instance index of the vertex it records.
+    Id vertex_check_vertex{};
+    Id vertex_check_instance{};
     Id draw_index{};
     Id base_vertex{};
     Id front_face{};

@@ -27,8 +27,10 @@ u64 RecordAddress(u64 unique_hash, size_t program_index);
 
 u32 FloorBits();
 
-/// Names the records of a pipeline's programs after the guest programs of its first draw.
-void NoteDraw(const std::array<u64, 6>& unique_hashes, u64 vs, u64 ps);
+/// Names the records of a pipeline's programs after the guest programs of its first draw (and
+/// the native program keys of EDEN_NX2_SHADER_DUMP's file names).
+void NoteDraw(const std::array<u64, 6>& unique_hashes, const std::array<u64, 6>& native_keys,
+              u64 vs, u64 ps);
 
 /// Reads the records and logs what grew; once per frame.
 void Check();

@@ -559,7 +559,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
     if (Nx2VertexCheck::Enabled()) [[unlikely]] {
         const auto& regs = maxwell3d->regs;
         Nx2VertexCheck::NoteDraw(
-            pipeline->Key().unique_hashes,
+            pipeline->Key().unique_hashes, pipeline_cache.BoundNativeProgramKeys(),
             (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1],
             (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1]);
     }

@@ -81,6 +81,9 @@ public:
         return invalidation_hits.load(std::memory_order_relaxed);
     }
 
+    /// Native program keys of the bound programs (0 for a stage without a native program).
+    [[nodiscard]] std::array<u64, NUM_PROGRAMS> BoundNativeProgramKeys() const noexcept;
+
 protected:
     struct GraphicsEnvironments {
         std::array<GraphicsEnvironment, NUM_PROGRAMS> envs;

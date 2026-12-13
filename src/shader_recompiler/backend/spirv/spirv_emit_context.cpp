@@ -1601,6 +1601,15 @@ void EmitContext::DefineInputs(const IR::Program& program) {
     if (loads[IR::Attribute::DrawID]) {
         draw_index = DefineInput(*this, U32[1], true, spv::BuiltIn::DrawIndex);
     }
+    if (runtime_info.vertex_check_address != 0 && stage == Stage::VertexB) {
+        vertex_check_vertex = Sirit::ValidId(vertex_index)
+                                  ? vertex_index
+                                  : DefineInput(*this, U32[1], true, spv::BuiltIn::VertexIndex);
+        vertex_check_instance =
+            Sirit::ValidId(instance_index)
+                ? instance_index
+                : DefineInput(*this, U32[1], true, spv::BuiltIn::InstanceIndex);
+    }
     if (loads[IR::Attribute::FrontFace]) {
         front_face = DefineInput(*this, U1, true, spv::BuiltIn::FrontFacing);
     }
