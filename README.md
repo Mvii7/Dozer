@@ -58,7 +58,7 @@ Dozer runs on its own: unzip it into a new, empty folder (see "Install"). It shi
 - **`dozer-cli.exe`**, the program without menus (SDL), with launchers (`start-*.bat`) that start
   it with the same settings.
 
-- This is a preview release (0.2.7). The program does not show the version number: the commit is
+- This is a preview release (0.2.9). The program does not show the version number: the commit is
   in the window title and the log.
 - Source: https://github.com/Mvii7/Dozer (GPLv3, see "License").
 - Changes: `CHANGELOG_DOZER.md`. Every switch: `dist/nx2_switches.txt`. Building from source:
@@ -208,7 +208,7 @@ sets them in its own environment just before a game starts. The dynamic frame ra
 game's Properties, for Bananza (040074A01BF12000) and Mario Kart World (0400C3F00006E000), the ones
 the patches check; for any other game they stay off. They are on until unticked, no preset
 changes them (not even Safe), and they have no global setting. For Bananza the
-program always sets its frame pacing too (`PRESENT_INTERVAL_WORD=12:16:4`, `MODE_PACE=2`,
+program always sets its frame pacing too (`PRESENT_INTERVAL_WORD=12:16:4`,
 `PACE_SPIN_US=1500`, no box): the dynamic frame rate patch sets it aside while it applies, and
 it steers the game when the patch is unticked or finds nothing to patch. Bananza also has a
 **Foliage** (Off, Low, Medium, High: none (`DK_FOLIAGE_OFF=1`), 10% of the foliage and 50% of
@@ -302,7 +302,7 @@ error. Take the launchers from the release zip: they need Windows line endings (
 - **`start-default.bat`** - the default, the fastest settings:
   the GPU thread's back as stages (`BACK_STAGES=1`, `BACK_CUTS=a`), `ACQUIRE_PEEK=1`,
   `JIT_SAME=1`, `FRONT_MACRO_LEAN=1`; Bananza's own 60/30/20 fps choice followed at the right
-  speed (`PRESENT_INTERVAL_WORD=12:16:4`, `MODE_PACE=2`, `PACE_SPIN_US=1500`); the dynamic
+  speed (`PRESENT_INTERVAL_WORD=12:16:4`, `PACE_SPIN_US=1500`); the dynamic
   frame rate patch (`DK_DYN=1`; while it is applied, the two pacing lines above are set aside:
   they act with `DK_DYN=0` or when the patch does not apply); timed Optical Flow generated frames
   (`FG_TIMED=1`, only does something with frame generation on); the RTSS display (`OSD`, off here: set it to `1`). The
@@ -347,9 +347,12 @@ without a launcher; the menu program sets the recommended ones from its Tuning t
 | `ACQUIRE_PEEK=1` | off | a GPU semaphore wait already met goes on without draining the back |
 | `JIT_SAME=1`, `FRONT_MACRO_LEAN=1` | off | the front's macro JIT drops writes that change nothing |
 | `PRESENT_INTERVAL_WORD=12:16:4` | off | presents follow the game's own frame interval (Bananza) |
-| `MODE_PACE=2`, `PACE_SPIN_US=1500` | off | steers Bananza's 60/30/20 fps mode by frame timing |
+| `PACE_SPIN_US=1500` | off | pacing sleeps wake early and yield to the target |
+| `MODE_PACE=2` | off | steers Bananza's 60/30/20 fps mode by holding presents (experimental) |
 | `DK_DYN=1` | off | Bananza dynamic frame rate patch, in memory (below) |
 | `DK_DYN_MIN_FPS=<n>` | 40 | the patch's lower limit |
+| `DK_DYN_NOWAIT=0` | on | with `DK_DYN`, keep the vsync function's wait (skipped by default, as Mario Kart World's patch does) |
+| `REFLEX=0/1/2` | setting (On) | overrides the **NVIDIA Reflex** setting (Graphics, Advanced): `1` On, `2` On + Boost; NVIDIA only |
 | `FG_TIMED=1` | off | Optical Flow generated frames blended for the time they are shown |
 | `OSD=1` | off | game FPS, display FPS (with frame generation's multiplier) and speed in RTSS |
 | `LIGHT_DRAW`, `LIGHT_UNIFORM`, `UBO_*`, `SYNC_*`, `VERTEX_*`, `RESET_*`, ... (about 60) | **on** | per-draw shortcuts on the GPU thread; `=0` is the 2.0.0 code path, many accept `=2` to check themselves and log |
@@ -375,7 +378,7 @@ It is off by default in dozer-cli; `start-default.bat` and
 program's Tuning tab (the Dynamic frame rate box in Bananza's Properties, on until unticked, no
 preset changes it). With it the game's frame time varies by design (any rate between 40 and 60, in
 steps of 2); below 40 fps its target is 30 fps, and its speed stays right down to 24 fps. While it is applied,
-`PRESENT_INTERVAL_WORD` and `MODE_PACE` are set aside and presents are paced to every vblank.
+`PRESENT_INTERVAL_WORD` is set aside and presents are paced to every vblank.
 
 ## Donkey Kong Bananza foliage
 
