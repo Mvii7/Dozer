@@ -3997,6 +3997,10 @@ void BufferCache<P>::DownloadBufferMemory(Buffer& buffer) {
 
 template <class P>
 void BufferCache<P>::DownloadBuffersMemory(std::span<const BufferId> buffer_ids) {
+    sync_downloads_in_flight.fetch_add(1, std::memory_order_seq_cst);
+    SCOPE_EXIT {
+        sync_downloads_in_flight.fetch_sub(1, std::memory_order_release);
+    };
     struct Download {
         BufferId buffer_id;
         BufferCopy copy;
@@ -4045,6 +4049,10 @@ void BufferCache<P>::DownloadBuffersMemory(std::span<const BufferId> buffer_ids)
 
 template <class P>
 void BufferCache<P>::DownloadBufferMemory(Buffer& buffer, DAddr device_addr, u64 size) {
+    sync_downloads_in_flight.fetch_add(1, std::memory_order_seq_cst);
+    SCOPE_EXIT {
+        sync_downloads_in_flight.fetch_sub(1, std::memory_order_release);
+    };
     boost::container::small_vector<BufferCopy, 1> copies;
     u64 total_size_bytes = 0;
     u64 largest_copy = 0;

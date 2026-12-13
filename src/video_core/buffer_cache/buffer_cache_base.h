@@ -1098,6 +1098,9 @@ private:
     /// 8 MiB window) dropped it from 60 to about 42 frames a second.
     SummarizedRangeSet<false> cpu_read_ranges;
     AtomicPageBitmap cpu_read_bitmap;
+    /// Non-zero while DownloadBufferMemory / DownloadBuffersMemory has subtracted from
+    /// gpu_modified_ranges before WriteBlockUnsafe has landed the bytes in guest memory.
+    std::atomic<u32> sync_downloads_in_flight{0};
     /// EDEN_NX2_READ_LATCH_AGE (0: off): the frame each of cpu_read_ranges' pages was last read in
     const u64 read_latch_age = Nx2Reactive::ReadLatchAge();
     /// Under software read traps without fence copy-backs, expire pages not read for 120 frames
@@ -1117,11 +1120,15 @@ public:
         if (page_end <= page_start || !SoftwareReadTrapsActive() || SkipFenceCopyBackForSwTraps() ||
             EffectiveReadLatchAge() != 0 || VideoCommon::Nx2AsyncReadback::EarlyDownloads() ||
             VideoCommon::Nx2AsyncReadback::Verify() ||
-            VideoCommon::Nx2Reactive::FlushFirstRead()) {
+            VideoCommon::Nx2Reactive::FlushFirstRead() ||
+            sync_downloads_in_flight.load(std::memory_order_acquire) != 0) {
             return false;
         }
-        return cpu_read_bitmap.ContainsAllLockFree(page_start, page_end) &&
-               gpu_modified_ranges.IsDefinitelyCleanLockFree(page_start, page_end - page_start);
+        if (!cpu_read_bitmap.ContainsAllLockFree(page_start, page_end) ||
+            !gpu_modified_ranges.IsDefinitelyCleanLockFree(page_start, page_end - page_start)) {
+            return false;
+        }
+        return sync_downloads_in_flight.load(std::memory_order_acquire) == 0;
     }
 
 private:

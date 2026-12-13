@@ -762,6 +762,10 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
         if (range.begin > begin || end > range.end) {
             return false;
         }
+        if (range.bucket_count == 0xff) {
+            return Common::Nx2Reactive::g_sw_trap_disarm_any.load(std::memory_order_seq_cst) ==
+                   range.gens[0];
+        }
         for (u8 i = 0; i < range.bucket_count; ++i) {
             if (Common::Nx2Reactive::g_sw_trap_disarm_buckets[range.buckets[i]].load(
                     std::memory_order_seq_cst) != range.gens[i]) {
@@ -781,6 +785,7 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
             return;
         }
     }
+    const u64 any_gen = Common::Nx2Reactive::g_sw_trap_disarm_any.load(std::memory_order_seq_cst);
     u64 bucket_mask = 0;
     std::array<u64, MaxBuckets> bucket_gens{};
     std::array<u8, MaxBuckets> bucket_ids{};
@@ -807,24 +812,31 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
         }
         DeviceMemoryManager<Traits>::DeviceMethods::MarkRegionReadTrap(inter, vaddr, run_size);
     });
-    if (too_many_buckets ||
-        Common::Nx2Reactive::g_sw_trap_clear_gen.load(std::memory_order_seq_cst) != clear_gen ||
+    if (Common::Nx2Reactive::g_sw_trap_clear_gen.load(std::memory_order_seq_cst) != clear_gen ||
         translation_generation.load(std::memory_order_acquire) != translation_gen) {
         return;
     }
-    for (u8 i = 0; i < bucket_count; ++i) {
-        if (Common::Nx2Reactive::g_sw_trap_disarm_buckets[bucket_ids[i]].load(
-                std::memory_order_seq_cst) != bucket_gens[i]) {
-            return;
-        }
-    }
-    const SwTrapArmMemo::Range entry{
+    SwTrapArmMemo::Range entry{
         .begin = begin,
         .end = end,
-        .gens = bucket_gens,
-        .buckets = bucket_ids,
-        .bucket_count = bucket_count,
     };
+    if (too_many_buckets) {
+        if (Common::Nx2Reactive::g_sw_trap_disarm_any.load(std::memory_order_seq_cst) != any_gen) {
+            return;
+        }
+        entry.gens[0] = any_gen;
+        entry.bucket_count = 0xff;
+    } else {
+        for (u8 i = 0; i < bucket_count; ++i) {
+            if (Common::Nx2Reactive::g_sw_trap_disarm_buckets[bucket_ids[i]].load(
+                    std::memory_order_seq_cst) != bucket_gens[i]) {
+                return;
+            }
+        }
+        entry.gens = bucket_gens;
+        entry.buckets = bucket_ids;
+        entry.bucket_count = bucket_count;
+    }
     memo.slots[slot] = entry;
     if (end - begin >= (64ULL << 10)) {
         memo.large_ranges[memo.large_cursor++ & (NumLarge - 1)] = entry;

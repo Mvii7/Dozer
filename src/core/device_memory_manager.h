@@ -147,7 +147,8 @@ public:
     void ArmReadTraps(DAddr addr, size_t size);
 
     /// Like ArmReadTraps for lock-free software read traps, memoized across caches and
-    /// invalidated by Common::Nx2Reactive::g_sw_trap_disarm_gen and translation_generation.
+    /// invalidated by Common::Nx2Reactive::g_sw_trap_disarm_buckets, g_sw_trap_disarm_any,
+    /// g_sw_trap_clear_gen, and translation_generation.
     void ArmSoftwareReadTraps(DAddr addr, size_t size);
 
     /// Disarms the read traps of these pages: their GPU writes were copied back.

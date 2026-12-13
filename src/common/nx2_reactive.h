@@ -73,6 +73,7 @@ namespace Common::Nx2Reactive {
 inline constexpr size_t SwTrapBucketShift = 24;
 inline constexpr size_t SwTrapBucketCount = 64;
 inline std::array<std::atomic<u64>, SwTrapBucketCount> g_sw_trap_disarm_buckets{};
+inline std::atomic<u64> g_sw_trap_disarm_any{1};
 inline std::atomic<u64> g_sw_trap_clear_gen{1};
 
 /// EDEN_NX2_TRAP_FASTMEM=0: a read trap fault takes the guest instruction off fastmem for good,

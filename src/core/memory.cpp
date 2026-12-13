@@ -830,6 +830,10 @@ struct Memory::Impl {
             if (block != nullptr) {
                 const u64 mask = take == 64 ? ~u64{0} : ((u64{1} << take) - 1) << bit;
                 if ((block->words[word_idx].load(std::memory_order_relaxed) & mask) != 0) {
+                    if (bumped_before_mask == 0) {
+                        Common::Nx2Reactive::g_sw_trap_disarm_any.fetch_add(
+                            1, std::memory_order_seq_cst);
+                    }
                     const size_t bucket = static_cast<size_t>(
                         (page >> bucket_page_shift) & (Common::Nx2Reactive::SwTrapBucketCount - 1));
                     const u64 bucket_bit = u64{1} << bucket;
@@ -847,11 +851,14 @@ struct Memory::Impl {
             }
             page += take;
         }
-        while (cleared_mask != 0) {
-            const size_t bucket = static_cast<size_t>(std::countr_zero(cleared_mask));
-            cleared_mask &= cleared_mask - 1;
-            Common::Nx2Reactive::g_sw_trap_disarm_buckets[bucket].fetch_add(
-                1, std::memory_order_seq_cst);
+        if (cleared_mask != 0) {
+            while (cleared_mask != 0) {
+                const size_t bucket = static_cast<size_t>(std::countr_zero(cleared_mask));
+                cleared_mask &= cleared_mask - 1;
+                Common::Nx2Reactive::g_sw_trap_disarm_buckets[bucket].fetch_add(
+                    1, std::memory_order_seq_cst);
+            }
+            Common::Nx2Reactive::g_sw_trap_disarm_any.fetch_add(1, std::memory_order_seq_cst);
         }
     }
 
