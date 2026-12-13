@@ -368,6 +368,13 @@ int ReadMode(const char* name) {
     return Common::Nx2SwitchMode(name, Default);
 }
 
+// EDEN_NX2_MEMCPY_GPU=0: memcpy and memmove run as guest code when either range touches memory
+// the GPU caches (The Duskbloods' skinning data comes out corrupted with them as host code).
+bool CopiesGpuMemory() {
+    static const bool enabled = Common::Nx2SwitchMode("EDEN_NX2_MEMCPY_GPU", 1) != 0;
+    return enabled;
+}
+
 int Mode(Function function) {
     static const int memset_mode = ReadMode("EDEN_NX2_MEMSET_HLE");
     static const int memcpy_mode = ReadMode("EDEN_NX2_MEMCPY_HLE");
@@ -834,7 +841,9 @@ void DynarmicCallbacks64::RunSdkFunction(u32 svc) {
     }
     const bool overlap = dst < src + size && src < dst + size;
     if (!can_host || (function == SdkHle::Function::Memcpy && overlap) ||
-        !m_memory.IsValidVirtualAddressRange(dst, size) || !m_memory.IsValidVirtualAddressRange(src, size)) {
+        !m_memory.IsValidVirtualAddressRange(dst, size) || !m_memory.IsValidVirtualAddressRange(src, size) ||
+        (!SdkHle::CopiesGpuMemory() && (m_memory.IsRangeRasterizerCached(dst, size) ||
+                                        m_memory.IsRangeRasterizerCached(src, size)))) {
         SdkHle::Note(function, size, true, overlap && function == SdkHle::Function::Memcpy);
         run_guest();
         return;
@@ -1146,11 +1155,11 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
                      "JIT switches: EDEN_NX2_JIT_SCALAR_FWD={} EDEN_NX2_JIT_SCALAR_ELEM={} "
                      "EDEN_NX2_JIT_FCMP_FLAGS={} "
                      "EDEN_NX2_MEMSET_HLE={} EDEN_NX2_MEMCPY_HLE={} EDEN_NX2_MEMMOVE_HLE={} "
-                     "(host flag reuse {}, SDK functions as host code {})",
+                     "EDEN_NX2_MEMCPY_GPU={} (host flag reuse {}, SDK functions as host code {})",
                      config.scalar_vector_forwarding ? 1 : 0,
                      config.scalar_element_forwarding ? 1 : 0, config.fp_compare_host_flags ? 1 : 0,
                      SdkHle::Mode(SdkHle::Function::Memset), SdkHle::Mode(SdkHle::Function::Memcpy),
-                     SdkHle::Mode(SdkHle::Function::Memmove),
+                     SdkHle::Mode(SdkHle::Function::Memmove), SdkHle::CopiesGpuMemory() ? 1 : 0,
                      config.reuse_host_flags ? "on" : "off",
                      m_uses_wall_clock ? "on" : "off with cycle counting");
         });

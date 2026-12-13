@@ -1211,6 +1211,17 @@ bool Memory::IsValidVirtualAddressRange(Common::ProcessAddress base, u64 size) c
     return true;
 }
 
+bool Memory::IsRangeRasterizerCached(Common::ProcessAddress base, u64 size) const {
+    const auto& page_table = *impl->current_page_table;
+    const u64 page_end = (GetInteger(base) + size + YUZU_PAGEMASK) >> YUZU_PAGEBITS;
+    for (u64 page = GetInteger(base) >> YUZU_PAGEBITS; page < page_end; ++page) {
+        if (page_table.entries[page].Type() == Common::PageType::RasterizerCachedMemory) {
+            return true;
+        }
+    }
+    return false;
+}
+
 u8* Memory::GetPointer(Common::ProcessAddress vaddr) {
     return impl->GetPointer(vaddr);
 }
