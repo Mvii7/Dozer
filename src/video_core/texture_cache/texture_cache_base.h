@@ -737,20 +737,9 @@ private:
 
     /// Lock-free software read traps when reactive flushing is enabled.
     [[nodiscard]] static bool SoftwareReadTrapsActive() noexcept {
-        static const bool disabled = [] {
-            const char* value = ::Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_TRAPS");
-            return value != nullptr && value[0] == '0';
-        }();
-        return !disabled && Settings::values.use_reactive_flushing.GetValue();
-    }
-
-    void ForgetReadTraps(DAddr cpu_addr, u64 size) {
-        if (!SoftwareReadTrapsActive() || size == 0 || cpu_addr >= ~(1ULL << 40)) {
-            return;
-        }
-        const DAddr begin = Common::AlignDown(cpu_addr, Core::DEVICE_PAGESIZE);
-        const DAddr end = Common::AlignUp(cpu_addr + size, Core::DEVICE_PAGESIZE);
-        read_trapped_ranges.Subtract(begin, end - begin);
+        return ::Common::Nx2Reactive::SoftwareReadTrapsEnabled(
+            Settings::values.use_reactive_flushing.GetValue(),
+            Settings::values.cpu_backend.GetValue() == Settings::CpuBackend::Nce);
     }
 
     void ArmReadTraps(DAddr cpu_addr, u64 size) {
@@ -759,22 +748,7 @@ private:
         }
         const DAddr begin = Common::AlignDown(cpu_addr, Core::DEVICE_PAGESIZE);
         const DAddr end = Common::AlignUp(cpu_addr + size, Core::DEVICE_PAGESIZE);
-        DAddr next = begin;
-        bool any = false;
-        read_trapped_ranges.ForEachInRange(begin, end - begin, [&](DAddr lower, DAddr upper) {
-            if (lower > next) {
-                device_memory.ArmReadTraps(next, lower - next);
-                any = true;
-            }
-            next = (std::max)(next, upper);
-        });
-        if (next < end) {
-            device_memory.ArmReadTraps(next, end - next);
-            any = true;
-        }
-        if (any) {
-            read_trapped_ranges.Add(begin, end - begin);
-        }
+        device_memory.ArmReadTraps(begin, end - begin);
     }
 
     void ArmImageReadTraps(ImageBase& image) {
@@ -789,8 +763,6 @@ private:
                              [this]([[maybe_unused]] GPUVAddr gpu_addr, DAddr cpu_addr,
                                     size_t size) { ArmReadTraps(cpu_addr, size); });
     }
-
-    Common::RangeSet<DAddr> read_trapped_ranges;
     u64 modification_tick = 0;
     u64 frame_tick = 0;
     /// EDEN_NX2_READ_LATCH_AGE (0: off; nx2_reactive_flush.h)

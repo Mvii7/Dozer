@@ -605,12 +605,9 @@ public:
     /// Lock-free software read traps when reactive flushing is enabled: filters cached CPU reads
     /// to GPU-written pages without VirtualProtect syscalls or hardware page faults.
     [[nodiscard]] bool SoftwareReadTrapsActive() const {
-        static const bool disabled = [] {
-            const char* value = std::getenv("EDEN_NX2_READ_TRAPS");
-            return value != nullptr && value[0] == '0';
-        }();
-        return !disabled && Settings::values.use_reactive_flushing.GetValue() &&
-               !AsyncBufferDownloads();
+        return Common::Nx2Reactive::SoftwareReadTrapsEnabled(
+            Settings::values.use_reactive_flushing.GetValue(),
+            Settings::values.cpu_backend.GetValue() == Settings::CpuBackend::Nce);
     }
 
     /// Optional Switch 2 experiment: skip eager fence copy-backs under software read traps and
@@ -621,7 +618,7 @@ public:
             const char* value = std::getenv("EDEN_NX2_SW_TRAP_COPYBACK");
             return value != nullptr && value[0] == '0';
         }();
-        return skip_copyback && SoftwareReadTrapsActive() &&
+        return skip_copyback && SoftwareReadTrapsActive() && !AsyncBufferDownloads() &&
                Tegra::g_nx2_ampere.load(std::memory_order_relaxed);
     }
 
@@ -1126,6 +1123,9 @@ private:
         }
         if (AsyncBufferDownloads()) {
             uncommitted_gpu_modified_ranges.Add(addr, size);
+            if (SoftwareReadTrapsActive()) {
+                ArmReadTraps(addr, size, from);
+            }
             return true;
         }
         if (SkipFenceCopyBackForSwTraps()) {
@@ -1184,6 +1184,15 @@ private:
     /// Traps the guest CPU's next read of these pages (ReadTrapsActive). Its flush notes the
     /// page as CPU-read, so later GPU writes there are copied back at fences instead.
     void ArmReadTraps(DAddr device_addr, u64 size, const char* from) {
+        if (SoftwareReadTrapsActive()) {
+            if (size == 0 || device_addr + size < device_addr) {
+                return;
+            }
+            const DAddr begin = Common::AlignDown(device_addr, Core::DEVICE_PAGESIZE);
+            const DAddr end = Common::AlignUp(device_addr + size, Core::DEVICE_PAGESIZE);
+            device_memory.ArmReadTraps(begin, end - begin);
+            return;
+        }
         const bool check = TrapSetCheck();
         if (check) [[unlikely]] {
             CheckTrapSetLock(from);
@@ -1331,8 +1340,9 @@ private:
     struct ReadBackPage {
         DAddr page{};
         u64 last_read{};        ///< read_back_reads at its last read of a write (eviction)
+        u64 last_write_frame{}; ///< frame_tick + 1 at its last GPU write (per-frame dedupe)
         u16 reads{};            ///< Writes in a row the guest read, up to EarlyAfterReads
-        u16 unread_writes{};    ///< GPU writes since its last read
+        u16 unread_writes{};    ///< Frames with GPU writes since its last read
         bool written{};         ///< A GPU write since its last read
         bool queued{};          ///< In early_pages
     };

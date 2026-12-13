@@ -57,6 +57,16 @@ namespace Common::Nx2Reactive {
     return enabled;
 }
 
+/// Shared predicate for lock-free software read traps under reactive flushing (memory.cpp,
+/// BufferCache, TextureCache). Excludes NCE and respects EDEN_NX2_READ_TRAPS=0.
+[[nodiscard]] inline bool SoftwareReadTrapsEnabled(bool reactive_flushing, bool is_nce) noexcept {
+    static const bool disabled = [] {
+        const char* value = GetEnv("EDEN_NX2_READ_TRAPS");
+        return value != nullptr && value[0] == '0';
+    }();
+    return !disabled && reactive_flushing && !is_nce;
+}
+
 /// EDEN_NX2_TRAP_FASTMEM=0: a read trap fault takes the guest instruction off fastmem for good,
 /// as any other fastmem fault does. Unset: it keeps fastmem (dynarmic's
 /// fastmem_read_faults_transient), unless that location keeps faulting.

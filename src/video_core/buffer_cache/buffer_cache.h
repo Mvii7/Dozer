@@ -418,10 +418,22 @@ std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(DAddr 
                     }
                 }
             }
+            const auto [primary_begin, primary_size] = ranges[0];
+            const DAddr primary_end = primary_begin + primary_size;
+            static constexpr size_t MaxBatchRanges = 16;
             cpu_read_ranges.ForEach([&](DAddr lower, DAddr upper) {
+                if (ranges.size() >= MaxBatchRanges) {
+                    return;
+                }
                 gpu_modified_ranges.ForEachInRange(
-                    lower, upper - lower,
-                    [&](DAddr start, DAddr end) { ranges.emplace_back(start, end - start); });
+                    lower, upper - lower, [&](DAddr start, DAddr end) {
+                        if (ranges.size() >= MaxBatchRanges) {
+                            return;
+                        }
+                        if (end <= primary_begin || start >= primary_end) {
+                            ranges.emplace_back(start, end - start);
+                        }
+                    });
             });
         }
         RecordReadDownload(ranges, false);
@@ -940,8 +952,11 @@ void BufferCache<P>::NoteReadBackPoint(bool dispatch) {
         if (!runtime.CanSubmitForRead()) {
             return;
         }
-        if ((!dispatch || AsyncReadback::EarlySubmit()) && RecordEarlyDownloads() && dispatch &&
-            AsyncReadback::EarlySubmit()) {
+        if (dispatch && !AsyncReadback::EarlySubmit()) {
+            WriteRunReadDownloads();
+            return;
+        }
+        if (RecordEarlyDownloads() && dispatch) {
             runtime.SubmitForRead();
             AsyncReadback::Add(AsyncReadback::g_stats.early_submits, 1);
         }
@@ -968,7 +983,9 @@ void BufferCache<P>::NoteReadBack(DAddr begin, DAddr end, bool gpu_modified) {
                         std::ranges::min_element(read_back_pages, {}, &ReadBackPage::last_read));
                     it = std::ranges::lower_bound(read_back_pages, page, {}, &ReadBackPage::page);
                 }
-                it = read_back_pages.insert(it, ReadBackPage{.page = page, .written = true});
+                it = read_back_pages.insert(
+                    it, ReadBackPage{
+                            .page = page, .last_write_frame = frame_tick + 1, .written = true});
                 VideoCommon::Nx2AsyncReadback::Add(VideoCommon::Nx2AsyncReadback::g_stats.learned,
                                                    1);
             }
@@ -983,6 +1000,7 @@ void BufferCache<P>::NoteReadBack(DAddr begin, DAddr end, bool gpu_modified) {
             }
             it->written = false;
             it->unread_writes = 0;
+            it->last_write_frame = 0;
             it->reads = (std::min)(static_cast<u16>(it->reads + 1), EarlyAfterReads);
             it->last_read = ++read_back_reads;
         }
@@ -996,16 +1014,20 @@ void BufferCache<P>::NoteReadBackWrite(DAddr device_addr, u64 size) {
             return;
         }
         const DAddr end = device_addr + size;
+        const u64 write_frame = frame_tick + 1;
         for (auto it = std::ranges::lower_bound(read_back_pages,
                                                 Common::AlignDown(device_addr, Core::DEVICE_PAGESIZE),
                                                 {}, &ReadBackPage::page);
              it != read_back_pages.end() && it->page < end; ++it) {
             it->written = true;
-            if (it->unread_writes < MaxUnreadWrites) {
-                ++it->unread_writes;
-            } else {
-                // The guest no longer reads it after its writes.
-                it->reads = 0;
+            if (it->last_write_frame != write_frame) {
+                it->last_write_frame = write_frame;
+                if (it->unread_writes < MaxUnreadWrites) {
+                    ++it->unread_writes;
+                } else {
+                    // The guest no longer reads it after its writes.
+                    it->reads = 0;
+                }
             }
             if (it->reads >= EarlyAfterReads && !it->queued) {
                 it->queued = true;

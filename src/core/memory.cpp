@@ -731,12 +731,9 @@ struct Memory::Impl {
     /// Lock-free software read traps when reactive flushing is enabled: filters slow-path cached
     /// reads to GPU-written pages without modifying host page protections.
     bool SoftwareReadTrapsEnabled() const {
-        static const bool disabled = [] {
-            const char* value = std::getenv("EDEN_NX2_READ_TRAPS");
-            return value != nullptr && value[0] == '0';
-        }();
-        return !disabled && Settings::values.use_reactive_flushing.GetValue() &&
-               Settings::values.cpu_backend.GetValue() != Settings::CpuBackend::Nce;
+        return Common::Nx2Reactive::SoftwareReadTrapsEnabled(
+            Settings::values.use_reactive_flushing.GetValue(),
+            Settings::values.cpu_backend.GetValue() == Settings::CpuBackend::Nce);
     }
 
     void ArmSoftwareReadTraps(u64 vaddr, u64 size) {
@@ -769,9 +766,13 @@ struct Memory::Impl {
             const u64 bit = page & 63;
             const u64 take = (std::min)(page_end - page, u64{64} - bit);
             const u64 mask = take == 64 ? ~u64{0} : ((u64{1} << take) - 1) << bit;
-            const u64 prev = block->words[word_idx].fetch_or(mask, std::memory_order_release);
-            if ((prev & mask) != mask) {
-                any_new = true;
+            // seq_cst orders against DisarmSoftwareReadTraps before OnCPURead: if the bit was
+            // cleared concurrently before a flush, this load sees 0 and re-arms it.
+            if ((block->words[word_idx].load(std::memory_order_seq_cst) & mask) != mask) {
+                const u64 prev = block->words[word_idx].fetch_or(mask, std::memory_order_seq_cst);
+                if ((prev & mask) != mask) {
+                    any_new = true;
+                }
             }
             page += take;
         }
@@ -825,7 +826,7 @@ struct Memory::Impl {
             if (block != nullptr) {
                 const u64 mask = take == 64 ? ~u64{0} : ((u64{1} << take) - 1) << bit;
                 if ((block->words[word_idx].load(std::memory_order_relaxed) & mask) != 0) {
-                    block->words[word_idx].fetch_and(~mask, std::memory_order_acq_rel);
+                    block->words[word_idx].fetch_and(~mask, std::memory_order_seq_cst);
                 }
             }
             page += take;
