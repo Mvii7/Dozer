@@ -5,10 +5,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <limits>
 #include <mutex>
 #include <string>
 #include <tuple>
-#include "common/cpu_features.h"
+#include <boost/container/small_vector.hpp>
 #include "common/cpu_features.h"
 
 #ifdef _WIN32
@@ -47,6 +48,7 @@ struct CoreTiming::Event {
     u64 fifo_order;
     std::weak_ptr<EventType> type;
     s64 reschedule_time;
+    const EventType* type_ptr{};
     heap_t::handle_type handle{};
 
     // Sort by time, unless the times are the same, in which case sort by
@@ -153,11 +155,71 @@ void CoreTiming::ScheduleEvent(std::chrono::nanoseconds ns_into_future,
         std::scoped_lock scope{basic_lock};
         const auto next_time{absolute_time ? ns_into_future : GetGlobalTimeNs() + ns_into_future};
 
-        auto h{event_queue.emplace(Event{next_time.count(), event_fifo_id++, event_type, 0})};
+        auto h{event_queue.emplace(
+            Event{next_time.count(), event_fifo_id++, event_type, 0, event_type.get()})};
         (*h).handle = h;
     }
 
     event.Set();
+}
+
+void CoreTiming::RescheduleEvent(std::chrono::nanoseconds ns_into_future,
+                                 const std::shared_ptr<EventType>& event_type, bool absolute_time) {
+    bool should_wake = true;
+    {
+        std::scoped_lock scope{basic_lock};
+        const auto next_time{absolute_time ? ns_into_future : GetGlobalTimeNs() + ns_into_future};
+        const s64 target_ns = next_time.count();
+        const EventType* const target_ptr = event_type.get();
+
+        event_type->sequence_number++;
+
+        bool updated = false;
+        s64 previous_time = (std::numeric_limits<s64>::max)();
+        std::optional<heap_t::handle_type> existing_handle;
+        for (auto itr = event_queue.begin(); itr != event_queue.end(); ++itr) {
+            if (itr->type_ptr == target_ptr) {
+                if (!existing_handle) {
+                    existing_handle = itr->handle;
+                    previous_time = itr->time;
+                } else {
+                    previous_time = (std::min)(previous_time, itr->time);
+                }
+            }
+        }
+        if (existing_handle) {
+            for (auto itr = event_queue.begin(); itr != event_queue.end();) {
+                if (itr->type_ptr == target_ptr && itr->handle != *existing_handle) {
+                    const auto to_erase = itr->handle;
+                    ++itr;
+                    event_queue.erase(to_erase);
+                } else {
+                    ++itr;
+                }
+            }
+            const s64 prev_top = event_queue.top().time;
+            event_queue.update(
+                *existing_handle,
+                Event{target_ns, event_fifo_id++, event_type, 0, target_ptr, *existing_handle});
+            updated = true;
+            should_wake = wait_set.load(std::memory_order_relaxed) || target_ns < prev_top ||
+                          target_ns < previous_time;
+        }
+        if (!updated) {
+            const bool was_empty = event_queue.empty();
+            const s64 prev_top =
+                was_empty ? (std::numeric_limits<s64>::max)() : event_queue.top().time;
+            auto h{event_queue.emplace(
+                Event{target_ns, event_fifo_id++, event_type, 0, target_ptr})};
+            (*h).handle = h;
+            should_wake =
+                was_empty || wait_set.load(std::memory_order_relaxed) || target_ns < prev_top;
+        }
+    }
+
+    if (should_wake) {
+        event.Set();
+    }
 }
 
 void CoreTiming::ScheduleLoopingEvent(std::chrono::nanoseconds start_time,
@@ -168,8 +230,8 @@ void CoreTiming::ScheduleLoopingEvent(std::chrono::nanoseconds start_time,
         std::scoped_lock scope{basic_lock};
         const auto next_time{absolute_time ? start_time : GetGlobalTimeNs() + start_time};
 
-        auto h{event_queue.emplace(
-            Event{next_time.count(), event_fifo_id++, event_type, resched_time.count()})};
+        auto h{event_queue.emplace(Event{next_time.count(), event_fifo_id++, event_type,
+                                         resched_time.count(), event_type.get()})};
         (*h).handle = h;
     }
 
@@ -181,10 +243,10 @@ void CoreTiming::UnscheduleEvent(const std::shared_ptr<EventType>& event_type,
     {
         std::scoped_lock lk{basic_lock};
 
-        std::vector<heap_t::handle_type> to_remove;
-        for (auto itr = event_queue.begin(); itr != event_queue.end(); itr++) {
-            const Event& e = *itr;
-            if (e.type.lock().get() == event_type.get()) {
+        const EventType* const target_ptr = event_type.get();
+        boost::container::small_vector<heap_t::handle_type, 8> to_remove;
+        for (auto itr = event_queue.begin(); itr != event_queue.end(); ++itr) {
+            if (itr->type_ptr == target_ptr) {
                 to_remove.push_back(itr->handle);
             }
         }
@@ -288,7 +350,7 @@ std::optional<s64> CoreTiming::Advance() {
                 }
 
                 event_queue.update(evt.handle, Event{next_time, event_fifo_id++, evt.type,
-                                                     next_schedule_time, evt.handle});
+                                                     next_schedule_time, evt.type_ptr, evt.handle});
             }
         }
 

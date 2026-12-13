@@ -328,7 +328,9 @@ void PhysicalCore::Idle(KernelCore& kernel) {
     }
     if (!polled) {
         std::unique_lock lk{m_guard};
+        m_is_sleeping_on_cv = true;
         m_on_interrupt.wait(lk, [this] { return m_is_interrupted.load(); });
+        m_is_sleeping_on_cv = false;
     }
     if (limit.count() > 0) {
         m_idle_poll =
@@ -341,26 +343,28 @@ bool PhysicalCore::IsInterrupted() const {
 }
 
 void PhysicalCore::Interrupt() {
-    // Lock core context.
-    std::scoped_lock lk{m_guard};
+    bool notify_cv = false;
+    {
+        // Lock core context.
+        std::scoped_lock lk{m_guard};
 
-    // Load members.
-    auto* arm_interface = m_arm_interface;
-    auto* thread = m_current_thread;
+        // Load members.
+        auto* arm_interface = m_arm_interface;
+        auto* thread = m_current_thread;
 
-    // Add interrupt flag.
-    m_is_interrupted = true;
+        // Add interrupt flag.
+        m_is_interrupted = true;
+        notify_cv = m_is_sleeping_on_cv;
 
-    // Interrupt ourselves.
-    m_on_interrupt.notify_one();
-
-    // If there is no thread running, we are done.
-    if (arm_interface == nullptr) {
-        return;
+        // If a thread is running, interrupt the CPU while holding m_guard.
+        if (arm_interface != nullptr) {
+            arm_interface->SignalInterrupt(thread);
+        }
     }
 
-    // Interrupt the CPU.
-    arm_interface->SignalInterrupt(thread);
+    if (notify_cv) {
+        m_on_interrupt.notify_one();
+    }
 }
 
 void PhysicalCore::ClearInterrupt() {
