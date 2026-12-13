@@ -758,7 +758,7 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
         memo.large_ranges.fill({});
         memo.large_cursor = 0;
     }
-    const auto range_valid = [&](const SwTrapArmMemo::Range& range) -> bool {
+    const auto range_valid = [&](const typename SwTrapArmMemo::Range& range) -> bool {
         if (range.begin > begin || end > range.end) {
             return false;
         }
@@ -816,7 +816,7 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
         translation_generation.load(std::memory_order_acquire) != translation_gen) {
         return;
     }
-    SwTrapArmMemo::Range entry{
+    typename SwTrapArmMemo::Range entry{
         .begin = begin,
         .end = end,
     };
