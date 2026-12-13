@@ -1114,28 +1114,31 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
     };
 
     // Measuring a popular game, this number never exceeds the specified size once data is warmed up
-    boost::container::small_vector<VkBufferCopy, 8> vk_copies(copies.size());
+    boost::container::small_vector<VkBufferCopy, 16> vk_copies(copies.size());
     std::ranges::transform(copies, vk_copies.begin(), MakeBufferCopy);
     if (IsStreamBuffer(src_buffer) && can_reorder_upload) {
-        target.RecordWithUploadBuffer([src_buffer, dst_buffer, vk_copies](
-                                          vk::CommandBuffer, vk::CommandBuffer upload_cmdbuf) {
-            upload_cmdbuf.CopyBuffer(src_buffer, dst_buffer, vk_copies);
-        });
+        target.RecordWithUploadBuffer(
+            [src_buffer, dst_buffer, vk_copies = std::move(vk_copies)](
+                vk::CommandBuffer, vk::CommandBuffer upload_cmdbuf) {
+                upload_cmdbuf.CopyBuffer(src_buffer, dst_buffer, vk_copies);
+            });
         return;
     }
 
     target.RequestOutsideRenderPassOperationContext();
-    target.Record([src_buffer, dst_buffer, vk_copies, barrier](vk::CommandBuffer cmdbuf) {
-        if (barrier) {
-            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
-                                   VK_PIPELINE_STAGE_TRANSFER_BIT, 0, READ_BARRIER);
-        }
-        cmdbuf.CopyBuffer(src_buffer, dst_buffer, vk_copies);
-        if (barrier) {
-            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                   vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, WRITE_BARRIER);
-        }
-    });
+    target.Record(
+        [src_buffer, dst_buffer, vk_copies = std::move(vk_copies), barrier](
+            vk::CommandBuffer cmdbuf) {
+            if (barrier) {
+                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                       VK_PIPELINE_STAGE_TRANSFER_BIT, 0, READ_BARRIER);
+            }
+            cmdbuf.CopyBuffer(src_buffer, dst_buffer, vk_copies);
+            if (barrier) {
+                cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                                       vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, WRITE_BARRIER);
+            }
+        });
 }
 
 void BufferCacheRuntime::PreCopyBarrier() {
