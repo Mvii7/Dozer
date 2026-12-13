@@ -1448,10 +1448,10 @@ std::shared_ptr<ReusableShaders> PipelineCache::BuildGraphicsShaders(
 
         auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage)};
         if (Nx2VertexCheck::Enabled() && key.unique_hashes[index] != 0 &&
-            (index == 1 || index == 3 || index == 4)) [[unlikely]] {
+            (index == 1 || index == 3 || index == 4 || index == 5)) [[unlikely]] {
             runtime_info.vertex_check_address =
                 Nx2VertexCheck::RecordAddress(key.unique_hashes[index], index);
-            runtime_info.vertex_check_floor = Nx2VertexCheck::FloorBits();
+            runtime_info.vertex_check_floor = Nx2VertexCheck::FloorBits(index);
         }
         ConvertLegacyToGeneric(program, runtime_info);
         if (index == static_cast<size_t>(Maxwell::ShaderType::Geometry)) {

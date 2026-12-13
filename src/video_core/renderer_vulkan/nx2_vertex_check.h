@@ -25,7 +25,7 @@ void Init(const Device& device, MemoryAllocator& allocator);
 /// Device address of the program's record, 0 when it isn't checked.
 u64 RecordAddress(u64 unique_hash, size_t program_index);
 
-u32 FloorBits();
+u32 FloorBits(size_t program_index);
 
 /// Names the records of a pipeline's programs after the guest programs of its first draw (and
 /// the native program keys of EDEN_NX2_SHADER_DUMP's file names).

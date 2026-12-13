@@ -377,6 +377,7 @@ public:
     std::array<Id, 30> patches{};
 
     std::array<Id, 8> frag_color{};
+    u32 stored_frag_colors{}; ///< Bit per frag_color the program writes
     Id sample_mask{};
     Id frag_depth{};
 
