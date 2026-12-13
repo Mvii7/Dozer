@@ -28,6 +28,9 @@ class MemoryTrackerBase {
     static constexpr size_t HIGHER_PAGE_MASK = HIGHER_PAGE_SIZE - 1ULL;
     static constexpr size_t NUM_HIGH_PAGES = 1ULL << (MAX_CPU_PAGE_BITS - HIGHER_PAGE_BITS);
     static constexpr size_t MANAGER_POOL_SIZE = 32;
+    /// UnsetSince's summary: regions in groups of 64 (256 MiB).
+    static constexpr size_t GROUP_BITS = 6;
+    static constexpr size_t NUM_GROUPS = NUM_HIGH_PAGES >> GROUP_BITS;
     static constexpr size_t WORDS_STACK_NEEDED = HIGHER_PAGE_SIZE / BYTES_PER_WORD;
     using Manager = WordManager<DeviceTracker, WORDS_STACK_NEEDED, HIGHER_PAGE_SIZE>;
 
@@ -82,9 +85,11 @@ public:
 
     /// EDEN_NX2_SYNC_MEMO: for a range whose pages held no CPU or Untracked bit when the epoch
     /// was 'epoch' (its regions existed then): true when no call could set one there since, as
-    /// the epoch is unchanged (one compare) or no region of the range was stamped later (one load
-    /// per 4 MiB region). Its pages then still hold none, and ForEachUploadRange over it would
-    /// pass nothing and change nothing.
+    /// the epoch is unchanged (one compare) or no region of the range was stamped later. Its
+    /// pages then still hold none, and ForEachUploadRange over it would pass nothing and change
+    /// nothing. A group of 64 regions none of which was stamped later and all of whose regions
+    /// in the range exist takes one load; other groups one per 4 MiB region (a storage binding
+    /// on a pointer table spans ~70 regions, and draws check several such bindings each).
     [[nodiscard]] bool UnsetSince(VAddr query_cpu_addr, u64 query_size, u64 epoch) const noexcept {
         if (epoch == cpu_set_epoch || query_size == 0) {
             return true;
@@ -95,10 +100,22 @@ public:
         if (last >= NUM_HIGH_PAGES) {
             return false;
         }
-        for (size_t page_index = first; page_index <= last; ++page_index) {
-            const Manager* const manager = top_tier[page_index];
-            if (manager == nullptr || manager->cpu_set_stamp > epoch) {
-                return false;
+        size_t page_index = first;
+        while (page_index <= last) {
+            const size_t group = page_index >> GROUP_BITS;
+            const size_t group_last = (std::min)(last, ((group + 1) << GROUP_BITS) - 1);
+            const size_t low = page_index & ((size_t{1} << GROUP_BITS) - 1);
+            const size_t count = group_last - page_index + 1;
+            const u64 wanted = (count == 64 ? ~u64{0} : ((u64{1} << count) - 1)) << low;
+            if (group_stamp[group] <= epoch && (group_regions[group] & wanted) == wanted) {
+                page_index = group_last + 1;
+                continue;
+            }
+            for (; page_index <= group_last; ++page_index) {
+                const Manager* const manager = top_tier[page_index];
+                if (manager == nullptr || manager->cpu_set_stamp > epoch) {
+                    return false;
+                }
             }
         }
         return true;
@@ -325,6 +342,8 @@ private:
         top_tier[page_index] = GetNewManager(base_cpu_addr);
         ++cpu_set_epoch;
         Stamp(top_tier[page_index]);
+        group_regions[page_index >> GROUP_BITS] |= u64{1}
+                                                   << (page_index & ((size_t{1} << GROUP_BITS) - 1));
     }
 
     Manager* GetNewManager(VAddr base_cpu_address) {
@@ -342,17 +361,21 @@ private:
         return new_manager;
     }
 
-    /// Stamps a region a call that may set CPU, CachedCPU or Untracked bits visits (CpuSetEpoch).
+    /// Stamps a region a call that may set CPU, CachedCPU or Untracked bits visits (CpuSetEpoch),
+    /// and its group: epochs only grow, so a group's stamp is its regions' latest.
     void Stamp(Manager* manager) noexcept {
         manager->cpu_set_stamp = cpu_set_epoch;
         const size_t index = static_cast<size_t>(manager->cpu_addr >> HIGHER_PAGE_BITS);
         maybe_cpu_dirty[index / 64] |= u64{1} << (index % 64);
+        group_stamp[index >> GROUP_BITS] = cpu_set_epoch;
     }
 
     std::array<Manager*, NUM_HIGH_PAGES> top_tier{};
     /// EDEN_NX2_SYNC_REGIONS: bit i is clear only while region i exists and holds no CPU or
     /// Untracked bit (Stamp sets it, ForEachUploadRange clears it on a clean region).
     std::array<u64, NUM_HIGH_PAGES / 64> maybe_cpu_dirty{};
+    std::array<u64, NUM_GROUPS> group_stamp{};   ///< Latest stamp of a region in the group
+    std::array<u64, NUM_GROUPS> group_regions{}; ///< Bit per region of the group made
     std::deque<std::array<Manager, MANAGER_POOL_SIZE>> manager_pool;
     std::deque<Manager*> free_managers;
     ::Common::unordered_set<u32> cached_pages;

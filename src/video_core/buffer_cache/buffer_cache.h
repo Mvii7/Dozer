@@ -1659,32 +1659,43 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                                  total_size_bytes);
     }
     auto download_staging = runtime.DownloadStagingBuffer(total_size_bytes, true);
-    boost::container::small_vector<BufferCopy, 4> normalized_copies;
+    boost::container::small_vector<BufferCopy, 16> normalized_copies;
+    normalized_copies.reserve(downloads.size());
+    boost::container::small_vector<BufferCopy, 16> batch_copies;
     runtime.PreCopyBarrier();
-    for (auto& [copy, buffer_id] : downloads) {
-        copy.dst_offset += download_staging.offset;
-        const std::array copies{copy};
-        BufferCopy second_copy{copy};
+    const size_t num_downloads = downloads.size();
+    for (size_t i = 0; i < num_downloads;) {
+        const BufferId buffer_id = downloads[i].second;
         Buffer& buffer = slot_buffers[buffer_id];
-        second_copy.src_offset = static_cast<size_t>(buffer.CpuAddr()) + copy.src_offset;
-        const DAddr orig_device_addr = static_cast<DAddr>(second_copy.src_offset);
-        if (Nx2Profile::Enabled()) {
-            u64 on_dma_pages = 0;
-            const auto& pages = Nx2Profile::DmaReadPages();
-            for (DAddr page = orig_device_addr >> 12; page <= (orig_device_addr + copy.size - 1) >> 12;
-                 ++page) {
-                if (pages.contains(page)) {
-                    const DAddr begin = (std::max)(orig_device_addr, page << 12);
-                    const DAddr end = (std::min)(orig_device_addr + copy.size, (page + 1) << 12);
-                    on_dma_pages += end - begin;
+        const DAddr buffer_cpu_addr = buffer.CpuAddr();
+        batch_copies.clear();
+        while (i < num_downloads && downloads[i].second == buffer_id) {
+            BufferCopy copy = downloads[i].first;
+            copy.dst_offset += download_staging.offset;
+            BufferCopy second_copy{copy};
+            second_copy.src_offset = static_cast<size_t>(buffer_cpu_addr) + copy.src_offset;
+            const DAddr orig_device_addr = static_cast<DAddr>(second_copy.src_offset);
+            if (Nx2Profile::Enabled()) {
+                u64 on_dma_pages = 0;
+                const auto& pages = Nx2Profile::DmaReadPages();
+                for (DAddr page = orig_device_addr >> 12;
+                     page <= (orig_device_addr + copy.size - 1) >> 12; ++page) {
+                    if (pages.contains(page)) {
+                        const DAddr begin = (std::max)(orig_device_addr, page << 12);
+                        const DAddr end =
+                            (std::min)(orig_device_addr + copy.size, (page + 1) << 12);
+                        on_dma_pages += end - begin;
+                    }
                 }
+                Nx2Profile::Add(Nx2Profile::Counter::DownloadBytesOnDmaPages, on_dma_pages);
             }
-            Nx2Profile::Add(Nx2Profile::Counter::DownloadBytesOnDmaPages, on_dma_pages);
+            async_downloads.Add(orig_device_addr, copy.size);
+            buffer.MarkUsage(copy.src_offset, copy.size);
+            batch_copies.push_back(copy);
+            normalized_copies.push_back(second_copy);
+            ++i;
         }
-        async_downloads.Add(orig_device_addr, copy.size);
-        buffer.MarkUsage(copy.src_offset, copy.size);
-        runtime.CopyBuffer(download_staging.buffer, buffer, copies, false);
-        normalized_copies.push_back(second_copy);
+        runtime.CopyBuffer(download_staging.buffer, buffer, batch_copies, false);
     }
     runtime.PostCopyBarrier();
     pending_downloads.emplace_back(std::move(normalized_copies));
@@ -1731,6 +1742,7 @@ void BufferCache<P>::PopAsyncBuffers() {
     auto& async_buffer = async_buffers.front();
     u8* base = async_buffer->mapped_span.data();
     const size_t base_offset = async_buffer->offset;
+    bool any_unmodified = false;
     for (const auto& copy : downloads) {
         const DAddr device_addr = static_cast<DAddr>(copy.src_offset);
         const u64 dst_offset = copy.dst_offset - base_offset;
@@ -1742,8 +1754,11 @@ void BufferCache<P>::PopAsyncBuffers() {
         });
         async_downloads.Subtract(device_addr, copy.size, [&](DAddr start, DAddr end) {
             gpu_modified_ranges.Subtract(start, end - start);
-            ++written_state_epoch;
+            any_unmodified = true;
         });
+    }
+    if (any_unmodified) {
+        ++written_state_epoch;
     }
     if (stats) [[unlikely]] {
         Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::PopCopies, downloads.size());
