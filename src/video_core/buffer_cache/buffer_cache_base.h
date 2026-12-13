@@ -85,6 +85,13 @@ inline int Nx2SyncSets() {
     static std::atomic<s8> mode{-1};
     return ReadNx2Mode(mode, "EDEN_NX2_SYNC_SETS");
 }
+/// EDEN_NX2_SYNC_PARTIAL (with EDEN_NX2_SYNC_MEMO): a synchronization the memo cannot skip walks
+/// the part a remembered range covers only in its regions stamped since (it was clean then), and
+/// the rest as before. =0 walks it all.
+inline bool Nx2SyncPartial() {
+    static std::atomic<s8> mode{-1};
+    return ReadNx2Mode(mode, "EDEN_NX2_SYNC_PARTIAL") != 0;
+}
 /// EDEN_NX2_SSBO_FAST: a storage buffer binding's layout size from a remembered run of one page
 /// kind (LayoutRunMemo), its device address from the aligned one's when both lie on one 4 KiB
 /// page, and no multi-range query for a range within one 4 KiB page (one segment at most). =0

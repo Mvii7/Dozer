@@ -216,6 +216,44 @@ public:
         });
     }
 
+    /// ForEachUploadRange over a range whose pages held no CPU or Untracked bit as of 'epoch' (as
+    /// UnsetSince): only its regions stamped later (or not made) can hold one now, so only those
+    /// are walked, with the same result.
+    template <typename Func>
+    void ForEachUploadRangeSince(VAddr query_cpu_range, u64 query_size, u64 epoch, Func&& func) {
+        if (query_size == 0 || epoch == cpu_set_epoch) {
+            return;
+        }
+        const VAddr query_end = query_cpu_range + query_size;
+        const size_t first = static_cast<size_t>(query_cpu_range >> HIGHER_PAGE_BITS);
+        const size_t last = static_cast<size_t>((query_end - 1) >> HIGHER_PAGE_BITS);
+        if (last >= NUM_HIGH_PAGES) {
+            ForEachUploadRange(query_cpu_range, query_size, func);
+            return;
+        }
+        size_t page_index = first;
+        while (page_index <= last) {
+            const size_t group = page_index >> GROUP_BITS;
+            const size_t group_last = (std::min)(last, ((group + 1) << GROUP_BITS) - 1);
+            const size_t low = page_index & ((size_t{1} << GROUP_BITS) - 1);
+            const size_t count = group_last - page_index + 1;
+            const u64 wanted = (count == 64 ? ~u64{0} : ((u64{1} << count) - 1)) << low;
+            if (group_stamp[group] <= epoch && (group_regions[group] & wanted) == wanted) {
+                page_index = group_last + 1;
+                continue;
+            }
+            for (; page_index <= group_last; ++page_index) {
+                const Manager* const manager = top_tier[page_index];
+                if (manager != nullptr && manager->cpu_set_stamp <= epoch) {
+                    continue;
+                }
+                const VAddr begin = (std::max)(query_cpu_range, VAddr{page_index} << HIGHER_PAGE_BITS);
+                const VAddr end = (std::min)(query_end, VAddr{page_index + 1} << HIGHER_PAGE_BITS);
+                ForEachUploadRange(begin, end - begin, func);
+            }
+        }
+    }
+
     /// Call 'func' for each GPU modified range and unmark those pages as GPU modified
     template <typename Func>
     void ForEachDownloadRange(VAddr query_cpu_range, u64 query_size, bool clear, Func&& func) {

@@ -3718,6 +3718,27 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
                 }
             }
         }
+        // EDEN_NX2_SYNC_PARTIAL: the part of the range a remembered range covers, whose pages were
+        // clean as of cover_epoch.
+        DAddr cover_begin = 0;
+        DAddr cover_end = 0;
+        u64 cover_epoch = 0;
+        if (!memo_hit && Nx2SyncPartial()) {
+            if (memo_set != nullptr) {
+                if (const SyncMemoSets::Way* const way =
+                        SyncMemoSets::LargestOverlap(*memo_set, first_page, end_page)) {
+                    cover_begin = (std::max)(device_addr,
+                                             DAddr{way->begin_page} << SyncMemoSets::PAGE_BITS);
+                    cover_end =
+                        (std::min)(range_end, DAddr{way->end_page} << SyncMemoSets::PAGE_BITS);
+                    cover_epoch = way->epoch;
+                }
+            } else if (memo != nullptr && memo->epoch != 0) {
+                cover_begin = (std::max)(device_addr, memo->begin);
+                cover_end = (std::min)(range_end, memo->end);
+                cover_epoch = memo->epoch;
+            }
+        }
         check_scope.reset();
         upload_copies.clear();
         u64 total_size_bytes = 0;
@@ -3736,7 +3757,7 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
         };
         {
             Nx2Profile::FineScope walk_scope{Nx2Profile::Zone::SyncWalk};
-            memory_tracker.ForEachUploadRange(device_addr, size, [&](u64 device_addr_out, u64 range_size) {
+            const auto visit = [&](u64 device_addr_out, u64 range_size) {
                 DAddr upload_start = device_addr_out;
                 Nx2Profile::FineScope ranges_scope{Nx2Profile::Zone::SyncGpuRanges};
                 gpu_modified_ranges.ForEachInRange(device_addr_out, range_size, [&](DAddr gpu_start, DAddr gpu_end) {
@@ -3744,7 +3765,19 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
                     upload_start = gpu_end;
                 });
                 add_upload(upload_start, device_addr_out + range_size);
-            });
+            };
+            if (cover_epoch != 0 && cover_begin < cover_end) {
+                if (device_addr < cover_begin) {
+                    memory_tracker.ForEachUploadRange(device_addr, cover_begin - device_addr, visit);
+                }
+                memory_tracker.ForEachUploadRangeSince(cover_begin, cover_end - cover_begin,
+                                                       cover_epoch, visit);
+                if (cover_end < range_end) {
+                    memory_tracker.ForEachUploadRange(cover_end, range_end - cover_end, visit);
+                }
+            } else {
+                memory_tracker.ForEachUploadRange(device_addr, size, visit);
+            }
         }
         std::optional<Nx2Profile::FineScope> store_scope{std::in_place,
                                                          Nx2Profile::Zone::SyncMemoStore};
