@@ -371,7 +371,16 @@ int ReadMode(const char* name) {
 int Mode(Function function) {
     static const int memset_mode = ReadMode("EDEN_NX2_MEMSET_HLE");
     static const int memcpy_mode = ReadMode("EDEN_NX2_MEMCPY_HLE");
-    return function == Function::Memset ? memset_mode : memcpy_mode;
+    // EDEN_NX2_MEMMOVE_HLE: memmove on its own (follows EDEN_NX2_MEMCPY_HLE by default).
+    static const int memmove_mode = Common::Nx2SwitchMode("EDEN_NX2_MEMMOVE_HLE", memcpy_mode);
+    switch (function) {
+    case Function::Memset:
+        return memset_mode;
+    case Function::Memmove:
+        return memmove_mode;
+    default:
+        return memcpy_mode;
+    }
 }
 
 // memset: its first 32 instructions and its 32-byte loop through the RET (+0xC0..+0xD8).
@@ -477,12 +486,12 @@ std::optional<Function> Identify(Core::Memory::Memory& memory, u64 pc, u32 word)
     if (Mode(Function::Memset) == 2) {
         LogMemsetCandidate(memory, pc, word);
     }
-    if (Mode(Function::Memcpy) == 0) {
-        return std::nullopt;
-    }
-    if (word == MemmoveHead[0] && WordsAt(memory, pc, MemmoveHead)) {
+    if (Mode(Function::Memmove) != 0 && word == MemmoveHead[0] && WordsAt(memory, pc, MemmoveHead)) {
         LogFound(memory, Function::Memmove, pc, pc, 0x180);
         return Function::Memmove;
+    }
+    if (Mode(Function::Memcpy) == 0) {
+        return std::nullopt;
     }
     if (IsBranch(word) && memory.IsValidVirtualAddressRange(pc, MemcpySlot) &&
         memory.Read32(pc + 4) == 0 && WordsAt(memory, pc + MemcpySlot, MemmoveHead)) {
@@ -499,6 +508,34 @@ std::optional<Function> Identify(Core::Memory::Memory& memory, u64 pc, u32 word)
         return Function::Memcpy;
     }
     return std::nullopt;
+}
+
+// Once, at the first memcpy run as host code: when its B leads to an import stub (adrp x16;
+// ldr x17, [x16, #off]; add x16; br x17), the function the stub's GOT entry holds.
+void LogMemcpyImport(Core::Memory::Memory& memory, u64 entry) {
+    static std::once_flag once;
+    std::call_once(once, [&] {
+        const u64 stub = BranchTarget(entry, memory.Read32(entry));
+        const u32 adrp = memory.Read32(stub);
+        const u32 ldr = memory.Read32(stub + 4);
+        if ((adrp & 0x9F00001FU) != 0x90000010U || (ldr & 0xFFC003FFU) != 0xF9400211U ||
+            memory.Read32(stub + 12) != 0xD61F0220U) {
+            LOG_INFO(Core_ARM, "memcpy at {:#x} leads to {:#x}, not an import stub", entry, stub);
+            return;
+        }
+        const u64 imm = ((u64{(adrp >> 5) & 0x7FFFFU} << 2) | ((adrp >> 29) & 3)) << 12;
+        const s64 offset = static_cast<s64>(imm << 31) >> 31;
+        const u64 got = (stub & ~u64{0xFFF}) + static_cast<u64>(offset) + ((ldr >> 10) & 0xFFF) * 8;
+        const u64 target = memory.IsValidVirtualAddressRange(got, 8) ? memory.Read64(got) : 0;
+        std::string words;
+        if (memory.IsValidVirtualAddressRange(target, 0x200)) {
+            for (u64 i = 0; i < 0x200; i += sizeof(u32)) {
+                words += fmt::format("{:08x}", memory.Read32(target + i));
+            }
+        }
+        LOG_INFO(Core_ARM, "memcpy at {:#x} imports through GOT {:#x}: {:#x} (memmove {}): {}",
+                 entry, got, target, WordsAt(memory, target, MemmoveHead) ? "yes" : "no", words);
+    });
 }
 
 struct Stats {
@@ -791,6 +828,9 @@ void DynarmicCallbacks64::RunSdkFunction(u32 svc) {
         SdkHle::Note(function, size, false, false);
         do_return();
         return;
+    }
+    if (function == SdkHle::Function::Memcpy) {
+        SdkHle::LogMemcpyImport(m_memory, entry);
     }
     const bool overlap = dst < src + size && src < dst + size;
     if (!can_host || (function == SdkHle::Function::Memcpy && overlap) ||
@@ -1105,11 +1145,12 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
             LOG_INFO(Core_ARM,
                      "JIT switches: EDEN_NX2_JIT_SCALAR_FWD={} EDEN_NX2_JIT_SCALAR_ELEM={} "
                      "EDEN_NX2_JIT_FCMP_FLAGS={} "
-                     "EDEN_NX2_MEMSET_HLE={} EDEN_NX2_MEMCPY_HLE={} (host flag reuse {}, SDK "
-                     "functions as host code {})",
+                     "EDEN_NX2_MEMSET_HLE={} EDEN_NX2_MEMCPY_HLE={} EDEN_NX2_MEMMOVE_HLE={} "
+                     "(host flag reuse {}, SDK functions as host code {})",
                      config.scalar_vector_forwarding ? 1 : 0,
                      config.scalar_element_forwarding ? 1 : 0, config.fp_compare_host_flags ? 1 : 0,
                      SdkHle::Mode(SdkHle::Function::Memset), SdkHle::Mode(SdkHle::Function::Memcpy),
+                     SdkHle::Mode(SdkHle::Function::Memmove),
                      config.reuse_host_flags ? "on" : "off",
                      m_uses_wall_clock ? "on" : "off with cycle counting");
         });
