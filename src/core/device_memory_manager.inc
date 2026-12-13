@@ -17,6 +17,7 @@
 #include "common/address_space.h"
 #include "common/address_space.inc"
 #include "common/alignment.h"
+#include "common/nx2_reactive.h"
 #include "common/nx2_sync_serial.h"
 #include "common/assert.h"
 #include "common/div_ceil.h"
@@ -715,6 +716,63 @@ void DeviceMemoryManager<Traits>::UpdatePagesCachedBatch(std::span<const std::pa
 template <typename Traits>
 void DeviceMemoryManager<Traits>::ArmReadTraps(DAddr addr, size_t size) {
     ForEachCpuRun(addr, size, &DeviceMemoryManager<Traits>::DeviceMethods::MarkRegionReadTrap);
+}
+
+template <typename Traits>
+void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) {
+    if (size == 0) {
+        return;
+    }
+    const DAddr begin = Common::AlignDown(addr, Memory::YUZU_PAGESIZE);
+    const DAddr end = Common::AlignUp(addr + size, Memory::YUZU_PAGESIZE);
+    if (end <= begin) {
+        return;
+    }
+    constexpr size_t NumSlots = 128;
+    constexpr size_t NumLarge = 8;
+    struct SwTrapArmMemo {
+        struct Range {
+            DAddr begin{};
+            DAddr end{};
+        };
+        const void* owner{};
+        u64 disarm_gen{};
+        u64 translation_gen{};
+        std::array<Range, NumSlots> slots{};
+        std::array<Range, NumLarge> large_ranges{};
+        u32 large_cursor{};
+    };
+    thread_local SwTrapArmMemo memo{};
+    const u64 disarm_gen = Common::Nx2Reactive::g_sw_trap_disarm_gen.load(std::memory_order_seq_cst);
+    const u64 translation_gen = translation_generation.load(std::memory_order_acquire);
+    if (memo.owner != this || memo.disarm_gen != disarm_gen ||
+        memo.translation_gen != translation_gen) {
+        memo.owner = this;
+        memo.disarm_gen = disarm_gen;
+        memo.translation_gen = translation_gen;
+        memo.slots.fill({});
+        memo.large_ranges.fill({});
+        memo.large_cursor = 0;
+    }
+    const size_t slot =
+        ((begin >> Memory::YUZU_PAGEBITS) ^ (begin >> (Memory::YUZU_PAGEBITS + 8))) &
+        (NumSlots - 1);
+    if (memo.slots[slot].begin <= begin && end <= memo.slots[slot].end) {
+        return;
+    }
+    for (const auto& range : memo.large_ranges) {
+        if (range.begin <= begin && end <= range.end) {
+            return;
+        }
+    }
+    ForEachCpuRun(begin, end - begin, &DeviceMemoryManager<Traits>::DeviceMethods::MarkRegionReadTrap);
+    if (Common::Nx2Reactive::g_sw_trap_disarm_gen.load(std::memory_order_seq_cst) == disarm_gen &&
+        translation_generation.load(std::memory_order_acquire) == translation_gen) {
+        memo.slots[slot] = {begin, end};
+        if (end - begin >= (64ULL << 10)) {
+            memo.large_ranges[memo.large_cursor++ & (NumLarge - 1)] = {begin, end};
+        }
+    }
 }
 
 template <typename Traits>
