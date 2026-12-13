@@ -1289,6 +1289,7 @@ private:
     void DisarmCopiedReadTraps(DAddr addr, u64 size);
     /// Notified after each PopAsyncBuffers (WaitForCopyBack).
     std::condition_variable_any copy_back_cv;
+    u32 copy_back_waiters{};
 
     // Async Buffers
     Common::OverlapRangeSet<DAddr> async_downloads;
