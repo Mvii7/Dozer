@@ -2231,7 +2231,7 @@ void RasterizerVulkan::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType 
         }
         which = VideoCommon::Nx2Stages::WithoutBufferCache(which);
     }
-    if (True(which & VideoCommon::CacheType::TextureCache)) {
+    if (True(which & VideoCommon::CacheType::TextureCache) && MayHoldImages(addr, size)) {
         std::scoped_lock lock{texture_cache.mutex};
         texture_cache.DownloadMemory(addr, size);
     }
@@ -2267,7 +2267,7 @@ std::optional<VideoCore::ReadPoint> RasterizerVulkan::FlushRegionForRead(DAddr a
         return std::nullopt;
     }
     NoteLightWork();
-    {
+    if (MayHoldImages(addr, size)) {
         std::scoped_lock lock{texture_cache.mutex};
         texture_cache.DownloadMemory(addr, size);
     }
