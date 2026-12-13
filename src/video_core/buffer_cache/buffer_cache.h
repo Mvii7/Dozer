@@ -1621,32 +1621,43 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                                  total_size_bytes);
     }
     auto download_staging = runtime.DownloadStagingBuffer(total_size_bytes, true);
-    boost::container::small_vector<BufferCopy, 4> normalized_copies;
+    boost::container::small_vector<BufferCopy, 16> normalized_copies;
+    normalized_copies.reserve(downloads.size());
+    boost::container::small_vector<BufferCopy, 16> batch_copies;
     runtime.PreCopyBarrier();
-    for (auto& [copy, buffer_id] : downloads) {
-        copy.dst_offset += download_staging.offset;
-        const std::array copies{copy};
-        BufferCopy second_copy{copy};
+    const size_t num_downloads = downloads.size();
+    for (size_t i = 0; i < num_downloads;) {
+        const BufferId buffer_id = downloads[i].second;
         Buffer& buffer = slot_buffers[buffer_id];
-        second_copy.src_offset = static_cast<size_t>(buffer.CpuAddr()) + copy.src_offset;
-        const DAddr orig_device_addr = static_cast<DAddr>(second_copy.src_offset);
-        if (Nx2Profile::Enabled()) {
-            u64 on_dma_pages = 0;
-            const auto& pages = Nx2Profile::DmaReadPages();
-            for (DAddr page = orig_device_addr >> 12; page <= (orig_device_addr + copy.size - 1) >> 12;
-                 ++page) {
-                if (pages.contains(page)) {
-                    const DAddr begin = (std::max)(orig_device_addr, page << 12);
-                    const DAddr end = (std::min)(orig_device_addr + copy.size, (page + 1) << 12);
-                    on_dma_pages += end - begin;
+        const DAddr buffer_cpu_addr = buffer.CpuAddr();
+        batch_copies.clear();
+        while (i < num_downloads && downloads[i].second == buffer_id) {
+            BufferCopy copy = downloads[i].first;
+            copy.dst_offset += download_staging.offset;
+            BufferCopy second_copy{copy};
+            second_copy.src_offset = static_cast<size_t>(buffer_cpu_addr) + copy.src_offset;
+            const DAddr orig_device_addr = static_cast<DAddr>(second_copy.src_offset);
+            if (Nx2Profile::Enabled()) {
+                u64 on_dma_pages = 0;
+                const auto& pages = Nx2Profile::DmaReadPages();
+                for (DAddr page = orig_device_addr >> 12;
+                     page <= (orig_device_addr + copy.size - 1) >> 12; ++page) {
+                    if (pages.contains(page)) {
+                        const DAddr begin = (std::max)(orig_device_addr, page << 12);
+                        const DAddr end =
+                            (std::min)(orig_device_addr + copy.size, (page + 1) << 12);
+                        on_dma_pages += end - begin;
+                    }
                 }
+                Nx2Profile::Add(Nx2Profile::Counter::DownloadBytesOnDmaPages, on_dma_pages);
             }
-            Nx2Profile::Add(Nx2Profile::Counter::DownloadBytesOnDmaPages, on_dma_pages);
+            async_downloads.Add(orig_device_addr, copy.size);
+            buffer.MarkUsage(copy.src_offset, copy.size);
+            batch_copies.push_back(copy);
+            normalized_copies.push_back(second_copy);
+            ++i;
         }
-        async_downloads.Add(orig_device_addr, copy.size);
-        buffer.MarkUsage(copy.src_offset, copy.size);
-        runtime.CopyBuffer(download_staging.buffer, buffer, copies, false);
-        normalized_copies.push_back(second_copy);
+        runtime.CopyBuffer(download_staging.buffer, buffer, batch_copies, false);
     }
     runtime.PostCopyBarrier();
     pending_downloads.emplace_back(std::move(normalized_copies));
@@ -1693,6 +1704,7 @@ void BufferCache<P>::PopAsyncBuffers() {
     auto& async_buffer = async_buffers.front();
     u8* base = async_buffer->mapped_span.data();
     const size_t base_offset = async_buffer->offset;
+    bool any_unmodified = false;
     for (const auto& copy : downloads) {
         const DAddr device_addr = static_cast<DAddr>(copy.src_offset);
         const u64 dst_offset = copy.dst_offset - base_offset;
@@ -1704,8 +1716,11 @@ void BufferCache<P>::PopAsyncBuffers() {
         });
         async_downloads.Subtract(device_addr, copy.size, [&](DAddr start, DAddr end) {
             gpu_modified_ranges.Subtract(start, end - start);
-            ++written_state_epoch;
+            any_unmodified = true;
         });
+    }
+    if (any_unmodified) {
+        ++written_state_epoch;
     }
     if (stats) [[unlikely]] {
         Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::PopCopies, downloads.size());
@@ -1906,6 +1921,7 @@ bool BufferCache<P>::NoteCpuRead(DAddr addr, size_t size) {
         return false;
     }
     cpu_read_ranges.Add(addr, size);
+    cpu_read_bitmap.SetPages(addr, size);
     ++written_state_epoch;
     if (Nx2Profile::Enabled()) {
         static u64 noted{};
@@ -1924,6 +1940,7 @@ void BufferCache<P>::AgeCpuReads() {
     }
     const bool sw_skip = SkipFenceCopyBackForSwTraps();
     const u64 dropped = read_page_ages.Expire(frame_tick, age, [this, sw_skip](DAddr page) {
+        cpu_read_bitmap.ClearPages(page, DEVICE_PAGESIZE);
         cpu_read_ranges.Subtract(page, DEVICE_PAGESIZE);
         if (!sw_skip) {
             // Neither copied back nor trapped any more: the next GPU write traps it again.
@@ -3343,6 +3360,9 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
             memo_entry->cpu_set_epoch == cpu_set_epoch && memo_entry->recent_set == recent_set &&
             memo_entry->begin <= device_addr && end <= memo_entry->end &&
             (!memo_entry->has_cpu_read || memo_entry->flush_epoch == written_flush_epoch)) {
+            if (SoftwareReadTrapsActive()) {
+                ArmReadTraps(device_addr, size, "WrittenMemo");
+            }
             written_since_indirect = true;
             return;
         }
@@ -3992,6 +4012,10 @@ void BufferCache<P>::DownloadBufferMemory(Buffer& buffer) {
 
 template <class P>
 void BufferCache<P>::DownloadBuffersMemory(std::span<const BufferId> buffer_ids) {
+    sync_downloads_in_flight.fetch_add(1, std::memory_order_seq_cst);
+    SCOPE_EXIT {
+        sync_downloads_in_flight.fetch_sub(1, std::memory_order_release);
+    };
     struct Download {
         BufferId buffer_id;
         BufferCopy copy;
@@ -4040,6 +4064,10 @@ void BufferCache<P>::DownloadBuffersMemory(std::span<const BufferId> buffer_ids)
 
 template <class P>
 void BufferCache<P>::DownloadBufferMemory(Buffer& buffer, DAddr device_addr, u64 size) {
+    sync_downloads_in_flight.fetch_add(1, std::memory_order_seq_cst);
+    SCOPE_EXIT {
+        sync_downloads_in_flight.fetch_sub(1, std::memory_order_release);
+    };
     boost::container::small_vector<BufferCopy, 1> copies;
     u64 total_size_bytes = 0;
     u64 largest_copy = 0;
@@ -4114,6 +4142,8 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
     read_trapped_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(),
                                  slot_buffers[buffer_id].SizeBytes());
     if (SkipFenceCopyBackForSwTraps()) {
+        cpu_read_bitmap.ClearPages(slot_buffers[buffer_id].CpuAddr(),
+                                   slot_buffers[buffer_id].SizeBytes());
         cpu_read_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(),
                                  slot_buffers[buffer_id].SizeBytes());
     }

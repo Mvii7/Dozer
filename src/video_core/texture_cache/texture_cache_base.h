@@ -750,7 +750,7 @@ private:
         }
         const DAddr begin = Common::AlignDown(cpu_addr, Core::DEVICE_PAGESIZE);
         const DAddr end = Common::AlignUp(cpu_addr + size, Core::DEVICE_PAGESIZE);
-        device_memory.ArmReadTraps(begin, end - begin);
+        device_memory.ArmSoftwareReadTraps(begin, end - begin);
     }
 
     void ArmImageReadTraps(ImageBase& image) {
