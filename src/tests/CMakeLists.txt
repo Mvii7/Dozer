@@ -19,6 +19,7 @@ add_executable(tests
     common/range_sets.cpp
     common/ring_buffer.cpp
     common/scratch_buffer.cpp
+    common/spin_recursive_mutex.cpp
     common/undefined_fix.cpp
     common/unique_function.cpp
     common/zstd_compression.cpp
