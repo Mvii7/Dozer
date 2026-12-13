@@ -978,12 +978,8 @@ std::optional<NupContainer::EditionProgram> NupContainer::FindEditionProgram() {
 }
 
 std::optional<std::size_t> NupContainer::FindUpgradePack(u64 program_id) {
-    const u64 own_base = GetBaseTitleID(program_id);
-    const u64 switch1_base = GetSwitch1ApplicationID(own_base);
-    if (switch1_base == own_base) {
-        return std::nullopt;
-    }
-    const u64 aoc_base = GetAOCBaseTitleID(switch1_base);
+    // A Switch 2 program's add-ons are filed under its Switch 1 application ID.
+    const u64 aoc_base = GetAOCBaseTitleID(GetSwitch1ApplicationID(GetBaseTitleID(program_id)));
     std::optional<std::size_t> pack;
     for (std::size_t i = 0; i < packages.size(); ++i) {
         const auto& package = packages[i];

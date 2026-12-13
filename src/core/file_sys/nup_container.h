@@ -111,8 +111,9 @@ public:
     /// embedded in the newest update or the base package.
     std::optional<EditionProgram> FindEditionProgram();
 
-    /// Newest add-on package of the application's Switch 1 ID that carries Switch 2 data (the
-    /// upgrade pack of a Switch 2 Edition), for the RomFS of `program_id`.
+    /// Newest add-on package of the application that carries Switch 2 data (the upgrade pack of
+    /// a Switch 2 Edition), for the RomFS of `program_id`. Editions that run their Switch 1
+    /// program have only this pack.
     std::optional<std::size_t> FindUpgradePack(u64 program_id);
 
     /// Opens a member file by node index; raw extents are zero-copy views into
