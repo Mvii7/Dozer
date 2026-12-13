@@ -287,17 +287,22 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     };
     u8* pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);
     u8* pointer_timestamp = impl->device_memory.template GetPointer<u8>(cpu_addr + 8);
-    std::function<void()> operation([this, streamer, query_base = query, query_location,
+    bool is_synced = (Settings::IsGPUFenceBehaviorDefault() ? !VideoCommon::HighPartOn(VideoCommon::HighPart::Queries) : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate()) && is_fence;
+    std::function<void()> operation([this, is_synced, streamer, query_base = query, query_location,
                                      pointer, pointer_timestamp, cpu_addr, addr, is_fence,
                                      diag_source, diag_issued] {
         if (True(query_base->flags & QueryFlagBits::IsInvalidated)) {
-            impl->pending_unregister.push_back(query_location);
+            if (!is_synced) [[likely]] {
+                impl->pending_unregister.push_back(query_location);
+            }
             return;
         }
         if (False(query_base->flags & QueryFlagBits::IsFinalValueSynced)) [[unlikely]] {
             LOG_ERROR(HW_GPU,
                       "Query report value not synchronized. Consider increasing GPU accuracy.");
-            impl->pending_unregister.push_back(query_location);
+            if (!is_synced) [[likely]] {
+                impl->pending_unregister.push_back(query_location);
+            }
             return;
         }
         query_base->value += streamer->GetAmendValue();
@@ -321,7 +326,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         }
         Tegra::Nx2SemaphoreWaiters::Get().OnWrite(cpu_addr, static_cast<u32>(query_base->value),
                                                   Tegra::Nx2LatchSource::QueryFence);
-        impl->pending_unregister.push_back(query_location);
+        if (!is_synced) [[likely]] {
+            impl->pending_unregister.push_back(query_location);
+        }
     });
     if (counter_type == QueryType::Payload && (is_fence || VideoCommon::HighPartOn(VideoCommon::HighPart::Queries))) {
         // Written later, from the fence: remembered until then for GPU acquires (PendingRelease).
@@ -339,7 +346,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         };
     }
     if (is_fence) {
-        impl->rasterizer.SignalFence(std::move(operation), true);
+        impl->rasterizer.SignalFence(std::move(operation));
     } else {
         if (!VideoCommon::HighPartOn(VideoCommon::HighPart::Queries) && counter_type == QueryType::Payload) {
             if (VideoCore::ReadDownloadsMayCover(cpu_addr, 2 * sizeof(u64)) ||
@@ -363,6 +370,10 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             return;
         }
         impl->rasterizer.SyncOperation(std::move(operation));
+    }
+    if (is_synced) {
+        streamer->Free(new_query_id);
+        return;
     }
     auto [cont_addr, base] = gen_caching_indexing(cpu_addr);
     {
