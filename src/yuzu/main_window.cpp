@@ -2786,7 +2786,8 @@ bool MainWindow::SuggestNxConversion(const QString& filename) {
     }
     QMessageBox box(QMessageBox::Question, tr("Convert to NX?"),
                     tr("NX archives usually read faster than NUP, which can reduce stutter. The "
-                       "NX file may be slightly larger. Convert this game to NX?"),
+                       "NX file may be slightly larger. Switch 2 Editions are only loaded as the Switch 2 "
+                       "game from NX archives. Convert this game to NX?"),
                     QMessageBox::NoButton, this);
     auto* convert = box.addButton(tr("Convert"), QMessageBox::AcceptRole);
     box.addButton(tr("Not Now"), QMessageBox::RejectRole);

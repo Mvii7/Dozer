@@ -28,8 +28,10 @@
 
 namespace Service::AOC {
 
+// A Switch 2 Edition program keeps the add-ons of its Switch 1 application.
 static bool CheckAOCTitleIDMatchesBase(u64 title_id, u64 base) {
-    return FileSys::GetBaseTitleID(title_id) == base;
+    const u64 title_base = FileSys::GetBaseTitleID(title_id);
+    return title_base == base || title_base == FileSys::GetSwitch1ApplicationID(base);
 }
 
 static u64 GetCallerBaseTitleID(Core::System& system, const ClientProcessId& process_id) {
@@ -123,7 +125,7 @@ Result IAddOnContentManager::ListAddOnContent(Out<u32> out_count,
     const auto& disabled = Settings::values.disabled_addons[current];
     if (std::find(disabled.begin(), disabled.end(), "DLC") == disabled.end()) {
         for (u64 content_id : add_on_content) {
-            if (FileSys::GetBaseTitleID(content_id) != current) {
+            if (!CheckAOCTitleIDMatchesBase(content_id, current)) {
                 continue;
             }
 

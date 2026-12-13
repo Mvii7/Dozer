@@ -20,6 +20,7 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
+#include "core/file_sys/common_funcs.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/decrypted_nca.h"
@@ -464,6 +465,37 @@ void CopyText(std::span<char> out, std::string_view text) {
 
 } // namespace
 
+namespace {
+
+// The Switch 1 application a Switch 2 Edition application upgrades (same ID with 04 for 01 in
+// the top byte), if the archive has it.
+u32 LinkedSwitch1App(const nx::Archive& a, u32 application) {
+    const auto& owner = a.applications()[application];
+    const u64 switch1_id = FileSys::GetSwitch1ApplicationID(owner.id);
+    if (owner.platform != 2 || switch1_id == owner.id) {
+        return Absent;
+    }
+    for (u32 i = 0; i < a.applications().size(); ++i) {
+        if (a.applications()[i].platform == 1 && a.applications()[i].id == switch1_id) {
+            return i;
+        }
+    }
+    return Absent;
+}
+
+// With no program requested, a linked Switch 2 Edition is booted in place of its Switch 1
+// application.
+u32 PreferredEdition(const nx::Archive& a) {
+    for (u32 i = 0; i < a.applications().size(); ++i) {
+        if (LinkedSwitch1App(a, i) != Absent) {
+            return i;
+        }
+    }
+    return Absent;
+}
+
+} // namespace
+
 struct AppLoader_NX::Impl {
     Core::System* system = nullptr;
     ResultStatus status = ResultStatus::ErrorBadPFSHeader;
@@ -649,13 +681,22 @@ struct AppLoader_NX::Impl {
                                                  system->GetFileSystemController(),
                                                  system->GetContentProvider(), program_id,
                                                  program_index);
-        const auto& owner = Archive().applications()[app];
-        for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count;
-             ++si) {
-            const auto type = Archive().snapshots()[si].type;
-            if ((type == Update || type == AddOn) && !Archive().snapshots()[si].addon_title_id()) {
-                if (auto extra = SnapshotPackage(si)) {
-                    native_extras.push_back(std::move(extra));
+        for (const u32 application : {app, LinkedSwitch1App(Archive(), app)}) {
+            if (application == Absent) {
+                continue;
+            }
+            const auto& owner = Archive().applications()[application];
+            for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count;
+                 ++si) {
+                const auto type = Archive().snapshots()[si].type;
+                if (application != app && type != AddOn) {
+                    continue;
+                }
+                if ((type == Update || type == AddOn) &&
+                    !Archive().snapshots()[si].addon_title_id()) {
+                    if (auto extra = SnapshotPackage(si)) {
+                        native_extras.push_back(std::move(extra));
+                    }
                 }
             }
         }
@@ -672,9 +713,11 @@ struct AppLoader_NX::Impl {
         }
         session = std::move(*opened.value);
         const auto& a = Archive();
+        const u32 preferred = requested == 0 ? PreferredEdition(a) : Absent;
         for (u32 i = 0; i < a.applications().size(); ++i) {
             const auto& owner = a.applications()[i];
-            if (owner.platform != 1 && owner.platform != 2) {
+            if ((owner.platform != 1 && owner.platform != 2) ||
+                (preferred != Absent && i != preferred)) {
                 continue;
             }
             bool matches = requested == 0 || owner.id == requested;
@@ -788,8 +831,11 @@ std::optional<AppLoader_NX::ProgramPlatform> AppLoader_NX::ReadProgramPlatform(
     }
     // The same application and program Impl::Open boots.
     const auto& a = catalog->archive;
-    for (const auto& owner : a.applications()) {
-        if (owner.platform != 1 && owner.platform != 2) {
+    const u32 preferred = program_id == 0 ? PreferredEdition(a) : Absent;
+    for (u32 i = 0; i < a.applications().size(); ++i) {
+        const auto& owner = a.applications()[i];
+        if ((owner.platform != 1 && owner.platform != 2) ||
+            (preferred != Absent && i != preferred)) {
             continue;
         }
         const bool by_program = program_id != 0 && program_id != owner.id;
@@ -824,20 +870,26 @@ void AppLoader_NX::RegisterContent(FileSys::ManualContentProvider& provider) con
     }
     // Add-ons converted from NUP packages and extracted dumps have no NCA: their RomFS is
     // served as one.
-    const auto& owner = impl->Archive().applications()[impl->app];
-    for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count; ++si) {
-        const auto title_id = impl->Archive().snapshots()[si].addon_title_id();
-        if (!title_id) {
+    for (const u32 application : {impl->app, LinkedSwitch1App(impl->Archive(), impl->app)}) {
+        if (application == Absent) {
             continue;
         }
-        const auto root = FileSys::NxSnapshotDirectory(impl->session, si);
-        const auto romfs = root != nullptr ? root->GetSubdirectory("romfs") : nullptr;
-        if (romfs == nullptr) {
-            LOG_WARNING(Loader, "NX add-on {:016X} has no romfs folder", *title_id);
-            continue;
+        const auto& owner = impl->Archive().applications()[application];
+        for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count;
+             ++si) {
+            const auto title_id = impl->Archive().snapshots()[si].addon_title_id();
+            if (!title_id) {
+                continue;
+            }
+            const auto root = FileSys::NxSnapshotDirectory(impl->session, si);
+            const auto romfs = root != nullptr ? root->GetSubdirectory("romfs") : nullptr;
+            if (romfs == nullptr) {
+                LOG_WARNING(Loader, "NX add-on {:016X} has no romfs folder", *title_id);
+                continue;
+            }
+            provider.AddEntry(FileSys::TitleType::AOC, FileSys::ContentRecordType::Data, *title_id,
+                              FileSys::BuildAddOnContentNca(*title_id, FileSys::CreateRomFS(romfs)));
         }
-        provider.AddEntry(FileSys::TitleType::AOC, FileSys::ContentRecordType::Data, *title_id,
-                          FileSys::BuildAddOnContentNca(*title_id, FileSys::CreateRomFS(romfs)));
     }
 }
 
