@@ -1906,6 +1906,7 @@ bool BufferCache<P>::NoteCpuRead(DAddr addr, size_t size) {
         return false;
     }
     cpu_read_ranges.Add(addr, size);
+    cpu_read_bitmap.SetPages(addr, size);
     ++written_state_epoch;
     if (Nx2Profile::Enabled()) {
         static u64 noted{};
@@ -1924,6 +1925,7 @@ void BufferCache<P>::AgeCpuReads() {
     }
     const bool sw_skip = SkipFenceCopyBackForSwTraps();
     const u64 dropped = read_page_ages.Expire(frame_tick, age, [this, sw_skip](DAddr page) {
+        cpu_read_bitmap.ClearPages(page, DEVICE_PAGESIZE);
         cpu_read_ranges.Subtract(page, DEVICE_PAGESIZE);
         if (!sw_skip) {
             // Neither copied back nor trapped any more: the next GPU write traps it again.
@@ -3343,6 +3345,9 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
             memo_entry->cpu_set_epoch == cpu_set_epoch && memo_entry->recent_set == recent_set &&
             memo_entry->begin <= device_addr && end <= memo_entry->end &&
             (!memo_entry->has_cpu_read || memo_entry->flush_epoch == written_flush_epoch)) {
+            if (SoftwareReadTrapsActive()) {
+                ArmReadTraps(device_addr, size, "WrittenMemo");
+            }
             written_since_indirect = true;
             return;
         }
@@ -3992,6 +3997,10 @@ void BufferCache<P>::DownloadBufferMemory(Buffer& buffer) {
 
 template <class P>
 void BufferCache<P>::DownloadBuffersMemory(std::span<const BufferId> buffer_ids) {
+    sync_downloads_in_flight.fetch_add(1, std::memory_order_seq_cst);
+    SCOPE_EXIT {
+        sync_downloads_in_flight.fetch_sub(1, std::memory_order_release);
+    };
     struct Download {
         BufferId buffer_id;
         BufferCopy copy;
@@ -4040,6 +4049,10 @@ void BufferCache<P>::DownloadBuffersMemory(std::span<const BufferId> buffer_ids)
 
 template <class P>
 void BufferCache<P>::DownloadBufferMemory(Buffer& buffer, DAddr device_addr, u64 size) {
+    sync_downloads_in_flight.fetch_add(1, std::memory_order_seq_cst);
+    SCOPE_EXIT {
+        sync_downloads_in_flight.fetch_sub(1, std::memory_order_release);
+    };
     boost::container::small_vector<BufferCopy, 1> copies;
     u64 total_size_bytes = 0;
     u64 largest_copy = 0;
@@ -4114,6 +4127,8 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
     read_trapped_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(),
                                  slot_buffers[buffer_id].SizeBytes());
     if (SkipFenceCopyBackForSwTraps()) {
+        cpu_read_bitmap.ClearPages(slot_buffers[buffer_id].CpuAddr(),
+                                   slot_buffers[buffer_id].SizeBytes());
         cpu_read_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(),
                                  slot_buffers[buffer_id].SizeBytes());
     }

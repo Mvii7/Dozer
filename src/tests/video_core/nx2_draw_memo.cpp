@@ -608,3 +608,82 @@ TEST_CASE("SlotVector iterates the stored slots", "[common][nx2]") {
         REQUIRE(seen == expected);
     }
 }
+
+TEST_CASE("SummarizedRangeSet IsDefinitelyCleanLockFree matches Intersects", "[video_core][nx2]") {
+    SummarizedRangeSet<true> set;
+    // Mode 0 disables summary: lock-free check must conservatively return false.
+    REQUIRE(!set.IsDefinitelyCleanLockFree(0x1000, 0x1000));
+
+    set.SetMode(1);
+    REQUIRE(set.IsDefinitelyCleanLockFree(0x1000, 0x1000));
+
+    // Partial-page add + partial-page subtract must keep the page dirty until whole page clears.
+    set.Add(0x4000, 0x800);
+    REQUIRE(!set.IsDefinitelyCleanLockFree(0x4000, 0x1000));
+    set.Subtract(0x4000, 0x400);
+    REQUIRE(!set.IsDefinitelyCleanLockFree(0x4000, 0x1000));
+    set.Subtract(0x4000, 0x1000);
+    REQUIRE(set.IsDefinitelyCleanLockFree(0x4000, 0x1000));
+
+    // Range crossing a 64-page word boundary (0x40000 = 256 KiB).
+    set.Add(0x3f000, 0x3000);
+    REQUIRE(!set.IsDefinitelyCleanLockFree(0x3e000, 0x2000));
+    REQUIRE(!set.IsDefinitelyCleanLockFree(0x40000, 0x2000));
+    REQUIRE(set.IsDefinitelyCleanLockFree(0x42000, 0x2000));
+    set.Subtract(0x3f000, 0x3000);
+    REQUIRE(set.IsDefinitelyCleanLockFree(0x3e000, 0x6000));
+
+    // Range past the 64 GiB summary space must conservatively return false.
+    const u64 past_space = u64{1} << SummarizedRangeSet<true>::SPACE_BITS;
+    REQUIRE(!set.IsDefinitelyCleanLockFree(past_space - 0x1000, 0x2000));
+    REQUIRE(!set.IsDefinitelyCleanLockFree(past_space, 0x1000));
+
+    // Randomized check: whenever IsDefinitelyCleanLockFree returns true, Intersects must be false.
+    std::mt19937_64 rng{2026};
+    for (int step = 0; step < 2000; ++step) {
+        const u64 addr = (rng() % 2048) * 0x800;
+        const size_t size = 0x400 + (rng() % 8) * 0x800;
+        if (rng() % 3 == 0) {
+            set.Add(addr, size);
+        } else if (rng() % 3 == 1) {
+            set.Subtract(addr, size);
+        } else if (rng() % 64 == 0) {
+            set.Rebuild();
+        }
+        const u64 q_addr = (rng() % 2048) * 0x1000;
+        const size_t q_size = (1 + (rng() % 8)) * 0x1000;
+        if (set.IsDefinitelyCleanLockFree(q_addr, q_size)) {
+            REQUIRE(!set.Intersects(q_addr, q_size));
+        }
+    }
+}
+
+TEST_CASE("AtomicPageBitmap tracks pages across word and L1 boundaries", "[video_core][nx2]") {
+    AtomicPageBitmap bitmap;
+    REQUIRE(!bitmap.ContainsAllLockFree(0x1000, 0x2000));
+
+    // Cross a 64-page word boundary (0x40000).
+    bitmap.SetPages(0x3f000, 0x3000);
+    REQUIRE(bitmap.ContainsAllLockFree(0x3f000, 0x42000));
+    REQUIRE(!bitmap.ContainsAllLockFree(0x3e000, 0x42000));
+    REQUIRE(!bitmap.ContainsAllLockFree(0x3f000, 0x43000));
+
+    // Clear middle page and verify containment fails.
+    bitmap.ClearPages(0x40000, 0x1000);
+    REQUIRE(!bitmap.ContainsAllLockFree(0x3f000, 0x42000));
+    REQUIRE(bitmap.ContainsAllLockFree(0x3f000, 0x40000));
+    REQUIRE(bitmap.ContainsAllLockFree(0x41000, 0x42000));
+
+    // Cross a 128 MiB L1 block boundary (0x8000000).
+    const u64 l1_edge = u64{1} << (AtomicPageBitmap::PAGE_BITS + AtomicPageBitmap::L2_SHIFT);
+    bitmap.SetPages(l1_edge - 0x2000, 0x4000);
+    REQUIRE(bitmap.ContainsAllLockFree(l1_edge - 0x2000, l1_edge + 0x2000));
+    bitmap.ClearPages(l1_edge, 0x1000);
+    REQUIRE(!bitmap.ContainsAllLockFree(l1_edge - 0x2000, l1_edge + 0x2000));
+    REQUIRE(bitmap.ContainsAllLockFree(l1_edge - 0x2000, l1_edge));
+    REQUIRE(bitmap.ContainsAllLockFree(l1_edge + 0x1000, l1_edge + 0x2000));
+
+    // Out-of-space range (>= 64 GiB) must return false.
+    const u64 past_space = u64{1} << AtomicPageBitmap::SPACE_BITS;
+    REQUIRE(!bitmap.ContainsAllLockFree(past_space - 0x1000, past_space + 0x1000));
+}

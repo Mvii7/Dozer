@@ -730,48 +730,116 @@ void DeviceMemoryManager<Traits>::ArmSoftwareReadTraps(DAddr addr, size_t size) 
     }
     constexpr size_t NumSlots = 128;
     constexpr size_t NumLarge = 8;
+    constexpr size_t MaxBuckets = 4;
     struct SwTrapArmMemo {
         struct Range {
             DAddr begin{};
             DAddr end{};
+            std::array<u64, MaxBuckets> gens{};
+            std::array<u8, MaxBuckets> buckets{};
+            u8 bucket_count{};
         };
         const void* owner{};
-        u64 disarm_gen{};
+        u64 clear_gen{};
         u64 translation_gen{};
         std::array<Range, NumSlots> slots{};
         std::array<Range, NumLarge> large_ranges{};
         u32 large_cursor{};
     };
     thread_local SwTrapArmMemo memo{};
-    const u64 disarm_gen = Common::Nx2Reactive::g_sw_trap_disarm_gen.load(std::memory_order_seq_cst);
+    const u64 clear_gen = Common::Nx2Reactive::g_sw_trap_clear_gen.load(std::memory_order_seq_cst);
     const u64 translation_gen = translation_generation.load(std::memory_order_acquire);
-    if (memo.owner != this || memo.disarm_gen != disarm_gen ||
+    if (memo.owner != this || memo.clear_gen != clear_gen ||
         memo.translation_gen != translation_gen) {
         memo.owner = this;
-        memo.disarm_gen = disarm_gen;
+        memo.clear_gen = clear_gen;
         memo.translation_gen = translation_gen;
         memo.slots.fill({});
         memo.large_ranges.fill({});
         memo.large_cursor = 0;
     }
+    const auto range_valid = [&](const SwTrapArmMemo::Range& range) -> bool {
+        if (range.begin > begin || end > range.end) {
+            return false;
+        }
+        if (range.bucket_count == 0xff) {
+            return Common::Nx2Reactive::g_sw_trap_disarm_any.load(std::memory_order_seq_cst) ==
+                   range.gens[0];
+        }
+        for (u8 i = 0; i < range.bucket_count; ++i) {
+            if (Common::Nx2Reactive::g_sw_trap_disarm_buckets[range.buckets[i]].load(
+                    std::memory_order_seq_cst) != range.gens[i]) {
+                return false;
+            }
+        }
+        return true;
+    };
     const size_t slot =
         ((begin >> Memory::YUZU_PAGEBITS) ^ (begin >> (Memory::YUZU_PAGEBITS + 8))) &
         (NumSlots - 1);
-    if (memo.slots[slot].begin <= begin && end <= memo.slots[slot].end) {
+    if (range_valid(memo.slots[slot])) {
         return;
     }
     for (const auto& range : memo.large_ranges) {
-        if (range.begin <= begin && end <= range.end) {
+        if (range_valid(range)) {
             return;
         }
     }
-    ForEachCpuRun(begin, end - begin, &DeviceMemoryManager<Traits>::DeviceMethods::MarkRegionReadTrap);
-    if (Common::Nx2Reactive::g_sw_trap_disarm_gen.load(std::memory_order_seq_cst) == disarm_gen &&
-        translation_generation.load(std::memory_order_acquire) == translation_gen) {
-        memo.slots[slot] = {begin, end};
-        if (end - begin >= (64ULL << 10)) {
-            memo.large_ranges[memo.large_cursor++ & (NumLarge - 1)] = {begin, end};
+    const u64 any_gen = Common::Nx2Reactive::g_sw_trap_disarm_any.load(std::memory_order_seq_cst);
+    u64 bucket_mask = 0;
+    std::array<u64, MaxBuckets> bucket_gens{};
+    std::array<u8, MaxBuckets> bucket_ids{};
+    u8 bucket_count = 0;
+    bool too_many_buckets = false;
+    ForEachCpuRun(begin, end - begin, [&](Memory::Memory* inter, VAddr vaddr, size_t run_size) {
+        const u64 b_first = vaddr >> Common::Nx2Reactive::SwTrapBucketShift;
+        const u64 b_last = (vaddr + run_size - 1) >> Common::Nx2Reactive::SwTrapBucketShift;
+        for (u64 b = b_first; b <= b_last; ++b) {
+            const u8 idx = static_cast<u8>(b & (Common::Nx2Reactive::SwTrapBucketCount - 1));
+            const u64 bit = u64{1} << idx;
+            if ((bucket_mask & bit) == 0) {
+                bucket_mask |= bit;
+                if (bucket_count < MaxBuckets) {
+                    bucket_ids[bucket_count] = idx;
+                    bucket_gens[bucket_count] =
+                        Common::Nx2Reactive::g_sw_trap_disarm_buckets[idx].load(
+                            std::memory_order_seq_cst);
+                    ++bucket_count;
+                } else {
+                    too_many_buckets = true;
+                }
+            }
         }
+        DeviceMemoryManager<Traits>::DeviceMethods::MarkRegionReadTrap(inter, vaddr, run_size);
+    });
+    if (Common::Nx2Reactive::g_sw_trap_clear_gen.load(std::memory_order_seq_cst) != clear_gen ||
+        translation_generation.load(std::memory_order_acquire) != translation_gen) {
+        return;
+    }
+    SwTrapArmMemo::Range entry{
+        .begin = begin,
+        .end = end,
+    };
+    if (too_many_buckets) {
+        if (Common::Nx2Reactive::g_sw_trap_disarm_any.load(std::memory_order_seq_cst) != any_gen) {
+            return;
+        }
+        entry.gens[0] = any_gen;
+        entry.bucket_count = 0xff;
+    } else {
+        for (u8 i = 0; i < bucket_count; ++i) {
+            if (Common::Nx2Reactive::g_sw_trap_disarm_buckets[bucket_ids[i]].load(
+                    std::memory_order_seq_cst) != bucket_gens[i]) {
+                return;
+            }
+        }
+        entry.gens = bucket_gens;
+        entry.buckets = bucket_ids;
+        entry.bucket_count = bucket_count;
+    }
+    memo.slots[slot] = entry;
+    if (end - begin >= (64ULL << 10)) {
+        memo.large_ranges[memo.large_cursor++ & (NumLarge - 1)] = entry;
     }
 }
 
