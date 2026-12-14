@@ -1399,8 +1399,6 @@ private:
         using TickType = u64;
     };
     Common::LeastRecentlyUsedCache<LRUItemParams> lru_cache;
-    /// Frame tick of each buffer slot's last LRU touch (TouchBuffer, EDEN_NX2_TOUCH_SKIP).
-    std::vector<u64> touch_ticks;
     VirtualRangeCache virtual_ranges;
     std::vector<MultiRangeSegment> graphics_segments;
     std::vector<MultiRangeSegment> compute_segments;

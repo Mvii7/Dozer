@@ -766,7 +766,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
     const u64 records_before_dynamic = scheduler.RecordCount();
     {
         Profile::Scope scope{Profile::Zone::DynamicState};
-        UpdateDynamicStates();
+        UpdateDynamicStates(pipeline);
     }
     if (light_verify.active) {
         CheckLightVerify(*pipeline, scheduler.RenderPassBegins() - render_pass_begins,
@@ -3408,7 +3408,7 @@ bool AccelerateDMA::BufferToImage(const Tegra::DMA::ImageCopy& copy_info,
     return DmaBufferImageCopy<true>(copy_info, buffer_operand, image_operand);
 }
 
-void RasterizerVulkan::UpdateDynamicStates() {
+void RasterizerVulkan::UpdateDynamicStates(GraphicsPipeline* active_pipeline) {
     auto& regs = maxwell3d->regs;
     auto& flags = maxwell3d->dirty.flags;
     const auto topology = maxwell3d->draw_manager.draw_state.topology;
@@ -3579,7 +3579,8 @@ void RasterizerVulkan::UpdateDynamicStates() {
 
     if (device.IsExtVertexInputDynamicStateSupported()) {
         if (flags[Dirty::VertexInput] || flags[VideoCommon::Dirty::VertexBuffers]) {
-            if (auto* gp = DynamicStatePipeline(); gp && gp->HasDynamicVertexInput()) {
+            if (auto* gp = active_pipeline ? active_pipeline : DynamicStatePipeline();
+                gp && gp->HasDynamicVertexInput()) {
                 UpdateVertexInput(regs);
             }
         }

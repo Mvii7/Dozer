@@ -117,6 +117,14 @@ public:
         lru_id = lru_id_;
     }
 
+    [[nodiscard]] u64 LruTick() const noexcept {
+        return lru_tick;
+    }
+
+    void SetLruTick(u64 tick) noexcept {
+        lru_tick = tick;
+    }
+
     size_t SizeBytes() const {
         return size_bytes;
     }
@@ -134,6 +142,7 @@ private:
     BufferFlagBits flags{};
     int stream_score = 0;
     size_t lru_id = SIZE_MAX;
+    u64 lru_tick = ~u64{0};
     size_t size_bytes = 0;
     u64 write_tick = 0;
 };
