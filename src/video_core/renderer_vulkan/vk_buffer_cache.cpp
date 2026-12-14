@@ -816,6 +816,9 @@ void BufferCacheRuntime::TickFrame(Common::SlotVector<Buffer>& slot_buffers) noe
         buffer_graveyard.Collect(is_free);
         lut_graveyard.Collect(is_free);
     }
+    if (multi_range_used) {
+        multi_range_buffers.TickFrame(scheduler);
+    }
 }
 
 u64 BufferCacheRuntime::CurrentTick() {

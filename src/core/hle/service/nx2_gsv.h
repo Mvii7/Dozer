@@ -28,6 +28,7 @@
 #include "common/alignment.h"
 #include "common/display_hdr.h"
 #include "common/div_ceil.h"
+#include "common/memory_detect.h"
 #include "common/nx2_slow_frame.h"
 #include "common/nx2_sync_diag.h"
 #include "common/nx2_vdec_recorder.h"
@@ -378,7 +379,7 @@ public:
             {215, &INx2GpuSession::SubDestroySparseRegion, "DestroySparseRegion"},
             {216, &INx2GpuSession::SubSparseMap, "ExecuteSparseMapRequests"},
         });
-        if (LazySparseRegions()) {
+        if (LazySparseRegions() || LazyGpuOnlyRegions()) {
             Tegra::Nx2SetSparseBacking(
                 [this](u64 gpu_address, u64 size) { BackSparseWrite(gpu_address, size); });
         }
@@ -617,22 +618,43 @@ private:
             const u64 size = last + 1 - start;
             std::scoped_lock lk{m_region_mutex};
             FreeReleasedRegions();
-            if ((w[7] & SparseRegionFlag) != 0 && LazySparseRegions()) {
+            const bool lazy_sparse = (w[7] & SparseRegionFlag) != 0 && LazySparseRegions();
+            const bool back_whole =
+                !lazy_sparse && (!LazyGpuOnlyRegions() || KeepsConstantsInGpuOnlyRegions());
+            if (lazy_sparse) {
                 // Title 1's terrain texture arrays and layer pools (170 MB-5.8 GB, mostly empty):
                 // backed whole, they ran the pool dry and the later ones got no memory at all.
                 // The region gets a device range of its own, unbacked pages read zero, and
                 // BackSparseWrite gives a block memory before the GPU writes into it.
-                m_sparse_regions[start] = {size, std::vector<u8>(Common::DivCeil(size, SparseBlockSize))};
+                m_sparse_regions[start] = {
+                    .size = size,
+                    .blocks = std::vector<u8>(Common::DivCeil(size, SparseBlockSize)),
+                };
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Get().CreateSparse(start, size);
                 Tegra::Nx2SparseRegionCreated(start, size, SparseBlockSize);
                 Tegra::Nx2AddSparseSpan(start, size);
                 LOG_INFO(Service, "nx2:gpu 214 sparse region [{:#x}, {:#x}] backed as the GPU writes it",
                          start, last);
-            } else if (const auto address = BackGpuOnlyRegion(start, size)) {
-                Nvidia::Devices::Nx2GpuMemoryRegistry::Get().MapAt(start, *address, size);
-                LOG_INFO(Service, "nx2:gpu 214 GPU-only region [{:#x}, {:#x}] backed at {:#x} "
-                                  "({} MiB of GPU-only memory in use, peak {} MiB)",
-                         start, last, *address, m_gpu_only_bytes >> 20, m_gpu_only_peak >> 20);
+            } else if (back_whole) {
+                if (const auto address = BackGpuOnlyRegion(start, size)) {
+                    Nvidia::Devices::Nx2GpuMemoryRegistry::Get().MapAt(start, *address, size);
+                    LOG_INFO(Service, "nx2:gpu 214 GPU-only region [{:#x}, {:#x}] backed at {:#x} "
+                                      "({} MiB of GPU-only memory in use, peak {} MiB)",
+                             start, last, *address, m_gpu_only_bytes >> 20, m_gpu_only_peak >> 20);
+                }
+            } else {
+                // Non-sparse GPU-only regions (render targets, 200-300 MB each): back lazily per
+                // 4 MiB block on first GPU write while keeping them ordinary to the texture cache.
+                m_sparse_regions[start] = {
+                    .size = size,
+                    .blocks = std::vector<u8>(Common::DivCeil(size, SparseBlockSize)),
+                    .gpu_only = true,
+                };
+                Nvidia::Devices::Nx2GpuMemoryRegistry::Get().CreateSparse(start, size);
+                Tegra::Nx2SparseRegionCreated(start, size, SparseBlockSize, true);
+                Tegra::Nx2AddSparseSpan(start, size);
+                LOG_INFO(Service, "nx2:gpu 214 GPU-only region [{:#x}, {:#x}] backed as it is written",
+                         start, last);
             }
         } else {
             LOG_WARNING(Service, "nx2:gpu 214 unexpected region [{:#x}, {:#x}]", start, last);
@@ -655,7 +677,9 @@ private:
         std::scoped_lock lk{m_region_mutex};
         FreeReleasedRegions();
         if (last > first) {
-            if (m_sparse_regions.erase(first) != 0) {
+            if (const auto it = m_sparse_regions.find(first); it != m_sparse_regions.end()) {
+                MarkTiles(it->second, 0, it->second.size, false);
+                m_sparse_regions.erase(it);
                 Tegra::Nx2SparseRegionDestroyed(first);
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DestroySparse(first, last - first + 1);
             } else {
@@ -704,9 +728,9 @@ private:
     // Sub 216 (nn::gpu::sdk::ExecuteSparseMapRequests, behind nvnMemoryPoolMapVirtual and NvRm's
     // remap): an A buffer of SparseMapRequests and a B buffer that gets the kind applied to each;
     // word 14 is the job slot. The reply is the number of requests done. A map points the range at
-    // the memory 101 registered, as 211 does. Ranges inside a lazily backed sparse region keep the
-    // blocks that region backs as the GPU writes them, and a request that crosses a region's edge
-    // is applied piece by piece.
+    // the memory 101 registered. Inside a sparse region that is the game committing a tile of its
+    // own memory (the terrain masks): the region then needs no 4 MiB blocks of its own. A request
+    // that crosses a region's edge is applied piece by piece.
     void SubSparseMap(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
         const u32 slot = w[14];
@@ -715,11 +739,22 @@ private:
         std::vector<u8> kinds(count);
         {
             std::scoped_lock lk{m_region_mutex};
+            FreeReleasedRegions();
+            ++m_tile_calls;
             for (size_t i = 0; i < count; ++i) {
                 SparseMapRequest request;
                 std::memcpy(&request, data.data() + i * sizeof(SparseMapRequest), sizeof(request));
                 kinds[i] = request.kind;
                 ApplySparseMapRequest(request);
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (count != 0 && (m_tile_requests == count ||
+                               now - m_tile_log_time >= std::chrono::seconds{30})) {
+                m_tile_log_time = now;
+                LOG_INFO(Service, "nx2:gpu 216: {} calls, {} maps, {} unmaps; {} MiB of sparse tiles; "
+                                  "{} MiB of sparse blocks backed, {} MiB released",
+                         m_tile_calls, m_tile_maps, m_tile_unmaps, m_tile_bytes >> 20,
+                         m_sparse_backed_bytes >> 20, m_sparse_released_bytes >> 20);
             }
         }
         if (!ctx.BufferDescriptorB().empty() && count != 0) {
@@ -730,6 +765,7 @@ private:
     }
 
     void ApplySparseMapRequest(const SparseMapRequest& request) {
+        ++m_tile_requests;
         if (request.size == 0) {
             return;
         }
@@ -744,6 +780,7 @@ private:
         const bool unmap = request.memory_handle == 0;
         u64 memory_address = 0;
         if (unmap) {
+            ++m_tile_unmaps;
             LOG_DEBUG(Service, "nx2:gpu 216 unmap [{:#x}, +{:#x}]", gpu_address, size);
         } else {
             const auto memory = m_memory.find(request.memory_handle);
@@ -755,16 +792,19 @@ private:
                 return;
             }
             memory_address = memory->second.address + request.offset;
+            ++m_tile_maps;
             LOG_DEBUG(Service, "nx2:gpu 216 map [{:#x}, +{:#x}] -> memory {} offset {:#x} kind {:#x}",
                       gpu_address, size, request.memory_handle, request.offset, request.kind);
         }
-        // Walk the range in pieces that each lie in one kind of region: a lazily backed sparse
-        // region keeps its own blocks, a GPU-only region shows its own memory again on an unmap,
-        // and anything else maps or unmaps as asked.
+        // Walk the range in pieces that each lie in one kind of region: a sparse region the game
+        // tiles itself shows the game's memory, a GPU-only region shows its own memory again on
+        // an unmap, and anything else maps or unmaps as asked.
         const u64 end = gpu_address + size;
         for (u64 cursor = gpu_address; cursor < end;) {
             u64 piece_end = end;
             bool in_sparse = false;
+            SparseRegion* sparse_region = nullptr;
+            u64 sparse_start = 0;
             auto sparse = m_sparse_regions.upper_bound(cursor);
             if (sparse != m_sparse_regions.end()) {
                 piece_end = (std::min)(piece_end, sparse->first);
@@ -774,6 +814,8 @@ private:
                 const u64 previous_end = previous->first + previous->second.size;
                 if (cursor < previous_end) {
                     in_sparse = true;
+                    sparse_region = &previous->second;
+                    sparse_start = previous->first;
                     piece_end = (std::min)(end, previous_end);
                 }
             }
@@ -795,8 +837,11 @@ private:
                 }
             }
             const u64 length = piece_end - cursor;
-            if (in_sparse) {
-                // Left to the region's own backing.
+            if (in_sparse && SparseTilesEnabled() && !sparse_region->gpu_only) {
+                MapSparseTile(sparse_start, *sparse_region, cursor, length,
+                              unmap ? 0 : memory_address + (cursor - gpu_address));
+            } else if (in_sparse) {
+                // EDEN_NX2_SPARSE_TILES=0 or a lazily-backed GPU-only region: keep its 4 MiB blocks.
             } else if (!unmap) {
                 registry.MapAt(cursor, memory_address + (cursor - gpu_address), length);
             } else if (own != nullptr) {
@@ -805,6 +850,99 @@ private:
                 registry.Unmap(cursor, length);
             }
             cursor = piece_end;
+        }
+    }
+
+    // Declared here: MSVC rejects a nested type in a member signature that appears above it.
+    struct SparseRegion {
+        u64 size;
+        std::vector<u8> blocks; ///< BlockEmpty / BlockBacked / BlockFailed / BlockWritten
+        bool warned{};          ///< Logged that the pool ran out for its blocks
+        bool tiles{};           ///< The game maps its own memory here (216)
+        bool gpu_only{};        ///< A GPU-only region (no sparse flag), backed lazily as well
+        std::vector<bool> tile_pages;
+    };
+
+    // One piece of a 216 that lies inside the sparse region at start. A map points the device
+    // pages at the game's memory; an unmap makes them read zero. The first map releases the 4 MiB
+    // blocks the region already took (writes from before any tile, which the console drops).
+    void MapSparseTile(u64 start, SparseRegion& region, u64 gpu_address, u64 size, u64 cpu_address) {
+        if (!region.tiles && cpu_address != 0) {
+            StartTiles(start, region);
+        }
+        if (!region.tiles) {
+            return;
+        }
+        auto& registry = Nvidia::Devices::Nx2GpuMemoryRegistry::Get();
+        if (cpu_address != 0) {
+            // The game's memory already holds the tile. Count the blocks written so an image over
+            // them is uploaded from that memory instead of staying the all-zero stand-in.
+            const u64 first_block = (gpu_address - start) / SparseBlockSize;
+            const u64 last_block = (gpu_address + size - 1 - start) / SparseBlockSize;
+            for (u64 block = first_block; block <= last_block; ++block) {
+                if (region.blocks[block] == BlockEmpty) {
+                    region.blocks[block] = BlockWritten;
+                }
+                Tegra::Nx2SparseBlockWritten(start, block);
+                Tegra::Nx2SparseMarkSettled(start, block);
+            }
+        }
+        registry.MapSparseTile(gpu_address, cpu_address, size);
+        MarkTiles(region, gpu_address - start, size, cpu_address != 0);
+    }
+
+    void StartTiles(u64 start, SparseRegion& region) {
+        using Core::Memory::YUZU_PAGESIZE;
+        region.tiles = true;
+        region.tile_pages.assign(Common::DivCeil(region.size, YUZU_PAGESIZE), false);
+        std::shared_ptr<std::atomic<bool>> done;
+        u64 released = 0;
+        auto& registry = Nvidia::Devices::Nx2GpuMemoryRegistry::Get();
+        for (u64 block = 0; block < region.blocks.size(); ++block) {
+            if (region.blocks[block] != BlockBacked) {
+                continue;
+            }
+            region.blocks[block] = BlockWritten;
+            const u64 block_address = start + block * SparseBlockSize;
+            const auto backing = m_gpu_only_regions.find(block_address);
+            if (backing == m_gpu_only_regions.end()) {
+                continue;
+            }
+            registry.MapSparseTile(block_address, 0, backing->second.size);
+            if (!done) {
+                done = std::make_shared<std::atomic<bool>>(false);
+            }
+            released += backing->second.size;
+            m_released_regions.push_back({std::move(backing->second), done});
+            m_gpu_only_regions.erase(backing);
+        }
+        if (done) {
+            // Behind the tile unmaps above, on the same GPU queue.
+            system.GPU().RunInOrder([done] { done->store(true, std::memory_order_release); });
+        }
+        m_sparse_released_bytes += released;
+        LOG_INFO(Service, "nx2:gpu sparse region at {:#x}: the game maps its tiles, {} MiB of blocks "
+                          "released",
+                 start, released >> 20);
+    }
+
+    void MarkTiles(SparseRegion& region, u64 offset, u64 size, bool mapped) {
+        using Core::Memory::YUZU_PAGESIZE;
+        if (!region.tiles || size == 0) {
+            return;
+        }
+        const u64 last = (std::min)(Common::DivCeil(offset + size, YUZU_PAGESIZE),
+                                    static_cast<u64>(region.tile_pages.size()));
+        for (u64 page = offset / YUZU_PAGESIZE; page < last; ++page) {
+            if (region.tile_pages[page] == mapped) {
+                continue;
+            }
+            region.tile_pages[page] = mapped;
+            if (mapped) {
+                m_tile_bytes += YUZU_PAGESIZE;
+            } else {
+                m_tile_bytes -= YUZU_PAGESIZE;
+            }
         }
     }
 
@@ -905,6 +1043,15 @@ private:
             const u64 first_block = ((std::max)(gpu_address, start) - start) / SparseBlockSize;
             const u64 last_block = ((std::min)(end, start + region.size) - 1 - start) / SparseBlockSize;
             for (u64 block = first_block; block <= last_block; ++block) {
+                if (region.tiles) {
+                    // The write lands in a tile the game mapped, or nowhere. No block of our own.
+                    if (region.blocks[block] == BlockEmpty) {
+                        region.blocks[block] = BlockWritten;
+                        Tegra::Nx2SparseBlockWritten(start, block);
+                    }
+                    Tegra::Nx2SparseMarkSettled(start, block);
+                    continue;
+                }
                 if (region.blocks[block] != BlockEmpty) {
                     // The bit can miss a table republish. The next write takes this lock once
                     // and sets it again, and the ones after that stay off this path.
@@ -950,19 +1097,47 @@ private:
         return lazy;
     }
 
+    // EDEN_NX2_SPARSE_TILES=0 leaves 216 inside a sparse region as a no-op (the 4 MiB blocks).
+    static bool SparseTilesEnabled() {
+        static const bool enabled = [] {
+            const char* value = std::getenv("EDEN_NX2_SPARSE_TILES");
+            return value == nullptr || value[0] != '0';
+        }();
+        return enabled;
+    }
+
+    // The Duskbloods network test binds constant buffers in GPU-only regions and writes them from
+    // the CPU, so unbacked blocks would read as zero and draw nothing.
+    bool KeepsConstantsInGpuOnlyRegions() const {
+        const auto* const process = system.ApplicationProcess();
+        return process != nullptr && process->GetProgramId() == 0x0400D1D02399A000ULL;
+    }
+
+    // EDEN_NX2_GPU_ONLY_LAZY=0 backs non-sparse GPU-only regions (sub 214) whole at creation.
+    static bool LazyGpuOnlyRegions() {
+        static const bool lazy = [] {
+            const char* value = std::getenv("EDEN_NX2_GPU_ONLY_LAZY");
+            return value == nullptr || value[0] != '0';
+        }();
+        return lazy;
+    }
+
     static constexpr u32 SparseRegionFlag = 0x200; ///< Word 7 of 214 (0x60c arrays, 0xa0c pools)
     static constexpr u64 SparseBlockSize = 4ULL << 20;
     static constexpr u8 BlockEmpty = 0;
     static constexpr u8 BlockBacked = 1;
     static constexpr u8 BlockFailed = 2;
-    struct SparseRegion {
-        u64 size;
-        std::vector<u8> blocks; ///< BlockEmpty / BlockBacked / BlockFailed per SparseBlockSize
-        bool warned{};          ///< Logged that the pool ran out for its blocks
-    };
+    static constexpr u8 BlockWritten = 3; ///< Tile-mapped: has data, no block of our own
     std::map<u64, SparseRegion> m_sparse_regions; ///< By GPU address
     u64 m_sparse_blocks{};       ///< Sparse blocks backed so far
     u64 m_sparse_backed_bytes{}; ///< Sparse region memory given out so far
+    u64 m_sparse_released_bytes{}; ///< Blocks given back once the game mapped its own tiles
+    u64 m_tile_calls{};
+    u64 m_tile_requests{};
+    u64 m_tile_maps{};
+    u64 m_tile_unmaps{};
+    u64 m_tile_bytes{}; ///< Pages a tile maps right now
+    std::chrono::steady_clock::time_point m_tile_log_time{};
     u64 m_gpu_only_bytes{};      ///< Backing of GPU-only regions and sparse blocks right now
     u64 m_gpu_only_peak{};
     u64 m_alias_hint{}; ///< 2 MiB slot after the last backing in the alias code region
@@ -991,6 +1166,50 @@ private:
     std::map<u32, GpuMemory> m_memory;
     u32 m_next_memory_handle{1};
     u32 m_next_device{1};
+
+    // Every 30 s: the backing of sparse blocks and GPU-only regions is marked cold while the host
+    // is short of RAM. Last member: stops before the regions are destroyed.
+    void HintColdBacking() {
+        if (!Common::IsHostLowOnMemory()) {
+            return;
+        }
+        struct Range {
+            u64 physical_offset;
+            u64 virtual_address;
+            u64 size;
+        };
+        std::vector<Range> ranges;
+        {
+            std::scoped_lock lk{m_region_mutex};
+            for (const auto& [gpu_address, region] : m_gpu_only_regions) {
+                u64 virtual_address = region.cpu_address;
+                for (const auto& block : *region.pages) {
+                    ranges.push_back({GetInteger(block.GetAddress()) - Core::DramMemoryMap::Base,
+                                      virtual_address, block.GetSize()});
+                    virtual_address += block.GetSize();
+                }
+            }
+        }
+        auto& buffer = system.DeviceMemory().buffer;
+        for (const Range& range : ranges) {
+            buffer.HintCold(range.physical_offset, range.size, range.virtual_address);
+        }
+    }
+    std::jthread m_cold_hint_thread{[this](std::stop_token stop) {
+        Common::SetCurrentThreadName("nx2:ColdHint");
+        Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
+        std::mutex mutex;
+        std::condition_variable_any wake;
+        while (!stop.stop_requested()) {
+            {
+                std::unique_lock lock{mutex};
+                wake.wait_for(lock, stop, std::chrono::seconds{30}, [] { return false; });
+            }
+            if (!stop.stop_requested()) {
+                HintColdBacking();
+            }
+        }
+    }};
 };
 
 // Native memory and images handed out by the Switch 2 graphics server (gsv 111/114/423/429/315),

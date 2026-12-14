@@ -6,6 +6,28 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Unreleased
+
+- Windows: a low-priority `ZeroTrim` thread in `DeviceMemory` trims all-zero resident guest pages
+  out of the process working set (`HostMemory::TrimZeroPages`, ported from Lichii #961 and #1451),
+  reducing RAM usage in Donkey Kong Bananza and other titles without disk paging.
+- Linux: `HostMemory::ClearBackingRegion` punches holes (`fallocate` `FALLOC_FL_PUNCH_HOLE`) when
+  clearing whole dirty granules to zero (`EDEN_PUNCH_HOLE=0` disables it).
+- Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory
+  and GPU-only/sparse backing are hinted cold (`VirtualUnlock` on Windows, `MADV_COLD` on Linux)
+  only while available host RAM is below 25% and below 4 GiB.
+- Vulkan multi-range buffer cache retires entries unused for more than 60 frames (ported from
+  Lichii #2054).
+- `EDEN_NX2_SPARSE_TILES` (on; `=0` off): `nx2:gpu` sub 216 inside a sparse region maps tiles onto
+  the game's own memory instead of backing separate 4 MiB blocks (saves ~3 GiB in Mario Kart World).
+- `EDEN_NX2_GPU_ONLY_LAZY` (on; `=0` off): non-sparse `nx2:gpu` sub 214 GPU-only regions (such as
+  Donkey Kong Bananza's 1.2 GiB of render-target pools) are backed lazily per 4 MiB block on first
+  GPU write instead of whole at creation (The Duskbloods keeps whole backing).
+- Windows: reduced `Nx2GraphicsServerMemorySize` from 8 GiB to 4 GiB (cutting upfront Switch 2
+  boot commit from 20 GiB to 16 GiB) and ported Lichii #645's `VirtualAlloc` probe and retry on
+  `CreateFileMapping2` so Windows expands a system-managed pagefile instead of failing boot or
+  dropping fastmem.
+
 ## Dozer 0.2.9 (`v0.2.9`)
 
 - `DK_DYN`'s present and vblank bypass is no longer skipped while VP9 video plays (0.2.8 did):
