@@ -297,10 +297,11 @@ constexpr std::optional<bool> ReactiveFlushing(Setup setup) {
 
 /// What qt-config.ini's [Anka] group is written as:
 /// - 0 (none): from before the presets went away, whose "preset" is carried over as boxes.
-/// - 1: Default had Reactive Flushing off and rt_fit off; upgraded once to Default's new values.
-/// - 2: Default has Reactive Flushing, read traps, barrier feedback loops and rt_fit on.
+/// - 1 (0.2.9): Default had Reactive Flushing off and rt_fit off.
+/// - 2 (0.2.10): Default enabled rt_fit (EDEN_NX2_RX_RT_FIT=3), Reactive Flushing still off.
+/// - 3 (0.3.0): Default has Reactive Flushing, read traps, barrier feedback loops and rt_fit on.
 inline constexpr int LegacyPresetVersion = 1;
-inline constexpr int FormatVersion = 2;
+inline constexpr int FormatVersion = 3;
 
 /// Whether a loaded config should apply Default's Reactive Flushing and Barrier Feedback Loops
 /// values: on a first start, or once when upgrading an older (non-Safe) config to FormatVersion.
