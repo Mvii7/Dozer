@@ -73,7 +73,7 @@ struct Switches {
     bool fg_timed = true;          ///< EDEN_NX2_FG_TIMED=1
     bool osd = false;              ///< EDEN_NX2_OSD=1, off until ticked
     bool safe_off = false;         ///< the per-draw shortcuts Dozer keeps on set to 0 (SafeOff)
-    bool rt_fit = false;           ///< EDEN_NX2_RX_RT_FIT=3, for Reactive Flushing
+    bool rt_fit = true;            ///< EDEN_NX2_RX_RT_FIT=3
     // Game-specific: Apply leaves these as they are.
     bool dk_dyn = true;            ///< EDEN_NX2_DK_DYN=1, Bananza only
     bool mkw_dyn = true;           ///< EDEN_NX2_MKW_DYN=1, Mario Kart World only
@@ -107,6 +107,7 @@ constexpr Switches AllOff() {
         .fg_timed = false,
         .osd = false,
         .safe_off = true,
+        .rt_fit = false,
         .dk_foliage = FoliageHigh,
         .dk_reflections = ReflectionsHigh,
         .dk_shadow = ShadowVeryHigh,
@@ -114,12 +115,11 @@ constexpr Switches AllOff() {
 }
 
 /// The boxes `setup` fills in, over `current`: the dynamic frame rate boxes are always `current`'s.
-/// Experimental is Default with read traps off and RX_RT_FIT=3.
+/// Experimental is Default with read traps off.
 constexpr Switches Apply(Setup setup, const Switches& current) {
     Switches switches = setup == Setup::Safe ? AllOff() : Performance();
     if (setup == Setup::Experimental) {
         switches.read_traps = false;
-        switches.rt_fit = true;
     }
     switches.dk_dyn = current.dk_dyn;
     switches.mkw_dyn = current.mkw_dyn;
@@ -279,10 +279,10 @@ void SaveOverrides(const Overrides& overrides, Write&& write) {
     write("bananza_foliage", overrides.dk_foliage.value_or(-1));
     write("bananza_foliage_off", -1);
 }
-/// The barrier feedback loops setting (Graphics > Advanced) a setup asks for: on for Experimental,
-/// which needs it (start-reactive-experimental.bat sets both); none for the others.
+/// The barrier feedback loops setting (Graphics > Advanced) a setup asks for: on for Default and
+/// Experimental, which need it for RX_RT_FIT=3; none for Safe.
 constexpr std::optional<bool> BarrierFeedbackLoops(Setup setup) {
-    if (setup == Setup::Experimental) {
+    if (setup == Setup::Default || setup == Setup::Experimental) {
         return true;
     }
     return std::nullopt;
@@ -321,8 +321,14 @@ Switches Load(Read&& read, ReadInt&& read_int) {
     const bool preset_traps = preset != LegacyPreset::Reactive && preset != LegacyPreset::Safe;
     Switches switches{};
     for (const Key& key : Keys) {
-        const bool by_preset = key.name == "read_traps";
-        const bool fallback = by_preset && legacy ? preset_traps : Performance().*key.field;
+        bool fallback = Performance().*key.field;
+        if (legacy) {
+            if (key.name == "read_traps") {
+                fallback = preset_traps;
+            } else if (key.name == "rt_fit") {
+                fallback = preset != LegacyPreset::Safe;
+            }
+        }
         switches.*key.field = read(key.name, fallback);
     }
     for (const Key& key : GameKeys) {
@@ -505,6 +511,9 @@ inline std::vector<Var> Wanted(const Switches& switches, Game game) {
     if (switches.fg_timed) {
         vars.push_back({"EDEN_NX2_FG_TIMED", "1"});
     }
+    if (switches.rt_fit) {
+        vars.push_back({"EDEN_NX2_RX_RT_FIT", "3"});
+    }
     if (switches.osd) {
         vars.push_back({"EDEN_NX2_OSD", "1"});
     }
@@ -544,9 +553,6 @@ inline std::vector<Var> Wanted(const Switches& switches, Game game) {
     // On by default (unset). Off is the only value the program sets.
     if (!switches.read_traps) {
         vars.push_back({"EDEN_NX2_READ_TRAPS", "0"});
-    }
-    if (switches.rt_fit) {
-        vars.push_back({"EDEN_NX2_RX_RT_FIT", "3"});
     }
     if (switches.safe_off) {
         for (const std::string_view name : SafeOff) {
