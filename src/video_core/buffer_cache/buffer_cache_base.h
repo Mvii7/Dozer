@@ -559,6 +559,13 @@ public:
 
     /// Pop asynchronous downloads
     void PopAsyncFlushes();
+    /// Pops up to `count` committed async buffer flushes in one pass under buffer_cache.mutex,
+    /// coalescing sync-serial/epoch bumps and returning whether copy-back waiters should be
+    /// notified after the caller releases buffer_cache.mutex.
+    [[nodiscard]] bool PopAsyncFlushesBatch(size_t count);
+    void NotifyCopyBackWaiters() {
+        copy_back_cv.notify_all();
+    }
     void PopAsyncBuffers();
 
     bool DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount);
