@@ -94,7 +94,7 @@ private:
     void LockContended() {
         for (int spin = 0; spin < SpinCount; ++spin) {
             std::uint32_t cur = state.load(std::memory_order_relaxed);
-            if ((cur & 1u) == 0 && (cur == 0 || spin >= SpinCount / 2) &&
+            if ((cur & 1u) == 0 &&
                 state.compare_exchange_weak(cur, cur | 1u, std::memory_order_acquire,
                                             std::memory_order_relaxed)) {
                 return;
