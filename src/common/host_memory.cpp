@@ -876,13 +876,19 @@ void HostMemory::Protect(size_t virtual_offset, size_t length, MemoryPermission 
 
 void HostMemory::HintCold(size_t physical_offset, size_t length,
                           std::optional<size_t> virtual_offset) const {
-    if (length == 0 || backing_base == nullptr) {
+    if (length == 0 || backing_base == nullptr || physical_offset > backing_size ||
+        length > backing_size - physical_offset) {
         return;
     }
     const auto hint = [length](u8* address) {
 #ifdef _WIN32
-        // Unlocking pages that are not locked takes them out of the working set.
-        VirtualUnlock(address, length);
+        // Unlocking pages that are not locked takes them out of the working set. A range across
+        // two mapped views makes VirtualUnlock fail as a whole, so fall back to page by page.
+        if (!VirtualUnlock(address, length) && GetLastError() != ERROR_NOT_LOCKED) {
+            for (size_t offset = 0; offset < length; offset += PageAlignment) {
+                VirtualUnlock(address + offset, (std::min)(PageAlignment, length - offset));
+            }
+        }
 #elif defined(__linux__) && defined(MADV_COLD)
         // MADV_COLD only deactivates the pages, like VirtualUnlock.
         madvise(address, length, MADV_COLD);

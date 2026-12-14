@@ -190,6 +190,10 @@ void BufferCache<P>::TickFrame() {
     }
     if (frame_tick % 600 == 0 && !uploaded_buffer_ranges.empty()) {
         if constexpr (requires { device_memory.HintCold(DAddr{}, size_t{}); }) {
+            std::ranges::sort(uploaded_buffer_ranges);
+            uploaded_buffer_ranges.erase(
+                std::unique(uploaded_buffer_ranges.begin(), uploaded_buffer_ranges.end()),
+                uploaded_buffer_ranges.end());
             for (const auto& [address, size] : uploaded_buffer_ranges) {
                 device_memory.HintCold(address, size);
             }

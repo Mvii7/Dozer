@@ -582,6 +582,9 @@ void TextureCache<P>::TickFrame() {
     TickAsyncUnswizzle();
     if (frame_tick % 600 == 0 && !uploaded_ranges.empty()) {
         if constexpr (requires { device_memory.HintCold(DAddr{}, size_t{}); }) {
+            std::ranges::sort(uploaded_ranges);
+            uploaded_ranges.erase(std::unique(uploaded_ranges.begin(), uploaded_ranges.end()),
+                                  uploaded_ranges.end());
             for (const auto& [address, size] : uploaded_ranges) {
                 device_memory.HintCold(address, size);
             }

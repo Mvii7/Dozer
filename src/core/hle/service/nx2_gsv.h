@@ -656,7 +656,9 @@ private:
         std::scoped_lock lk{m_region_mutex};
         FreeReleasedRegions();
         if (last > first) {
-            if (m_sparse_regions.erase(first) != 0) {
+            if (const auto it = m_sparse_regions.find(first); it != m_sparse_regions.end()) {
+                MarkTiles(it->second, 0, it->second.size, false);
+                m_sparse_regions.erase(it);
                 Tegra::Nx2SparseRegionDestroyed(first);
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DestroySparse(first, last - first + 1);
             } else {
@@ -1158,9 +1160,12 @@ private:
     std::jthread m_cold_hint_thread{[this](std::stop_token stop) {
         Common::SetCurrentThreadName("nx2:ColdHint");
         Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
+        std::mutex mutex;
+        std::condition_variable_any wake;
         while (!stop.stop_requested()) {
-            for (int i = 0; i < 30 && !stop.stop_requested(); ++i) {
-                std::this_thread::sleep_for(std::chrono::seconds{1});
+            {
+                std::unique_lock lock{mutex};
+                wake.wait_for(lock, stop, std::chrono::seconds{30}, [] { return false; });
             }
             if (!stop.stop_requested()) {
                 HintColdBacking();
