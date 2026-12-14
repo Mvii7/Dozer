@@ -20,6 +20,10 @@ and `=0` brings back the 2.0.0 code path.
   Lichii #2054).
 - `EDEN_NX2_SPARSE_TILES` (on; `=0` off): `nx2:gpu` sub 216 inside a sparse region maps tiles onto
   the game's own memory instead of backing separate 4 MiB blocks (saves ~3 GiB in Mario Kart World).
+- Windows: reduced `Nx2GraphicsServerMemorySize` from 8 GiB to 4 GiB (cutting upfront Switch 2
+  boot commit from 20 GiB to 16 GiB) and ported Lichii #645's `VirtualAlloc` probe and retry on
+  `CreateFileMapping2` so Windows expands a system-managed pagefile instead of failing boot or
+  dropping fastmem.
 
 ## Dozer 0.2.9 (`v0.2.9`)
 
