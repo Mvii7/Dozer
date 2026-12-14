@@ -174,11 +174,10 @@ inline void Nx2MarkGpuWritten(u64 device_address, u64 size) {
 inline std::array<std::atomic<u64>, (u64{1} << (36 - Nx2WrittenPageBits)) / 64>
     g_nx2_untracked_pages{};
 
-inline void Nx2MarkUntrackedWrite(u64 device_address, u64 size) {
+inline void Nx2MarkUntrackedWritePages(u64 device_address, u64 size) {
     if (size == 0) {
         return;
     }
-    Common::Nx2SyncSerial::Bump();
     const u64 last = (std::min)((device_address + size - 1) >> Nx2WrittenPageBits,
                                 u64{g_nx2_untracked_pages.size() * 64 - 1});
     for (u64 page = device_address >> Nx2WrittenPageBits; page <= last; ++page) {
@@ -188,6 +187,14 @@ inline void Nx2MarkUntrackedWrite(u64 device_address, u64 size) {
             word.fetch_or(bit, std::memory_order_relaxed);
         }
     }
+}
+
+inline void Nx2MarkUntrackedWrite(u64 device_address, u64 size) {
+    if (size == 0) {
+        return;
+    }
+    Common::Nx2SyncSerial::Bump();
+    Nx2MarkUntrackedWritePages(device_address, size);
 }
 
 [[nodiscard]] inline bool Nx2UntrackedWritten(u64 device_address, u64 size) {

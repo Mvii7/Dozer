@@ -555,6 +555,17 @@ void DeviceMemoryManager<Traits>::ReadBlockUnsafe(DAddr address, void* dest_poin
 template <typename Traits>
 void DeviceMemoryManager<Traits>::WriteBlockUnsafe(DAddr address, const void* src_pointer,
                                                    size_t size) {
+    const std::size_t page_offset = address & Memory::YUZU_PAGEMASK;
+    if (page_offset + size <= Memory::YUZU_PAGESIZE) {
+        const auto phys_addr =
+            tracked_entries[address >> Memory::YUZU_PAGEBITS].compressed_physical_ptr;
+        if (phys_addr != 0) {
+            auto* const mem_ptr = GetPointerFromRaw<u8>(
+                (PAddr(phys_addr - 1) << Memory::YUZU_PAGEBITS) + page_offset);
+            std::memcpy(mem_ptr, src_pointer, size);
+            return;
+        }
+    }
     WalkBlock(
         address, size,
         [&](size_t copy_amount, DAddr current_vaddr) {
