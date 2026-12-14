@@ -72,6 +72,7 @@ StagingBufferPool::StagingBufferPool(const Device& device_, MemoryAllocator& mem
     : device{device_}, memory_allocator{memory_allocator_}, scheduler{scheduler_},
       stream_buffer_size{GetStreamBufferSize(device)}, region_size{stream_buffer_size /
                                                                    StagingBufferPool::NUM_SYNCS} {
+    region_epochs[0] = 1;
     VkBufferCreateInfo stream_ci = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .pNext = nullptr,
@@ -129,8 +130,39 @@ void StagingBufferPool::TickFrame() {
     ReleaseCache(MemoryUsage::Download);
 }
 
+bool StagingBufferPool::IsStreamRangeReusable(VkDeviceSize offset, size_t size, u64 epoch0,
+                                              u64 epoch1) const noexcept {
+    if (size == 0 || epoch0 == 0 || offset + size > stream_buffer_size) {
+        return false;
+    }
+    const size_t r0 = Region(static_cast<size_t>(offset));
+    const size_t r1 = Region(static_cast<size_t>(offset + size - 1));
+    if (region_epochs[r0] != epoch0 || region_epochs[r1] != epoch1) {
+        return false;
+    }
+    const size_t cur = Region(iterator);
+    const size_t lag = (cur + NUM_SYNCS - r0) % NUM_SYNCS;
+    return lag <= MAX_REUSE_REGION_LAG;
+}
+
+void StagingBufferPool::TouchStreamRange(VkDeviceSize offset, size_t size) noexcept {
+    if (size == 0 || offset + size > stream_buffer_size) {
+        return;
+    }
+    const u64 current_tick = scheduler.CurrentTick();
+    const size_t r0 = Region(static_cast<size_t>(offset));
+    const size_t r1 = Region(static_cast<size_t>(offset + size - 1));
+    if (sync_ticks[r0] < current_tick) {
+        sync_ticks[r0] = current_tick;
+    }
+    if (r1 != r0 && sync_ticks[r1] < current_tick) {
+        sync_ticks[r1] = current_tick;
+    }
+}
+
 StagingBufferRef StagingBufferPool::GetStreamBuffer(size_t size) {
-    if (AreRegionsActive(Region(free_iterator) + 1,
+    const size_t prev_free_region = Region(free_iterator);
+    if (AreRegionsActive(prev_free_region + 1,
                          (std::min)(Region(iterator + size) + 1, NUM_SYNCS))) {
         // Avoid waiting for the previous usages to be free
         return GetStagingBuffer(size, MemoryUsage::Upload);
@@ -147,14 +179,24 @@ StagingBufferRef StagingBufferPool::GetStreamBuffer(size_t size) {
         used_iterator = 0;
         iterator = 0;
         free_iterator = size;
+        const size_t wrap_end = (std::min)(Region(size), NUM_SYNCS - 1);
+        for (size_t r = 0; r <= wrap_end; ++r) {
+            ++region_epochs[r];
+        }
 
         if (AreRegionsActive(0, Region(size) + 1)) {
             // Avoid waiting for the previous usages to be free
             return GetStagingBuffer(size, MemoryUsage::Upload);
         }
+    } else {
+        const size_t new_free_region = (std::min)(Region(free_iterator), NUM_SYNCS - 1);
+        for (size_t r = prev_free_region + 1; r <= new_free_region; ++r) {
+            ++region_epochs[r];
+        }
     }
     const size_t offset = iterator;
     iterator = Common::AlignUp(iterator + size, MAX_ALIGNMENT);
+    const auto [epoch0, epoch1] = StreamRegionEpochs(offset, size);
     return StagingBufferRef{
         .buffer = *stream_buffer,
         .device_address = stream_buffer_address,
@@ -163,6 +205,8 @@ StagingBufferRef StagingBufferPool::GetStreamBuffer(size_t size) {
         .usage{},
         .log2_level{},
         .index{},
+        .stream_epoch0 = epoch0,
+        .stream_epoch1 = epoch1,
     };
 }
 

@@ -560,6 +560,8 @@ private:
     struct UniformSlice {
         DAddr device_addr{};
         u64 tick = (std::numeric_limits<u64>::max)();
+        u64 stream_epoch0{};
+        u64 stream_epoch1{};
         VkBuffer buffer{};
         VkDeviceAddress buffer_address{};
         u32 offset{};
@@ -592,23 +594,32 @@ private:
 public:
     /// EDEN_NX2_UBO_KEEP: the slice this stage slot's last bind used, when that bind read
     /// [device_addr, device_addr + size) while the sync serial was `sync_serial` and the slice
-    /// still holds what it streamed then in this tick. Null otherwise (and while staged).
-    [[nodiscard]] const UniformSlice* KeptUniform(size_t stage, u32 index, DAddr device_addr,
-                                                  u32 size, u64 sync_serial) const;
+    /// still holds what it streamed then in this tick or an unrecycled stream region. Null
+    /// otherwise (and while staged).
+    [[nodiscard]] UniformSlice* KeptUniform(size_t stage, u32 index, DAddr device_addr, u32 size,
+                                            u64 sync_serial);
     /// The buffer cache's write count when the slot's last bind read guest memory.
     [[nodiscard]] u64 KeptUniformWrites(size_t stage, u32 index) const {
         return stage_uniforms[stage][index].keep_writes;
     }
     /// Binds a KeptUniform slice again; `writes` is the write count it is now known to hold for.
-    void BindKeptUniform(size_t stage, u32 index, const UniformSlice& slice, u32 size, u64 writes);
+    void BindKeptUniform(size_t stage, u32 index, UniformSlice& slice, u32 size, u64 writes);
 
 private:
-    /// A slice streamed in this tick whose bytes start with `bytes` (`size` of them), to bind
-    /// instead of streaming a new one, or null. `slice` is the range's slot in uniform_slices.
-    [[nodiscard]] const UniformSlice* FindUniformSlice(size_t stage, u32 index,
-                                                       const UniformSlice& slice,
-                                                       DAddr device_addr, const u8* bytes,
-                                                       u32 size);
+    [[nodiscard]] bool UniformSliceReusable(const UniformSlice& slice, u64 tick) const noexcept {
+        if (slice.tick == tick) {
+            return true;
+        }
+        return slice.stream_epoch0 != 0 &&
+               staging_pool.IsStreamRangeReusable(slice.offset, slice.size, slice.stream_epoch0,
+                                                  slice.stream_epoch1);
+    }
+
+    /// A slice streamed in this tick or an unrecycled stream region whose bytes start with `bytes`
+    /// (`size` of them), to bind instead of streaming a new one, or null. `slice` is the range's
+    /// slot in uniform_slices.
+    [[nodiscard]] UniformSlice* FindUniformSlice(size_t stage, u32 index, UniformSlice& slice,
+                                                 DAddr device_addr, const u8* bytes, u32 size);
 
     /// Remembers `slice` as the one the stage's slot was bound to (EDEN_NX2_UBO_STAGE).
     void NoteStageUniform(size_t stage, u32 index, const UniformSlice& slice);
@@ -641,6 +652,15 @@ private:
     void* record_owner_context{};
     std::array<u64, static_cast<size_t>(StageJoin::Count)> stage_joins{};
 };
+
+inline void Buffer::MarkUsage(u64 offset, u64 size) noexcept {
+    tracker.Track(offset, size);
+    last_usage_tick = owner->UsageStamp();
+}
+
+inline void Buffer::StampUsage() noexcept {
+    last_usage_tick = owner->UsageStamp();
+}
 
 /// Cut c (C7): records the vertex and index binds of `slots` (a mirrored packet's geometry slots,
 /// PacketGeometry's layout: what was bound, the null buffer substituted) straight to `scheduler`,

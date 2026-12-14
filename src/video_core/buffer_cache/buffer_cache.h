@@ -2165,6 +2165,45 @@ void BufferCache<P>::BindHostVertexBuffers() {
         if (Nx2Profile::Enabled()) {
             NoteVertexStreams(enabled_mask);
         }
+        static_assert(Dirty::VertexBuffer0 < 64 &&
+                      Dirty::VertexBuffer0 + NUM_VERTEX_BUFFERS <= 64);
+        u64 flags_w0{};
+        std::memcpy(&flags_w0, &flags, sizeof(u64));
+        const u32 dirty_vb_mask = static_cast<u32>(flags_w0 >> Dirty::VertexBuffer0);
+        const bool verify_light_sync =
+            (plain_light_draw && Nx2LightSyncSkip() == 2) ||
+            (uniform_light_draw && Nx2UniformSyncSkip() == 2);
+        const u64 ext_cpu_serial = memory_tracker.ExternalCpuDirtySerial();
+        const u64 tracked_write_serial = memory_tracker.TrackedWriteSerial();
+        const u64 gpu_serial = memory_tracker.GpuDirtySerial();
+        if (!verify_light_sync && (dirty_vb_mask & enabled_mask) == 0 &&
+            vertex_bind_fast_check.valid && vertex_bind_fast_check.engine == maxwell3d &&
+            vertex_bind_fast_check.channel == channel_state &&
+            vertex_bind_fast_check.enabled_mask == enabled_mask &&
+            vertex_bind_fast_check.vertex_serial == vertex_buffers_serial &&
+            vertex_bind_fast_check.layout_epoch == buffer_layout_epoch &&
+            vertex_bind_fast_check.ext_cpu_serial == ext_cpu_serial &&
+            vertex_bind_fast_check.gpu_serial == gpu_serial &&
+            vertex_bind_fast_check.frame_tick == frame_tick) {
+            if (vertex_bind_fast_check.tracked_write_serial == tracked_write_serial) {
+                return;
+            }
+            bool all_clean = true;
+            for (u32 m = enabled_mask; m != 0; m &= m - 1) {
+                const u32 idx = static_cast<u32>(std::countr_zero(m));
+                const Binding& binding = Nx2VertexFast() ? v_buffer[idx] : VertexBufferSlot(idx);
+                if (!memory_tracker.CleanSince(ext_cpu_serial,
+                                               vertex_bind_fast_check.tracked_write_serial,
+                                               binding.device_addr, binding.size)) {
+                    all_clean = false;
+                    break;
+                }
+            }
+            if (all_clean) {
+                vertex_bind_fast_check.tracked_write_serial = tracked_write_serial;
+                return;
+            }
+        }
         HostBindings<Buffer> bindings{};
         u32 last_index = (std::numeric_limits<u32>::max)();
         // EDEN_NX2_GPU_PROFILE: clean streams of a plain light draw skipped, checked instead
@@ -2264,6 +2303,18 @@ void BufferCache<P>::BindHostVertexBuffers() {
             last_index = index;
         }
         flush_bindings();
+        vertex_bind_fast_check = {
+            .engine = maxwell3d,
+            .channel = channel_state,
+            .enabled_mask = enabled_vertex_buffers_mask,
+            .vertex_serial = vertex_buffers_serial,
+            .layout_epoch = buffer_layout_epoch,
+            .ext_cpu_serial = memory_tracker.ExternalCpuDirtySerial(),
+            .tracked_write_serial = memory_tracker.TrackedWriteSerial(),
+            .gpu_serial = memory_tracker.GpuDirtySerial(),
+            .frame_tick = frame_tick,
+            .valid = true,
+        };
         if (Nx2Profile::Enabled()) {
             vertex_note.sync_skipped = sync_skipped;
             vertex_note.sync_would_skip = sync_would_skip;
@@ -2435,7 +2486,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                 const u64 sync_serial = Common::Nx2SyncSerial::Get();
                 const u64 writes = uniform_write_log.count;
                 if (keep_mode != 0) {
-                    const auto* const kept =
+                    auto* const kept =
                         runtime.KeptUniform(stage, index, device_addr, size, sync_serial);
                     if (kept != nullptr &&
                         !UniformWrittenSince(runtime.KeptUniformWrites(stage, index), device_addr,
@@ -3895,6 +3946,7 @@ bool BufferCache<P>::InlineMemory(DAddr dest_address, size_t copy_size,
 template <class P>
 void BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                                 std::span<const u8> inlined_buffer) {
+    memory_tracker.NoteTrackedWrite(dest_address, copy_size);
     ClearDownload(dest_address, copy_size);
     gpu_modified_ranges.Subtract(dest_address, copy_size);
     ++written_state_epoch;

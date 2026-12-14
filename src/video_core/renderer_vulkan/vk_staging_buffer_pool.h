@@ -11,6 +11,7 @@
 #include <limits>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 #include "common/common_types.h"
@@ -31,11 +32,14 @@ struct StagingBufferRef {
     MemoryUsage usage;
     u32 log2_level;
     u64 index;
+    u64 stream_epoch0{};
+    u64 stream_epoch1{};
 };
 
 class StagingBufferPool {
 public:
     static constexpr size_t NUM_SYNCS = 16;
+    static constexpr size_t MAX_REUSE_REGION_LAG = 4;
 
     explicit StagingBufferPool(const Device& device, MemoryAllocator& memory_allocator,
                                Scheduler& scheduler);
@@ -47,6 +51,15 @@ public:
     [[nodiscard]] VkBuffer StreamBuf() const noexcept {
         return *stream_buffer;
     }
+
+    /// True when [offset, offset + size) in the stream buffer has not been recycled since
+    /// (epoch0, epoch1) and sits close enough behind the cursor that extending its sync tick
+    /// will not pin a wrapping region.
+    [[nodiscard]] bool IsStreamRangeReusable(VkDeviceSize offset, size_t size, u64 epoch0,
+                                             u64 epoch1) const noexcept;
+
+    /// Extends the lifetime of [offset, offset + size) in the stream buffer to the current tick.
+    void TouchStreamRange(VkDeviceSize offset, size_t size) noexcept;
 
     /// The host bytes of an upload range handed out (the stream buffer or an upload staging
     /// buffer), by buffer and offset or by device address; empty if none holds it. Slow:
@@ -119,6 +132,14 @@ private:
     size_t Region(size_t iter) const noexcept {
         return iter / region_size;
     }
+    [[nodiscard]] std::pair<u64, u64> StreamRegionEpochs(size_t offset, size_t size) const noexcept {
+        if (size == 0 || offset + size > stream_buffer_size) {
+            return {0, 0};
+        }
+        const size_t r0 = Region(offset);
+        const size_t r1 = Region(offset + size - 1);
+        return {region_epochs[r0], region_epochs[r1]};
+    }
 
     const Device& device;
     MemoryAllocator& memory_allocator;
@@ -134,6 +155,7 @@ private:
     size_t used_iterator = 0;
     size_t free_iterator = 0;
     std::array<u64, NUM_SYNCS> sync_ticks{};
+    std::array<u64, NUM_SYNCS> region_epochs{};
 
     StagingBuffersCache device_local_cache;
     StagingBuffersCache upload_cache;

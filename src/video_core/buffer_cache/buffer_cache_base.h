@@ -929,6 +929,18 @@ private:
     u32 enabled_vertex_buffers_mask = 0;
     u64 vertex_buffers_serial = 0;
     std::array<Binding, 32> v_buffer{};
+    struct VertexBindFastCheck {
+        const Tegra::Engines::Maxwell3D* engine{};
+        const BufferCacheChannelInfo* channel{};
+        u32 enabled_mask{};
+        u64 vertex_serial{};
+        u64 layout_epoch{};
+        u64 ext_cpu_serial{};
+        u64 tracked_write_serial{};
+        u64 gpu_serial{};
+        u64 frame_tick{};
+        bool valid{};
+    } vertex_bind_fast_check{};
 
     /// EDEN_NX2_VERTEX_SKIP (UpdateVertexBuffer): vertex stream address ranges and what they
     /// resolved to, direct-mapped by address. An entry holds while its memory manager's page

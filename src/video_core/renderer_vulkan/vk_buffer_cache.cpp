@@ -153,15 +153,6 @@ Buffer::~Buffer() {
     }
 }
 
-void Buffer::MarkUsage(u64 offset, u64 size) noexcept {
-    tracker.Track(offset, size);
-    last_usage_tick = owner->UsageStamp();
-}
-
-void Buffer::StampUsage() noexcept {
-    last_usage_tick = owner->UsageStamp();
-}
-
 VkBufferView Buffer::View(u32 offset, u32 size, VideoCore::Surface::PixelFormat format) {
     if (!device) {
         // Null buffer supported, return a null descriptor
@@ -540,35 +531,34 @@ u32 BufferCacheRuntime::GetUniformBufferAlignment() const {
     return static_cast<u32>(device.GetUniformBufferAlignment());
 }
 
-const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
-    size_t stage, u32 index, const UniformSlice& slice, DAddr device_addr, const u8* bytes,
-    u32 size) {
+BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
+    size_t stage, u32 index, UniformSlice& slice, DAddr device_addr, const u8* bytes, u32 size) {
     const u64 tick = scheduler.CurrentTick();
     if (!UniformStageEnabled()) {
-        if (slice.tick == tick && slice.device_addr == device_addr && slice.size == size &&
-            std::memcmp(slice.bytes.data(), bytes, size) == 0) {
+        if (UniformSliceReusable(slice, tick) && slice.device_addr == device_addr &&
+            slice.size == size && std::memcmp(slice.bytes.data(), bytes, size) == 0) {
             return &slice;
         }
         return nullptr;
     }
     // EDEN_NX2_UBO_STAGE: the stage slot's last slice, whatever range it was streamed for, then
-    // the range's own. Either was streamed in this tick (its region stays until the host GPU
-    // passed the tick, as for any reused slice; the serial tells it was not streamed again
-    // since) and its record holds the bytes copied into it. Its first `size` bytes are the
-    // guest's, so `size` bytes bound at its offset give the shader what a new slice would.
+    // the range's own. Either was streamed in this tick or an unrecycled stream region (and its
+    // serial tells it was not streamed again since) and its record holds the bytes copied into it.
+    // Its first `size` bytes are the guest's, so `size` bytes bound at its offset give the shader
+    // what a new slice would.
     // uniform_stage_reuses counts the binds EDEN_NX2_UBO_REUSE alone would have streamed.
     const auto plain_match = [&] {
-        return slice.tick == tick && slice.device_addr == device_addr && slice.size == size &&
-               std::memcmp(slice.bytes.data(), bytes, size) == 0;
+        return UniformSliceReusable(slice, tick) && slice.device_addr == device_addr &&
+               slice.size == size && std::memcmp(slice.bytes.data(), bytes, size) == 0;
     };
     // Set when the stage slot's slice is this range's and its bytes differ: the range's own
     // check would compare the same bytes again.
     bool slice_differs = false;
     if (size != 0 && stage < UNIFORM_STAGES && index < UNIFORM_STAGE_SLOTS) {
         const StageUniform& last = stage_uniforms[stage][index];
-        const UniformSlice& candidate = uniform_slices[last.slot];
-        if (last.serial != 0 && candidate.serial == last.serial && candidate.tick == tick &&
-            candidate.size >= size) {
+        UniformSlice& candidate = uniform_slices[last.slot];
+        if (last.serial != 0 && candidate.serial == last.serial &&
+            UniformSliceReusable(candidate, tick) && candidate.size >= size) {
             if (std::memcmp(candidate.bytes.data(), bytes, size) == 0) {
                 if ((&candidate != &slice || candidate.device_addr != device_addr ||
                      candidate.size != size) &&
@@ -582,7 +572,7 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
             slice_differs = &candidate == &slice;
         }
     }
-    if (!slice_differs && slice.tick == tick && slice.device_addr == device_addr &&
+    if (!slice_differs && UniformSliceReusable(slice, tick) && slice.device_addr == device_addr &&
         slice.size >= size && std::memcmp(slice.bytes.data(), bytes, size) == 0) {
         if (slice.size != size) {
             ++uniform_stage_reuses;
@@ -602,10 +592,9 @@ void BufferCacheRuntime::NoteStageUniform(size_t stage, u32 index, const Uniform
     }
 }
 
-const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::KeptUniform(size_t stage, u32 index,
-                                                                         DAddr device_addr,
-                                                                         u32 size,
-                                                                         u64 sync_serial) const {
+BufferCacheRuntime::UniformSlice* BufferCacheRuntime::KeptUniform(size_t stage, u32 index,
+                                                                  DAddr device_addr, u32 size,
+                                                                  u64 sync_serial) {
     if (staged || size == 0 || stage >= UNIFORM_STAGES || index >= UNIFORM_STAGE_SLOTS) {
         return nullptr;
     }
@@ -614,15 +603,21 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::KeptUniform(size_t s
         last.keep_size != size) {
         return nullptr;
     }
-    const UniformSlice& slice = uniform_slices[last.slot];
-    if (slice.serial != last.serial || slice.tick != scheduler.CurrentTick() || slice.size < size) {
+    UniformSlice& slice = uniform_slices[last.slot];
+    const u64 tick = scheduler.CurrentTick();
+    if (slice.serial != last.serial || !UniformSliceReusable(slice, tick) || slice.size < size) {
         return nullptr;
     }
     return &slice;
 }
 
-void BufferCacheRuntime::BindKeptUniform(size_t stage, u32 index, const UniformSlice& slice,
-                                         u32 size, u64 writes) {
+void BufferCacheRuntime::BindKeptUniform(size_t stage, u32 index, UniformSlice& slice, u32 size,
+                                         u64 writes) {
+    const u64 tick = scheduler.CurrentTick();
+    if (slice.tick != tick && slice.stream_epoch0 != 0) {
+        staging_pool.TouchStreamRange(slice.offset, slice.size);
+        slice.tick = tick;
+    }
     guest_descriptor_queue.AddBuffer(slice.buffer, slice.buffer_address, slice.offset, size);
     stage_uniforms[stage][index].keep_writes = writes;
 }
@@ -645,16 +640,19 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, D
         return BindMappedUniformBufferReuseStaged(stage, index, device_addr,
                                                   uniform_reuse_scratch.data(), size, true);
     }
-    // A slice is reused only in the tick that streamed it: the stream buffer hands a range out
-    // again once the host GPU passed the tick its region was stamped with (at least the tick it
-    // was requested in, StagingBufferPool::GetStreamBuffer), staging buffers once IsFree(tick);
-    // draws of one tick go into the same submission. Uniform buffers start on 256-byte
-    // boundaries.
+    // A slice is reused in the tick that streamed it or across submits while its stream buffer
+    // regions remain unrecycled and within MAX_REUSE_REGION_LAG of the cursor (extending their
+    // sync tick on cross-submit reuse). Uniform buffers start on 256-byte boundaries.
     UniformSlice& slice =
         uniform_slices[((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> (64 - UNIFORM_SLICE_BITS)];
     const u8* const bytes = uniform_reuse_scratch.data();
-    if (const UniformSlice* const found =
+    if (UniformSlice* const found =
             FindUniformSlice(stage, index, slice, device_addr, bytes, size)) {
+        const u64 tick = scheduler.CurrentTick();
+        if (found->tick != tick && found->stream_epoch0 != 0) {
+            staging_pool.TouchStreamRange(found->offset, found->size);
+            found->tick = tick;
+        }
         guest_descriptor_queue.AddBuffer(found->buffer, found->buffer_address, found->offset,
                                          size);
         NoteStageUniform(stage, index, *found);
@@ -668,6 +666,8 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, D
     slice.bytes.swap(uniform_reuse_scratch);
     slice.device_addr = device_addr;
     slice.tick = scheduler.CurrentTick();
+    slice.stream_epoch0 = ref.stream_epoch0;
+    slice.stream_epoch1 = ref.stream_epoch1;
     slice.buffer = ref.buffer;
     slice.buffer_address = ref.device_address;
     slice.offset = static_cast<u32>(ref.offset);
@@ -689,8 +689,13 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuseFrom(size_t stage, u32 inde
     }
     UniformSlice& slice =
         uniform_slices[((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> (64 - UNIFORM_SLICE_BITS)];
-    if (const UniformSlice* const found =
+    if (UniformSlice* const found =
             FindUniformSlice(stage, index, slice, device_addr, guest, size)) {
+        const u64 tick = scheduler.CurrentTick();
+        if (found->tick != tick && found->stream_epoch0 != 0) {
+            staging_pool.TouchStreamRange(found->offset, found->size);
+            found->tick = tick;
+        }
         guest_descriptor_queue.AddBuffer(found->buffer, found->buffer_address, found->offset,
                                          size);
         NoteStageUniform(stage, index, *found);
@@ -706,6 +711,8 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuseFrom(size_t stage, u32 inde
     std::memcpy(ref.mapped_span.data(), slice.bytes.data(), size);
     slice.device_addr = device_addr;
     slice.tick = scheduler.CurrentTick();
+    slice.stream_epoch0 = ref.stream_epoch0;
+    slice.stream_epoch1 = ref.stream_epoch1;
     slice.buffer = ref.buffer;
     slice.buffer_address = ref.device_address;
     slice.offset = static_cast<u32>(ref.offset);
