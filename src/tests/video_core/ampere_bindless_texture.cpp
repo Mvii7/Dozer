@@ -138,3 +138,24 @@ TEST_CASE("Ampere: a linked NOINC call ends the capture at its callee's RET", "[
     REQUIRE(end == 3);
     REQUIRE(LowerToMaxwell(std::span{program}.first(4)));
 }
+
+// Instructions from a Super Mario Bros. Wonder Switch 2 Edition log: a shader that samples through
+// texture buffers 2 and 6 was rejected, which skipped its draws.
+TEST_CASE("Ampere: a sample from a second texture buffer loads its handle and lowers to TEX.B",
+          "[video_core]") {
+    const Instruction first{{0x10097b60, 0x51802009 & ~(0x1fU << 22) | (2U << 22), 0x041e01ff, 0x00014200}};
+    const Instruction second{{0x10097b60, 0x51802009, 0x041e01ff, 0x00014200}};
+    const std::array code{first, second, EXIT};
+    const auto lowered = LowerToMaxwell(code);
+    REQUIRE(lowered);
+    REQUIRE(lowered.required_texture_buffer == 2);
+    REQUIRE(Contains(lowered.instructions, "TEX"));
+    REQUIRE(Contains(lowered.instructions, "LDC"));
+    REQUIRE(Contains(lowered.instructions, "TEX_b"));
+}
+
+TEST_CASE("Ampere: a texture size query of the third component lowers to TXQ", "[video_core]") {
+    const auto lowered = Lower({{0x23237b6f, 0x00800800, 0x000004ff, 0x000f4400}});
+    REQUIRE(lowered);
+    REQUIRE(Contains(lowered.instructions, "TXQ"));
+}
