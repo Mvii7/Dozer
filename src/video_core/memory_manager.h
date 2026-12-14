@@ -248,7 +248,7 @@ private:
     [[nodiscard]] const u8* SmallReadPointer(GPUVAddr gpu_addr) const;
     /// Like SmallReadPointer, returning nullptr when the big page is EntryType::Reserved.
     [[nodiscard]] u8* SmallWritePointer(GPUVAddr gpu_addr) const;
-    /// Translates gpu_addr to DAddr through this thread's SmallReadCache (returns 0 on miss/unmapped).
+    /// Translates gpu_addr to DAddr through this thread's SmallReadCache (std::nullopt on miss/unmapped).
     [[nodiscard]] std::optional<DAddr> SmallDevAddress(GPUVAddr gpu_addr) const;
 
     /// EDEN_NX2_DESC_XLAT=2: compares a small read with the page walk, logs a difference.
