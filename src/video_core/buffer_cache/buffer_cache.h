@@ -188,6 +188,14 @@ void BufferCache<P>::TickFrame() {
             read_checks.pop_front();
         }
     }
+    if (frame_tick % 600 == 0 && !uploaded_buffer_ranges.empty()) {
+        if constexpr (requires { device_memory.HintCold(DAddr{}, size_t{}); }) {
+            for (const auto& [address, size] : uploaded_buffer_ranges) {
+                device_memory.HintCold(address, size);
+            }
+        }
+        uploaded_buffer_ranges.clear();
+    }
     ++frame_tick;
     delayed_destruction_ring.Tick();
 
@@ -3862,6 +3870,10 @@ void BufferCache<P>::MappedUploadMemory([[maybe_unused]] Buffer& buffer,
             u8* const src_pointer = staging_pointer.data() + copy.src_offset;
             const DAddr device_addr = buffer.CpuAddr() + copy.dst_offset;
             device_memory.ReadBlockUnsafe(device_addr, src_pointer, copy.size);
+            // Large uploads are mostly geometry the host GPU now has its own copy of.
+            if (copy.size >= (u64{256} << 10)) {
+                uploaded_buffer_ranges.emplace_back(device_addr, copy.size);
+            }
             // Apply the staging offset
             copy.src_offset += upload_staging.offset;
         }

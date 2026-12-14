@@ -9,6 +9,8 @@
 #include <atomic>
 #include <memory>
 #include <optional>
+#include <stop_token>
+#include <utility>
 #include "common/common_funcs.h"
 #include "common/common_types.h"
 
@@ -56,6 +58,19 @@ public:
     /// Clears guest memory being handed out. Memory still zero since it was created (or since its
     /// last full clear) is skipped: clearing it only made the host give every page real memory.
     void ClearBackingRegion(size_t physical_offset, size_t length, u32 fill_value);
+
+    /// Memory written once and read again rarely: its pages leave the working set (backing and,
+    /// when given, its view at virtual_offset), so the OS compresses or pages them out first when
+    /// it needs RAM. The contents stay; using the pages brings them back.
+    void HintCold(size_t physical_offset, size_t length,
+                  std::optional<size_t> virtual_offset) const;
+
+    /// Windows: resident pages of guest memory (backing and its views) that hold only zeros leave
+    /// the working set, like HintCold. Returns {resident bytes looked at, bytes trimmed}.
+    std::pair<size_t, size_t> TrimZeroPages(std::stop_token stop = {}) const;
+
+    /// Bytes ClearBackingRegion has filled with zeros (memset) since start.
+    static u64 ZeroFilledBytes() noexcept;
 
     /// Pages the kernel hands out (cleared or not).
     void MarkUsed(size_t physical_offset, size_t length);

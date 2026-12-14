@@ -580,6 +580,14 @@ void TextureCache<P>::TickFrame() {
     sentenced_image_view.Tick();
     TickAsyncDecode();
     TickAsyncUnswizzle();
+    if (frame_tick % 600 == 0 && !uploaded_ranges.empty()) {
+        if constexpr (requires { device_memory.HintCold(DAddr{}, size_t{}); }) {
+            for (const auto& [address, size] : uploaded_ranges) {
+                device_memory.HintCold(address, size);
+            }
+        }
+        uploaded_ranges.clear();
+    }
 
     runtime.TickFrame();
     if (read_latch_age != 0 && frame_tick % Nx2Reactive::AgeStep(read_latch_age) == 0) [[unlikely]] {
@@ -2092,6 +2100,17 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
                                        staging_start);
         UploadImageContents(image, staging);
         runtime.InsertUploadMemoryBarrier();
+    }
+    constexpr u64 ColdHintMinBytes = u64{64} << 10;
+    if (image.guest_size_bytes >= ColdHintMinBytes &&
+        False(image.flags & ImageFlagBits::GpuModified)) {
+        if (True(image.flags & ImageFlagBits::Sparse)) {
+            ForEachSparseSegment(image, [&](GPUVAddr, DAddr address, size_t size) {
+                uploaded_ranges.emplace_back(address, size);
+            });
+        } else {
+            uploaded_ranges.emplace_back(image.cpu_addr, image.guest_size_bytes);
+        }
     }
 }
 
