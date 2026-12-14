@@ -11,19 +11,22 @@
 
 namespace VideoCore {
 
+/// EDEN_NX2_ASYNC_READBACK: where a read's buffer bytes are: the tick its downloads were
+/// submitted in, and the newest one it lands (newer ones belong to later reads).
+struct ReadPoint {
+    u64 tick{};
+    u64 seq{};
+};
+
 struct RasterizerDownloadArea {
     VAddr start_address;
     VAddr end_address;
     bool preemtive;
     /// A read-trapped buffer flush is among it (EDEN_NX2_READ_TRAP_BUDGET_US counts its wait).
     bool read_trap = false;
-};
-
-/// EDEN_NX2_ASYNC_READBACK: where a read's buffer bytes are: the tick its downloads were
-/// submitted in, and the newest one it lands (newer ones belong to later reads).
-struct ReadPoint {
-    u64 tick;
-    u64 seq;
+    /// Covered by an already-submitted async read-back: OnCPURead waits directly without waking GPU.
+    bool in_flight = false;
+    ReadPoint read_point{};
 };
 
 /// EDEN_NX2_ASYNC_READBACK: read downloads submitted and not yet in guest memory, and the hull of

@@ -19,6 +19,7 @@ add_executable(tests
     common/range_sets.cpp
     common/ring_buffer.cpp
     common/scratch_buffer.cpp
+    common/spin_recursive_mutex.cpp
     common/undefined_fix.cpp
     common/unique_function.cpp
     common/zstd_compression.cpp
@@ -39,6 +40,7 @@ add_executable(tests
     core/nx2_osd_speed.cpp
     core/nx2_perf_settings.cpp
     core/nx2_present_rate.cpp
+    core/nx2_vblank_hz.cpp
     core/nx2_vi2_reply.cpp
     core/nx2_vi2_events.cpp
     core/nx2_video_input_queue.cpp

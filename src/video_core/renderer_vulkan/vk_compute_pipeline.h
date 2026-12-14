@@ -57,11 +57,15 @@ public:
         Skipped, ///< Still compiling, and its outputs keep what the GPU wrote before.
     };
 
-    struct BindState {
+    struct BindHeader {
         const DescriptorUpdateEntry* descriptor_data{};
         VkDeviceSize descriptor_buffer_offset{};
         u32 descriptor_buffer_chunk{};
         bool is_rescaling{};
+    };
+
+    struct BindState {
+        BindHeader header{};
         std::array<u32, NUM_TEXTURE_AND_IMAGE_SCALING_WORDS> rescaling_data{};
     };
 
@@ -75,7 +79,9 @@ public:
 
     /// Records compute pipeline and descriptor binding into `cmdbuf`. Returns false if the
     /// pipeline failed to build.
-    bool RecordBind(vk::CommandBuffer cmdbuf, const BindState& bind, bool bind_descriptor_buffer);
+    bool RecordBind(vk::CommandBuffer cmdbuf, const BindHeader& bind,
+                    const std::array<u32, NUM_TEXTURE_AND_IMAGE_SCALING_WORDS>* rescaling_data,
+                    bool bind_descriptor_buffer);
 
     [[nodiscard]] bool IsBuilt() const noexcept {
         return is_built.load(std::memory_order::relaxed);
@@ -120,11 +126,14 @@ private:
     vk::DescriptorSetLayout descriptor_set_layout;
     bool uses_push_descriptor{false};
     bool uses_descriptor_buffer{false};
+    bool can_memo_textures{false};
     DescriptorBufferLayout descriptor_buffer_layout;
     DescriptorAllocator descriptor_allocator;
     vk::PipelineLayout pipeline_layout;
     vk::DescriptorUpdateTemplate descriptor_update_template;
     vk::Pipeline pipeline;
+
+    VideoCommon::SampledTextureMemo texture_memo;
 
     std::condition_variable build_condvar;
     std::mutex build_mutex;

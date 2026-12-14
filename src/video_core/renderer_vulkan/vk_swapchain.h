@@ -13,6 +13,7 @@
 
 #include "common/common_types.h"
 #include "common/settings_enums.h"
+#include "video_core/renderer_vulkan/nx2_reflex.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace Layout {
@@ -55,7 +56,19 @@ public:
     bool AcquireNextImage(bool may_flush = true);
 
     /// Presents the rendered image to the swapchain.
-    void Present(VkSemaphore render_semaphore);
+    /// `latency_id` is the frame's NVIDIA Reflex present id (0: none).
+    void Present(VkSemaphore render_semaphore, u64 latency_id = 0);
+
+    /// NVIDIA Reflex (nx2_reflex.h): see Latency.
+    u64 BeginLatencyFrame() {
+        return reflex.BeginFrame();
+    }
+    u64 TakeLatencyId() {
+        return reflex.TakeId();
+    }
+    void MarkLatency(u64 id, VkLatencyMarkerNV marker) {
+        reflex.Mark(id, marker);
+    }
 
     /// Returns true when the swapchain needs to be recreated.
     bool NeedsRecreation() const {
@@ -156,6 +169,7 @@ private:
     Scheduler& scheduler;
 
     vk::SwapchainKHR swapchain;
+    Nx2Reflex::Latency reflex;
 
     std::size_t image_count{};
     std::vector<VkImage> images;
