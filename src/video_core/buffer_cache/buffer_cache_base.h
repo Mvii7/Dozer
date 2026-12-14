@@ -1131,6 +1131,24 @@ public:
         return sync_downloads_in_flight.load(std::memory_order_acquire) == 0;
     }
 
+    /// Expands [page_start, page_end) across contiguous GPU-modified buffer pages (up to 64 KiB)
+    /// so sequential guest CPU reads of a multi-page GPU-written buffer download in one round-trip
+    /// instead of trapping page by page. Caller holds buffer_cache.mutex.
+    void CoalesceGpuModifiedPages(DAddr& page_start, DAddr& page_end) {
+        constexpr u64 max_bytes = 16 * Core::DEVICE_PAGESIZE;
+        if (page_end <= page_start || (page_end - page_start) >= max_bytes) {
+            return;
+        }
+        while ((page_end - page_start) < max_bytes &&
+               IsRegionGpuModified(page_end, Core::DEVICE_PAGESIZE)) {
+            page_end += Core::DEVICE_PAGESIZE;
+        }
+        while ((page_end - page_start) < max_bytes && page_start >= Core::DEVICE_PAGESIZE &&
+               IsRegionGpuModified(page_start - Core::DEVICE_PAGESIZE, Core::DEVICE_PAGESIZE)) {
+            page_start -= Core::DEVICE_PAGESIZE;
+        }
+    }
+
 private:
     /// EDEN_NX2_RX_NO_COPYBACK (diagnostic: no CPU-read page, no copy back)
     const bool no_copy_back = Nx2Reactive::NoCopyBack();

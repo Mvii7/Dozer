@@ -2966,6 +2966,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         }
         if (True(overlap.flags & ImageFlagBits::GpuModified)) {
             new_image.flags |= ImageFlagBits::GpuModified;
+            MarkImageGpuModifiedPages(new_image);
             ArmImageReadTraps(new_image);
             const auto& resolution = Settings::values.resolution_info;
             const SubresourceBase base = new_image.TryFindBase(overlap.gpu_addr).value();
@@ -3510,16 +3511,24 @@ void TextureCache<P>::RegisterImage(ImageId image_id) {
         auto map_id =
             slot_map_views.insert(image.gpu_addr, image.cpu_addr, image.guest_size_bytes, image_id);
         page_filter.Mark(image.cpu_addr, image.guest_size_bytes);
+        if (True(image.flags & ImageFlagBits::GpuModified)) {
+            gpu_modified_page_filter.Mark(image.cpu_addr, image.guest_size_bytes);
+        }
         ForEachCPUPage(image.cpu_addr, image.guest_size_bytes,
                        [this, map_id](u64 page) { page_table[page].push_back(map_id); });
         image.map_view_id = map_id;
         return;
     }
+    const bool gpu_mod = True(image.flags & ImageFlagBits::GpuModified);
     boost::container::small_vector<ImageViewId, 16> sparse_maps;
     ForEachSparseSegment(
-        image, [this, image_id, &sparse_maps](GPUVAddr gpu_addr, DAddr cpu_addr, size_t size) {
+        image, [this, image_id, gpu_mod, &sparse_maps](GPUVAddr gpu_addr, DAddr cpu_addr,
+                                                       size_t size) {
             auto map_id = slot_map_views.insert(gpu_addr, cpu_addr, size, image_id);
             page_filter.Mark(cpu_addr, size);
+            if (gpu_mod) {
+                gpu_modified_page_filter.Mark(cpu_addr, size);
+            }
             ForEachCPUPage(cpu_addr, size,
                            [this, map_id](u64 page) { page_table[page].push_back(map_id); });
             sparse_maps.push_back(map_id);
@@ -3645,6 +3654,7 @@ void TextureCache<P>::TrackImage(ImageBase& image, ImageId image_id) {
             page_filter.Mark(image.cpu_addr, image.guest_size_bytes);
             device_memory.UpdatePagesCachedCount(image.cpu_addr, image.guest_size_bytes, 1);
             if (True(image.flags & ImageFlagBits::GpuModified)) {
+                gpu_modified_page_filter.Mark(image.cpu_addr, image.guest_size_bytes);
                 ArmReadTraps(image.cpu_addr, image.guest_size_bytes);
             }
         }
@@ -3661,6 +3671,7 @@ void TextureCache<P>::TrackImage(ImageBase& image, ImageId image_id) {
             page_filter.Mark(cpu_addr, size);
             device_memory.UpdatePagesCachedCount(cpu_addr, size, 1);
             if (True(image.flags & ImageFlagBits::GpuModified)) {
+                gpu_modified_page_filter.Mark(cpu_addr, size);
                 ArmReadTraps(cpu_addr, size);
             }
         }
@@ -3672,6 +3683,7 @@ void TextureCache<P>::TrackImage(ImageBase& image, ImageId image_id) {
                              page_filter.Mark(cpu_addr, size);
                              device_memory.UpdatePagesCachedCount(cpu_addr, size, 1);
                              if (gpu_mod) {
+                                 gpu_modified_page_filter.Mark(cpu_addr, size);
                                  ArmReadTraps(cpu_addr, size);
                              }
                          });
@@ -4064,6 +4076,9 @@ template <class P>
 void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     const bool was_modified = True(image.flags & ImageFlagBits::GpuModified);
     image.flags |= ImageFlagBits::GpuModified;
+    if (!was_modified) {
+        MarkImageGpuModifiedPages(image);
+    }
     if (!was_modified || image.info.forced_flushed) {
         ArmImageReadTraps(image);
     }
@@ -4150,6 +4165,7 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     }
     if (any_modified) {
         image.flags |= ImageFlagBits::GpuModified;
+        MarkImageGpuModifiedPages(image);
         ArmImageReadTraps(image);
         if (Nx2Stages::GpuPages().Live() && !image.nx2_pages_set) [[unlikely]] {
             Nx2MarkImagePages(image, [&](auto&& func) { ForEachSparseSegment(image, func); });
