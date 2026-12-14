@@ -336,51 +336,16 @@ bool MemoryManager::CanCacheHostPages() const noexcept {
 }
 
 std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr gpu_addr) const {
-    if (!IsWithinGPUAddressRange(gpu_addr)) {
+    if (!IsWithinGPUAddressRange(gpu_addr)) [[unlikely]] {
         return std::nullopt;
     }
-    const bool use_tlb = DescXlatMode() != 0;
-    struct alignas(32) PageTlbEntry {
-        u64 owner_id{};
-        u64 epoch{};
-        u64 page{};
-        DAddr dev_base{};
-    };
-    static constexpr std::size_t BigTlbSize = 128;
-    static constexpr std::size_t SmallTlbSize = 256;
-    thread_local std::array<PageTlbEntry, BigTlbSize> big_tlb{};
-    thread_local std::array<PageTlbEntry, SmallTlbSize> small_tlb{};
-
-    const u64 owner_id = unique_identifier + 1;
-    const u64 epoch = use_tlb ? mapping_epoch.load(std::memory_order_acquire) : 0;
-    const u64 big_page = gpu_addr >> big_page_bits;
-    PageTlbEntry& big_slot =
-        big_tlb[static_cast<std::size_t>((big_page ^ (big_page >> 7)) & (BigTlbSize - 1))];
-    if (use_tlb && big_slot.owner_id == owner_id && big_slot.epoch == epoch &&
-        big_slot.page == big_page) {
-        return big_slot.dev_base + (gpu_addr & big_page_mask);
-    }
-    const u64 small_page = gpu_addr >> page_bits;
-    PageTlbEntry& small_slot =
-        small_tlb[static_cast<std::size_t>((small_page ^ (small_page >> 8)) & (SmallTlbSize - 1))];
-    if (use_tlb && small_slot.owner_id == owner_id && small_slot.epoch == epoch &&
-        small_slot.page == small_page) {
-        return small_slot.dev_base + (gpu_addr & page_mask);
-    }
-    if (GetEntry(gpu_addr, true) != EntryType::Mapped) {
-        if (GetEntry(gpu_addr, false) != EntryType::Mapped) {
+    if (GetEntry(gpu_addr, true) != EntryType::Mapped) [[unlikely]] {
+        if (GetEntry(gpu_addr, false) != EntryType::Mapped)
             return std::nullopt;
-        }
         const DAddr dev_addr_base = DAddr(page_table[PageEntryIndex(gpu_addr, false)]) << cpu_page_bits;
-        if (use_tlb && mapping_epoch.load(std::memory_order_acquire) == epoch) {
-            small_slot = PageTlbEntry{owner_id, epoch, small_page, dev_addr_base};
-        }
         return dev_addr_base + (gpu_addr & page_mask);
     }
     const DAddr dev_addr_base = DAddr(big_page_table_dev[PageEntryIndex(gpu_addr, true)]) << cpu_page_bits;
-    if (use_tlb && mapping_epoch.load(std::memory_order_acquire) == epoch) {
-        big_slot = PageTlbEntry{owner_id, epoch, big_page, dev_addr_base};
-    }
     return dev_addr_base + (gpu_addr & big_page_mask);
 }
 
