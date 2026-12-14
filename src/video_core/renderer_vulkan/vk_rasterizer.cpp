@@ -2456,8 +2456,6 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
     }
     const DAddr page_start = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
     const DAddr page_end = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE);
-    DAddr flush_start = page_start;
-    DAddr flush_end = page_end;
     // EDEN_NX2_FLUSH_FIRST_READ: newly noted pages the GPU wrote are flushed once (nx2_reactive_flush.h)
     bool flush_buffer = false;
     bool read_trap = false;
@@ -2541,9 +2539,6 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                 }
             }
         }
-        if (flush_buffer && !in_flight_point && !AsyncReadback::Verify()) {
-            buffer_cache.CoalesceGpuModifiedPages(flush_start, flush_end);
-        }
         if (AsyncReadback::Verify() && !flush_buffer &&
             buffer_cache.EarlyLandedIn(page_start, page_end - page_start)) [[unlikely]] {
             // A read early downloads served: flushed anyway, so its bytes are checked.
@@ -2555,8 +2550,8 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                                     : MayHoldGpuModifiedImages(addr, size);
     if (!check_textures) {
         // No GPU-modified image was ever registered here: the texture cache has no area to give.
-        auto area = VideoCommon::Nx2Reactive::CombineFlushArea(std::nullopt, flush_start,
-                                                               flush_end, flush_buffer);
+        auto area = VideoCommon::Nx2Reactive::CombineFlushArea(std::nullopt, page_start,
+                                                               page_end, flush_buffer);
         area.read_trap = read_trap;
         if (in_flight_point) {
             area.in_flight = true;
@@ -2572,8 +2567,8 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                                      Common::Nx2Reactive::MicrosecondsSince(lock_ns));
         }
         const auto texture_area = texture_cache.GetFlushArea(addr, size);
-        auto area = VideoCommon::Nx2Reactive::CombineFlushArea(texture_area, flush_start,
-                                                               flush_end, flush_buffer);
+        auto area = VideoCommon::Nx2Reactive::CombineFlushArea(texture_area, page_start,
+                                                               page_end, flush_buffer);
         area.read_trap = read_trap;
         if (in_flight_point && (!texture_area || texture_area->preemtive)) {
             area.in_flight = true;
