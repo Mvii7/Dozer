@@ -73,7 +73,7 @@ struct Switches {
     bool fg_timed = true;          ///< EDEN_NX2_FG_TIMED=1
     bool osd = false;              ///< EDEN_NX2_OSD=1, off until ticked
     bool safe_off = false;         ///< the per-draw shortcuts Dozer keeps on set to 0 (SafeOff)
-    bool rt_fit = false;           ///< EDEN_NX2_RX_RT_FIT=3, for Reactive Flushing
+    bool rt_fit = true;            ///< EDEN_NX2_RX_RT_FIT=3
     // Game-specific: Apply leaves these as they are.
     bool dk_dyn = true;            ///< EDEN_NX2_DK_DYN=1, Bananza only
     bool mkw_dyn = true;           ///< EDEN_NX2_MKW_DYN=1, Mario Kart World only
@@ -107,6 +107,7 @@ constexpr Switches AllOff() {
         .fg_timed = false,
         .osd = false,
         .safe_off = true,
+        .rt_fit = false,
         .dk_foliage = FoliageHigh,
         .dk_reflections = ReflectionsHigh,
         .dk_shadow = ShadowVeryHigh,
@@ -114,12 +115,11 @@ constexpr Switches AllOff() {
 }
 
 /// The boxes `setup` fills in, over `current`: the dynamic frame rate boxes are always `current`'s.
-/// Experimental is Default with read traps off and RX_RT_FIT=3.
+/// Experimental is Default with read traps off.
 constexpr Switches Apply(Setup setup, const Switches& current) {
     Switches switches = setup == Setup::Safe ? AllOff() : Performance();
     if (setup == Setup::Experimental) {
         switches.read_traps = false;
-        switches.rt_fit = true;
     }
     switches.dk_dyn = current.dk_dyn;
     switches.mkw_dyn = current.mkw_dyn;
@@ -279,10 +279,10 @@ void SaveOverrides(const Overrides& overrides, Write&& write) {
     write("bananza_foliage", overrides.dk_foliage.value_or(-1));
     write("bananza_foliage_off", -1);
 }
-/// The barrier feedback loops setting (Graphics > Advanced) a setup asks for: on for Experimental,
-/// which needs it (start-reactive-experimental.bat sets both); none for the others.
+/// The barrier feedback loops setting (Graphics > Advanced) a setup asks for: on for Default and
+/// Experimental, which need it for RX_RT_FIT=3; none for Safe.
 constexpr std::optional<bool> BarrierFeedbackLoops(Setup setup) {
-    if (setup == Setup::Experimental) {
+    if (setup == Setup::Default || setup == Setup::Experimental) {
         return true;
     }
     return std::nullopt;
@@ -302,17 +302,26 @@ constexpr std::optional<bool> ReactiveFlushing(Setup setup) {
     return std::nullopt;
 }
 
-/// What qt-config.ini's [Anka] group is written as: 0 (none) is a file from before the preset went
-/// away, whose "preset" is read once (Load) and carried over as boxes.
-inline constexpr int FormatVersion = 1;
+/// What qt-config.ini's [Anka] group is written as:
+/// - 0 (none): from before the presets went away, whose "preset" is carried over as boxes.
+/// - 1 (0.2.9): Default had rt_fit off; upgraded once to enable rt_fit (EDEN_NX2_RX_RT_FIT=3).
+/// - 2 (0.2.10): Default has rt_fit on (with barrier_feedback_loops on).
+inline constexpr int LegacyPresetVersion = 1;
+inline constexpr int FormatVersion = 2;
+
+/// Whether a loaded config should ensure Barrier Feedback Loops is on for rt_fit: on a first
+/// start, or once when upgrading an older (non-Safe) config to FormatVersion 2.
+constexpr bool NeedsRtFitUpgrade(int stored_version, bool first_start, const Switches& switches) {
+    return first_start || (stored_version < FormatVersion && !switches.safe_off);
+}
 
 /// Reads every setting through `read(key, default)` and the version and an older preset through
-/// `read_int(key, default)`; missing keys give the first start's (Performance). A file from before
-/// the preset went away gets the boxes its preset set: Safe the shortcuts off, Experimental
-/// RX_RT_FIT=3.
+/// `read_int(key, default)`; missing keys give the first start's (Performance). Older non-Safe
+/// files (version < FormatVersion) are upgraded once to enable rt_fit.
 template <typename Read, typename ReadInt>
 Switches Load(Read&& read, ReadInt&& read_int) {
-    const bool legacy = read_int("version", 0) < FormatVersion;
+    const int stored_version = read_int("version", 0);
+    const bool legacy = stored_version < LegacyPresetVersion;
     const int preset = legacy ? read_int("preset", LegacyPreset::Performance) : -1;
     // read_traps was added after the other boxes: a file without the key keeps the preset's own
     // value (read traps: Performance and Quality on, Experimental and Safe off) instead of being
@@ -321,8 +330,14 @@ Switches Load(Read&& read, ReadInt&& read_int) {
     const bool preset_traps = preset != LegacyPreset::Reactive && preset != LegacyPreset::Safe;
     Switches switches{};
     for (const Key& key : Keys) {
-        const bool by_preset = key.name == "read_traps";
-        const bool fallback = by_preset && legacy ? preset_traps : Performance().*key.field;
+        bool fallback = Performance().*key.field;
+        if (legacy) {
+            if (key.name == "read_traps") {
+                fallback = preset_traps;
+            } else if (key.name == "rt_fit") {
+                fallback = preset != LegacyPreset::Safe;
+            }
+        }
         switches.*key.field = read(key.name, fallback);
     }
     for (const Key& key : GameKeys) {
@@ -335,6 +350,11 @@ Switches Load(Read&& read, ReadInt&& read_int) {
         // The boxes were stored with the preset; what it set besides them was not
         switches.safe_off = switches.safe_off || preset == LegacyPreset::Safe;
         switches.rt_fit = switches.rt_fit || preset == LegacyPreset::Reactive;
+    }
+    // Existing non-Safe configs from before 0.2.10 (e.g. copied user/ folder) pick up rt_fit once;
+    // once saved with version=2, user edits are preserved.
+    if (stored_version < FormatVersion && !switches.safe_off) {
+        switches.rt_fit = true;
     }
     return switches;
 }
@@ -505,6 +525,9 @@ inline std::vector<Var> Wanted(const Switches& switches, Game game) {
     if (switches.fg_timed) {
         vars.push_back({"EDEN_NX2_FG_TIMED", "1"});
     }
+    if (switches.rt_fit) {
+        vars.push_back({"EDEN_NX2_RX_RT_FIT", "3"});
+    }
     if (switches.osd) {
         vars.push_back({"EDEN_NX2_OSD", "1"});
     }
@@ -544,9 +567,6 @@ inline std::vector<Var> Wanted(const Switches& switches, Game game) {
     // On by default (unset). Off is the only value the program sets.
     if (!switches.read_traps) {
         vars.push_back({"EDEN_NX2_READ_TRAPS", "0"});
-    }
-    if (switches.rt_fit) {
-        vars.push_back({"EDEN_NX2_RX_RT_FIT", "3"});
     }
     if (switches.safe_off) {
         for (const std::string_view name : SafeOff) {

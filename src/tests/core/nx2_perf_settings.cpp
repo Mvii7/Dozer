@@ -29,6 +29,7 @@ const std::vector<Var> BalancedBananza{
     {"EDEN_NX2_JIT_SAME", "1"},
     {"EDEN_NX2_FRONT_MACRO_LEAN", "1"},
     {"EDEN_NX2_FG_TIMED", "1"},
+    {"EDEN_NX2_RX_RT_FIT", "3"},
     {"EDEN_NX2_DK_DYN", "1"},
     {"EDEN_NX2_DK_FOLIAGE_DENSITY", "10"},
     {"EDEN_NX2_DK_FOLIAGE_DISTANCE", "200"},
@@ -224,6 +225,34 @@ TEST_CASE("Nx2PerfSettings: a file from before the presets went away", "[core]")
     before.values.erase("read_traps");
     before.MakeLegacy(LegacyPreset::Quality);
     REQUIRE(before.Read().read_traps);
+    // FormatVersion 1 (copied user/ folder from 0.2.9): non-Safe upgrades rt_fit to on and
+    // ensures barrier feedback loops; Safe and read_traps are preserved.
+    Ini v1_default;
+    v1_default.Write(Performance());
+    v1_default.ints["version"] = 1;
+    v1_default.values["rt_fit"] = false;
+    const Switches upgraded_default = v1_default.Read();
+    REQUIRE(upgraded_default.rt_fit);
+    REQUIRE(upgraded_default.read_traps);
+    REQUIRE(NeedsRtFitUpgrade(1, false, upgraded_default));
+
+    Ini v1_safe;
+    v1_safe.Write(AllOff());
+    v1_safe.ints["version"] = 1;
+    const Switches kept_safe = v1_safe.Read();
+    REQUIRE(!kept_safe.rt_fit);
+    REQUIRE(!kept_safe.read_traps);
+    REQUIRE(!NeedsRtFitUpgrade(1, false, kept_safe));
+
+    // FormatVersion 2 (0.2.10): user turning rt_fit off is preserved.
+    Switches v2_custom = Performance();
+    v2_custom.rt_fit = false;
+    Ini v2_ini;
+    v2_ini.Write(v2_custom);
+    REQUIRE(v2_ini.Read() == v2_custom);
+    REQUIRE(!NeedsRtFitUpgrade(FormatVersion, false, v2_custom));
+    REQUIRE(NeedsRtFitUpgrade(0, true, Performance()));
+
     // No preset stored either: the first start's.
     Ini none;
     none.values["osd"] = false;
@@ -243,7 +272,6 @@ TEST_CASE("Nx2PerfSettings: setups fill in the launchers' boxes", "[core]") {
             const bool on = key.name == "read_traps" ? setup == Setup::Default
                             : key.name == "osd"      ? false
                             : key.name == "safe_off" ? false
-                            : key.name == "rt_fit"   ? setup == Setup::Experimental
                                                      : true;
             REQUIRE(switches.*key.field == on);
         }
@@ -266,19 +294,18 @@ TEST_CASE("Nx2PerfSettings: setups fill in the launchers' boxes", "[core]") {
     REQUIRE(ReactiveFlushing(Setup::Default) == false);
     REQUIRE(ReactiveFlushing(Setup::Experimental) == true);
     REQUIRE(!ReactiveFlushing(Setup::Safe).has_value());
-    // Barrier feedback loops: on with Experimental (it needs them), the others leave it.
+    // Barrier feedback loops: on with Default and Experimental (RX_RT_FIT=3 needs it), Safe leaves it.
     REQUIRE(BarrierFeedbackLoops(Setup::Experimental) == true);
-    REQUIRE(!BarrierFeedbackLoops(Setup::Default).has_value());
+    REQUIRE(BarrierFeedbackLoops(Setup::Default) == true);
     REQUIRE(!BarrierFeedbackLoops(Setup::Safe).has_value());
 }
 
 TEST_CASE("Nx2PerfSettings: setups set the launchers' variables", "[core]") {
     // Default: start-default.bat's, read traps on (unset).
     REQUIRE(Wanted(Apply(Setup::Default, Performance()), Game::Bananza) == BalancedBananza);
-    // Experimental: Default's read traps off and RX_RT_FIT=3 (start-reactive-experimental.bat).
+    // Experimental: Default's with read traps off (start-reactive-experimental.bat).
     auto reactive = BalancedBananza;
     reactive.push_back({"EDEN_NX2_READ_TRAPS", "0"});
-    reactive.push_back({"EDEN_NX2_RX_RT_FIT", "3"});
     REQUIRE(Wanted(Apply(Setup::Experimental, Performance()), Game::Bananza) == reactive);
     // Safe: none of the boxes, read traps off, every per-draw shortcut =0 (start-safe.bat).
     // The game-specific settings are not Safe's to change: a game's own variables stay.
@@ -685,12 +712,12 @@ TEST_CASE("Nx2PerfSettings: an older game's preset is carried over", "[core]") {
     REQUIRE(safe.boxes[0] == false);   // read traps
     REQUIRE(!safe.boxes[6].has_value()); // overlay: off in global too
     REQUIRE(safe.boxes[7] == true);    // shortcuts
-    REQUIRE(!safe.boxes[8].has_value()); // RX_RT_FIT: global's already off
+    REQUIRE(safe.boxes[8] == false);   // RX_RT_FIT: off in Safe, on in global
     REQUIRE(!safe.dk_foliage.has_value()); // only Bananza has levels
     Overrides reactive;
     CarryOverPreset(reactive, Game::MarioKartWorld, LegacyPreset::Reactive, LegacyPreset::Performance, global);
     REQUIRE(reactive.boxes[0] == false);
-    REQUIRE(reactive.boxes[8] == true);
+    REQUIRE(!reactive.boxes[8].has_value()); // RX_RT_FIT: on in global too
     REQUIRE(!reactive.boxes[6].has_value());
     // Bananza with Quality: the game's own levels; with Performance chosen, none to keep.
     Overrides quality;

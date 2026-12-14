@@ -367,7 +367,8 @@ void QtConfig::ReadNx2PerfValues() {
             ReadIntegerSetting(std::string{key}, std::make_optional(static_cast<s64>(def))));
     };
     // A file from before the presets went away: its game overrides carry the preset over.
-    const bool older = read_int("version", 0) < Core::Nx2PerfSettings::FormatVersion;
+    const int stored_version = read_int("version", 0);
+    const bool older = stored_version < Core::Nx2PerfSettings::LegacyPresetVersion;
     const int legacy_global = read_int("preset", Core::Nx2PerfSettings::LegacyPreset::Performance);
     UISettings::values.nx2perf = Core::Nx2PerfSettings::Load(
         [this](std::string_view key, bool def) {
@@ -422,12 +423,27 @@ void QtConfig::ReadNx2PerfValues() {
     // The first start selects the performance setup, which is measured with Reactive Flushing off
     // (like start-default.bat); it is saved with the other settings. An existing file keeps
     // its own.
+    bool save_renderer = false;
     if (first_start) {
         UISettings::values.nx2perf = Core::Nx2PerfSettings::FirstStart();
         if (const auto reactive =
                 Core::Nx2PerfSettings::ReactiveFlushing(Core::Nx2PerfSettings::Setup::Default)) {
             Settings::values.use_reactive_flushing.SetValue(*reactive);
+            save_renderer = true;
         }
+    }
+    // First start or upgrading an existing non-Safe config from before 0.2.10: ensure Barrier
+    // Feedback Loops is on (required by EDEN_NX2_RX_RT_FIT=3).
+    if (Core::Nx2PerfSettings::NeedsRtFitUpgrade(stored_version, first_start,
+                                                 UISettings::values.nx2perf)) {
+        if (const auto barrier = Core::Nx2PerfSettings::BarrierFeedbackLoops(
+                Core::Nx2PerfSettings::Setup::Default)) {
+            Settings::values.barrier_feedback_loops.SetValue(*barrier);
+            save_renderer = true;
+        }
+    }
+    if (save_renderer) {
+        SaveValues();
     }
 }
 
