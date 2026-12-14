@@ -143,7 +143,7 @@ TEST_CASE("Ampere: a linked NOINC call ends the capture at its callee's RET", "[
 // texture buffers 2 and 6 was rejected, which skipped its draws.
 TEST_CASE("Ampere: a sample from a second texture buffer loads its handle and lowers to TEX.B",
           "[video_core]") {
-    const Instruction first{{0x10097b60, 0x51802009 & ~(0x1fU << 22) | (2U << 22), 0x041e01ff, 0x00014200}};
+    const Instruction first{{0x10097b60, (0x51802009U & ~(0x1fU << 22)) | (2U << 22), 0x041e01ff, 0x00014200}};
     const Instruction second{{0x10097b60, 0x51802009, 0x041e01ff, 0x00014200}};
     const std::array code{first, second, EXIT};
     const auto lowered = LowerToMaxwell(code);
