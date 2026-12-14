@@ -1694,7 +1694,9 @@ void BufferCache<P>::CommitAsyncFlushes() {
 
 template <class P>
 void BufferCache<P>::PopAsyncFlushes() {
-    PopAsyncBuffers();
+    if (PopAsyncFlushesBatch(1)) {
+        NotifyCopyBackWaiters();
+    }
 }
 
 template <class P>
