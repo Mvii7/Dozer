@@ -2979,14 +2979,15 @@ void Maxwell3D::StageCbWrite(GPUVAddr address, const u32* start_base, u32 amount
 }
 
 void Maxwell3D::StageApplyDelta(const u64* words, u32 count) {
-    const bool light_tracking = LightTrackingEnabled();
-    VideoCommon::Nx2RegReplica::ApplyDelta(regs.reg_array.data(), dirty.flags, dirty.tables, words,
-                                           count, [this, light_tracking](u32 method) {
-                                               if (light_tracking) {
-                                                   NoteLightChange(g_light_classes[method],
-                                                                   method);
-                                               }
-                                           });
+    if (LightTrackingEnabled()) {
+        VideoCommon::Nx2RegReplica::ApplyDelta(regs.reg_array.data(), dirty.flags, dirty.tables,
+                                               words, count, [this](u32 method) {
+                                                   NoteLightChange(g_light_classes[method], method);
+                                               });
+    } else {
+        VideoCommon::Nx2RegReplica::ApplyDelta(regs.reg_array.data(), dirty.flags, dirty.tables,
+                                               words, count, [](u32) {});
+    }
 }
 
 void Maxwell3D::StageCopyFrom(Maxwell3D& primary, VideoCore::RasterizerInterface* rasterizer_) {

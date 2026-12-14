@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -52,4 +54,60 @@ TEST_CASE("OverlapRangeSet: an empty or wrapping range finds and removes nothing
     set.ForEachInRange(0x861b9000, ~u64{0}, [&](u64, u64, s32) { ++found; });
     set.ForEachInRange(0x861b8000, 0x1000, [&](u64, u64, s32) { ++found; });
     REQUIRE(found == 1);
+}
+
+TEST_CASE("OverlapRangeSet: ForEachInRangeAndSubtract matches ForEachInRange + Subtract",
+          "[common]") {
+    using Segment = std::pair<u64, u64>;
+    using Entry = std::tuple<u64, u64, s32>;
+
+    const auto dump = [](const Common::OverlapRangeSet<u64>& set) {
+        std::vector<Entry> out;
+        set.ForEach([&](u64 l, u64 u, s32 c) { out.emplace_back(l, u, c); });
+        return out;
+    };
+
+    const auto check_case = [&](const std::vector<Segment>& initial_adds, u64 q_addr, u64 q_size) {
+        Common::OverlapRangeSet<u64> ref;
+        Common::OverlapRangeSet<u64> fast;
+        for (const auto& [addr, size] : initial_adds) {
+            ref.Add(addr, size);
+            fast.Add(addr, size);
+        }
+
+        std::vector<Segment> ref_visited;
+        std::vector<Segment> ref_deleted;
+        ref.ForEachInRange(q_addr, q_size,
+                           [&](u64 l, u64 u, s32) { ref_visited.emplace_back(l, u); });
+        ref.Subtract(q_addr, q_size, [&](u64 l, u64 u) { ref_deleted.emplace_back(l, u); });
+
+        std::vector<Segment> fast_visited;
+        std::vector<Segment> fast_deleted;
+        fast.ForEachInRangeAndSubtract(
+            q_addr, q_size, [&](u64 l, u64 u) { fast_visited.emplace_back(l, u); },
+            [&](u64 l, u64 u) { fast_deleted.emplace_back(l, u); });
+
+        REQUIRE(fast_visited == ref_visited);
+        std::sort(ref_deleted.begin(), ref_deleted.end());
+        std::sort(fast_deleted.begin(), fast_deleted.end());
+        REQUIRE(fast_deleted == ref_deleted);
+        REQUIRE(dump(fast) == dump(ref));
+    };
+
+    // Exact match with count 1 and count 2
+    check_case({{0x1000, 0x1000}}, 0x1000, 0x1000);
+    check_case({{0x1000, 0x1000}, {0x1000, 0x1000}}, 0x1000, 0x1000);
+
+    // Partial head and tail overlap with interior count-1, count-2, and gap
+    check_case({{0x1000, 0x2000}, {0x4000, 0x1000}, {0x4000, 0x1000}, {0x6000, 0x2000}}, 0x1800,
+               0x5000);
+
+    // Single segment covering the entire query range (counts 1 and 2)
+    check_case({{0x1000, 0x4000}}, 0x2000, 0x1000);
+    check_case({{0x1000, 0x4000}, {0x1000, 0x4000}}, 0x2000, 0x1000);
+
+    // Empty / wrapping / non-overlapping queries
+    check_case({{0x2000, 0x1000}}, 0x2000, 0);
+    check_case({{0x2000, 0x1000}}, 0x2000, ~u64{0});
+    check_case({{0x2000, 0x1000}}, 0x5000, 0x1000);
 }

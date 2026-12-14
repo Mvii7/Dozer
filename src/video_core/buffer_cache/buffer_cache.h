@@ -1704,20 +1704,27 @@ void BufferCache<P>::PopAsyncBuffers() {
     auto& async_buffer = async_buffers.front();
     u8* base = async_buffer->mapped_span.data();
     const size_t base_offset = async_buffer->offset;
+    bool any_written = false;
     bool any_unmodified = false;
     for (const auto& copy : downloads) {
         const DAddr device_addr = static_cast<DAddr>(copy.src_offset);
         const u64 dst_offset = copy.dst_offset - base_offset;
         const u8* read_mapped_memory = base + dst_offset;
-        async_downloads.ForEachInRange(device_addr, copy.size, [&](DAddr start, DAddr end, s32) {
-            Tegra::Nx2MarkUntrackedWrite(start, end - start);
-            device_memory.WriteBlockUnsafe(start, &read_mapped_memory[start - device_addr],
-                                           end - start);
-        });
-        async_downloads.Subtract(device_addr, copy.size, [&](DAddr start, DAddr end) {
-            gpu_modified_ranges.Subtract(start, end - start);
-            any_unmodified = true;
-        });
+        async_downloads.ForEachInRangeAndSubtract(
+            device_addr, copy.size,
+            [&](DAddr start, DAddr end) {
+                Tegra::Nx2MarkUntrackedWritePages(start, end - start);
+                device_memory.WriteBlockUnsafe(start, &read_mapped_memory[start - device_addr],
+                                               end - start);
+                any_written = true;
+            },
+            [&](DAddr start, DAddr end) {
+                gpu_modified_ranges.Subtract(start, end - start);
+                any_unmodified = true;
+            });
+    }
+    if (any_written) {
+        Common::Nx2SyncSerial::Bump();
     }
     if (any_unmodified) {
         ++written_state_epoch;
@@ -1735,7 +1742,9 @@ void BufferCache<P>::PopAsyncBuffers() {
     async_buffers_death_ring.emplace_back(*async_buffer);
     async_buffers.pop_front();
     pending_downloads.pop_front();
-    copy_back_cv.notify_all();
+    if (copy_back_waiters != 0) {
+        copy_back_cv.notify_all();
+    }
 }
 
 template <class P>
@@ -1831,8 +1840,13 @@ bool BufferCache<P>::WaitForCopyBack(std::unique_lock<Common::SpinRecursiveMutex
     // flush (or, out of the read trap budget, nothing).
     const bool stats = Common::Nx2Reactive::StatsEnabled();
     const s64 start_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
-    const bool landed =
-        copy_back_cv.wait_for(lock, timeout, [&] { return !CopyBackCovers(addr, size); });
+    ++copy_back_waiters;
+    const bool landed = [&] {
+        SCOPE_EXIT {
+            --copy_back_waiters;
+        };
+        return copy_back_cv.wait_for(lock, timeout, [&] { return !CopyBackCovers(addr, size); });
+    }();
     const bool fresh = !IsRegionGpuModified(addr, size);
     if (stats) [[unlikely]] {
         using Common::Nx2Reactive::Counter;
