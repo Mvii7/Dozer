@@ -1085,6 +1085,9 @@ private:
     /// EDEN_NX2_SSBO_FAST: GetMemoryLayoutSize answers (StorageBufferBindingAt).
     mutable LayoutRunMemo layout_runs;
     mutable ContinuousRunIndex continuous_runs;
+    /// Storage buffer sizing rules made for The Duskbloods (StorageBufferBindingAt); -1 until read.
+    mutable s8 ssbo_cbuf0_size = -1;
+    mutable s8 ssbo_native_bare = -1;
 
     MemoryTracker memory_tracker;
     SummarizedRangeSet<false> uncommitted_gpu_modified_ranges;

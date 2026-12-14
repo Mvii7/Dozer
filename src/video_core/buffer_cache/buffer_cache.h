@@ -4455,6 +4455,22 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
         layout_runs.Store(owner, epoch, gpu_addr, looked_up);
         return looked_up;
     };
+    // Two sizing rules made for The Duskbloods network test, on for it when unset and off for
+    // other titles (main's sizing). EDEN_NX2_SSBO_CBUF0_SIZE: the next word is a size only in
+    // cbuf 0 (the game's 0x3f810000 word made a new 1 GiB buffer every few draws).
+    // EDEN_NX2_SSBO_NATIVE_BARE: a native program's pointer binds up to 8 MiB, stopping at its
+    // device range, and a size word only extends a compute or NVN slot binding (from Lichii).
+    const auto title_rule = [](s8& rule, const char* name) {
+        if (rule < 0) {
+            const char* value = std::getenv(name);
+            rule = value != nullptr ? value[0] != '0'
+                                    : Settings::GetCurrentProgramID() == 0x0400D1D02399A000ULL;
+        }
+        return rule != 0;
+    };
+    const bool cbuf0_size = title_rule(ssbo_cbuf0_size, "EDEN_NX2_SSBO_CBUF0_SIZE");
+    const bool native_bare = title_rule(ssbo_native_bare, "EDEN_NX2_SSBO_NATIVE_BARE");
+    const bool native = native_bare && (sizing & STORAGE_NATIVE) != 0;
     u32 size = [&]() {
         const u32 memory_layout_size =
             static_cast<u32>((std::min)(layout_size(), u64{(std::numeric_limits<u32>::max)()}));
@@ -4463,7 +4479,7 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
         // upstream yuzu assumes. Elsewhere the next word can be anything: The Duskbloods Network
         // Test binds a storage buffer whose next word, 0x3f810000, looks like the float 1.0078125
         // and was taken as a 1 GiB size.
-        const bool next_qword_is_size = cbuf_index == 0 &&
+        const bool next_qword_is_size = (cbuf_index == 0 || !cbuf0_size) &&
                                         static_cast<u32>(next_qword >> 32) == 0 &&
                                         packed_size != 0 &&
                                         packed_size <= memory_layout_size;
@@ -4495,7 +4511,7 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
         // A native program's pointer is bare: the word after it is another parameter (a
         // dimension, stride or count). Taken as a size it cut the binding short and the reads
         // past it came back zero. A size word only extends a compute binding or an NVN slot's.
-        if ((sizing & STORAGE_NATIVE) != 0) {
+        if (native) {
             const u32 bare = (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
             if ((sizing & (STORAGE_COMPUTE | STORAGE_SIZED)) != 0 && next_qword_is_size &&
                 packed_size > bare) {
@@ -4508,7 +4524,7 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
         }
         return (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
     }();
-    if ((sizing & (STORAGE_NATIVE | STORAGE_TABLE)) != 0 && size != 0) {
+    if ((native || (sizing & STORAGE_TABLE) != 0) && size != 0) {
         // Stop where the mapping's device range does: the binding is one device range.
         const size_t owner = gpu_memory->GetID();
         const u64 epoch = gpu_memory->MappingEpoch();

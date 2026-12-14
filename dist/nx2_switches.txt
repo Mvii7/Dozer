@@ -272,6 +272,12 @@
 # TABLE_REACH: a read-only storage pointer read from a table is bound to the end of its device
 # range (at most ~1 GiB), as Lichii does. =0 caps it at 8 MiB as other bindings.
 #EDEN_NX2_TABLE_REACH=0
+# SSBO_CBUF0_SIZE / SSBO_NATIVE_BARE: storage buffer sizing made for The Duskbloods network test,
+# on for it and off for other titles when unset. CBUF0_SIZE: the word after a storage buffer's
+# address is its size only in constant buffer 0. NATIVE_BARE: a native program's pointer binds up
+# to 8 MiB of its device range (a size word only extends a compute or NVN slot binding).
+#EDEN_NX2_SSBO_CBUF0_SIZE=0
+#EDEN_NX2_SSBO_NATIVE_BARE=0
 #EDEN_NX2_SYNC_SETS=0
 # SYNC_REGIONS: a synchronization the sync memo cannot skip walks only the 4 MiB regions that may
 # hold CPU-written pages. =0 walks them all.
