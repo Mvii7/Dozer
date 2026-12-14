@@ -218,22 +218,12 @@ set "FRESH=1"
 echo  [Dozer] config\sdl2-config.ini was made from qt-config.ini: the controller and settings of
 echo            the menu program (dozer.exe) are used.
 :sdlready
-if not defined FRESH goto checkrx
+if not defined FRESH exit /b 0
 set "NX2_INI=%SDL%"
-set "NX2_SET=use_reactive_flushing\default=false|use_reactive_flushing=false"
+set "NX2_SET=use_reactive_flushing\default=false|use_reactive_flushing=true|barrier_feedback_loops\default=false|barrier_feedback_loops=true"
 call :psset
-if errorlevel 1 goto checkrx
-echo  [Dozer] Reactive flushing off in the new copy (the measured setup).
-exit /b 0
-:checkrx
-set "NX2_INI=%SDL%"
-set "NX2_MODE=check"
-"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%HERE%dozer-config.ps1"
-rem exit code 42 = reactive flushing on; anything else (0, or PowerShell not found) = no note
-if errorlevel 43 exit /b 0
-if not errorlevel 42 exit /b 0
-echo  [Dozer] Note: reactive flushing is on in your sdl2-config.ini; this launcher was measured with
-echo            it off. The file was not changed.
+if errorlevel 1 exit /b 0
+echo  [Dozer] Reactive flushing and barrier feedback loops on in the new copy.
 exit /b 0
 :noini
 echo.

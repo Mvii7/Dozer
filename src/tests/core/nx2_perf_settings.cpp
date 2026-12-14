@@ -129,7 +129,7 @@ Switches WithLevels(Switches switches, const BananzaLevels& levels) {
     return switches;
 }
 
-constexpr std::array<Setup, 3> Setups{Setup::Default, Setup::Experimental, Setup::Safe};
+constexpr std::array<Setup, 2> Setups{Setup::Default, Setup::Safe};
 
 bool HasVar(const std::vector<Var>& vars, std::string_view name) {
     for (const Var& var : vars) {
@@ -195,11 +195,13 @@ TEST_CASE("Nx2PerfSettings: a file from before the presets went away", "[core]")
     REQUIRE(safe.Read() == Stored(AllOff()));
     REQUIRE(safe.Read().safe_off);
 
-    Ini experimental;
-    experimental.Write(Apply(Setup::Experimental, Performance()));
-    experimental.MakeLegacy(LegacyPreset::Reactive);
-    experimental.values.erase("rt_fit");
-    REQUIRE(experimental.Read() == Apply(Setup::Experimental, Performance()));
+    // Legacy Reactive (version 0) upgrades to Default (rt_fit and read_traps on).
+    Ini legacy_reactive;
+    legacy_reactive.Write(Performance());
+    legacy_reactive.values["read_traps"] = false;
+    legacy_reactive.MakeLegacy(LegacyPreset::Reactive);
+    legacy_reactive.values.erase("rt_fit");
+    REQUIRE(legacy_reactive.Read() == Performance());
 
     // Performance had read traps off: such a file is Performance with them on.
     Ini old;
@@ -212,19 +214,55 @@ TEST_CASE("Nx2PerfSettings: a file from before the presets went away", "[core]")
     balanced.Write(Performance());
     balanced.MakeLegacy(LegacyPreset::Quality);
     REQUIRE(balanced.Read() == Performance());
-    // A file from before read_traps: the key is missing and the preset's value is used.
-    for (const int preset : {LegacyPreset::Reactive, LegacyPreset::Safe}) {
-        Ini before;
-        before.Write(Performance());
-        before.values.erase("read_traps");
-        before.MakeLegacy(preset);
-        REQUIRE(!before.Read().read_traps);
-    }
+    // A file from before read_traps: Safe stays off, non-Safe upgrades to read_traps on.
+    Ini before_safe;
+    before_safe.Write(AllOff());
+    before_safe.values.erase("read_traps");
+    before_safe.MakeLegacy(LegacyPreset::Safe);
+    REQUIRE(!before_safe.Read().read_traps);
     Ini before;
     before.Write(Performance());
     before.values.erase("read_traps");
     before.MakeLegacy(LegacyPreset::Quality);
     REQUIRE(before.Read().read_traps);
+    // FormatVersion 1 (copied user/ folder from previous Dozer release): non-Safe upgrades
+    // rt_fit and read_traps to on and triggers Reactive Flushing upgrade; Safe is left alone.
+    Ini v1_default;
+    v1_default.Write(Performance());
+    v1_default.ints["version"] = 1;
+    v1_default.values["rt_fit"] = false;
+    const Switches upgraded_default = v1_default.Read();
+    REQUIRE(upgraded_default.rt_fit);
+    REQUIRE(upgraded_default.read_traps);
+    REQUIRE(NeedsReactiveUpgrade(1, false, upgraded_default));
+
+    Ini v1_experimental;
+    v1_experimental.Write(Performance());
+    v1_experimental.ints["version"] = 1;
+    v1_experimental.values["read_traps"] = false;
+    const Switches upgraded_exp = v1_experimental.Read();
+    REQUIRE(upgraded_exp.rt_fit);
+    REQUIRE(upgraded_exp.read_traps);
+    REQUIRE(NeedsReactiveUpgrade(1, false, upgraded_exp));
+
+    Ini v1_safe;
+    v1_safe.Write(AllOff());
+    v1_safe.ints["version"] = 1;
+    const Switches kept_safe = v1_safe.Read();
+    REQUIRE(!kept_safe.rt_fit);
+    REQUIRE(!kept_safe.read_traps);
+    REQUIRE(!NeedsReactiveUpgrade(1, false, kept_safe));
+
+    // FormatVersion 2: user edits are preserved and Reactive Flushing upgrade does not re-run.
+    Switches v2_custom = Performance();
+    v2_custom.rt_fit = false;
+    v2_custom.read_traps = false;
+    Ini v2_ini;
+    v2_ini.Write(v2_custom);
+    REQUIRE(v2_ini.Read() == v2_custom);
+    REQUIRE(!NeedsReactiveUpgrade(FormatVersion, false, v2_custom));
+    REQUIRE(NeedsReactiveUpgrade(0, true, Performance()));
+
     // No preset stored either: the first start's.
     Ini none;
     none.values["osd"] = false;
@@ -238,15 +276,10 @@ TEST_CASE("Nx2PerfSettings: a file from before the presets went away", "[core]")
 }
 
 TEST_CASE("Nx2PerfSettings: setups fill in the launchers' boxes", "[core]") {
-    for (const Setup setup : {Setup::Default, Setup::Experimental}) {
-        const Switches switches = Apply(setup, AllOff());
-        for (const Key& key : Keys) {
-            const bool on = key.name == "read_traps" ? setup == Setup::Default
-                            : key.name == "osd"      ? false
-                            : key.name == "safe_off" ? false
-                                                     : true;
-            REQUIRE(switches.*key.field == on);
-        }
+    const Switches switches = Apply(Setup::Default, AllOff());
+    for (const Key& key : Keys) {
+        const bool on = key.name == "osd" ? false : key.name == "safe_off" ? false : true;
+        REQUIRE(switches.*key.field == on);
     }
     REQUIRE(Apply(Setup::Default, AllOff()) == Performance());
     REQUIRE(Apply(Setup::Safe, Performance()) == AllOff());
@@ -262,12 +295,10 @@ TEST_CASE("Nx2PerfSettings: setups fill in the launchers' boxes", "[core]") {
         REQUIRE(!Apply(setup, mine).dk_dyn);
         REQUIRE(!Apply(setup, mine).mkw_dyn);
     }
-    // Reactive Flushing: Default off, Experimental on, Safe leaves it.
-    REQUIRE(ReactiveFlushing(Setup::Default) == false);
-    REQUIRE(ReactiveFlushing(Setup::Experimental) == true);
+    // Reactive Flushing: Default on, Safe leaves it.
+    REQUIRE(ReactiveFlushing(Setup::Default) == true);
     REQUIRE(!ReactiveFlushing(Setup::Safe).has_value());
-    // Barrier feedback loops: on with Default and Experimental (RX_RT_FIT=3 needs it), Safe leaves it.
-    REQUIRE(BarrierFeedbackLoops(Setup::Experimental) == true);
+    // Barrier feedback loops: on with Default (RX_RT_FIT=3 needs it), Safe leaves it.
     REQUIRE(BarrierFeedbackLoops(Setup::Default) == true);
     REQUIRE(!BarrierFeedbackLoops(Setup::Safe).has_value());
 }
@@ -275,10 +306,6 @@ TEST_CASE("Nx2PerfSettings: setups fill in the launchers' boxes", "[core]") {
 TEST_CASE("Nx2PerfSettings: setups set the launchers' variables", "[core]") {
     // Default: start-default.bat's, read traps on (unset).
     REQUIRE(Wanted(Apply(Setup::Default, Performance()), Game::Bananza) == BalancedBananza);
-    // Experimental: Default's with read traps off (start-reactive-experimental.bat).
-    auto reactive = BalancedBananza;
-    reactive.push_back({"EDEN_NX2_READ_TRAPS", "0"});
-    REQUIRE(Wanted(Apply(Setup::Experimental, Performance()), Game::Bananza) == reactive);
     // Safe: none of the boxes, read traps off, every per-draw shortcut =0 (start-safe.bat).
     // The game-specific settings are not Safe's to change: a game's own variables stay.
     for (const Game game : {Game::Bananza, Game::MarioKartWorld, Game::Other}) {
@@ -448,7 +475,9 @@ TEST_CASE("Nx2PerfSettings: saving settings needs a restart only after a game se
     const std::optional<std::vector<Var>> applied = plan_now(Performance());
     REQUIRE(!NeedsRestart(applied, plan_now(Performance())));
     REQUIRE(NeedsRestart(applied, plan_now(AllOff())));
-    REQUIRE(NeedsRestart(applied, plan_now(Apply(Setup::Experimental, Performance()))));
+    Switches no_traps = Performance();
+    no_traps.read_traps = false;
+    REQUIRE(NeedsRestart(applied, plan_now(no_traps)));
     Switches with_osd = Performance();
     with_osd.osd = true;
     REQUIRE(NeedsRestart(applied, plan_now(with_osd)));
@@ -568,7 +597,7 @@ TEST_CASE("Nx2PerfSettings: every game follows the global settings", "[core]") {
     REQUIRE(!ForGame(dyn, {}).mkw_dyn);
     // The shortcuts and RX_RT_FIT follow like the others.
     REQUIRE(ForGame(Apply(Setup::Safe, Performance()), {}).safe_off);
-    REQUIRE(ForGame(Apply(Setup::Experimental, Performance()), {}).rt_fit);
+    REQUIRE(ForGame(Apply(Setup::Default, Performance()), {}).rt_fit);
 }
 
 TEST_CASE("Nx2PerfSettings: Bananza's levels", "[core]") {
@@ -688,9 +717,7 @@ TEST_CASE("Nx2PerfSettings: an older game's preset is carried over", "[core]") {
     REQUIRE(!safe.dk_foliage.has_value()); // only Bananza has levels
     Overrides reactive;
     CarryOverPreset(reactive, Game::MarioKartWorld, LegacyPreset::Reactive, LegacyPreset::Performance, global);
-    REQUIRE(reactive.boxes[0] == false);
-    REQUIRE(!reactive.boxes[8].has_value()); // RX_RT_FIT: on in global too
-    REQUIRE(!reactive.boxes[6].has_value());
+    REQUIRE(reactive.Empty());
     // Bananza with Quality: the game's own levels; with Performance chosen, none to keep.
     Overrides quality;
     CarryOverPreset(quality, Game::Bananza, LegacyPreset::Quality, LegacyPreset::Performance, global);

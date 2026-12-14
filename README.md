@@ -167,13 +167,12 @@ needs that much free disk space).
 ## The Tuning tab
 
 The tab is the settings every game runs with. At the top is a **Preset** box: choosing
-**Default**, **Experimental** or **Safe** ticks and unticks the boxes below. You can change any of
+**Default** or **Safe** ticks and unticks the boxes below. You can change any of
 them afterwards.
 
 | Preset | What it sets | Same as |
 |---|---|---|
-| **Default** (the first start's) | the fastest settings: the boxes below on (including *Render target fit*, `EDEN_NX2_RX_RT_FIT=3`, with barrier feedback loops on), read traps too, but not the FPS overlay, *Enable Reactive Flushing* off (Graphics > Advanced). Dozer's first start also turns Reactive Flushing off in `qt-config.ini` by itself; choosing Default later turns it off too | `start-default.bat` |
-| **Experimental** | Default with Reactive Flushing instead of read traps: read traps off, barrier feedback loops on (Graphics > Advanced) and *Render target fit* ticked (`EDEN_NX2_RX_RT_FIT=3`) | `start-reactive-experimental.bat` |
+| **Default** (the first start's) | the fastest settings: the boxes below on (including read traps and *Render target fit*, `EDEN_NX2_RX_RT_FIT=3`), but not the FPS overlay, with *Enable Reactive Flushing* and *Barrier Feedback Loops* on (Graphics > Advanced) | `start-default.bat` |
 | **Safe** | the boxes off and *Turn off the per-draw shortcuts* ticked: the GPU shortcuts Dozer keeps on by default off (`EDEN_NX2_LIGHT_DRAW=0` and the rest of `start-safe.bat`'s list), in every game. Other graphics settings such as Reactive Flushing stay as they are; Dozer's fixes and its changes without a switch stay in | `start-safe.bat` |
 
 **Per game.** A game's **Properties > Tuning** tab (right-click the game, or **Emulation >

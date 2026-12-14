@@ -53,11 +53,6 @@
        </item>
        <item>
         <property name="text">
-         <string>Experimental</string>
-        </property>
-       </item>
-       <item>
-        <property name="text">
          <string>Safe</string>
         </property>
        </item>

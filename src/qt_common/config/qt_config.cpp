@@ -367,7 +367,8 @@ void QtConfig::ReadNx2PerfValues() {
             ReadIntegerSetting(std::string{key}, std::make_optional(static_cast<s64>(def))));
     };
     // A file from before the presets went away: its game overrides carry the preset over.
-    const bool older = read_int("version", 0) < Core::Nx2PerfSettings::FormatVersion;
+    const int stored_version = read_int("version", 0);
+    const bool older = stored_version < Core::Nx2PerfSettings::LegacyPresetVersion;
     const int legacy_global = read_int("preset", Core::Nx2PerfSettings::LegacyPreset::Performance);
     UISettings::values.nx2perf = Core::Nx2PerfSettings::Load(
         [this](std::string_view key, bool def) {
@@ -419,15 +420,22 @@ void QtConfig::ReadNx2PerfValues() {
              Core::Nx2PerfSettings::Keys.size());
     keep_off(UISettings::values.nx2perf.mkw_dyn, Loader::Nx2MkwDynamicFps::ProgramId,
              Core::Nx2PerfSettings::Keys.size() + 1);
-    // The first start selects the performance setup, which is measured with Reactive Flushing off
-    // (like start-default.bat); it is saved with the other settings. An existing file keeps
-    // its own.
     if (first_start) {
         UISettings::values.nx2perf = Core::Nx2PerfSettings::FirstStart();
+    }
+    // First start or upgrading an existing non-Safe config from an older Dozer version: apply
+    // Default's Reactive Flushing and Barrier Feedback Loops settings once.
+    if (Core::Nx2PerfSettings::NeedsReactiveUpgrade(stored_version, first_start,
+                                                    UISettings::values.nx2perf)) {
         if (const auto reactive =
                 Core::Nx2PerfSettings::ReactiveFlushing(Core::Nx2PerfSettings::Setup::Default)) {
             Settings::values.use_reactive_flushing.SetValue(*reactive);
         }
+        if (const auto barrier = Core::Nx2PerfSettings::BarrierFeedbackLoops(
+                Core::Nx2PerfSettings::Setup::Default)) {
+            Settings::values.barrier_feedback_loops.SetValue(*barrier);
+        }
+        SaveValues();
     }
 }
 

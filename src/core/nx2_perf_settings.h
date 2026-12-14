@@ -31,9 +31,8 @@ namespace Core::Nx2PerfSettings {
 
 /// What the Tuning tab's "Apply" fills the global settings in with. Nothing of it is stored.
 enum class Setup : u8 {
-    Default,      ///< start-default.bat: all on, read traps on, Reactive Flushing off
-    Experimental, ///< start-reactive-experimental.bat: read traps off, Reactive Flushing on, RX_RT_FIT=3
-    Safe,         ///< start-safe.bat: all off, and the shortcuts Dozer keeps on set to 0
+    Default, ///< start-default.bat: all on, read traps on, Reactive Flushing on, RX_RT_FIT=3
+    Safe,    ///< start-safe.bat: all off, and the shortcuts Dozer keeps on set to 0
 };
 
 /// The numbers the preset of an older qt-config.ini was stored as, read once to carry it over.
@@ -115,12 +114,8 @@ constexpr Switches AllOff() {
 }
 
 /// The boxes `setup` fills in, over `current`: the dynamic frame rate boxes are always `current`'s.
-/// Experimental is Default with read traps off.
 constexpr Switches Apply(Setup setup, const Switches& current) {
     Switches switches = setup == Setup::Safe ? AllOff() : Performance();
-    if (setup == Setup::Experimental) {
-        switches.read_traps = false;
-    }
     switches.dk_dyn = current.dk_dyn;
     switches.mkw_dyn = current.mkw_dyn;
     return switches;
@@ -279,22 +274,20 @@ void SaveOverrides(const Overrides& overrides, Write&& write) {
     write("bananza_foliage", overrides.dk_foliage.value_or(-1));
     write("bananza_foliage_off", -1);
 }
-/// The barrier feedback loops setting (Graphics > Advanced) a setup asks for: on for Default and
-/// Experimental, which need it for RX_RT_FIT=3; none for Safe.
+/// The barrier feedback loops setting (Graphics > Advanced) a setup asks for: on for Default
+/// (needed for RX_RT_FIT=3); none for Safe.
 constexpr std::optional<bool> BarrierFeedbackLoops(Setup setup) {
-    if (setup == Setup::Default || setup == Setup::Experimental) {
+    if (setup == Setup::Default) {
         return true;
     }
     return std::nullopt;
 }
 
-/// The Reactive Flushing setting (Graphics > Advanced) a setup asks for; none for Safe (the
-/// launchers' safe one leaves the .ini as it is).
+/// The Reactive Flushing setting (Graphics > Advanced) a setup asks for: on for Default; none for
+/// Safe (the launchers' safe one leaves the .ini as it is).
 constexpr std::optional<bool> ReactiveFlushing(Setup setup) {
     switch (setup) {
     case Setup::Default:
-        return false;
-    case Setup::Experimental:
         return true;
     case Setup::Safe:
         break;
@@ -302,22 +295,28 @@ constexpr std::optional<bool> ReactiveFlushing(Setup setup) {
     return std::nullopt;
 }
 
-/// What qt-config.ini's [Anka] group is written as: 0 (none) is a file from before the preset went
-/// away, whose "preset" is read once (Load) and carried over as boxes.
-inline constexpr int FormatVersion = 1;
+/// What qt-config.ini's [Anka] group is written as:
+/// - 0 (none): from before the presets went away, whose "preset" is carried over as boxes.
+/// - 1: Default had Reactive Flushing off and rt_fit off; upgraded once to Default's new values.
+/// - 2: Default has Reactive Flushing, read traps, barrier feedback loops and rt_fit on.
+inline constexpr int LegacyPresetVersion = 1;
+inline constexpr int FormatVersion = 2;
+
+/// Whether a loaded config should apply Default's Reactive Flushing and Barrier Feedback Loops
+/// values: on a first start, or once when upgrading an older (non-Safe) config to FormatVersion.
+constexpr bool NeedsReactiveUpgrade(int stored_version, bool first_start,
+                                    const Switches& switches) {
+    return first_start || (stored_version < FormatVersion && !switches.safe_off);
+}
 
 /// Reads every setting through `read(key, default)` and the version and an older preset through
-/// `read_int(key, default)`; missing keys give the first start's (Performance). A file from before
-/// the preset went away gets the boxes its preset set: Safe the shortcuts off, Experimental
-/// RX_RT_FIT=3.
+/// `read_int(key, default)`; missing keys give the first start's (Performance). Older files
+/// (version < FormatVersion) are upgraded once to the current Default boxes unless they are Safe.
 template <typename Read, typename ReadInt>
 Switches Load(Read&& read, ReadInt&& read_int) {
-    const bool legacy = read_int("version", 0) < FormatVersion;
+    const int stored_version = read_int("version", 0);
+    const bool legacy = stored_version < LegacyPresetVersion;
     const int preset = legacy ? read_int("preset", LegacyPreset::Performance) : -1;
-    // read_traps was added after the other boxes: a file without the key keeps the preset's own
-    // value (read traps: Performance and Quality on, Experimental and Safe off) instead of being
-    // read as another setup. Performance had read traps off before: a stored Performance takes
-    // the preset's.
     const bool preset_traps = preset != LegacyPreset::Reactive && preset != LegacyPreset::Safe;
     Switches switches{};
     for (const Key& key : Keys) {
@@ -341,6 +340,12 @@ Switches Load(Read&& read, ReadInt&& read_int) {
         // The boxes were stored with the preset; what it set besides them was not
         switches.safe_off = switches.safe_off || preset == LegacyPreset::Safe;
         switches.rt_fit = switches.rt_fit || preset == LegacyPreset::Reactive;
+    }
+    // Existing non-Safe configs from before FormatVersion 2 (e.g. copied user/ folder) pick up
+    // Default's rt_fit and read_traps once; once saved with version=2, user edits are kept.
+    if (stored_version < FormatVersion && !switches.safe_off) {
+        switches.rt_fit = true;
+        switches.read_traps = true;
     }
     return switches;
 }
@@ -397,10 +402,8 @@ constexpr void CarryOverPreset(Overrides& own, Game game, int legacy_preset, int
         return;
     }
     if (chosen) {
-        Switches target = Apply(legacy_preset == LegacyPreset::Safe           ? Setup::Safe
-                                : legacy_preset == LegacyPreset::Reactive     ? Setup::Experimental
-                                                                              : Setup::Default,
-                                global);
+        Switches target =
+            Apply(legacy_preset == LegacyPreset::Safe ? Setup::Safe : Setup::Default, global);
         for (std::size_t i = 0; i < Keys.size(); ++i) {
             if (!own.boxes[i] && target.*Keys[i].field != global.*Keys[i].field) {
                 own.boxes[i] = target.*Keys[i].field;
