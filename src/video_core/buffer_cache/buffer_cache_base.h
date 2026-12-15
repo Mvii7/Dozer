@@ -1136,7 +1136,7 @@ public:
     /// definitely not GPU-modified, avoiding buffer_cache.mutex contention on clean CPU reads.
     [[nodiscard]] bool CanSkipFlushAreaLockFree(DAddr page_start, DAddr page_end) const noexcept {
         if (page_end <= page_start || !SoftwareReadTrapsActive() || SkipFenceCopyBackForSwTraps() ||
-            EffectiveReadLatchAge() != 0 || VideoCommon::Nx2AsyncReadback::EarlyDownloads() ||
+            VideoCommon::Nx2AsyncReadback::EarlyDownloads() ||
             VideoCommon::Nx2AsyncReadback::Verify() ||
             VideoCommon::Nx2Reactive::FlushFirstRead() ||
             sync_downloads_in_flight.load(std::memory_order_acquire) != 0) {

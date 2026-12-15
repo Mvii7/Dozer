@@ -2582,10 +2582,7 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
             flush_buffer = true;
         }
     }
-    const bool check_textures = texture_cache.HasReadLatchAge()
-                                    ? MayHoldImages(addr, size)
-                                    : MayHoldGpuModifiedImages(addr, size);
-    if (!check_textures) {
+    if (!MayHoldGpuModifiedImages(addr, size)) {
         // No GPU-modified image was ever registered here: the texture cache has no area to give.
         auto area = VideoCommon::Nx2Reactive::CombineFlushArea(std::nullopt, page_start,
                                                                page_end, flush_buffer);
