@@ -447,6 +447,28 @@ bool UpdateDisabled(u64 program_id, u32 version) {
            std::find(it->second.begin(), it->second.end(), key) != it->second.end();
 }
 
+// The newest enabled non-add-on snapshot of a program, or Absent.
+u32 NewestSnapshot(const nx::Archive& a, u32 pi) {
+    u32 found = Absent;
+    const auto id = a.programs()[pi].id;
+    const auto& snapshots = a.snapshots();
+    for (u32 i = 0; i < snapshots.size(); ++i) {
+        const auto& s = snapshots[i];
+        if (s.program_index != pi || s.type == AddOn) {
+            continue;
+        }
+        if (IsUpdate(s.type) && UpdateDisabled(id, s.numeric_version)) {
+            continue;
+        }
+        if (found == Absent || s.numeric_version > snapshots[found].numeric_version ||
+            (s.numeric_version == snapshots[found].numeric_version &&
+             s.type > snapshots[found].type)) {
+            found = i;
+        }
+    }
+    return found;
+}
+
 std::string HostPath(const FileSys::VirtualFile& file) {
     if (file == nullptr) {
         return {};
@@ -523,21 +545,28 @@ FileSys::VirtualDir FindUpgradePackRomFS(const nx::Archive& a, u32 application, 
                std::ranges::any_of(dir->GetSubdirectories(),
                                    [&](const auto& sub) { return self(self, sub); });
     };
-    const auto& owner = a.applications()[application];
     FileSys::VirtualDir found;
     u32 found_version = 0;
-    for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count; ++si) {
-        const auto& snapshot = a.snapshots()[si];
-        const auto title_id = snapshot.addon_title_id();
-        if (!title_id || *title_id < aoc_base || *title_id > aoc_base + FileSys::AOC_TITLE_ID_MASK ||
-            (found != nullptr && snapshot.numeric_version <= found_version)) {
+    for (const u32 app : {application, LinkedSwitch1App(a, application)}) {
+        if (app == Absent) {
             continue;
         }
-        const auto root = FileSys::NxSnapshotDirectory(session, si);
-        const auto romfs = root != nullptr ? root->GetSubdirectory("romfs") : nullptr;
-        if (romfs != nullptr && has_marker(has_marker, romfs)) {
-            found = romfs;
-            found_version = snapshot.numeric_version;
+        const auto& owner = a.applications()[app];
+        for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count;
+             ++si) {
+            const auto& snapshot = a.snapshots()[si];
+            const auto title_id = snapshot.addon_title_id();
+            if (!title_id || *title_id < aoc_base ||
+                *title_id > aoc_base + FileSys::AOC_TITLE_ID_MASK ||
+                (found != nullptr && snapshot.numeric_version <= found_version)) {
+                continue;
+            }
+            const auto root = FileSys::NxSnapshotDirectory(session, si);
+            const auto romfs = root != nullptr ? root->GetSubdirectory("romfs") : nullptr;
+            if (romfs != nullptr && has_marker(has_marker, romfs)) {
+                found = romfs;
+                found_version = snapshot.numeric_version;
+            }
         }
     }
     if (found != nullptr) {
@@ -586,24 +615,7 @@ struct AppLoader_NX::Impl {
 
     // The snapshot the program starts from: its newest enabled update, else its base.
     u32 Latest(u32 pi) const {
-        u32 found = Absent;
-        const auto id = Archive().programs()[pi].id;
-        const auto& snapshots = Archive().snapshots();
-        for (u32 i = 0; i < snapshots.size(); ++i) {
-            const auto& s = snapshots[i];
-            if (s.program_index != pi || s.type == AddOn) {
-                continue;
-            }
-            if (IsUpdate(s.type) && UpdateDisabled(id, s.numeric_version)) {
-                continue;
-            }
-            if (found == Absent || s.numeric_version > snapshots[found].numeric_version ||
-                (s.numeric_version == snapshots[found].numeric_version &&
-                 s.type > snapshots[found].type)) {
-                found = i;
-            }
-        }
-        return found;
+        return NewestSnapshot(Archive(), pi);
     }
 
     // The base snapshot an update depends on.
@@ -930,7 +942,7 @@ std::optional<AppLoader_NX::ProgramPlatform> AppLoader_NX::ReadProgramPlatform(
             }
             // The same Switch 2 Edition program Impl::Open prefers.
             if (!by_program && program.id == EditionProgramId(owner.id) &&
-                program.snapshot_count != 0) {
+                NewestSnapshot(a, p) != Absent) {
                 edition = ProgramPlatform{program.id, 2};
             }
         }

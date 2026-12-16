@@ -905,8 +905,8 @@ std::optional<u64> NupContainer::GetEditionProgramId(u64 title_id) {
            (GetBaseTitleIDWithProgramIndex(title_id, 1) & 0x00FFFFFFFFFFFFFFULL);
 }
 
-VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index,
-                                                std::string_view path) {
+VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index, std::string_view path,
+                                                bool serve_stand_ins) {
     if (status != Loader::ResultStatus::Success || package_index >= packages.size()) {
         return nullptr;
     }
@@ -926,7 +926,8 @@ VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index,
         }
         index = *child;
         if (separator == std::string_view::npos) {
-            return BuildPackageDir(index, false);
+            // The edition's own RomFS is read by the game, so it gets stand-ins like GetRomFSDir.
+            return BuildPackageDir(index, serve_stand_ins);
         }
         path.remove_prefix(separator + 1);
     }
@@ -970,8 +971,8 @@ std::optional<NupContainer::EditionProgram> NupContainer::FindEditionProgram() {
                 continue;
             }
             return EditionProgram{*package, *expected_id, std::move(exefs),
-                                  GetPackageSubdirectory(*package,
-                                                         fmt::format("{}/romfs", path))};
+                                  GetPackageSubdirectory(*package, fmt::format("{}/romfs", path),
+                                                         true)};
         }
     }
     return std::nullopt;

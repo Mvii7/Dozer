@@ -153,7 +153,9 @@ Result IAddOnContentManager::GetAddOnContentBaseId(Out<u64> out_title_id,
 
     const auto res = pm.GetControlMetadata();
     if (res.first == nullptr) {
-        *out_title_id = FileSys::GetAOCBaseTitleID(title_id);
+        // A Switch 2 Edition program keeps the add-ons of its Switch 1 application.
+        *out_title_id = FileSys::GetAOCBaseTitleID(
+            FileSys::GetSwitch1ApplicationID(FileSys::GetBaseTitleID(title_id)));
         R_SUCCEED();
     }
 

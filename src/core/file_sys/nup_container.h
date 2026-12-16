@@ -157,7 +157,8 @@ private:
     bool Parse();
     bool ParseMeta(PackageInfo& package);
     bool ValidateDirTree() const;
-    VirtualDir GetPackageSubdirectory(std::size_t package_index, std::string_view path);
+    VirtualDir GetPackageSubdirectory(std::size_t package_index, std::string_view path,
+                                      bool serve_stand_ins = false);
     /// With serve_stand_ins, a .zs member with no zstd header is served from a sound sibling.
     void BuildDirTree(u32 dir_index, VectorVfsDirectory& out, bool serve_stand_ins);
     VirtualFile OpenFileAs(std::size_t file_index, const std::string& name);

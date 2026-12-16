@@ -308,7 +308,7 @@ ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
     // a Switch 1 program has no use for it.
     const bool switch2_program = (base_title_id >> 56) == 0x04;
     const auto& disabled = Settings::values.disabled_addons;
-    const auto it = disabled.find(FileSys::GetBaseTitleID(base_title_id));
+    const auto it = disabled.find(base_title_id);
     const bool dlc_disabled =
         it != disabled.end() && std::ranges::find(it->second, "DLC") != it->second.end();
     if (switch2_program && !dlc_disabled) {
