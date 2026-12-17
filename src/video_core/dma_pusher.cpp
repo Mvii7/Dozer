@@ -11,6 +11,7 @@
 #include <cstdio>
 
 #include "common/nx2_reactive.h"
+#include "common/nx2_slow_frame.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/memory.h"
@@ -164,6 +165,7 @@ bool DmaPusher::Step() {
     }
 
     if (header.size > 0) {
+        u64 read_entry_id = 0;
         bool indirect_record = false; ///< The GPU reads this entry itself (see below)
         if (subchannels[dma_state.subchannel] && dma_state.method_count) {
             const auto engine = subchannel_type[dma_state.subchannel];
@@ -195,8 +197,8 @@ bool DmaPusher::Step() {
                 if (auto& split = VideoCommon::GpuSplit::Get();
                     split.Active() &&
                     FrontQmd::Get().NeedsFirstReadDrain(split, memory_manager, address, bytes)) {
-                    VideoCommon::Nx2FrontDiag::CountDrain(
-                        split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
+                    CheckGpuRead(address, bytes, header.size, ReadSite::FirstParameter, true,
+                                 read_entry_id);
                 }
                 // NVN's indexed indirect draw macro, continued by a record the GPU wrote: the
                 // host GPU reads the record itself (Maxwell3D::FrontTakeIndirectRecord).
@@ -212,17 +214,10 @@ bool DmaPusher::Step() {
                     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterBlocks, 1);
                     if (flush_all_parameters || IsGpuWrittenRange(address, bytes)) {
                         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterFlushChecks, 1);
-                        if (auto& split = VideoCommon::GpuSplit::Get();
-                            split.Active() &&
-                            VideoCommon::Nx2FrontDiag::CountDrain(
-                                split, VideoCommon::Nx2Profile::DrainSite::PusherParameters)) {
-                            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterDrainWaits, 1);
-                        }
                         back_idle = true;
-                        if (memory_manager.IsMemoryDirty(address, bytes, VideoCommon::CacheType::BufferCache)) {
-                            FlushParameterWindow(address, bytes);
-                            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterFlushes, 1);
-                            flushed_parameters = true;
+                        flushed_parameters = CheckGpuRead(address, bytes, header.size,
+                                                          ReadSite::Parameters, false, read_entry_id);
+                        if (flushed_parameters) {
                             static std::atomic<u32> flush_logs{};
                             if (flush_logs.fetch_add(1) < 20) {
                                 LOG_INFO(HW_GPU, "Macro parameters at {:#x} ({} words) were written by the GPU: flushed",
@@ -315,7 +310,8 @@ bool DmaPusher::Step() {
                 ProcessCommands(commands.subspan(command_resume_offset), command_resume_offset);
         } else {
             if (!indirect_record) {
-                FlushGpuWrittenCommands(dma_state.dma_get, size_t{header.size} * sizeof(u32));
+                FlushGpuWrittenCommands(dma_state.dma_get, size_t{header.size} * sizeof(u32),
+                                        read_entry_id);
             }
             Tegra::Memory::GpuGuestMemory<Tegra::CommandHeader, Tegra::Memory::GuestMemoryFlags::UnsafeRead>headers(memory_manager, dma_state.dma_get, header.size, &command_headers);
             const std::span<const CommandHeader> commands{headers.data(), headers.size()};
@@ -818,7 +814,99 @@ bool DmaPusher::IsGpuWrittenRange(GPUVAddr address, size_t size) const {
     return false;
 }
 
-void DmaPusher::FlushGpuWrittenCommands(GPUVAddr address, size_t size) {
+// One entry can drain for first use, for its parameters and then as a command list.
+// Time only the checks the pusher already makes. The first-use barrier alone never flushes.
+bool DmaPusher::CheckGpuRead(GPUVAddr address, size_t size, size_t entry_words, ReadSite site,
+                             bool first_read, u64& entry_id) {
+    namespace Profile = VideoCommon::Nx2Profile;
+    namespace Slow = Common::Nx2SlowFrame;
+    using Read = Profile::GpfifoRead;
+    const bool parameters = site != ReadSite::CommandList;
+    auto& split = VideoCommon::GpuSplit::Get();
+    const bool profile = Profile::GpfifoProfileEnabled();
+    const u64 consumed = profile ? split.DiagConsumed() : 0;
+    const u64 queued = profile ? split.DiagWritePosition() : 0;
+    const u64 start = profile ? Profile::Now() : 0;
+    const auto drain_site = parameters ? Profile::DrainSite::PusherParameters
+                                       : Profile::DrainSite::PusherCommandList;
+    const bool waited = (!parameters || split.Active()) &&
+                        VideoCommon::Nx2FrontDiag::CountDrain(split, drain_site);
+    const u64 drained = profile ? Profile::Now() : 0;
+    const bool dirty = site != ReadSite::FirstParameter &&
+                       memory_manager.IsMemoryDirty(address, size, VideoCommon::CacheType::BufferCache);
+    const u64 checked = profile && site != ReadSite::FirstParameter ? Profile::Now() : drained;
+    if (dirty) {
+        if (parameters) {
+            FlushParameterWindow(address, size);
+        } else {
+            memory_manager.FlushRegion(address, size, VideoCommon::CacheType::BufferCache);
+        }
+        Profile::Add(parameters ? Profile::Counter::ParameterFlushes
+                                : Profile::Counter::CommandListFlushes, 1);
+    }
+    if (waited && site != ReadSite::FirstParameter) {
+        Profile::Add(parameters ? Profile::Counter::ParameterDrainWaits
+                                : Profile::Counter::CommandListDrainWaits, 1);
+    }
+    if (!profile) {
+        return dirty;
+    }
+
+    const u64 end = dirty ? Profile::Now() : checked;
+    const bool continuation = dma_state.method_count != 0 && subchannels[dma_state.subchannel];
+    const bool compute = continuation &&
+                         subchannel_type[dma_state.subchannel] == Engines::EngineTypes::KeplerCompute;
+    Read kind = Read::OtherList;
+    if (parameters) {
+        kind = compute ? Read::InlineParameters : Read::MaxwellParameters;
+    } else if (compute && dma_state.method >= MacroRegistersStart) {
+        const bool triple = dma_state.method == 0xe74 && dma_state.method_count == 3 &&
+                            entry_words == 3 && command_resume_offset == 0;
+        kind = triple ? Read::ComputeTriple : Read::ComputeMacro;
+    }
+
+    auto& data = Profile::t_data;
+    auto& stats = data.gpfifo[static_cast<size_t>(kind)];
+    ++stats.checks;
+    stats.first_reads += first_read;
+    stats.first_drain_ns += first_read ? drained - start : 0;
+    if (entry_id) {
+        ++stats.repeated;
+        stats.repeated_ns += end - start;
+    }
+    stats.waits += waited;
+    stats.flushes += dirty;
+    stats.drain_ns += drained - start;
+    stats.check_ns += checked - drained;
+    stats.flush_ns += end - checked;
+    static thread_local u64 next_entry_id{};
+    if (!entry_id) {
+        entry_id = ++next_entry_id;
+    }
+    if (end - start > stats.longest_ns) {
+        stats.longest_ns = end - start;
+        stats.entry_id = entry_id;
+        stats.engine = continuation ? static_cast<s32>(subchannel_type[dma_state.subchannel]) : -1;
+        stats.method = continuation ? dma_state.method : 0;
+        stats.remaining = dma_state.method_count;
+        stats.words = static_cast<u32>(entry_words);
+        stats.resume = command_resume_offset;
+        stats.consumed_before = consumed;
+        stats.queued = queued;
+        stats.consumed_after = split.DiagConsumed();
+    }
+    data.previous_read = kind;
+    data.read_end_ns = end;
+    constexpr std::array slow_counters{
+        Slow::Counter::GpfifoComputeTripleNs, Slow::Counter::GpfifoComputeMacroNs,
+        Slow::Counter::GpfifoOtherListNs, Slow::Counter::GpfifoMaxwellNs,
+        Slow::Counter::GpfifoInlineNs};
+    static_assert(slow_counters.size() == static_cast<size_t>(Read::Count));
+    Slow::Add(slow_counters[static_cast<size_t>(kind)], end - start);
+    return dirty;
+}
+
+void DmaPusher::FlushGpuWrittenCommands(GPUVAddr address, size_t size, u64 entry_id) {
     // Title 1 runs small command lists its culling dispatches fill in each frame. Accurate GPU
     // mode reads every command list through the caches (safe reads); here only the ones on pages
     // the GPU has written are, or their draws run with an older frame's words (trees vanish).
@@ -835,14 +923,8 @@ void DmaPusher::FlushGpuWrittenCommands(GPUVAddr address, size_t size) {
     // The caches belong to the split's back: it first runs what the front queued (the dispatch
     // or inline upload that writes these words among it).
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CommandListChecks, 1);
-    if (VideoCommon::Nx2FrontDiag::CountDrain(
-            split, VideoCommon::Nx2Profile::DrainSite::PusherCommandList)) {
-        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CommandListDrainWaits, 1);
-    }
-    if (memory_manager.IsMemoryDirty(address, size, VideoCommon::CacheType::BufferCache)) {
-        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CommandListFlushes, 1);
-        memory_manager.FlushRegion(address, size, VideoCommon::CacheType::BufferCache);
-    }
+    CheckGpuRead(address, size, size / sizeof(u32), ReadSite::CommandList, first_read_drain,
+                 entry_id);
 }
 
 void DmaPusher::ReportUnboundSubchannel() {

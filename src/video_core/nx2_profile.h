@@ -206,12 +206,58 @@ struct HistogramData {
     u64 dropped{}; ///< Notes of values that found no free slot
 };
 
+// EDEN_NX2_GPFIFO_PROFILE=1 with GPU profiling. Only the front records these reads.
+enum class GpfifoRead : size_t {
+    ComputeTriple,
+    ComputeMacro,
+    OtherList,
+    MaxwellParameters,
+    InlineParameters,
+    Count,
+};
+
+struct GpfifoStats {
+    u64 checks{};
+    u64 first_reads{};
+    u64 repeated{};
+    u64 repeated_ns{};
+    u64 first_drain_ns{};
+    u64 waits{};
+    u64 flushes{};
+    u64 drain_ns{};
+    u64 check_ns{};
+    u64 flush_ns{};
+    u64 next_drains{};
+    u64 next_ns{};
+    u64 longest_ns{};
+    u64 entry_id{};
+    s32 engine{};
+    u32 method{};
+    u32 remaining{};
+    u32 words{};
+    size_t resume{};
+    u64 consumed_before{};
+    u64 queued{};
+    u64 consumed_after{};
+};
+
+inline bool GpfifoProfileEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_GPFIFO_PROFILE");
+        return value && value[0] == '1';
+    }();
+    return enabled && Enabled();
+}
+
 struct ThreadData {
     std::array<u64, static_cast<size_t>(Zone::Count)> exclusive_ticks{}; ///< See Ticks
     std::array<u64, static_cast<size_t>(Zone::Count)> count{};
     std::array<u64, 192> counters{}; ///< See Counter
     std::array<std::array<u64, 3>, 10> drains{}; ///< See DrainSite: calls, waits, wait ticks
     std::array<HistogramData, static_cast<size_t>(Histogram::Count)> histograms{};
+    std::array<GpfifoStats, static_cast<size_t>(GpfifoRead::Count)> gpfifo{};
+    GpfifoRead previous_read{GpfifoRead::Count};
+    u64 read_end_ns{};
     u64 child_ticks{}; ///< Time of the zones nested in the current one
     u64 window_start{};       ///< Now() when the window began
     u64 window_start_ticks{}; ///< Ticks() then
@@ -506,6 +552,13 @@ template <typename Split>
 inline bool CountDrain(Split& split, DrainSite site) {
     if (!Enabled()) {
         return split.Drain();
+    }
+    // Interval to the next counted drain attempt, even when it finds the back idle.
+    if (t_data.previous_read != GpfifoRead::Count) {
+        auto& previous = t_data.gpfifo[static_cast<size_t>(t_data.previous_read)];
+        previous.next_ns += Now() - t_data.read_end_ns;
+        ++previous.next_drains;
+        t_data.previous_read = GpfifoRead::Count;
     }
     const u64 start = Ticks();
     const bool waited = split.Drain();
@@ -906,6 +959,29 @@ inline void Report(const char* thread_name = "GPU thread") {
         line += fmt::format(" | methods between indirect draws (first 16 of each): {}",
                             TopValues(histograms[static_cast<size_t>(Histogram::IndirectGapMethods)],
                                       interposer, 16));
+    }
+    constexpr std::array<const char*, static_cast<size_t>(GpfifoRead::Count)> read_names{
+        "compute 0xe74 triple", "other compute macro", "other list", "Maxwell parameters",
+        "inline parameters"};
+    for (size_t i = 0; i < data.gpfifo.size(); ++i) {
+        const auto& read = data.gpfifo[i];
+        if (read.checks == 0) {
+            continue;
+        }
+        LOG_INFO(HW_GPU,
+                 "GPFIFO {} in {:.3f} s: {} checks ({} first, {} repeated), {} waits, {} flushes"
+                 " | drain {:.3f} ms (first {:.3f} ms) check {:.3f} ms flush {:.3f} ms"
+                 " | repeated total {:.3f} ms"
+                 " | next drain {:.1f} us avg over {}"
+                 " | longest {:.3f} ms entry {} engine {} method {:#x} remaining {} words {}"
+                 " resume {} consumed {} to {} queued {}",
+                 read_names[i], window / 1e9, read.checks, read.first_reads, read.repeated,
+                 read.waits, read.flushes, read.drain_ns / 1e6, read.first_drain_ns / 1e6, read.check_ns / 1e6,
+                 read.flush_ns / 1e6, read.repeated_ns / 1e6,
+                 read.next_drains ? read.next_ns / 1e3 / read.next_drains : 0.0,
+                 read.next_drains, read.longest_ns / 1e6, read.entry_id, read.engine, read.method,
+                 read.remaining, read.words, read.resume, read.consumed_before, read.consumed_after,
+                 read.queued);
     }
     LOG_INFO(HW_GPU, "{} per second:{}", thread_name, line);
     data = {};
