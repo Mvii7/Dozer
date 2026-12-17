@@ -152,7 +152,9 @@ void ApplyDelta(u32* regs, DirtyFlags& flags, const DirtyTables& tables, const u
         const u32 method = DeltaMethod(word);
         const u32 value = DeltaValue(word);
         const bool differs = regs[method] != value;
-        regs[method] = value;
+        if (differs) {
+            regs[method] = value;
+        }
         if ((word & DeltaDirty) != 0 || differs) {
             flags[tables[0][method]] = true;
             flags[tables[1][method]] = true;

@@ -68,6 +68,10 @@ public:
     template <typename Func>
     void ForEachInRange(AddressType device_addr, size_t size, Func&& func) const;
 
+    template <typename VisitFunc, typename DeleteFunc>
+    void ForEachInRangeAndSubtract(AddressType base_address, size_t size, VisitFunc&& on_visit,
+                                   DeleteFunc&& on_delete);
+
 private:
     struct OverlapRangeSetImpl;
     std::unique_ptr<OverlapRangeSetImpl> m_impl;

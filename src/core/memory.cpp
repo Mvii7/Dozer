@@ -384,32 +384,46 @@ struct Memory::Impl {
     }
 
     bool WriteBlockImpl(const Common::ProcessAddress addr, const void* buffer, const std::size_t size, bool unsafe) {
+        const bool after = !unsafe && NotifiesAfter(size);
         return WalkBlock(addr, size,
         [addr, size](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
             LOG_ERROR(HW_Memory, "Unmapped @ {:#016x} (start address = {:#016x}, size = {})", GetInteger(current_vaddr), GetInteger(addr), size);
         },
         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+            if (after) {
+                HandleCachedDuringWrite(GetInteger(addr) + offset, copy_amount);
+            }
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             if (!unsafe) {
                 HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             }
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+            if (after) {
+                HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
+            }
         });
     }
 
     bool ZeroBlock(const Common::ProcessAddress addr, const std::size_t size) {
+        const bool after = NotifiesAfter(size);
         return WalkBlock(addr, size,
         [addr, size](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
             LOG_ERROR(HW_Memory, "Unmapped @ {:#016x} (start address = {:#016x}, size = {})", GetInteger(current_vaddr), GetInteger(addr), size);
         },
-        [=](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
+        [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memset(ptr, 0, copy_amount);
+            if (after) {
+                HandleCachedDuringWrite(GetInteger(addr) + offset, copy_amount);
+            }
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             std::memset(ptr, 0, copy_amount);
+            if (after) {
+                HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
+            }
         });
     }
 
@@ -1279,6 +1293,32 @@ struct Memory::Impl {
             // writes before this one: its bytes would land over the ones stored after this.
             VideoCore::DownloadLanding::Await(address, size);
         });
+    }
+
+    /// A block write goes through the backing memory, which never traps: the GPU thread may
+    /// upload the range and track it again while the bytes land, taking part of them as current.
+    /// Telling it again once they are all in place has it upload them again. Decided by the
+    /// whole write's size: its pieces on each page all have that window. Writes of up to 16 bytes
+    /// are left as before. EDEN_NX2_BLOCK_WRITE_AFTER=0: only before the write, as before.
+    static bool NotifiesAfter(size_t size) {
+        return BlockWriteAfter() && size > sizeof(u128);
+    }
+
+    /// A block write to a page the GPU did not cache when it started: the GPU thread may have
+    /// started caching it (uploading it) meanwhile, where a guest store would have trapped.
+    void HandleCachedDuringWrite(VAddr v_address, size_t size) {
+        if (std::as_const(current_page_table->entries)[v_address >> YUZU_PAGEBITS].Type() ==
+                Common::PageType::RasterizerCachedMemory) {
+            HandleRasterizerWrite(v_address, size);
+        }
+    }
+
+    static bool BlockWriteAfter() {
+        static const bool enabled = [] {
+            const char* value = std::getenv("EDEN_NX2_BLOCK_WRITE_AFTER");
+            return value == nullptr || value[0] != '0';
+        }();
+        return enabled;
     }
 
     struct GPUDirtyState {

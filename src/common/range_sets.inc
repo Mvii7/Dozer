@@ -312,6 +312,48 @@ struct OverlapRangeSet<AddressType>::OverlapRangeSetImpl {
         }
     }
 
+    template <typename VisitFunc, typename DeleteFunc>
+    void ForEachInRangeAndSubtract(AddressType base_address, size_t size, VisitFunc&& on_visit,
+                                   DeleteFunc&& on_delete) {
+        if (m_split_ranges_set.empty() || !RangeSetsDetail::IsValidRange(base_address, size)) {
+            return;
+        }
+        const AddressType start_address = base_address;
+        const AddressType end_address = start_address + static_cast<AddressType>(size);
+        const IntervalType search_interval{start_address, end_address};
+        auto it = m_split_ranges_set.lower_bound(search_interval);
+        std::array<std::pair<AddressType, AddressType>, 2> partials{};
+        size_t num_partials = 0;
+        while (it != m_split_ranges_set.end()) {
+            const AddressType inter_addr = it->first.lower();
+            if (inter_addr >= end_address) {
+                break;
+            }
+            const AddressType inter_addr_end = it->first.upper();
+            const AddressType lo = inter_addr < start_address ? start_address : inter_addr;
+            const AddressType hi = inter_addr_end > end_address ? end_address : inter_addr_end;
+            on_visit(lo, hi);
+            if (inter_addr >= start_address && inter_addr_end <= end_address) {
+                if (it->second <= 1) {
+                    if (it->second == 1) {
+                        on_delete(inter_addr, inter_addr_end);
+                    }
+                    m_split_ranges_set.erase(it++);
+                } else {
+                    --it->second;
+                    ++it;
+                }
+            } else {
+                partials[num_partials++] = {lo, hi};
+                ++it;
+            }
+        }
+        for (size_t i = 0; i < num_partials; ++i) {
+            const auto [lo, hi] = partials[i];
+            Subtract<true>(lo, static_cast<size_t>(hi - lo), 1, on_delete);
+        }
+    }
+
     RangeSetsDetail::NodePool m_pool; ///< Before the set: freed after it
     IntervalSet m_split_ranges_set = RangeSetsDetail::MakeOnPool<IntervalSet>(m_pool);
 };
@@ -453,6 +495,15 @@ template <typename Func>
 void OverlapRangeSet<AddressType>::ForEachInRange(AddressType base_address, size_t size,
                                                   Func&& func) const {
     m_impl->ForEachInRange(base_address, size, std::move(func));
+}
+
+template <typename AddressType>
+template <typename VisitFunc, typename DeleteFunc>
+void OverlapRangeSet<AddressType>::ForEachInRangeAndSubtract(AddressType base_address, size_t size,
+                                                             VisitFunc&& on_visit,
+                                                             DeleteFunc&& on_delete) {
+    m_impl->ForEachInRangeAndSubtract(base_address, size, std::forward<VisitFunc>(on_visit),
+                                      std::forward<DeleteFunc>(on_delete));
 }
 
 } // namespace Common

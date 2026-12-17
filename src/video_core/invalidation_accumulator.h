@@ -31,14 +31,32 @@ public:
                 start_address = address;
                 accumulated_size = size;
                 // will now have collected as this point
-            } else if (address != end_address) {
+            } else if (address <= end_address && aligned_end >= start_address) {
+                const GPUVAddr new_start = address < start_address ? address : start_address;
+                const GPUVAddr new_end = aligned_end > end_address ? aligned_end : end_address;
+                start_address = new_start;
+                accumulated_size = static_cast<size_t>(new_end - new_start);
+            } else {
                 buffer.emplace_back(start_address, accumulated_size);
                 start_address = address;
                 accumulated_size = size;
-            } else {
-                accumulated_size += size;
             }
         }
+    }
+
+    [[nodiscard]] bool Empty() const noexcept {
+        return start_address == 0;
+    }
+
+    [[nodiscard]] bool TakeSingleRange(GPUVAddr& out_address, size_t& out_size) noexcept {
+        if (start_address == 0 || !buffer.empty()) {
+            return false;
+        }
+        out_address = start_address;
+        out_size = accumulated_size;
+        start_address = 0;
+        accumulated_size = 0;
+        return true;
     }
 
     template <typename F>
