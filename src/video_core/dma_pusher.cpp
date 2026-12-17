@@ -147,14 +147,14 @@ bool DmaPusher::CanResume() {
 bool DmaPusher::QueueList(GPUVAddr address, size_t size, bool parameters) {
     namespace Profile = VideoCommon::Nx2Profile;
     using Read = Profile::GpfifoRead;
-    const auto enabled = [](const char* name) {
+    const auto enabled = [](const char* name, bool default_on) {
         const char* value = Common::Nx2Reactive::GetEnv(name);
-        return value && value[0] == '1';
+        return value && *value ? value[0] == '1' : default_on;
     };
-    static const bool grid = enabled("EDEN_NX2_GRID_SNAPSHOT");
-    static const bool params = enabled("EDEN_NX2_PARAM_ASYNC");
-    static const bool lists = enabled("EDEN_NX2_LIST_ASYNC");
-    static const bool verify = enabled("EDEN_NX2_LIST_VERIFY");
+    static const bool grid = enabled("EDEN_NX2_GRID_SNAPSHOT", true);
+    static const bool params = enabled("EDEN_NX2_PARAM_ASYNC", true);
+    static const bool lists = enabled("EDEN_NX2_LIST_ASYNC", true);
+    static const bool verify = enabled("EDEN_NX2_LIST_VERIFY", false);
     static const bool park = std::getenv("EDEN_NX2_PARK_SPLIT_METHODS") != nullptr;
     if (!(grid || params || lists) || !rasterizer || command_resume_offset || !size ||
         size > 256 || (address & 0xfff) + size > 4096 || !g_nx2_ampere) {

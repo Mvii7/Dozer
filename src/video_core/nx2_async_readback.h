@@ -85,7 +85,7 @@ namespace VideoCommon::Nx2AsyncReadback {
 [[nodiscard]] inline bool ListPrefetch() noexcept {
     static const bool enabled = [] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_LIST_PREFETCH");
-        return Enabled() && value && value[0] == '1';
+        return Enabled() && (!value || !*value || value[0] == '1');
     }();
     return enabled;
 }
