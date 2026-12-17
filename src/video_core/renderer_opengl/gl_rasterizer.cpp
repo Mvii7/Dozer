@@ -607,8 +607,8 @@ void RasterizerOpenGL::ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) {
     }
 }
 
-void RasterizerOpenGL::SignalFence(std::function<void()>&& func) {
-    fence_manager.SignalFence(std::move(func));
+void RasterizerOpenGL::SignalFence(std::function<void()>&& func, bool query_report) {
+    fence_manager.SignalFence(std::move(func), query_report);
 }
 
 void RasterizerOpenGL::SyncOperation(std::function<void()>&& func) {

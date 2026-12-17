@@ -287,7 +287,17 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     };
     u8* pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);
     u8* pointer_timestamp = impl->device_memory.template GetPointer<u8>(cpu_addr + 8);
-    bool is_synced = (Settings::IsGPUFenceBehaviorDefault() ? !VideoCommon::HighPartOn(VideoCommon::HighPart::Queries) : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate()) && is_fence;
+    // EDEN_NX2_QUERY_FENCE_HOLD (unset: on for The Duskbloods network test): a fence-flagged
+    // report stays registered until its fence runs, and that fence is never skipped or run at
+    // once, as at Balanced. Otherwise the report can land before the host GPU ran the work it
+    // follows (The Duskbloods' black flashes, Lichii's white flashes in Ocarina of Time).
+    static const bool hold_fence_reports = [] {
+        if (const char* value = std::getenv("EDEN_NX2_QUERY_FENCE_HOLD")) {
+            return value[0] != '0';
+        }
+        return Settings::GetCurrentProgramID() == 0x0400D1D02399A000ULL;
+    }();
+    bool is_synced = !hold_fence_reports && (Settings::IsGPUFenceBehaviorDefault() ? !VideoCommon::HighPartOn(VideoCommon::HighPart::Queries) : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate()) && is_fence;
     std::function<void()> operation([this, is_synced, streamer, query_base = query, query_location,
                                      pointer, pointer_timestamp, cpu_addr, addr, is_fence,
                                      diag_source, diag_issued] {
@@ -346,7 +356,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         };
     }
     if (is_fence) {
-        impl->rasterizer.SignalFence(std::move(operation));
+        impl->rasterizer.SignalFence(std::move(operation), hold_fence_reports);
     } else {
         if (!VideoCommon::HighPartOn(VideoCommon::HighPart::Queries) && counter_type == QueryType::Payload) {
             if (VideoCore::ReadDownloadsMayCover(cpu_addr, 2 * sizeof(u64)) ||
