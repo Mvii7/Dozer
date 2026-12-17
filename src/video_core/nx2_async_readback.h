@@ -90,6 +90,14 @@ namespace VideoCommon::Nx2AsyncReadback {
     return enabled;
 }
 
+[[nodiscard]] inline bool FusedPrefetch() noexcept {
+    static const bool enabled = [] {
+        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_FUSED_PREFETCH");
+        return value && value[0] == '1' && ListPrefetch();
+    }();
+    return enabled;
+}
+
 [[nodiscard]] inline bool RxReadback() noexcept {
     static const bool enabled = Enabled() && EnvOn("EDEN_NX2_RX_READBACK");
     return enabled;

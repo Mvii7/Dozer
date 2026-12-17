@@ -521,6 +521,15 @@ void PostMark(Ring ring, u64 ring1_position) {
     EndRecord(ring);
 }
 
+bool FusedRetired() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_FUSED_RETIRE");
+        return value && value[0] == '1';
+    }();
+    return enabled && Active() && (Forwarding() || OnStage(Stage::B)) &&
+           g_pipeline.FusedRetired();
+}
+
 bool BcCaughtUp() {
     return Forwarding() && Active() && g_pipeline.BcCaughtUp();
 }
@@ -559,7 +568,11 @@ void JoinFromA(JoinReason reason, FunctionRef op) {
     }
     Detail::t_in_join = true;
     g_owner.store(StageIdA, std::memory_order_release);
+    const u64 op_start = profile ? Nx2Profile::Now() : 0;
     op();
+    if (profile) {
+        Nx2Profile::t_data.join_work_ns[static_cast<size_t>(reason)] += Nx2Profile::Now() - op_start;
+    }
     g_owner.store(g_default_owner, std::memory_order_release);
     Detail::t_in_join = false;
     g_pipeline.JoinAEnd(join);

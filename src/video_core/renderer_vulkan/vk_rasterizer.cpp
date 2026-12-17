@@ -445,6 +445,11 @@ RasterizerVulkan::~RasterizerVulkan() {
     }
     scheduler.WaitWorker();
     scheduler.Finish();
+    for (auto& slot : grid_slots) {
+        if (slot) {
+            buffer_cache_runtime.FreeDeferredStagingBuffer(slot->staging);
+        }
+    }
     for (auto& slot : list_slots) {
         if (slot) {
             buffer_cache_runtime.FreeDeferredStagingBuffer(slot->staging);
@@ -2007,6 +2012,11 @@ void RasterizerVulkan::DispatchCompute() {
     }
     // EDEN_NX2_EARLY_DOWNLOADS: downloads of the pages it writes go right behind it.
     SCOPE_EXIT {
+        if (split_draws && VideoCommon::Nx2AsyncReadback::FusedPrefetch() &&
+            VideoCommon::Nx2Stages::Get().fused && VideoCommon::Nx2Stages::InJoin() &&
+            buffer_cache_runtime.Target().list == nullptr) {
+            PrefetchGrids();
+        }
         if (VideoCommon::Nx2AsyncReadback::EarlyDownloads() || buffer_cache.ListDownloadDue()) {
             buffer_cache.NoteReadBackPoint(true);
         }
@@ -2286,6 +2296,60 @@ std::optional<VideoCore::ReadPoint> RasterizerVulkan::FlushRegionForRead(DAddr a
     return point;
 }
 
+// DispatchCompute holds the buffer lock and recording ownership here. Private copies
+// never clear dirty bits or land in guest memory. The front owns each slot while polling.
+void RasterizerVulkan::PrefetchGrids() {
+    constexpr u32 bytes = VideoCommon::GridPredictions::Bytes;
+    namespace Profile = VideoCommon::Nx2Profile;
+    u32 recorded = 0;
+    buffer_cache.PrefetchGrids([&](Buffer& source, u64 offset, u64 ticket) {
+        if (!source.Handle()) {
+            return false;
+        }
+        for (size_t i = 0; i < grid_slots.size(); ++i) {
+            auto& slot = grid_slots[next_grid_slot];
+            next_grid_slot = (next_grid_slot + 1) % grid_slots.size();
+            if (slot && (slot.use_count() != 1 || !scheduler.IsFree(slot->tick))) {
+                continue;
+            }
+            if (!slot) {
+                slot = std::make_shared<ListSlot>();
+                slot->staging = buffer_cache_runtime.DownloadStagingBuffer(bytes, true);
+            }
+            const auto& dst = slot->staging;
+            const std::array copies{VideoCommon::BufferCopy{offset, dst.offset, bytes}};
+            source.MarkUsage(offset, bytes);
+            buffer_cache_runtime.CopyBuffer(dst.buffer, source.Handle(), copies, true);
+            slot->tick = scheduler.CurrentTick();
+            slot->ticket = ticket;
+            ++recorded;
+            return true;
+        }
+        return false;
+    });
+    if (recorded) {
+        buffer_cache_runtime.SubmitForRead();
+        if (Profile::GpfifoProfileEnabled()) {
+            ++Profile::t_data.list_prefetch_batches;
+            Profile::t_data.grid_copies += recorded;
+        }
+    }
+}
+
+VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::PollList(std::shared_ptr<ListSlot> held,
+                                                                   u32 size) {
+    return [this, held = std::move(held), size](void* out) {
+        if (!scheduler.IsFree(held->tick)) {
+            scheduler.GetMasterSemaphore().Refresh();
+            if (!scheduler.IsFree(held->tick)) {
+                return false;
+            }
+        }
+        std::memcpy(out, held->staging.mapped_span.data(), size);
+        return true;
+    };
+}
+
 VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(DAddr addr, u32 size) {
     constexpr u32 capacity = 256;
     if (!addr || !size || size > capacity || ((addr | size) & 3) != 0) {
@@ -2299,16 +2363,39 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(DAddr ad
             buffer_cache_runtime.Target().list != nullptr) {
             return {};
         }
+        if (VideoCommon::Nx2AsyncReadback::FusedPrefetch() &&
+            size == VideoCommon::GridPredictions::Bytes) {
+            // A ticket is consumed once, even if its staging slot was recycled.
+            std::scoped_lock lock{buffer_cache.mutex};
+            const u64 ticket = buffer_cache.ReadGridTicket(addr);
+            if (ticket && buffer_cache.IsRegionFullyGpuModified(addr, size) &&
+                !buffer_cache.IsRegionCpuModified(addr, size)) {
+                for (const auto& slot : grid_slots) {
+                    if (slot && slot->ticket == ticket) {
+                        if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+                            ++VideoCommon::Nx2Profile::t_data.grid_hits;
+                        }
+                        return PollList(slot, size);
+                    }
+                }
+            }
+        }
         if (SplitOnB()) {
             ListPoll result;
-            JoinB([&] { result = SnapshotList(addr, size); });
+            JoinB([&] { result = SnapshotListOwned(addr, size); });
             return result;
         }
     } else if (!buffer_cache_runtime.CanSubmitForRead()) {
         return {};
     }
+    return SnapshotListOwned(addr, size);
+}
+
+VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotListOwned(DAddr addr, u32 size) {
+    constexpr u32 capacity = 256;
     std::scoped_lock lock{buffer_cache.mutex};
     if (VideoCommon::Nx2AsyncReadback::ListPrefetch() &&
+        !(split_draws && VideoCommon::Nx2AsyncReadback::FusedPrefetch()) &&
         buffer_cache.IsRegionGpuModified(addr, size)) {
         buffer_cache.NoteListRead(Common::AlignDown(addr, Core::DEVICE_PAGESIZE));
     }
@@ -2338,16 +2425,7 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(DAddr ad
         buffer_cache_runtime.CopyBuffer(dst.buffer, source->Handle(), copies, true);
         slot->tick = scheduler.CurrentTick();
         buffer_cache_runtime.SubmitForRead();
-        return [this, held = slot, size](void* out) {
-            if (!scheduler.IsFree(held->tick)) {
-                scheduler.GetMasterSemaphore().Refresh();
-                if (!scheduler.IsFree(held->tick)) {
-                    return false;
-                }
-            }
-            std::memcpy(out, held->staging.mapped_span.data(), size);
-            return true;
-        };
+        return PollList(slot, size);
     }
     return {};
 }
@@ -3032,6 +3110,9 @@ void RasterizerVulkan::TickFrame() {
         // finds the targets' device ranges again; nothing repairs with C's anchor.
         light_epoch_b.fetch_add(1, std::memory_order_seq_cst);
         stage_targets.valid = false;
+        for (auto& cached : recent_targets) {
+            cached.valid = false;
+        }
         ReleaseAnchorC();
     }
     NoteLightWork();
@@ -4752,6 +4833,10 @@ void RasterizerVulkan::BeginStagesHook(void* context) {
     // WaitForIdle joins (query writes may be pending from before).
     rasterizer->light_epoch_b.fetch_add(1, std::memory_order_seq_cst);
     rasterizer->stage_targets.valid = false;
+    rasterizer->buffer_cache.ResetGridPredictions();
+    for (auto& cached : rasterizer->recent_targets) {
+        cached.valid = false;
+    }
     rasterizer->stage_query_since_wfi = true;
     // Nothing in flight from a run before.
     rasterizer->stage_pools.Clear();
@@ -4876,6 +4961,13 @@ void RasterizerVulkan::SendStageDraw() {
     u64* const out = Stages::Reserve(Stages::Ring::ToC, &StageDrawThunk, stage_writer.Words());
     stage_writer.WriteTo(out);
     Stages::Commit(Stages::Ring::ToC);
+    static const bool publish_draw = [] {
+        const char* value = std::getenv("EDEN_NX2_C_PUBLISH");
+        return Stages::Get().fused && value && value[0] == '1';
+    }();
+    if (publish_draw) {
+        Stages::Publish(Stages::Ring::ToC);
+    }
 }
 
 u64 RasterizerVulkan::NextStageSeq() const noexcept {
@@ -5044,6 +5136,32 @@ void RasterizerVulkan::PreSetTargets(Tegra::Engines::Maxwell3D& mb, u64 seq, boo
     if (!targets.valid || targets.gpu_memory != gpu_memory ||
         targets.memory_id != gpu_memory->GetID() || targets.mapping_epoch != mapping_epoch ||
         targets.key != key) {
+        static const bool cache_targets = [] {
+            const char* value = std::getenv("EDEN_NX2_FUSED_TARGETS");
+            return Stages::Get().fused && value && value[0] == '1';
+        }();
+        if (cache_targets) {
+            for (auto& cached : recent_targets) {
+                if (cached.valid && cached.gpu_memory == gpu_memory &&
+                    cached.memory_id == gpu_memory->GetID() &&
+                    cached.mapping_epoch == mapping_epoch && cached.key == key) {
+                    std::swap(targets, cached);
+                    targets.current = true;
+                    if (VideoCommon::Nx2Profile::Enabled()) {
+                        ++VideoCommon::Nx2Profile::t_data.target_reuses;
+                    }
+                    preset_ranges();
+                    return;
+                }
+            }
+            if (targets.valid) {
+                std::swap(targets, recent_targets[next_target]);
+                next_target = (next_target + 1) % recent_targets.size();
+            }
+            if (VideoCommon::Nx2Profile::Enabled()) {
+                ++VideoCommon::Nx2Profile::t_data.target_walks;
+            }
+        }
         // Device pages found page by page, contiguous ones as one range (PreSetGpu's walk, kept
         // for the packets after while the registers stay).
         targets.ranges.clear();

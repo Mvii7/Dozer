@@ -538,9 +538,15 @@ private:
     // channel holds a second reference until it has copied the completed snapshot.
     struct ListSlot {
         StagingBufferRef staging;
-        u64 tick;
+        u64 tick{};
+        u64 ticket{};
     };
     std::array<std::shared_ptr<ListSlot>, 8> list_slots{};
+    std::array<std::shared_ptr<ListSlot>, 16> grid_slots{};
+    size_t next_grid_slot{};
+    void PrefetchGrids();
+    ListPoll SnapshotListOwned(DAddr addr, u32 size);
+    ListPoll PollList(std::shared_ptr<ListSlot> held, u32 size);
     BufferCache buffer_cache;
     QueryCacheRuntime query_cache_runtime;
     QueryCache query_cache;
@@ -634,6 +640,8 @@ private:
         bool current{};
         std::vector<std::pair<DAddr, u64>> ranges;
     };
+    std::array<StageTargets, 8> recent_targets{};
+    size_t next_target{};
     alignas(64) StageTargets stage_targets;
     /// B (omur-1): the pool ranges (GPU addresses) of work C may not have run yet, each with the
     /// last seq that reads it; dropped once C ran that seq (Nx2GpuPages::RanSeq) and at B's joins.
