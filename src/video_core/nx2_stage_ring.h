@@ -233,6 +233,10 @@ public:
     [[nodiscard]] u64 WritePosition() const {
         return write_position;
     }
+    /// Producer only. Include committed records that have not been published yet.
+    [[nodiscard]] bool CaughtUp() const {
+        return consumed.load(std::memory_order_acquire) == write_position;
+    }
     /// Whether the consumer may already see the record starting at `position`.
     [[nodiscard]] bool Published(u64 position) const {
         return position < published_local;
@@ -785,6 +789,11 @@ public:
             data += part;
             count -= part;
         } while (count != 0);
+    }
+
+    /// A cannot infer C's progress from ring 2 when the stages are split.
+    [[nodiscard]] bool BcCaughtUp() const {
+        return to_b && !to_c && options.mode == 1 && to_b->ring.CaughtUp();
     }
 
     /// A: B (and C) run everything sent before and park; returns the join to end with JoinAEnd

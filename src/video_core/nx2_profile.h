@@ -263,9 +263,26 @@ inline bool GpfifoProfileEnabled() {
     return enabled && Enabled();
 }
 
+struct RenderReadStats {
+    u64 busy{};
+    u64 unknown{};
+    u64 clean{};
+    u64 checked{};
+    u64 mismatches{};
+    u64 dirty{};
+    u64 clean_wait_ns{};
+    u64 dirty_wait_ns{};
+};
+
+inline constexpr std::array join_names{"engine", "channel", "value", "flush", "condition",
+                                       "upload", "tagged", "other"};
+
 struct ThreadData {
     std::array<u64, static_cast<size_t>(Zone::Count)> exclusive_ticks{}; ///< See Ticks
     std::array<u64, static_cast<size_t>(Zone::Count)> count{};
+    std::array<u64, join_names.size()> join_wait_ns{};
+    std::array<u64, join_names.size()> join_max_ns{};
+    RenderReadStats render_reads{};
     std::array<u64, 192> counters{}; ///< See Counter
     std::array<std::array<u64, 3>, 10> drains{}; ///< See DrainSite: calls, waits, wait ticks
     std::array<HistogramData, static_cast<size_t>(Histogram::Count)> histograms{};
@@ -888,6 +905,26 @@ inline void Report(const char* thread_name = "GPU thread") {
         }
         return false;
     };
+    if (data.counters[static_cast<size_t>(Counter::JoinsA)]) {
+        std::string waits;
+        for (size_t i = 0; i < join_names.size(); ++i) {
+            if (data.join_wait_ns[i]) {
+                waits += fmt::format(" {} {:.2f}/{:.0f}", join_names[i],
+                                     data.join_wait_ns[i] * 1000.0 / window,
+                                     data.join_max_ns[i] / 1e3);
+            }
+        }
+        LOG_INFO(HW_GPU, "A join waits (ms/s, peak us){}", waits);
+    }
+    const auto& reads = data.render_reads;
+    if (reads.busy || reads.unknown || reads.clean || reads.clean_wait_ns || reads.dirty) {
+        LOG_INFO(HW_GPU,
+                 "A render reads in {:.3f} s: BC busy {}, unknown {}, clean {}, verified {}, "
+                 "mismatches {}, dirty {}, joined clean/dirty waits {:.2f}/{:.2f} ms/s",
+                 window / 1e9, reads.busy, reads.unknown, reads.clean, reads.checked,
+                 reads.mismatches, reads.dirty, reads.clean_wait_ns * 1000.0 / window,
+                 reads.dirty_wait_ns * 1000.0 / window);
+    }
     if (any(Counter::JoinsA, Counter::GeometryReplays)) {
         line += fmt::format(
             " | stages: joins from A {:.0f} (engine {:.0f}, channel {:.0f}, value {:.0f}, flush "

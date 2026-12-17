@@ -159,6 +159,9 @@ void PostTarget(Ring ring, Tegra::Engines::Maxwell3D* primary);
 /// passed it, before the mark, after what B sent C before it (the join's).
 void PostMark(Ring ring, u64 ring1_position);
 
+/// A only, at a record boundary. The answer holds until A sends more work.
+[[nodiscard]] bool BcCaughtUp();
+
 /// Why A joins (counted: Counter::JoinsAEngine + reason).
 enum class JoinReason : u8 {
     Engine,    ///< Executable methods of an engine other than Maxwell3D (ring level, T1; S9/2)

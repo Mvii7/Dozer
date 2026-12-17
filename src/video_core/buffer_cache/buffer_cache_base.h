@@ -1126,6 +1126,13 @@ private:
     }
 
 public:
+    /// A synchronous download can clear the summary before landing its bytes.
+    [[nodiscard]] bool DefinitelyClean(DAddr addr, size_t size) const noexcept {
+        return sync_downloads_in_flight.load(std::memory_order_acquire) == 0 &&
+               gpu_modified_ranges.IsDefinitelyCleanLockFree(addr, size) &&
+               sync_downloads_in_flight.load(std::memory_order_acquire) == 0;
+    }
+
     /// Lock-free fast-out for RasterizerVulkan::GetFlushArea under software read traps: returns
     /// true when every page in [page_start, page_end) is already noted in cpu_read_ranges and is
     /// definitely not GPU-modified, avoiding buffer_cache.mutex contention on clean CPU reads.

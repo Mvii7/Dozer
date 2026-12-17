@@ -39,6 +39,7 @@
 // loop is GpuSplit::RunStagedBack (gpu_split.cpp).
 namespace VideoCommon::Nx2Stages {
 
+static_assert(Nx2Profile::join_names.size() == static_cast<size_t>(JoinReason::Count));
 // JoinFromA counts Counter::JoinsAEngine + reason.
 static_assert(static_cast<size_t>(Nx2Profile::Counter::JoinsAOther) -
                   static_cast<size_t>(Nx2Profile::Counter::JoinsAEngine) + 1 ==
@@ -517,6 +518,10 @@ void PostMark(Ring ring, u64 ring1_position) {
     EndRecord(ring);
 }
 
+bool BcCaughtUp() {
+    return Forwarding() && Active() && g_pipeline.BcCaughtUp();
+}
+
 void JoinFromA(JoinReason reason, FunctionRef op) {
     // Nested, from another thread, off or =3 (K4): at once, no record, no wait, not counted.
     if (!Forwarding() || !Active() || g_pipeline.Options().mode == 3) {
@@ -529,7 +534,16 @@ void JoinFromA(JoinReason reason, FunctionRef op) {
         1);
     const auto start =
         g_check ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const bool profile = Nx2Profile::Enabled();
+    const u64 begin = profile ? Nx2Profile::Now() : 0;
     const u32 join = g_pipeline.JoinABegin();
+    if (profile) {
+        const u64 elapsed = Nx2Profile::Now() - begin;
+        const auto index = static_cast<size_t>(reason);
+        auto& data = Nx2Profile::t_data;
+        data.join_wait_ns[index] += elapsed;
+        data.join_max_ns[index] = (std::max)(data.join_max_ns[index], elapsed);
+    }
     if (g_check) {
         const auto waited = std::chrono::steady_clock::now() - start;
         if (waited > std::chrono::milliseconds{50}) {

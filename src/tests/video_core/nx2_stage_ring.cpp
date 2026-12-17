@@ -342,6 +342,23 @@ TEST_CASE("Nx2StageRing: 10^6 records keep their order across wraps, publishes a
     REQUIRE(consumer_sleeps == 4);
 }
 
+TEST_CASE("Nx2StageRing: caught up requires retirement even for unpublished records",
+          "[video_core]") {
+    StageRing<4096> ring;
+    REQUIRE(ring.CaughtUp());
+    for (u16 seq = 1; seq <= 2; ++seq) {
+        ring.Reserve(1)[0] = MakeHeader(RecordKind::Call, 0, 0, seq);
+        ring.Commit(1);
+        REQUIRE_FALSE(ring.CaughtUp());
+    }
+    ring.Publish();
+    REQUIRE_FALSE(ring.CaughtUp());
+    ring.Release(1);
+    REQUIRE_FALSE(ring.CaughtUp());
+    ring.Release(2);
+    REQUIRE(ring.CaughtUp());
+}
+
 TEST_CASE("Nx2StagePipeline: nothing starts with EDEN_NX2_BACK_STAGES=0", "[video_core]") {
     REQUIRE(ParseStageOptions(nullptr, nullptr, nullptr, nullptr).mode == 0);
     REQUIRE(ParseStageOptions("0", "ac", "1", "4").mode == 0);
@@ -358,10 +375,12 @@ TEST_CASE("Nx2StagePipeline: nothing starts with EDEN_NX2_BACK_STAGES=0", "[vide
     TestPipeline pipe{handler};
     REQUIRE(!pipe.Start(ParseStageOptions("0", "ac", nullptr, nullptr)));
     REQUIRE(!pipe.Running());
+    REQUIRE_FALSE(pipe.BcCaughtUp());
     pipe.Stop();
     REQUIRE(handler.threads == 0);
     // On: B (and C with cut c) start, and stop.
     REQUIRE(pipe.Start(ParseStageOptions("1", "ac", nullptr, nullptr)));
+    REQUIRE_FALSE(pipe.BcCaughtUp());
     pipe.Stop();
     REQUIRE(handler.threads == 2);
 }
@@ -373,6 +392,7 @@ TEST_CASE("Nx2StagePipeline: A's deltas ride in the next record, before it, in o
     TestPipeline pipe{handler};
     ResetGlobals(handler, pipe);
     REQUIRE(pipe.Start(StageOptions{.mode = 1, .check = true}));
+    REQUIRE(pipe.BcCaughtUp());
     std::vector<u64> sent;
     std::vector<size_t> sent_before_call;
     constexpr u32 Calls = 20'000;
