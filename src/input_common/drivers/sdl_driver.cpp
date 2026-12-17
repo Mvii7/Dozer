@@ -793,7 +793,9 @@ SDLDriver::SDLDriver(std::string input_engine_) : InputEngine(std::move(input_en
     }
 
     // Switch 2 Pro Controller, Joy-Con 2 and GameCube controller over USB
+#ifdef SDL_HINT_JOYSTICK_HIDAPI_SWITCH2 // SDL 3.4+
     SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH2, "1");
+#endif
 
     // Disable hidapi drivers for pro controllers when the custom joycon driver is enabled
     if (Settings::values.enable_procon_driver) {

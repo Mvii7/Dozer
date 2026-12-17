@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <mutex>
 
 #include "common/common_types.h"
 #include "common/typed_address.h"
@@ -11,8 +12,10 @@
 #include "hid_core/resources/ring_lifo.h"
 
 namespace Kernel {
+class KernelCore;
 class KProcess;
-}
+class KTransferMemory;
+} // namespace Kernel
 
 namespace Service::HID {
 
@@ -27,7 +30,12 @@ public:
     void OnRelease() override;
     void OnUpdate(const Core::Timing::CoreTiming& core_timing) override;
 
-    void SetTransferMemory(Common::ProcessAddress t_mem, u64 size, Kernel::KProcess* owner);
+    /// Takes a reference on the transfer memory (which keeps its owner alive) until it is
+    /// replaced or cleared; nullptr clears it.
+    void SetTransferMemory(Kernel::KernelCore& kernel, u64 aruid, Kernel::KTransferMemory* t_mem,
+                           u64 size);
+    /// Drops the transfer memory if it belongs to this aruid.
+    void ReleaseAppletResourceUserId(Kernel::KernelCore& kernel, u64 aruid);
     void SetStarted(u32 handle, bool is_started);
     bool IsStarted(std::size_t npad_index, bool is_right) const;
 
@@ -52,6 +60,11 @@ private:
 
     std::array<JcmsLifo, JcmsCount> lifos{};
     std::array<bool, JcmsCount> started{};
+    void Release(Kernel::KernelCore& kernel);
+
+    mutable std::mutex mutex;
+    Kernel::KTransferMemory* transfer_memory_object{};
+    u64 transfer_memory_aruid{};
     Common::ProcessAddress transfer_memory{};
     u64 transfer_memory_size{};
     Kernel::KProcess* transfer_memory_owner{};

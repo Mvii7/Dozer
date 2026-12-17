@@ -323,6 +323,7 @@ void ResourceManager::UnregisterAppletResourceUserId(u64 aruid) {
     std::scoped_lock lock{shared_mutex};
     applet_resource->UnregisterAppletResourceUserId(aruid);
     npad->UnregisterAppletResourceUserId(aruid);
+    jcms->ReleaseAppletResourceUserId(system.Kernel(), aruid);
     // palma->UnregisterAppletResourceUserId(aruid);
 }
 

@@ -1201,14 +1201,14 @@ Result IHidServer::InitializeJcms(ClientAppletResourceUserId aruid, u64 t_mem_si
                                   InCopyHandle<Kernel::KTransferMemory> t_mem) {
     LOG_INFO(Service_HID, "called, t_mem_size={:#x}, applet_resource_user_id={}", t_mem_size,
              aruid.pid);
-    GetResourceManager()->GetJcms()->SetTransferMemory(
-        t_mem->GetSourceAddress(), std::min<u64>(t_mem_size, t_mem->GetSize()), t_mem->GetOwner());
+    GetResourceManager()->GetJcms()->SetTransferMemory(system.Kernel(), aruid.pid, t_mem.Get(),
+                                                       t_mem_size);
     R_SUCCEED();
 }
 
 Result IHidServer::FinalizeJcms(ClientAppletResourceUserId aruid) {
     LOG_INFO(Service_HID, "called, applet_resource_user_id={}", aruid.pid);
-    GetResourceManager()->GetJcms()->SetTransferMemory(0, 0, nullptr);
+    GetResourceManager()->GetJcms()->SetTransferMemory(system.Kernel(), aruid.pid, nullptr, 0);
     R_SUCCEED();
 }
 

@@ -1,8 +1,12 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
+
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_transfer_memory.h"
+#include "core/hle/kernel/kernel.h"
 #include "core/memory.h"
 #include "hid_core/frontend/emulated_controller.h"
 #include "hid_core/hid_core.h"
@@ -19,6 +23,7 @@ void Jcms::OnInit() {}
 void Jcms::OnRelease() {}
 
 void Jcms::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
+    std::scoped_lock lock{mutex};
     if (transfer_memory == 0 || transfer_memory_owner == nullptr) {
         return;
     }
@@ -59,15 +64,42 @@ void Jcms::OnUpdate(const Core::Timing::CoreTiming& core_timing) {
     }
 }
 
-void Jcms::SetTransferMemory(Common::ProcessAddress t_mem, u64 size, Kernel::KProcess* owner) {
-    transfer_memory = t_mem;
-    transfer_memory_size = size;
-    transfer_memory_owner = owner;
+void Jcms::Release(Kernel::KernelCore& kernel) {
+    if (transfer_memory_object != nullptr) {
+        transfer_memory_object->Close(kernel);
+    }
+    transfer_memory_object = nullptr;
+    transfer_memory_aruid = 0;
+    transfer_memory = 0;
+    transfer_memory_size = 0;
+    transfer_memory_owner = nullptr;
     lifos = {};
     started = {};
 }
 
+void Jcms::SetTransferMemory(Kernel::KernelCore& kernel, u64 aruid,
+                             Kernel::KTransferMemory* t_mem, u64 size) {
+    std::scoped_lock lock{mutex};
+    Release(kernel);
+    if (t_mem == nullptr || !t_mem->Open(kernel)) {
+        return;
+    }
+    transfer_memory_object = t_mem;
+    transfer_memory_aruid = aruid;
+    transfer_memory = t_mem->GetSourceAddress();
+    transfer_memory_size = std::min<u64>(size, t_mem->GetSize());
+    transfer_memory_owner = t_mem->GetOwner();
+}
+
+void Jcms::ReleaseAppletResourceUserId(Kernel::KernelCore& kernel, u64 aruid) {
+    std::scoped_lock lock{mutex};
+    if (transfer_memory_object != nullptr && transfer_memory_aruid == aruid) {
+        Release(kernel);
+    }
+}
+
 void Jcms::SetStarted(u32 handle, bool is_started) {
+    std::scoped_lock lock{mutex};
     const std::size_t index = (handle & 0xff) * 2 + ((handle >> 8) & 0xff);
     if (index < JcmsCount) {
         started[index] = is_started;
@@ -75,6 +107,7 @@ void Jcms::SetStarted(u32 handle, bool is_started) {
 }
 
 bool Jcms::IsStarted(std::size_t npad_index, bool is_right) const {
+    std::scoped_lock lock{mutex};
     const std::size_t index = npad_index * 2 + (is_right ? 1 : 0);
     return index < JcmsCount && started[index];
 }

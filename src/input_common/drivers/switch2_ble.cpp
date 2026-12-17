@@ -144,6 +144,10 @@ struct Pad {
     std::mutex mutex;
     std::condition_variable response_cv;
     std::optional<std::vector<u8>> response;
+    // The command a reply is waited for, so a late reply to an earlier one is not taken for it
+    bool expecting{};
+    u8 expected_command{};
+    u8 expected_subcommand{};
     // Shutdown began: waits on response_cv return and no new command is sent.
     bool stopping{};
     Switch2::InputReport report{};
@@ -253,13 +257,19 @@ std::optional<std::vector<u8>> SendCommand(Pad& pad, std::span<const u8> packet)
             return std::nullopt;
         }
         pad.response.reset();
+        pad.expecting = true;
+        pad.expected_command = packet[0];
+        pad.expected_subcommand = packet[3];
     }
     if (Write(pad.command, packet) != GattCommunicationStatus::Success) {
+        std::scoped_lock lock{pad.mutex};
+        pad.expecting = false;
         return std::nullopt;
     }
     std::unique_lock lock{pad.mutex};
     pad.response_cv.wait_for(lock, CommandTimeout,
                              [&] { return pad.stopping || pad.response.has_value(); });
+    pad.expecting = false;
     if (pad.stopping || !pad.response) {
         return std::nullopt;
     }
@@ -313,8 +323,13 @@ void ReadCalibration(Pad& pad) {
 }
 
 void OnResponse(Pad& pad, std::span<const u8> data) {
+    const auto parsed = Switch2::ParseCommandResponse(data);
     {
         std::scoped_lock lock{pad.mutex};
+        if (!pad.expecting || !parsed || parsed->command != pad.expected_command ||
+            parsed->subcommand != pad.expected_subcommand) {
+            return;
+        }
         pad.response.emplace(data.begin(), data.end());
     }
     pad.response_cv.notify_all();
@@ -533,7 +548,9 @@ void Service(Pad& pad, Clock::time_point now) {
         }
     }
     if (pad.led_dirty.exchange(false)) {
-        SendCommand(pad, Switch2::BuildPlayerLedCommand(pad.player_index, Switch2::Transport::Ble));
+        // Written without waiting for the reply: this thread also feeds every pad's rumble
+        Write(pad.command,
+              Switch2::BuildPlayerLedCommand(pad.player_index, Switch2::Transport::Ble));
     }
     if (!pad.vibration || now < pad.next_rumble) {
         return;
@@ -871,6 +888,12 @@ struct Switch2Ble::Impl : std::enable_shared_from_this<Impl> {
     }
 
     void ServiceOrClose(Pad& pad, Clock::time_point now) {
+        {
+            std::scoped_lock lock{mutex};
+            if (pad.closed) {
+                return;
+            }
+        }
         if (!pad.lost) {
             try {
                 Service(pad, now);
