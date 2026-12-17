@@ -32,6 +32,7 @@ namespace VideoCommon {
 /// Where a deferred call runs with the back stages on (EDEN_NX2_BACK_STAGES, nx2_stages.h): bits
 /// 4-5 of its Call entry, which the unstaged back (GpuSplit::Execute) ignores.
 enum class DeferTarget : u8 {
+    ReleaseTiming = 3, ///< Owner callback that may run inside an existing engine join
     Owner = 0, ///< The stage owning the caches (K1: BC), forwarded in the stream's order
     OnA = 1,   ///< A: register and draw manager work (FinishFrontMacro, IndirectDrawCall)
     Join = 2,  ///< A, the stages below parked (RunCommand, a channel to stage, ...)

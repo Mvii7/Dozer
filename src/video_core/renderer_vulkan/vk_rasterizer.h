@@ -132,7 +132,7 @@ public:
     }
     VideoCore::RasterizerDownloadArea GetFlushArea(DAddr addr, u64 size) override;
     std::optional<VideoCore::ReadPoint> FlushRegionForRead(DAddr addr, u64 size) override;
-    ListPoll SnapshotList(DAddr addr, u32 size) override;
+    ListPoll SnapshotList(DAddr addr, u32 size, bool& prefetched) override;
     void WaitForRead(u64 tick) override;
     void FinishRead(DAddr addr, u64 size, u64 seq, bool on_gpu_thread) override;
     void FinishGpuSideWrite(DAddr addr, u64 size) override;
@@ -542,7 +542,7 @@ private:
         u64 ticket{};
     };
     std::array<std::shared_ptr<ListSlot>, 8> list_slots{};
-    std::array<std::shared_ptr<ListSlot>, 16> grid_slots{};
+    std::array<std::shared_ptr<ListSlot>, VideoCommon::GridPredictions::Wide> grid_slots{};
     size_t next_grid_slot{};
     void PrefetchGrids();
     ListPoll SnapshotListOwned(DAddr addr, u32 size);

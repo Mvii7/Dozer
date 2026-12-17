@@ -120,6 +120,8 @@ public:
 
     /// The suspended acquire on `device` was met after `us`, by `met`; `words` queued now.
     void NoteWaitEnd(const void* owner, u64 device, Met met, u64 us, u64 words) {
+        // The scheduler checks readiness and Step checks again before consuming the acquire.
+        const auto previous_size = waits.size();
         u64 words_at_start = 0;
         for (size_t i = 0; i < waits.size(); ++i) {
             if (waits[i].owner == owner) {
@@ -128,6 +130,9 @@ public:
                 waits.pop_back();
                 break;
             }
+        }
+        if (waits.size() == previous_size) {
+            return;
         }
         auto& by = met_stats[static_cast<size_t>(met)];
         ++by.count;

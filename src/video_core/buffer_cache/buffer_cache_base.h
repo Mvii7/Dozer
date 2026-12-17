@@ -1397,7 +1397,7 @@ private:
     /// Bytes early downloads landed that no write changed since (=2 only)
     Common::RangeSet<DAddr> early_landed_ranges;
     void RecordReadCheck(DAddr device_addr, u64 size);
-    GridPredictions grid_predictions;
+    GridPredictions grid_predictions{VideoCommon::Nx2AsyncReadback::WideGrids()};
     /// A guest write also invalidates speculative grid copies.
     void NoteGuestChange(DAddr device_addr, u64 size) {
         if (!grid_predictions.Empty()) {

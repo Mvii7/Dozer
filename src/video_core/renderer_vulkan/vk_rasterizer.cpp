@@ -2301,14 +2301,17 @@ std::optional<VideoCore::ReadPoint> RasterizerVulkan::FlushRegionForRead(DAddr a
 void RasterizerVulkan::PrefetchGrids() {
     constexpr u32 bytes = VideoCommon::GridPredictions::Bytes;
     namespace Profile = VideoCommon::Nx2Profile;
+    const size_t limit = VideoCommon::Nx2AsyncReadback::WideGrids()
+                             ? VideoCommon::GridPredictions::Wide
+                             : VideoCommon::GridPredictions::Normal;
     u32 recorded = 0;
     buffer_cache.PrefetchGrids([&](Buffer& source, u64 offset, u64 ticket) {
         if (!source.Handle()) {
             return false;
         }
-        for (size_t i = 0; i < grid_slots.size(); ++i) {
+        for (size_t i = 0; i < limit; ++i) {
             auto& slot = grid_slots[next_grid_slot];
-            next_grid_slot = (next_grid_slot + 1) % grid_slots.size();
+            next_grid_slot = (next_grid_slot + 1) % limit;
             if (slot && (slot.use_count() != 1 || !scheduler.IsFree(slot->tick))) {
                 continue;
             }
@@ -2328,9 +2331,12 @@ void RasterizerVulkan::PrefetchGrids() {
         return false;
     });
     if (recorded) {
-        buffer_cache_runtime.SubmitForRead();
+        const bool submit = !VideoCommon::Nx2AsyncReadback::BatchGrids();
+        if (submit) {
+            buffer_cache_runtime.SubmitForRead();
+        }
         if (Profile::GpfifoProfileEnabled()) {
-            ++Profile::t_data.list_prefetch_batches;
+            Profile::t_data.list_prefetch_batches += submit;
             Profile::t_data.grid_copies += recorded;
         }
     }
@@ -2350,7 +2356,9 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::PollList(std::shared_
     };
 }
 
-VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(DAddr addr, u32 size) {
+VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(DAddr addr, u32 size,
+                                                                        bool& prefetched) {
+    prefetched = false;
     constexpr u32 capacity = 256;
     if (!addr || !size || size > capacity || ((addr | size) & 3) != 0) {
         return {};
@@ -2366,16 +2374,37 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(DAddr ad
         if (VideoCommon::Nx2AsyncReadback::FusedPrefetch() &&
             size == VideoCommon::GridPredictions::Bytes) {
             // A ticket is consumed once, even if its staging slot was recycled.
-            std::scoped_lock lock{buffer_cache.mutex};
+            std::unique_lock lock{buffer_cache.mutex};
             const u64 ticket = buffer_cache.ReadGridTicket(addr);
             if (ticket && buffer_cache.IsRegionFullyGpuModified(addr, size) &&
                 !buffer_cache.IsRegionCpuModified(addr, size)) {
                 for (const auto& slot : grid_slots) {
                     if (slot && slot->ticket == ticket) {
+                        // Pin the private snapshot before dropping the buffer lock. A
+                        // speculative copy can ride an ordinary submit, but the front
+                        // must never be left polling a tick nobody has submitted.
+                        auto held = slot;
+                        lock.unlock();
+                        const auto submit = [&] {
+                            if (!buffer_cache_runtime.IsSubmittedForRead(held->tick)) {
+                                buffer_cache_runtime.SubmitForRead();
+                                if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+                                    ++VideoCommon::Nx2Profile::t_data.grid_forced;
+                                }
+                            }
+                        };
+                        if (!buffer_cache_runtime.IsSubmittedForRead(held->tick)) {
+                            if (SplitOnB()) {
+                                JoinB(submit);
+                            } else {
+                                submit();
+                            }
+                        }
+                        prefetched = true;
                         if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
                             ++VideoCommon::Nx2Profile::t_data.grid_hits;
                         }
-                        return PollList(slot, size);
+                        return PollList(std::move(held), size);
                     }
                 }
             }
