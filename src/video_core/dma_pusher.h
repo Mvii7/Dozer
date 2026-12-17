@@ -154,6 +154,7 @@ public:
         return pending_list || puller.HasPendingAcquire();
     }
     [[nodiscard]] bool CanResume();
+    [[nodiscard]] bool WantsListPoll(u64 now_ns) const;
 
     void BindSubchannel(Engines::EngineInterface* engine, u32 subchannel_id, Engines::EngineTypes engine_type) {
         subchannels[subchannel_id] = engine;
@@ -168,7 +169,8 @@ private:
     bool Step();
     struct PendingList;
     std::shared_ptr<PendingList> pending_list;
-    bool QueueList(GPUVAddr address, size_t size, bool parameters);
+    enum class ListSource { Commands, Parameters, FirstRead };
+    bool QueueList(GPUVAddr address, size_t size, ListSource source);
     enum class ReadSite { FirstParameter, Parameters, CommandList };
     bool CheckGpuRead(GPUVAddr address, size_t size, size_t entry_words, ReadSite site,
                       bool first_read, u64& entry_id);
