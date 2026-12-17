@@ -723,6 +723,8 @@ static bool RunAutoInput(SdlState& state) {
 
 extern "C" SDL_AppResult SDL_AppIterate(void *appstate) {
     SdlState *state = (SdlState *)appstate;
+    // Attaches the Bluetooth LE controllers the SDL driver connected
+    state->input_subsystem.PumpEvents();
     RunKeyScript(state->input_subsystem);
     if (RunAutoInput(*state)) {
         return SDL_APP_SUCCESS;
