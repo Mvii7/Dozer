@@ -102,7 +102,7 @@ DmaPusher::DmaPusher(Core::System& system_, MemoryManager& memory_manager_, Cont
 {}
 
 struct DmaPusher::PendingList {
-    std::array<CommandHeader, 64> words{};
+    boost::container::small_vector<CommandHeader, 64> words;
     VideoCore::RasterizerInterface::ListPoll poll;
     std::atomic<bool> recorded{};
     size_t bytes{};
@@ -112,9 +112,21 @@ struct DmaPusher::PendingList {
     bool mismatch{};
     VideoCommon::Nx2Profile::GpfifoRead kind{};
     u64 queued_ns{};
+    u64 recorded_ns{};
+    u64 polls{};
 };
 
 DmaPusher::~DmaPusher() = default;
+
+bool DmaPusher::WantsListPoll(u64 now_ns) const {
+    // Recording wakes the front once. The GPU completing a copy sends no second wake.
+    if (!pending_list || !pending_list->recorded.load(std::memory_order_acquire) ||
+        !pending_list->poll) {
+        return false;
+    }
+    const u64 recorded = pending_list->recorded_ns;
+    return now_ns <= recorded || now_ns - recorded < 2'000'000;
+}
 
 bool DmaPusher::CanResume() {
     if (!pending_list) {
@@ -125,6 +137,7 @@ bool DmaPusher::CanResume() {
         return false;
     }
     if (read.poll) {
+        ++read.polls;
         std::array<CommandHeader, 64> candidate{};
         void* output = read.verified ? candidate.data() : read.words.data();
         if (!read.poll(output)) {
@@ -144,7 +157,7 @@ bool DmaPusher::CanResume() {
     return true;
 }
 
-bool DmaPusher::QueueList(GPUVAddr address, size_t size, bool parameters) {
+bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
     namespace Profile = VideoCommon::Nx2Profile;
     using Read = Profile::GpfifoRead;
     const auto enabled = [](const char* name, bool default_on) {
@@ -155,24 +168,40 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, bool parameters) {
     static const bool params = enabled("EDEN_NX2_PARAM_ASYNC", true);
     static const bool lists = enabled("EDEN_NX2_LIST_ASYNC", true);
     static const bool verify = enabled("EDEN_NX2_LIST_VERIFY", false);
+    static const bool partial = enabled("EDEN_NX2_PARAM_PARTIAL", false);
+    static const bool first = enabled("EDEN_NX2_FIRST_READ_ASYNC", false);
+    const bool first_read = source == ListSource::FirstRead;
+    if (first_read && (!first || dma_state.method_count != 0)) {
+        return false;
+    }
     static const bool park = std::getenv("EDEN_NX2_PARK_SPLIT_METHODS") != nullptr;
     if (!(grid || params || lists) || !rasterizer || command_resume_offset || !size ||
-        size > 256 || (address & 0xfff) + size > 4096 || !g_nx2_ampere) {
+        size > (first_read ? 1024U : 256U) || (address & 0xfff) + size > 4096 || !g_nx2_ampere) {
         return false;
     }
     auto& split = VideoCommon::GpuSplit::Get();
     if (!split.Active() || park || !dma_pushbuffer.front().submit_hashes.empty()) {
         return false;
     }
-    Read kind = Read::OtherList;
-    if (parameters) {
+    Read kind = first_read ? Read::FirstList : Read::OtherList;
+    if (source == ListSource::Parameters) {
         if (!params || !split.FrontMacros() || !subchannels[dma_state.subchannel] ||
             subchannel_type[dma_state.subchannel] != Engines::EngineTypes::Maxwell3D ||
             !static_cast<Engines::Maxwell3D*>(subchannels[dma_state.subchannel])
                  ->GetNativeMacroEngine().native_turing) {
             return false;
         }
-        kind = Read::MaxwellParameters;
+        // Append this word to the front's parameter vector via ProcessCommands.
+        // The macro runs only after the remaining entries arrive.
+        if (dma_state.method_count != size / sizeof(u32)) {
+            if (!partial || dma_state.method != 0xe59 || dma_state.method_count != 381 ||
+                size != sizeof(u32)) {
+                return false;
+            }
+            kind = Read::PartialMaxwell;
+        } else {
+            kind = Read::MaxwellParameters;
+        }
     } else if (dma_state.method_count) {
         // Never replay a partial call or bypass a parameter check for a different engine.
         auto* engine = subchannels[dma_state.subchannel];
@@ -194,6 +223,7 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, bool parameters) {
     auto read = std::make_shared<PendingList>();
     read->kind = kind;
     read->bytes = size;
+    read->words.resize(size / sizeof(u32));
     read->queued_ns = Profile::GpfifoProfileEnabled() ? Profile::Now() : 0;
     pending_list = read;
     // Capture at the entry's position, before any subsequent channel can overwrite it.
@@ -201,8 +231,12 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, bool parameters) {
     split.DeferFunction([read, memory = &memory_manager, renderer = rasterizer, address, size] {
         constexpr auto buffers = VideoCommon::CacheType::BufferCache;
         if (memory->IsMemoryDirty(address, size, buffers)) {
-            if (const auto device = memory->GpuToCpuAddress(address)) {
-                read->poll = renderer->SnapshotList(*device, static_cast<u32>(size));
+            // Larger first reads use the owner flush. Both the snapshot and verification
+            // buffers hold at most 64 words.
+            if (size <= 256) {
+                if (const auto device = memory->GpuToCpuAddress(address)) {
+                    read->poll = renderer->SnapshotList(*device, static_cast<u32>(size));
+                }
             }
             // Verification always parses the reference, even if the snapshot disagrees.
             if (!read->poll || verify) {
@@ -213,6 +247,9 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, bool parameters) {
         }
         if (!read->poll || read->verified) {
             memory->ReadBlockUnsafe(address, read->words.data(), size);
+        }
+        if (read->queued_ns || read->poll) {
+            read->recorded_ns = Profile::Now();
         }
         read->recorded.store(true, std::memory_order_release);
         Nx2PendingWake::Get().Notify();
@@ -302,7 +339,15 @@ bool DmaPusher::Step() {
             stats.flushes += read->flushed;
             stats.verified += read->verified;
             stats.mismatches += read->mismatch;
-            stats.elapsed_ns += Profile::Now() - read->queued_ns;
+            const u64 resumed_ns = Profile::Now();
+            stats.elapsed_ns += resumed_ns - read->queued_ns;
+            if (read->recorded_ns >= read->queued_ns && read->recorded_ns <= resumed_ns) {
+                stats.owner_ns += read->recorded_ns - read->queued_ns;
+                if (read->copied) {
+                    stats.copy_resume_ns += resumed_ns - read->recorded_ns;
+                }
+            }
+            stats.polls += read->polls;
         }
         const std::span<const CommandHeader> commands{read->words.data(), size_t{header.size}};
         RecordParsedEntry(header, commands);
@@ -358,7 +403,7 @@ bool DmaPusher::Step() {
                     if (flush_all_parameters || IsGpuWrittenRange(address, bytes)) {
                         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterFlushChecks, 1);
                         if (!flush_all_parameters && macro_payload && words == header.size &&
-                            words == dma_state.method_count && QueueList(address, bytes, true)) {
+                            QueueList(address, bytes, ListSource::Parameters)) {
                             return false;
                         }
                         back_idle = true;
@@ -1052,7 +1097,8 @@ bool DmaPusher::CheckGpuRead(GPUVAddr address, size_t size, size_t entry_words, 
     constexpr std::array slow_counters{
         Slow::Counter::GpfifoComputeTripleNs, Slow::Counter::GpfifoComputeMacroNs,
         Slow::Counter::GpfifoOtherListNs, Slow::Counter::GpfifoMaxwellNs,
-        Slow::Counter::GpfifoInlineNs};
+        Slow::Counter::GpfifoInlineNs, Slow::Counter::GpfifoMaxwellNs,
+        Slow::Counter::GpfifoOtherListNs};
     static_assert(slow_counters.size() == static_cast<size_t>(Read::Count));
     Slow::Add(slow_counters[static_cast<size_t>(kind)], end - start);
     return dirty;
@@ -1072,7 +1118,9 @@ void DmaPusher::FlushGpuWrittenCommands(GPUVAddr address, size_t size, u64 entry
     if (!first_read_drain && !IsGpuWrittenRange(address, size)) {
         return;
     }
-    if (!first_read_drain && QueueList(address, size, false)) {
+    // A first read still runs after queued producers, even on a previously unseen page.
+    // Only a fresh command list can suspend here. Parameter continuations keep their guard.
+    if (QueueList(address, size, first_read_drain ? ListSource::FirstRead : ListSource::Commands)) {
         return;
     }
     // The caches belong to the split's back: it first runs what the front queued (the dispatch

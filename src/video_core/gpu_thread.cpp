@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <cstdlib>
 #include <thread>
 
 #include "common/assert.h"
@@ -67,6 +68,8 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
         constexpr std::chrono::nanoseconds PendingPollPeriod = std::chrono::microseconds{20};
         constexpr std::chrono::nanoseconds WordCheckPeriod = std::chrono::microseconds{2};
         const bool pending_wake = Tegra::Nx2PendingWake::Enabled();
+        const char* list_poll = std::getenv("EDEN_NX2_LIST_POLL");
+        const bool poll_lists = list_poll && list_poll[0] == '1';
         auto& wake = Tegra::Nx2PendingWake::Get();
         auto& waiters = Tegra::Nx2SemaphoreWaiters::Get();
         namespace Profile = VideoCommon::Nx2Profile;
@@ -123,9 +126,13 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                     // catches what sends no wake and changes no word.
                     Profile::Scope scope{Profile::Zone::PendingSleep};
                     const auto now = std::chrono::steady_clock::now();
-                    if (now - last_progress < PendingPoll) {
+                    // Keep checking a submitted snapshot for up to 2 ms after recording.
+                    // Without this, a late submission can immediately hit the 500 us sleep.
+                    const bool snapshot = poll_lists && scheduler.WantsListPoll(Profile::Now());
+                    if (snapshot || now - last_progress < PendingPoll) {
                         const auto poll_end =
-                            (std::min)(now + PendingPollPeriod, last_progress + PendingPoll);
+                            snapshot ? now + PendingPollPeriod
+                                     : (std::min)(now + PendingPollPeriod, last_progress + PendingPoll);
                         auto until = now;
                         do {
                             until = (std::min)(std::chrono::steady_clock::now() + WordCheckPeriod,

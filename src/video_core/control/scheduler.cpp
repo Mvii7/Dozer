@@ -124,6 +124,12 @@ void Scheduler::Push(GPU& gpu, s32 channel, CommandList&& entries) {
     }
 }
 
+bool Scheduler::WantsListPoll(u64 now_ns) const {
+    return std::any_of(pending_channels.begin(), pending_channels.end(), [now_ns](const auto& state) {
+        return state->payload->dma_pusher.WantsListPoll(now_ns);
+    });
+}
+
 bool Scheduler::ResumePending(GPU& gpu) {
     bool resumed = false;
     // Running one channel can release the semaphore another waits for: retry until none moves.

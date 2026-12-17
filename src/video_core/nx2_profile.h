@@ -213,6 +213,8 @@ enum class GpfifoRead : size_t {
     OtherList,
     MaxwellParameters,
     InlineParameters,
+    PartialMaxwell,
+    FirstList,
     Count,
 };
 
@@ -223,6 +225,9 @@ struct AsyncListStats {
     u64 verified{};
     u64 mismatches{};
     u64 elapsed_ns{};
+    u64 owner_ns{};
+    u64 copy_resume_ns{};
+    u64 polls{};
 };
 
 struct GpfifoStats {
@@ -977,17 +982,21 @@ inline void Report(const char* thread_name = "GPU thread") {
     }
     constexpr std::array<const char*, static_cast<size_t>(GpfifoRead::Count)> read_names{
         "compute 0xe74 triple", "other compute macro", "other list", "Maxwell parameters",
-        "inline parameters"};
+        "inline parameters", "partial Maxwell 0xe59", "first list"};
     for (size_t i = 0; i < data.gpfifo.size(); ++i) {
         const auto& pending = data.async_lists[i];
         if (pending.completed) {
             LOG_INFO(HW_GPU,
                      "GPFIFO async {} in {:.3f} s: {} completed, {} GPU snapshots, {} fallback "
                      "flushes, {} clean, {} verified, {} mismatches, {:.1f} us average queue to "
-                     "resume (includes other work)",
+                     "resume (includes other work), {:.1f} us to owner completion, {:.1f} us "
+                     "owner to resume for snapshots, {} GPU polls",
                      read_names[i], window / 1e9, pending.completed, pending.copies, pending.flushes,
                      pending.completed - pending.copies - pending.flushes,
-                     pending.verified, pending.mismatches, pending.elapsed_ns / 1e3 / pending.completed);
+                     pending.verified, pending.mismatches, pending.elapsed_ns / 1e3 / pending.completed,
+                     pending.owner_ns / 1e3 / pending.completed,
+                     pending.copies ? pending.copy_resume_ns / 1e3 / pending.copies : 0.0,
+                     pending.polls);
         }
         const auto& read = data.gpfifo[i];
         if (read.checks == 0) {
