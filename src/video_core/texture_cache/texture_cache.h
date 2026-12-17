@@ -3203,12 +3203,6 @@ ImageId TextureCache<P>::Nx2FindFitTarget(const ImageInfo& info, GPUVAddr gpu_ad
     if (info.type != ImageType::e2D) {
         return ImageId{};
     }
-    if (Nx2Reactive::FitOrdersFeedback(rt_fit) &&
-        !Settings::values.barrier_feedback_loops.GetValue()) {
-        // Modes 1 and 3 order the draws with CheckFeedbackLoop's barriers, which this setting
-        // turns off.
-        return ImageId{};
-    }
     const size_t size = CalculateGuestSizeInBytes(info);
     const std::optional<DAddr> cpu_addr = ImageCpuAddress(gpu_addr, size);
     if (!cpu_addr) {
