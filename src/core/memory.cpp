@@ -390,12 +390,18 @@ struct Memory::Impl {
         },
         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+            if (!unsafe) {
+                HandleCachedDuringWrite(GetInteger(addr) + offset, copy_amount);
+            }
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             if (!unsafe) {
                 HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             }
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+            if (!unsafe) {
+                HandleRasterizerWriteAfter(GetInteger(current_vaddr), copy_amount);
+            }
         });
     }
 
@@ -404,12 +410,14 @@ struct Memory::Impl {
         [addr, size](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
             LOG_ERROR(HW_Memory, "Unmapped @ {:#016x} (start address = {:#016x}, size = {})", GetInteger(current_vaddr), GetInteger(addr), size);
         },
-        [=](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
+        [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memset(ptr, 0, copy_amount);
+            HandleCachedDuringWrite(GetInteger(addr) + offset, copy_amount);
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             std::memset(ptr, 0, copy_amount);
+            HandleRasterizerWriteAfter(GetInteger(current_vaddr), copy_amount);
         });
     }
 
@@ -1279,6 +1287,35 @@ struct Memory::Impl {
             // writes before this one: its bytes would land over the ones stored after this.
             VideoCore::DownloadLanding::Await(address, size);
         });
+    }
+
+    /// A block write goes through the backing memory, which never traps: the GPU thread may
+    /// upload the range and track it again while the bytes land, taking part of them as current.
+    /// Telling it again once they are all in place has it upload them again. A single store has
+    /// no such window (a guest store to a page tracked again traps).
+    /// EDEN_NX2_BLOCK_WRITE_AFTER=0: only before the write, as before.
+    void HandleRasterizerWriteAfter(VAddr v_address, size_t size) {
+        if (BlockWriteAfter() && size > sizeof(u128)) {
+            HandleRasterizerWrite(v_address, size);
+        }
+    }
+
+    /// A block write to a page the GPU did not cache when it started: the GPU thread may have
+    /// started caching it (uploading it) meanwhile, where a guest store would have trapped.
+    void HandleCachedDuringWrite(VAddr v_address, size_t size) {
+        if (BlockWriteAfter() && size > sizeof(u128) &&
+            std::as_const(current_page_table->entries)[v_address >> YUZU_PAGEBITS].Type() ==
+                Common::PageType::RasterizerCachedMemory) {
+            HandleRasterizerWrite(v_address, size);
+        }
+    }
+
+    static bool BlockWriteAfter() {
+        static const bool enabled = [] {
+            const char* value = std::getenv("EDEN_NX2_BLOCK_WRITE_AFTER");
+            return value == nullptr || value[0] != '0';
+        }();
+        return enabled;
     }
 
     struct GPUDirtyState {
