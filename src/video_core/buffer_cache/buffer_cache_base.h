@@ -559,6 +559,13 @@ public:
 
     /// Pop asynchronous downloads
     void PopAsyncFlushes();
+    /// Pops up to `count` committed async buffer flushes in one pass under buffer_cache.mutex,
+    /// coalescing sync-serial/epoch bumps and returning whether copy-back waiters should be
+    /// notified after the caller releases buffer_cache.mutex.
+    [[nodiscard]] bool PopAsyncFlushesBatch(size_t count);
+    void NotifyCopyBackWaiters() {
+        copy_back_cv.notify_all();
+    }
     void PopAsyncBuffers();
 
     bool DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount);
@@ -1118,7 +1125,7 @@ public:
     /// definitely not GPU-modified, avoiding buffer_cache.mutex contention on clean CPU reads.
     [[nodiscard]] bool CanSkipFlushAreaLockFree(DAddr page_start, DAddr page_end) const noexcept {
         if (page_end <= page_start || !SoftwareReadTrapsActive() || SkipFenceCopyBackForSwTraps() ||
-            EffectiveReadLatchAge() != 0 || VideoCommon::Nx2AsyncReadback::EarlyDownloads() ||
+            VideoCommon::Nx2AsyncReadback::EarlyDownloads() ||
             VideoCommon::Nx2AsyncReadback::Verify() ||
             VideoCommon::Nx2Reactive::FlushFirstRead() ||
             sync_downloads_in_flight.load(std::memory_order_acquire) != 0) {
