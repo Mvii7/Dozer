@@ -248,6 +248,10 @@ public:
     /// GPU thread split with macros on its front half (gpu_split.h, EDEN_NX2_SPLIT=2), called by
     /// the front instead of CallMethod for native compute engines: runs their macros and macro
     /// uploads against a copy of the registers and sends the register writes to the back.
+    void FrontGridSnapshot(VideoCommon::GpuSplit& split, u64 ticket);
+    [[nodiscard]] u64 ResidentGridTicket() const {
+        return dispatch_ticket;
+    }
     bool FrontRunsMacros() const { return native_mode; }
     void FrontCallMethod(Core::System& system, VideoCommon::GpuSplit& split, u32 method,
                          u32 argument, bool is_last_call, const GPUVAddr* segment);
@@ -322,6 +326,7 @@ private:
     static constexpr std::size_t MaxPendingUploads = 4096;
     std::vector<UploadInfo> uploads;
     std::optional<GPUVAddr> indirect_compute{};
+    u64 dispatch_ticket{}; // Back only, scoped to an inline QMD commit.
 };
 
 #define ASSERT_REG_POSITION(field_name, position)                                                  \

@@ -307,6 +307,13 @@ struct ThreadData {
     u64 grid_copies{};
     u64 grid_hits{};
     u64 grid_forced{};
+    u64 grid_producers{};
+    u64 grid_learned{};
+    u64 grid_upload_words{};
+    u64 grid_launches{};
+    u64 grid_indirect{};
+    u64 grid_expired{};
+    u64 grid_rejected{};
     u64 list_prefetch_batches{};
     u64 child_ticks{}; ///< Time of the zones nested in the current one
     u64 window_start{};       ///< Now() when the window began
@@ -1043,6 +1050,15 @@ inline void Report(const char* thread_name = "GPU thread") {
         line += fmt::format(" | methods between indirect draws (first 16 of each): {}",
                             TopValues(histograms[static_cast<size_t>(Histogram::IndirectGapMethods)],
                                       interposer, 16));
+    }
+    if (data.grid_producers || data.grid_launches || data.grid_upload_words) {
+        LOG_INFO(HW_GPU, "Resident grid front: {} snapshots, {} pure stores, {} upload words, "
+                         "{} inline candidates",
+                 data.grid_producers, data.grid_learned, data.grid_upload_words, data.grid_launches);
+    }
+    if (data.grid_indirect || data.grid_expired || data.grid_rejected) {
+        LOG_INFO(HW_GPU, "Resident grid Vulkan: {} indirect, {} expired, {} rejected",
+                 data.grid_indirect, data.grid_expired, data.grid_rejected);
     }
     if (data.grid_copies || data.grid_hits) {
         LOG_INFO(HW_GPU, "GPFIFO private grids in {:.3f} s: {} copies, {} hits, {} forced submits",
