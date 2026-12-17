@@ -447,6 +447,17 @@ enum class Counter : u32 {
                           ///< usage generation unchanged)
     HleDirectCalls,       ///< Macro calls run by their C++ version (EDEN_NX2_HLE_DIRECT=1)
     HleDirectDeclined,    ///< Calls of those macros it left to the JIT (not a case it covers)
+    PusherParameterIndependent,
+    PusherListIndependent,
+    PusherPendingWork,
+    PusherCompute,
+    PusherDraw,
+    PusherCallback,
+    PusherCandidateTicks,
+    PusherPendingWrite,
+    PusherDirty,
+    PusherVerified,
+    PusherMismatch,
     Count,
 };
 
@@ -856,6 +867,19 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::RepairsPipeline), counter(Counter::RepairsRecords),
                             counter(Counter::PresetsKept), counter(Counter::StreamMarks),
                             counter(Counter::StreamMarksStamped));
+    }
+    if (any(Counter::PusherParameterIndependent, Counter::PusherMismatch)) {
+        line += fmt::format(
+            " | GPFIFO independent parameters {:.1f} lists {:.1f}, blocked by work {:.1f} "
+            "(compute {:.1f} draw {:.1f} callback {:.1f}, may overlap) writes {:.1f} dirty {:.1f}, "
+            "verified {:.1f} mismatches {} candidate drain {:.2f} ms",
+            counter(Counter::PusherParameterIndependent), counter(Counter::PusherListIndependent),
+            counter(Counter::PusherPendingWork), counter(Counter::PusherCompute),
+            counter(Counter::PusherDraw), counter(Counter::PusherCallback),
+            counter(Counter::PusherPendingWrite),
+            counter(Counter::PusherDirty), counter(Counter::PusherVerified),
+            data.counters[static_cast<size_t>(Counter::PusherMismatch)],
+            counter(Counter::PusherCandidateTicks) * ns_per_tick / 1e6);
     }
     if (any(Counter::HleDirectCalls, Counter::HleDirectDeclined)) {
         line += fmt::format(" | HLE direct macro calls {:.0f} ({:.0f} left to the JIT)",

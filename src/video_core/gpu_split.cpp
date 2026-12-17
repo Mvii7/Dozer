@@ -199,6 +199,7 @@ void GpuSplit::Stop() {
     unbatched_published = 0;
     semaphore_writes.clear();
     semaphore_writes_limit = 1024;
+    last_call_position = 0;
     unknown_write_position = 0;
     compute_launch_position = 0;
     sync_diag_position = 0;
