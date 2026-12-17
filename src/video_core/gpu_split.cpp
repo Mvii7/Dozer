@@ -890,10 +890,13 @@ size_t GpuSplit::ExecuteStagedA(const u64* entry, u64 published_left) {
 
 void GpuSplit::RunStagedBack(std::stop_token stop_token) {
     Common::SetCurrentThreadName("GPUBack");
-    // Stage A is Highest (S19): B, the stage a frame waits on, has Critical and the back's core
-    // (EDEN_NX2_BACK_CPU); A runs off that core with the process's other threads.
-    Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
+    const bool fused = Nx2Stages::Get().fused;
+    Common::SetCurrentThreadPriority(fused ? Common::ThreadPriority::Critical
+                                           : Common::ThreadPriority::VeryHigh);
     Common::SetCurrentThreadToPerformanceCores();
+    if (fused) {
+        Nx2BackCpu::StartBack();
+    }
     system->RegisterHostThread();
     Nx2Stages::Detail::t_stage = static_cast<u8>(Nx2Stages::Stage::A);
     const bool pass_through = Nx2Stages::Get().mode == 3;
@@ -909,6 +912,9 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
     }
     u64 read_position = 0;
     while (!stop_token.stop_requested()) {
+        if (fused) {
+            Nx2Stages::Detail::ServiceFusedPark();
+        }
         Nx2Profile::Report(Nx2Profile::stage_report_names[0]);
         u64 available = published.load(std::memory_order_acquire);
         if (available == read_position) {
@@ -926,7 +932,9 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
                 back_waiting.store(true, std::memory_order_seq_cst);
                 const u32 seen = wake.load(std::memory_order_seq_cst);
                 available = published.load(std::memory_order_seq_cst);
-                if (available == read_position && !stop_token.stop_requested()) {
+                // Sample wake before checking for C's request to avoid a lost wakeup.
+                if (available == read_position && !stop_token.stop_requested() &&
+                    !(fused && Nx2Stages::Detail::ServiceFusedPark())) {
                     wake.wait(seen, std::memory_order_seq_cst);
                 }
                 back_waiting.store(false, std::memory_order_relaxed);

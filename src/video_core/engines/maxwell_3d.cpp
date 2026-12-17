@@ -34,6 +34,7 @@
 #include "video_core/nx2_indirect_diag.h"
 #include "video_core/nx2_mode_diag.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_gpu_pages.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/nx2_uniform_census.h"
 #include "video_core/rasterizer_interface.h"
@@ -2903,17 +2904,22 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
     if (stage_capture && Stages::Forwarding()) {
         static const int stage_read = [] {
             const char* value = std::getenv("EDEN_NX2_STAGE_A_READ");
+            if (!value && Stages::Get().fused) {
+                return 1;
+            }
             return value && (*value == '1' || *value == '2') ? *value - '0' : 0;
         }();
         const bool profile = Profile::Enabled();
         auto& stats = Profile::t_data.render_reads;
         bool clean = false;
         if (stage_read) {
-            // BC is the only downstream writer. Until A posts another record the page
-            // summary covers all prior commands, provided BC has retired the entire ring.
-            if (Stages::BcCaughtUp()) {
+            // In fused mode every buffer write has reached the cache already. C may
+            // still have image or query work pending, including untracked guest writes.
+            const bool fused = Stages::Get().fused;
+            if (fused || Stages::BcCaughtUp()) {
                 const auto device = memory_manager.GpuToCpuAddress(address);
                 clean = device && memory_manager.MaxContinuousRange(address, bytes) == bytes &&
+                        (!fused || !Stages::GpuPages().Holds(*device, bytes)) &&
                         rasterizer->BufferDefinitelyClean(*device, bytes);
                 if (clean) {
                     load_words();
