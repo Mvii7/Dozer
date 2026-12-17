@@ -10,6 +10,7 @@
 #include "core/core.h"
 #include "core/hle/kernel/k_client_session.h"
 #include "core/hle/kernel/k_shared_memory.h"
+#include "core/hle/kernel/svc_results.h"
 #include "core/hle/result.h"
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/hle/service/cmif_types.h"
@@ -215,6 +216,12 @@ public:
         if (hid_memory == nullptr) {
             auto& kernel_core = system.Kernel();
             auto* const memory = Kernel::KSharedMemory::Create(kernel_core);
+            if (memory == nullptr) {
+                LOG_ERROR(Service_NGC, "Out of shared memory objects");
+                IPC::ResponseBuilder rb{ctx, 2};
+                rb.Push(Kernel::ResultOutOfResource);
+                return;
+            }
             if (const Result result = memory->Initialize(
                     kernel_core, system.DeviceMemory(), nullptr, Kernel::Svc::MemoryPermission::None,
                     Kernel::Svc::MemoryPermission::Read, HidSharedMemorySize);

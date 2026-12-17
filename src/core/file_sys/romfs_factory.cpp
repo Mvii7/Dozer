@@ -70,20 +70,24 @@ VirtualFile RomFSFactory::OpenPatchedRomFSWithProgramIndex(u64 title_id, u8 prog
     const auto res_title_id = GetBaseTitleIDWithProgramIndex(title_id, program_index);
 
     auto romfs = OpenPatchedRomFS(res_title_id, type);
-    if (romfs == nullptr && program_index == 0 && !updatable) {
-        // NUP containers and loose dumps aren't in the content provider: use the loader's RomFS.
-        return file;
-    }
     // A Switch 2 Edition runs as program index 1 or later of its application and still opens
-    // index 0, the Switch 1 game: serve that application, else the running program's own RomFS.
+    // index 0, the Switch 1 game: serve that application when it is present.
     const u64 switch1_id = GetSwitch1ApplicationID(res_title_id);
-    if (romfs == nullptr && program_index == 0 && type == ContentRecordType::Program &&
-        (title_id & 0xF) != 0 && switch1_id != res_title_id) {
+    const bool edition_index0 = romfs == nullptr && program_index == 0 &&
+                                type == ContentRecordType::Program && (title_id & 0xF) != 0 &&
+                                switch1_id != res_title_id;
+    if (edition_index0) {
         if (romfs = OpenPatchedRomFS(switch1_id, type); romfs != nullptr) {
             LOG_INFO(Service_FS, "Program {:016X} (index 0) is not present: serving the Switch 1 "
                                  "application {:016X}", res_title_id, switch1_id);
             return romfs;
         }
+    }
+    if (romfs == nullptr && program_index == 0 && !updatable) {
+        // NUP containers and loose dumps aren't in the content provider: use the loader's RomFS.
+        return file;
+    }
+    if (edition_index0) {
         romfs = OpenCurrentProcess(title_id);
         if (romfs != nullptr) {
             LOG_WARNING(Service_FS, "Program {:016X} (index 0) and the Switch 1 application "

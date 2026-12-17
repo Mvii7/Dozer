@@ -136,8 +136,9 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
             LOG_INFO(Loader, "NUP package {}: kind {} title {:016X} version {}", i,
                      static_cast<int>(package.kind), package.title_id, package.version);
             if (const auto exefs = nup->GetExeFSDir(i)) {
+                const auto npdm = exefs->GetFile("main.npdm");
                 FileSys::ProgramMetadata metadata;
-                if (metadata.Load(exefs->GetFile("main.npdm")) == ResultStatus::Success) {
+                if (npdm != nullptr && metadata.Load(npdm) == ResultStatus::Success) {
                     LOG_INFO(Loader, "NUP   exefs program {:016X} switch2 {}",
                              metadata.GetTitleID(), metadata.IsSwitch2());
                 }
