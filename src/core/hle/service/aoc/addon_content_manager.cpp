@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
 #include <algorithm>
 #include <numeric>
 #include <vector>
@@ -36,6 +37,17 @@ static bool CheckAOCTitleIDMatchesBase(u64 title_id, u64 base) {
 
 static u64 GetCallerBaseTitleID(Core::System& system, const ClientProcessId& process_id) {
     return FileSys::GetBaseTitleID(system.ResolveCallerProgramId(*process_id));
+}
+
+// The per-game settings key DLC by the program ID; older entries use the base title ID.
+static bool DlcDisabled(Core::System& system, const ClientProcessId& process_id) {
+    const u64 program_id = system.ResolveCallerProgramId(*process_id);
+    const auto& disabled = Settings::values.disabled_addons;
+    return std::ranges::any_of(
+        std::array{program_id, FileSys::GetBaseTitleID(program_id)}, [&](u64 id) {
+            const auto it = disabled.find(id);
+            return it != disabled.end() && std::ranges::find(it->second, "DLC") != it->second.end();
+        });
 }
 
 static std::vector<u64> AccumulateAOCTitleIDs(Core::System& system) {
@@ -100,8 +112,7 @@ Result IAddOnContentManager::CountAddOnContent(Out<u32> out_count, ClientProcess
 
     const auto current = GetCallerBaseTitleID(system, process_id);
 
-    const auto& disabled = Settings::values.disabled_addons[current];
-    if (std::find(disabled.begin(), disabled.end(), "DLC") != disabled.end()) {
+    if (DlcDisabled(system, process_id)) {
         *out_count = 0;
         R_SUCCEED();
     }
@@ -122,8 +133,7 @@ Result IAddOnContentManager::ListAddOnContent(Out<u32> out_count,
     const auto current = GetCallerBaseTitleID(system, process_id);
 
     std::vector<u32> out;
-    const auto& disabled = Settings::values.disabled_addons[current];
-    if (std::find(disabled.begin(), disabled.end(), "DLC") == disabled.end()) {
+    if (!DlcDisabled(system, process_id)) {
         for (u64 content_id : add_on_content) {
             if (!CheckAOCTitleIDMatchesBase(content_id, current)) {
                 continue;

@@ -520,14 +520,21 @@ u32 PreferredEdition(const nx::Archive& a) {
         if (LinkedSwitch1App(a, i) == Absent) {
             continue;
         }
-        // A DLC-only Switch 2 application has nothing to boot.
+        // Only if the program Open would pick there (its Edition program, else its first kind-0
+        // program) has an enabled snapshot: a DLC-only application has nothing to boot.
+        u32 first = Absent;
         for (u32 p = owner.first_program;
              p != Absent && p < owner.first_program + owner.program_count; ++p) {
             const auto& program = a.programs()[p];
-            if ((program.kind == 0 || program.id == EditionProgramId(owner.id)) &&
-                NewestSnapshot(a, p) != Absent) {
+            if (program.id == EditionProgramId(owner.id) && NewestSnapshot(a, p) != Absent) {
                 return i;
             }
+            if (program.kind == 0 && first == Absent) {
+                first = p;
+            }
+        }
+        if (first != Absent && NewestSnapshot(a, first) != Absent) {
+            return i;
         }
     }
     return Absent;
