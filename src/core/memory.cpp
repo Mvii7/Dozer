@@ -384,7 +384,7 @@ struct Memory::Impl {
     }
 
     bool WriteBlockImpl(const Common::ProcessAddress addr, const void* buffer, const std::size_t size, bool unsafe) {
-        const bool after = !unsafe && NotifiesAfter(size);
+        const bool after = !unsafe && BlockWriteAfter();
         return WalkBlock(addr, size,
         [addr, size](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
             LOG_ERROR(HW_Memory, "Unmapped @ {:#016x} (start address = {:#016x}, size = {})", GetInteger(current_vaddr), GetInteger(addr), size);
@@ -407,7 +407,7 @@ struct Memory::Impl {
     }
 
     bool ZeroBlock(const Common::ProcessAddress addr, const std::size_t size) {
-        const bool after = NotifiesAfter(size);
+        const bool after = BlockWriteAfter();
         return WalkBlock(addr, size,
         [addr, size](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
             LOG_ERROR(HW_Memory, "Unmapped @ {:#016x} (start address = {:#016x}, size = {})", GetInteger(current_vaddr), GetInteger(addr), size);
@@ -1295,15 +1295,6 @@ struct Memory::Impl {
         });
     }
 
-    /// A block write goes through the backing memory, which never traps: the GPU thread may
-    /// upload the range and track it again while the bytes land, taking part of them as current.
-    /// Telling it again once they are all in place has it upload them again. Decided by the
-    /// whole write's size: its pieces on each page all have that window. Writes of up to 16 bytes
-    /// are left as before. EDEN_NX2_BLOCK_WRITE_AFTER=0: only before the write, as before.
-    static bool NotifiesAfter(size_t size) {
-        return BlockWriteAfter() && size > sizeof(u128);
-    }
-
     /// A block write to a page the GPU did not cache when it started: the GPU thread may have
     /// started caching it (uploading it) meanwhile, where a guest store would have trapped.
     void HandleCachedDuringWrite(VAddr v_address, size_t size) {
@@ -1313,6 +1304,11 @@ struct Memory::Impl {
         }
     }
 
+    /// A block write goes through the backing memory, which never traps: between the notify
+    /// before it and the bytes landing, the GPU thread may upload the range and track it again,
+    /// keeping the old bytes as current. Telling it again once they are in place has it upload
+    /// them again. Any size has that window, a 16-byte write too.
+    /// EDEN_NX2_BLOCK_WRITE_AFTER=0: only before the write, as before.
     static bool BlockWriteAfter() {
         static const bool enabled = [] {
             const char* value = std::getenv("EDEN_NX2_BLOCK_WRITE_AFTER");
