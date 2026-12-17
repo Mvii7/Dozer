@@ -238,9 +238,9 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
                                 !std::getenv("EDEN_NX2_PB_CHECK");
     if (handoff && kind == Read::ComputeTriple && VideoCommon::Nx2Stages::Get().fused &&
         (dma_state.non_incrementing || dma_increment_once)) {
-        auto grid = std::make_shared<ResidentGrid::Handoff>();
-        grid->verify = verify;
-        grid->resolve = [read, address] {
+        auto grid_handoff = std::make_shared<ResidentGrid::Handoff>();
+        grid_handoff->verify = verify;
+        grid_handoff->resolve = [read, address] {
             namespace P = VideoCommon::Nx2Profile;
             const bool profile = P::GpfifoProfileEnabled();
             const u64 start = profile ? P::Now() : 0;
@@ -273,7 +273,7 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
             return result;
         };
         auto* compute = static_cast<Engines::KeplerCompute*>(subchannels[dma_state.subchannel]);
-        handed_off_grid = compute->HandOffGrid(split, std::move(grid));
+        handed_off_grid = compute->HandOffGrid(split, std::move(grid_handoff));
         if (handed_off_grid) {
             if (Profile::GpfifoProfileEnabled()) {
                 ++Profile::t_data.handoff_taken;
