@@ -523,7 +523,9 @@ u32 PreferredEdition(const nx::Archive& a) {
         // A DLC-only Switch 2 application has nothing to boot.
         for (u32 p = owner.first_program;
              p != Absent && p < owner.first_program + owner.program_count; ++p) {
-            if (NewestSnapshot(a, p) != Absent) {
+            const auto& program = a.programs()[p];
+            if ((program.kind == 0 || program.id == EditionProgramId(owner.id)) &&
+                NewestSnapshot(a, p) != Absent) {
                 return i;
             }
         }
@@ -974,9 +976,11 @@ void AppLoader_NX::RegisterContent(FileSys::ManualContentProvider& provider) con
         return;
     }
     for (const auto& extra : impl->native_extras) {
-        // An Edition's Switch 1 application owns its add-ons, whose base differs from the program.
-        const u64 base = FileSys::GetSwitch1ApplicationID(FileSys::GetBaseTitleID(impl->program_id));
-        provider.AddEntriesFromContainer(extra, false, base);
+        // An Edition's extras come from its own and its Switch 1 application, so no base filter.
+        const bool edition = (impl->program_id >> 56) == 0x04;
+        provider.AddEntriesFromContainer(extra, false,
+                                         edition ? std::nullopt
+                                                 : std::optional<u64>{impl->program_id});
     }
     // Add-ons converted from NUP packages and extracted dumps have no NCA: their RomFS is
     // served as one.

@@ -10,6 +10,7 @@
 #include <cstring>
 
 #include "core/core.h"
+#include "core/hle/kernel/svc_results.h"
 #include "core/hle/service/acc/async_context.h"
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/hle/service/ipc_helpers.h"
@@ -128,9 +129,15 @@ private:
     void SaveReportAsync(HLERequestContext& ctx) {
         LOG_WARNING(Service_PREPO, "(STUBBED) called");
 
+        auto context = std::make_shared<CompletedAsyncContext>(system);
+        if (!context->HasCompletionEvent()) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(Kernel::ResultOutOfResource);
+            return;
+        }
         IPC::ResponseBuilder rb{ctx, 2, 0, 1};
         rb.Push(ResultSuccess);
-        rb.PushIpcInterface<CompletedAsyncContext>(ctx, system);
+        rb.PushIpcInterface<CompletedAsyncContext>(ctx, std::move(context));
     }
 
     void RequestImmediateTransmission(HLERequestContext& ctx) {
