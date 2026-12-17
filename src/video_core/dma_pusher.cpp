@@ -110,6 +110,7 @@ struct DmaPusher::PendingList {
     size_t bytes{};
     bool copied{};
     bool prefetched{};
+    u64 grid_ticket{};
     bool flushed{};
     bool verified{};
     bool mismatch{};
@@ -239,7 +240,10 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
             if (size <= 256) {
                 if (const auto device = memory->GpuToCpuAddress(address)) {
                     read->poll = renderer->SnapshotList(*device, static_cast<u32>(size),
-                                                        read->prefetched);
+                                                        read->prefetched,
+                                                        read->kind == Read::ComputeTriple
+                                                            ? &read->grid_ticket
+                                                            : nullptr);
                 }
             }
             // Verification always parses the reference, even if the snapshot disagrees.
@@ -372,6 +376,10 @@ bool DmaPusher::Step() {
         }
         const std::span<const CommandHeader> commands{read->words.data(), size_t{header.size}};
         RecordParsedEntry(header, commands);
+        if (read->grid_ticket && !read->mismatch) {
+            auto* compute = static_cast<Engines::KeplerCompute*>(subchannels[dma_state.subchannel]);
+            compute->FrontGridSnapshot(VideoCommon::GpuSplit::Get(), read->grid_ticket);
+        }
         command_resume_offset = ProcessCommands(commands);
     } else if (header.size > 0) {
         u64 read_entry_id = 0;

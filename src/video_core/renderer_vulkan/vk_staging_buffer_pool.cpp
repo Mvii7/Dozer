@@ -17,6 +17,7 @@
 #include "common/bit_util.h"
 #include "common/common_types.h"
 #include "common/literals.h"
+#include "video_core/nx2_async_readback.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -218,6 +219,9 @@ StagingBufferRef StagingBufferPool::CreateStagingBuffer(size_t size, MemoryUsage
         .queueFamilyIndexCount = 0,
         .pQueueFamilyIndices = nullptr,
     };
+    if (usage == MemoryUsage::Download && VideoCommon::Nx2AsyncReadback::ResidentGrid()) {
+        buffer_ci.usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+    }
     if (device.IsExtTransformFeedbackSupported()) {
         buffer_ci.usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
     }
@@ -545,6 +549,9 @@ StagingBufferRef StageStagingBufferPool::CreateStagingBuffer(size_t size, Memory
         .queueFamilyIndexCount = 0,
         .pQueueFamilyIndices = nullptr,
     };
+    if (usage == MemoryUsage::Download && VideoCommon::Nx2AsyncReadback::ResidentGrid()) {
+        buffer_ci.usage |= VK_BUFFER_USAGE_INDIRECT_BUFFER_BIT;
+    }
     if (device.IsExtTransformFeedbackSupported()) {
         buffer_ci.usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
     }

@@ -16,6 +16,7 @@
 #include <unordered_map>
 #include <unordered_set>
 #include "common/assert.h"
+#include "common/scope_exit.h"
 #include "common/logging.h"
 #include "shader_recompiler/exception.h"
 #include "core/core.h"
@@ -35,6 +36,7 @@
 #include "video_core/macro_turing_jit.h"
 #endif
 #include "video_core/rasterizer_interface.h"
+#include "video_core/nx2_resident_grid.h"
 #include "video_core/textures/decoders.h"
 
 namespace Tegra::Engines {
@@ -1297,6 +1299,10 @@ Texture::TSCEntry KeplerCompute::GetTSCEntry(u32 tsc_index) const {
 // runs compute macros against its own copy of the native registers (which hold the last value
 // written to each, on the back too) and loads and binds the compute macro code itself.
 struct KeplerCompute::FrontState {
+    u64 next_grid{};
+    ResidentGrid::Origin grid;
+    ResidentGrid::TaggedRun trace;
+    std::vector<TuringMacroInterpreter::Decoded> decoded;
     std::array<u32, 0x1000> registers{};
     std::optional<u32> executing_macro;
     std::vector<u32> parameters;
@@ -1492,11 +1498,19 @@ void KeplerCompute::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuS
     }
 }
 
+void KeplerCompute::FrontGridSnapshot(VideoCommon::GpuSplit& split, u64 ticket) {
+    auto& fs = Front(split);
+    if (!fs.executing_macro && fs.parameters.empty()) {
+        fs.next_grid = ticket;
+    }
+}
+
 void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split,
                                   FrontState& fs) {
 #ifdef ARCHITECTURE_x86_64
     const auto positions = FrontMacroPositions(fs);
-    const u32 start = positions[((*fs.executing_macro - 0xe00) / 2) % positions.size()];
+    const u32 method = *fs.executing_macro;
+    const u32 start = positions[((method - 0xe00) / 2) % positions.size()];
     fs.executing_macro.reset();
     auto& macro = FrontMacroEngine(fs);
     if (native_data_ram) {
@@ -1505,6 +1519,48 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Macro};
     if (!macro.native_jit) {
         macro.native_jit = std::make_shared<TuringMacroJit>();
+    }
+    u64 dispatch = 0;
+    const auto snapshot = std::exchange(fs.next_grid, u64{0});
+    if (method == 0xe74) {
+        fs.grid.ticket = 0;
+    }
+    // Keep tags out of shared data RAM, guest uploads and the QMD scheduler.
+    // Follow only the NVN store, constant upload and inline launch sequence.
+    const bool producer = snapshot && method == 0xe74 && fs.parameters.size() == 3;
+    if (native_data_ram && (producer || (fs.grid.ticket && (method == 0xe76 || method == 0xe7a)))) {
+        namespace Profile = VideoCommon::Nx2Profile;
+        const std::array<u32, 3> axes{0, 1, 2};
+        const std::array<u8, 3> tags{1, 1, 1};
+        ResidentGrid::RunTagged(
+            macro.native_code, start,
+            producer ? std::span<const u32>{axes} : std::span<const u32>{fs.parameters},
+            producer ? std::span<const u8>{tags} : std::span<const u8>{},
+            [&](u32 address) { return fs.grid.Read(address, (*native_data_ram)[address]); },
+            [&fs](u32 address) {
+                return std::pair{address < fs.registers.size() ? fs.registers[address] : 0U, false};
+            },
+            fs.decoded, fs.trace);
+        if (producer) {
+            const bool learned = fs.grid.Learn(snapshot, fs.trace, fs.parameters);
+            if (Profile::GpfifoProfileEnabled()) {
+                auto& stats = Profile::t_data;
+                ++stats.grid_producers;
+                stats.grid_learned += learned;
+            }
+        } else if (method == 0xe76) {
+            if (fs.grid.CanDispatch(fs.trace)) {
+                dispatch = fs.grid.ticket;
+                if (Profile::GpfifoProfileEnabled()) {
+                    ++Profile::t_data.grid_launches;
+                }
+            }
+            fs.grid.ticket = 0;
+        } else if (Profile::GpfifoProfileEnabled()) {
+            for (const auto& out : fs.trace.emits) {
+                Profile::t_data.grid_upload_words += out.tagged && out.address == 0x6d;
+            }
+        }
     }
     macro.native_jit->Prepare(macro.native_code, macro.native_code_generation);
     const auto result = macro.native_jit->Execute(
@@ -1517,7 +1573,16 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
                 return false;
             }
             FrontApply(fs, address, value);
-            split.MacroWrite(this, address, value);
+            if (address == 0x107 && dispatch) {
+                split.DeferTo<VideoCommon::DeferTarget::Join>(
+                    [this, host = &system, ticket = std::exchange(dispatch, u64{0}), value] {
+                        dispatch_ticket = ticket;
+                        SCOPE_EXIT { dispatch_ticket = 0; };
+                        CallMethod(*host, 0x107, value, true);
+                    });
+            } else {
+                split.MacroWrite(this, address, value);
+            }
             if (static_cast<u32>(address - 0x60) <= 0xd) {
                 Tegra::FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, address,
                                                         value, false);

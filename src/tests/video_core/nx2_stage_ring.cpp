@@ -17,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "video_core/buffer_cache/nx2_list_predictions.h"
+#include "video_core/nx2_resident_grid.h"
 #include "video_core/nx2_stage_ring.h"
 
 namespace {
@@ -518,6 +519,66 @@ void SendToC(const u64* payload, u32) {
     PostCallC(*g_pipe, &RanOnC, payload[0]);
 }
 } // Anonymous namespace
+
+TEST_CASE("Resident grids track only unmodified macro data RAM moves", "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    // Three TU104 instructions, one DWRITE per parameter. Lane 1 is ADD zero, zero.
+    std::array<u32, 9> code{};
+    for (u32 i = 0; i < 3; ++i) {
+        const u64 low = (31ULL << 10) | (24ULL << 15) | (25ULL << 20) | (28ULL << 25) |
+                        (u64{40 + i} << 30) | (24ULL << 51) | (24ULL << 56) | (24ULL << 61);
+        code[3 * i + 2] = static_cast<u32>(low) | (i == 1 ? 1U : 0U);
+        code[3 * i + 1] = static_cast<u32>(low >> 32);
+        code[3 * i] = 24U >> 3;
+    }
+    TaggedRun run;
+    std::vector<Tegra::TuringMacroInterpreter::Decoded> decoded;
+    const auto read = [](u32) { return std::pair{0U, false}; };
+    const Dimensions axes{0, 1, 2};
+    const std::array<u8, 3> tags{1, 1, 1};
+    RunTagged(code, 0, axes, tags, read, read, decoded, run);
+    Origin origin;
+    const Dimensions values{33, 4, 1};
+    REQUIRE(origin.Learn(7, run, values));
+    REQUIRE(origin.Read(40, 33).second);
+    REQUIRE_FALSE(origin.Read(40, 34).second);
+    REQUIRE(origin.Read(42, 1).first == 2);
+    run.data_ram[2].address = 40;
+    REQUIRE_FALSE(origin.Learn(8, run, values));
+    REQUIRE(origin.ticket == 0);
+
+    // Use the parameter as the store address, then as an addend with a nonzero immediate.
+    code[2] = (code[2] & ~(31U << 20)) | (28U << 20);
+    RunTagged(code, 0, axes, tags, read, read, decoded, run);
+    REQUIRE(run.status == TaggedRun::Outcome::Escaped);
+    code[2] = (code[2] & ~((31U << 10) | (31U << 20))) | (25U << 20);
+    RunTagged(code, 0, axes, tags, read, read, decoded, run);
+    REQUIRE(run.status == TaggedRun::Outcome::Escaped);
+}
+
+TEST_CASE("Resident dispatch needs a complete inline grid and exact Vulkan dimensions",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Origin origin{};
+    origin.ticket = 1;
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.emits = {{0xd4, 0, true}, {0xd5, 1, true}, {0xd6, 2, true}, {0x107, 0, false}};
+    REQUIRE(origin.CanDispatch(run));
+    run.emits[1].tagged = false;
+    REQUIRE_FALSE(origin.CanDispatch(run));
+    run.emits[1] = {0xd5, 2, true};
+    REQUIRE_FALSE(origin.CanDispatch(run));
+    run.emits[1] = {0xd5, 1, true};
+    run.emits.push_back({0x6d, 0, true});
+    REQUIRE_FALSE(origin.CanDispatch(run));
+    constexpr Dimensions limits{1024, 1024, 1024};
+    constexpr Dimensions grid{16, 4, 1};
+    REQUIRE(Matches(grid, grid, limits));
+    REQUIRE_FALSE(Matches({16, 65540, 1}, grid, limits));
+    REQUIRE_FALSE(Matches(grid, grid, {15, 4, 1}));
+    REQUIRE_FALSE(Matches({0, 4, 1}, {0, 4, 1}, limits));
+}
 
 TEST_CASE("Grid predictions expire on writes and are consumed once", "[video_core][fused]") {
     VideoCommon::GridPredictions grids;

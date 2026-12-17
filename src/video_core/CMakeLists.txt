@@ -129,6 +129,7 @@ add_library(video_core STATIC
     nx2_hle_direct.h
     nx2_macro_dump.h
     nx2_profile.h
+    nx2_resident_grid.h
     nx2_read_budget.h
     nx2_stage_api.cpp
     nx2_stage_api.h

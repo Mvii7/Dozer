@@ -33,6 +33,7 @@
 #include "common/settings.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/nx2_reactive_flush.h"
+#include "video_core/nx2_resident_grid.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/native_query_trace.h"
@@ -2052,12 +2053,52 @@ void RasterizerVulkan::DispatchCompute() {
     };
     static constexpr VkPipelineStageFlags dst_stages =
         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    if (indirect_address) {
-        // DispatchIndirect
-        static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
-        const auto post_op = VideoCommon::ObtainBufferOperation::DiscardWrite;
-        const auto [buffer, offset] =
-            buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
+    ListSlot* resident = nullptr;
+    if (const u64 ticket = kepler_compute->ResidentGridTicket(); ticket && !indirect_address) {
+        namespace Profile = VideoCommon::Nx2Profile;
+        const auto find_slot = [ticket](const auto& slots) -> ListSlot* {
+            for (const auto& slot : slots) {
+                if (slot && slot->grid_ticket == ticket) {
+                    return slot.get();
+                }
+            }
+            return nullptr;
+        };
+        resident = find_slot(list_slots);
+        if (!resident) {
+            resident = find_slot(grid_slots);
+        }
+        if (resident) {
+            // The front already polled this exact copy to completion. Check the
+            // effective dimensions after QMD masking, including the device limits.
+            Tegra::ResidentGrid::Dimensions raw{};
+            std::memcpy(raw.data(), resident->staging.mapped_span.data(), sizeof(raw));
+            const Tegra::ResidentGrid::Dimensions grid{qmd.grid_dim_x, qmd.grid_dim_y,
+                                                       qmd.grid_dim_z};
+            if (!Tegra::ResidentGrid::Matches(raw, grid, device.GetMaxComputeWorkGroupCount())) {
+                resident = nullptr;
+                if (Profile::GpfifoProfileEnabled()) {
+                    ++Profile::t_data.grid_rejected;
+                }
+            }
+        } else if (Profile::GpfifoProfileEnabled()) {
+            ++Profile::t_data.grid_expired;
+        }
+    }
+    if (indirect_address || resident) {
+        VkBuffer indirect_buffer{};
+        VkDeviceSize indirect_offset{};
+        if (resident) {
+            indirect_buffer = resident->staging.buffer;
+            indirect_offset = resident->staging.offset;
+        } else {
+            static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
+            const auto post_op = VideoCommon::ObtainBufferOperation::DiscardWrite;
+            const auto [buffer, offset] =
+                buffer_cache.ObtainBuffer(*indirect_address, 12, sync_info, post_op);
+            indirect_buffer = buffer->Handle();
+            indirect_offset = offset;
+        }
         scheduler.RequestOutsideRenderPassOperationContext();
         if (is_amd_dispatch) {
             scheduler.NoteComputeWrites();
@@ -2067,8 +2108,7 @@ void RasterizerVulkan::DispatchCompute() {
             scheduler.UpdateDescriptorBufferChunk(bind_state.header.descriptor_buffer_chunk);
         if (bind_state.header.is_rescaling) {
             scheduler.Record([pipeline, bind_state, bind_descriptor_buffer,
-                              indirect_buffer = buffer->Handle(),
-                              indirect_offset = offset](vk::CommandBuffer cmdbuf) {
+                              indirect_buffer, indirect_offset](vk::CommandBuffer cmdbuf) {
                 if (!pipeline->RecordBind(cmdbuf, bind_state.header, &bind_state.rescaling_data,
                                           bind_descriptor_buffer)) {
                     return;
@@ -2079,8 +2119,7 @@ void RasterizerVulkan::DispatchCompute() {
             });
         } else {
             scheduler.Record([pipeline, bind_header = bind_state.header, bind_descriptor_buffer,
-                              indirect_buffer = buffer->Handle(),
-                              indirect_offset = offset](vk::CommandBuffer cmdbuf) {
+                              indirect_buffer, indirect_offset](vk::CommandBuffer cmdbuf) {
                 if (!pipeline->RecordBind(cmdbuf, bind_header, nullptr, bind_descriptor_buffer)) {
                     return;
                 }
@@ -2088,6 +2127,13 @@ void RasterizerVulkan::DispatchCompute() {
                                        READ_BARRIER);
                 cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
             });
+        }
+        if (resident) {
+            resident->last_dispatch = scheduler.CurrentTick();
+            resident->grid_ticket = 0;
+            if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+                ++VideoCommon::Nx2Profile::t_data.grid_indirect;
+            }
         }
         publish_collision_map();
         return;
@@ -2312,7 +2358,7 @@ void RasterizerVulkan::PrefetchGrids() {
         for (size_t i = 0; i < limit; ++i) {
             auto& slot = grid_slots[next_grid_slot];
             next_grid_slot = (next_grid_slot + 1) % limit;
-            if (slot && (slot.use_count() != 1 || !scheduler.IsFree(slot->tick))) {
+            if (slot && (slot.use_count() != 1 || !scheduler.IsFree(slot->RetireTick()))) {
                 continue;
             }
             if (!slot) {
@@ -2324,6 +2370,7 @@ void RasterizerVulkan::PrefetchGrids() {
             source.MarkUsage(offset, bytes);
             buffer_cache_runtime.CopyBuffer(dst.buffer, source.Handle(), copies, true);
             slot->tick = scheduler.CurrentTick();
+            slot->grid_ticket = 0;
             slot->ticket = ticket;
             ++recorded;
             return true;
@@ -2356,9 +2403,13 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::PollList(std::shared_
     };
 }
 
-VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(DAddr addr, u32 size,
-                                                                        bool& prefetched) {
+VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(
+    DAddr addr, u32 size, bool& prefetched, u64* grid_ticket) {
     prefetched = false;
+    if (!split_draws || size != VideoCommon::GridPredictions::Bytes ||
+        !VideoCommon::Nx2AsyncReadback::ResidentGrid()) {
+        grid_ticket = nullptr;
+    }
     constexpr u32 capacity = 256;
     if (!addr || !size || size > capacity || ((addr | size) & 3) != 0) {
         return {};
@@ -2384,6 +2435,9 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(DAddr ad
                         // speculative copy can ride an ordinary submit, but the front
                         // must never be left polling a tick nobody has submitted.
                         auto held = slot;
+                        if (grid_ticket) {
+                            *grid_ticket = held->grid_ticket = ++next_grid_ticket;
+                        }
                         lock.unlock();
                         const auto submit = [&] {
                             if (!buffer_cache_runtime.IsSubmittedForRead(held->tick)) {
@@ -2411,16 +2465,17 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(DAddr ad
         }
         if (SplitOnB()) {
             ListPoll result;
-            JoinB([&] { result = SnapshotListOwned(addr, size); });
+            JoinB([&] { result = SnapshotListOwned(addr, size, grid_ticket); });
             return result;
         }
     } else if (!buffer_cache_runtime.CanSubmitForRead()) {
         return {};
     }
-    return SnapshotListOwned(addr, size);
+    return SnapshotListOwned(addr, size, grid_ticket);
 }
 
-VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotListOwned(DAddr addr, u32 size) {
+VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotListOwned(
+    DAddr addr, u32 size, u64* grid_ticket) {
     constexpr u32 capacity = 256;
     std::scoped_lock lock{buffer_cache.mutex};
     if (VideoCommon::Nx2AsyncReadback::ListPrefetch() &&
@@ -2433,7 +2488,7 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotListOwned(DAd
         return {};
     }
     for (auto& slot : list_slots) {
-        if (slot && (slot.use_count() != 1 || !scheduler.IsFree(slot->tick))) {
+        if (slot && (slot.use_count() != 1 || !scheduler.IsFree(slot->RetireTick()))) {
             continue;
         }
         if (!slot) {
@@ -2452,6 +2507,10 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotListOwned(DAd
         const std::array copies{VideoCommon::BufferCopy{offset, dst.offset, size}};
         source->MarkUsage(offset, size);
         buffer_cache_runtime.CopyBuffer(dst.buffer, source->Handle(), copies, true);
+        slot->grid_ticket = 0;
+        if (grid_ticket) {
+            *grid_ticket = slot->grid_ticket = ++next_grid_ticket;
+        }
         slot->tick = scheduler.CurrentTick();
         buffer_cache_runtime.SubmitForRead();
         return PollList(slot, size);

@@ -126,7 +126,7 @@ public:
     /// On the cache owner, capture the list at its stream position. Poll on the front.
     /// An empty result requests the existing synchronous buffer flush.
     using ListPoll = std::function<bool(void*)>;
-    virtual ListPoll SnapshotList(DAddr, u32, bool& /*prefetched*/) {
+    virtual ListPoll SnapshotList(DAddr, u32, bool& /*prefetched*/, u64* /*grid_ticket*/) {
         return {};
     }
 
