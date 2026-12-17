@@ -83,6 +83,16 @@ inline bool OpcodeRejected(u32 opcode) {
 // Lower only operations whose semantics are representable by the existing
 // Maxwell frontend. These are new instructions, not reinterpretations of the
 // native bytes. Scheduling/control words are added by the environment adapter.
+// EDEN_NX2_TEX_SECOND_BUFFER=0: reject shaders that sample a second texture buffer (and the
+// size-query mode 4) instead of lowering them.
+inline bool SecondTextureBufferEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_TEX_SECOND_BUFFER");
+        return value == nullptr || value[0] != '0';
+    }();
+    return enabled;
+}
+
 inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
     LoweredProgram result;
     struct Relocation { u32 output_index; s64 target; };
@@ -1591,7 +1601,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             break;
         }
         case 0xb6f: { // TXQ texture dimensions, two packed scalar outputs.
-            if (insn.Bits(59, 5) || insn.Bits(64, 8) != 255 || insn.Bits(72, 4) == 0 || insn.Bits(72, 4) > 4 ||
+            if (insn.Bits(59, 5) || insn.Bits(64, 8) != 255 || insn.Bits(72, 4) == 0 || insn.Bits(72, 4) > (SecondTextureBufferEnabled() ? 4 : 3) ||
                 insn.Bits(76, 14) || insn.Bits(91, 1) || insn.Bits(54, 5) >= 18 ||
                 insn.Bits(40, 14) > 0x1fff || (insn.Bits(72, 4) == 3 && (dest & 1)) || dest >= 254)
                 return fail(index, "native texture dimension query mode");
@@ -1860,6 +1870,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 // one loads its handle from there and goes through the bindless form.
                 const bool other_buffer = !bindless && result.required_texture_buffer != ~0U &&
                                           result.required_texture_buffer != binding;
+                if (other_buffer && !SecondTextureBufferEnabled()) return false;
                 if (!bindless && !other_buffer) result.required_texture_buffer = binding;
                 const auto copy = [&](u32 target, u32 source) {
                     emit(0x5c98000000000000ULL | predicate | target | (u64{15} << 39) | (u64{source} << 20));
