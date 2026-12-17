@@ -78,10 +78,11 @@ constexpr inline SystemArchiveDescriptor GetSystemArchive(u64 title_id) {
 VirtualFile SynthesizeSystemArchive(const u64 title_id) {
     auto const desc = GetSystemArchive(title_id);
     if (desc.name == nullptr) {
-        // fmt throws on a null string, which ended the process. Switch 2 system data (ids 04...)
-        // is not installed with Switch 1 firmware and titles such as Nintendo Switch Sports
-        // Resort (0400000000000849) abort when it cannot be mounted, so serve an empty archive.
-        if ((title_id >> 56) == 0x04) {
+        // fmt throws on a null string, which ended the process. Switch 2 system data
+        // (0400000000000000-0400000000000FFF) is not installed with Switch 1 firmware and titles
+        // such as Nintendo Switch Sports Resort (0400000000000849) abort when it cannot be
+        // mounted, so serve an empty archive. Other ids still fail the request.
+        if ((title_id >> 12) == 0x0400000000000) {
             LOG_WARNING(Service_FS, "Empty archive for Switch 2 system data {:#016x}", title_id);
             return CreateRomFS(std::make_shared<VectorVfsDirectory>());
         }
