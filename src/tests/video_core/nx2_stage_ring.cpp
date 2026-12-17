@@ -580,6 +580,49 @@ TEST_CASE("Resident dispatch needs a complete inline grid and exact Vulkan dimen
     REQUIRE_FALSE(Matches({0, 4, 1}, {0, 4, 1}, limits));
 }
 
+TEST_CASE("Grid consumers require complete moves with no extra side effects",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.emits = {{0x60, 12, false}, {0x6d, 0, true}, {0x6d, 1, true}, {0x6d, 2, true}};
+    REQUIRE(IsUpload(run));
+    run.emits[2].value = 0;
+    REQUIRE_FALSE(IsUpload(run));
+    run.emits[2].value = 1;
+    run.emits[0].address = 0x6c3;
+    REQUIRE_FALSE(IsUpload(run));
+    Origin origin{};
+    origin.ticket = 1;
+    REQUIRE_FALSE(IsLaunch(origin, TaggedRun{}));
+    run.emits = {{0xd4, 0, true}, {0xd5, 1, true}, {0xd6, 2, true}, {0x107, 0, false}};
+    REQUIRE(IsLaunch(origin, run));
+    run.emits.push_back({0xc6, 0, false});
+    REQUIRE_FALSE(IsLaunch(origin, run));
+    run.emits.pop_back();
+    run.data_ram.push_back({0, 0, false});
+    REQUIRE_FALSE(IsLaunch(origin, run));
+}
+
+TEST_CASE("Front and owner share one concrete grid snapshot", "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Handoff handoff;
+    std::atomic<unsigned> calls{};
+    handoff.resolve = [&] {
+        ++calls;
+        return Tegra::ResidentGrid::Result{{23, 5, 1}, 42};
+    };
+    Tegra::ResidentGrid::Result back{};
+    std::thread owner{[&] { back = handoff.Get(); }};
+    const auto front = handoff.Get();
+    owner.join();
+    REQUIRE(calls.load() == 1);
+    REQUIRE(front.ticket == 42);
+    REQUIRE(back.ticket == front.ticket);
+    REQUIRE(back.words == front.words);
+    REQUIRE_FALSE(handoff.resolve);
+}
+
 TEST_CASE("Grid predictions expire on writes and are consumed once", "[video_core][fused]") {
     VideoCommon::GridPredictions grids;
     constexpr u64 addr = 0x1000;

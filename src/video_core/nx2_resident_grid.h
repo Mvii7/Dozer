@@ -10,6 +10,8 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <mutex>
 #include <span>
 #include <string_view>
 #include <tuple>
@@ -588,6 +590,60 @@ struct Origin {
         return committed;
     }
 };
+
+struct Result {
+    Dimensions words{};
+    u64 ticket{};
+};
+
+// The first real reader (the back, or an unsupported front macro) resolves
+// the ordered snapshot. No placeholder ever enters guest memory.
+class Handoff {
+public:
+    bool verify{};
+    std::function<Result()> resolve;
+
+    const Result& Get() {
+        std::call_once(once, [this] {
+            result = resolve();
+            resolve = {};
+        });
+        return result;
+    }
+
+private:
+    std::once_flag once;
+    Result result{};
+};
+
+inline bool IsUpload(const TaggedRun& run) {
+    if (run.status != TaggedRun::Outcome::Done || !run.data_ram.empty()) {
+        return false;
+    }
+    u32 next = 0;
+    for (const auto& out : run.emits) {
+        if (out.address < 0x60 || out.address > 0x6d) {
+            return false;
+        }
+        if (out.tagged && (out.address != 0x6d || out.value != next++)) {
+            return false;
+        }
+    }
+    return next == 3;
+}
+
+inline bool IsLaunch(const Origin& origin, const TaggedRun& run) {
+    if (!origin.CanDispatch(run) || !run.data_ram.empty() ||
+        run.emits.back().address != 0x107) {
+        return false;
+    }
+    for (const auto& out : run.emits) {
+        if (out.address != 0xa7 && (out.address < 0xc6 || out.address > 0x107)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 [[nodiscard]] constexpr bool Matches(const Dimensions& snapshot, const Dimensions& grid,
                                      const Dimensions& limits) {

@@ -84,6 +84,9 @@ StagingBufferPool::StagingBufferPool(const Device& device_, MemoryAllocator& mem
         .queueFamilyIndexCount = 0,
         .pQueueFamilyIndices = nullptr,
     };
+    if (VideoCommon::Nx2AsyncReadback::GridUniform()) {
+        stream_ci.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    }
     if (device.IsExtTransformFeedbackSupported()) {
         stream_ci.usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
     }
@@ -387,6 +390,9 @@ StageStagingBufferPool::StageStagingBufferPool(const Device& device_,
         .queueFamilyIndexCount = 0,
         .pQueueFamilyIndices = nullptr,
     };
+    if (VideoCommon::Nx2AsyncReadback::GridUniform()) {
+        stream_ci.usage |= VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    }
     if (device.IsExtTransformFeedbackSupported()) {
         stream_ci.usage |= VK_BUFFER_USAGE_TRANSFORM_FEEDBACK_BUFFER_BIT_EXT;
     }

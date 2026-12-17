@@ -169,6 +169,7 @@ private:
     bool Step();
     struct PendingList;
     std::shared_ptr<PendingList> pending_list;
+    bool handed_off_grid{};
     enum class ListSource { Commands, Parameters, FirstRead };
     bool QueueList(GPUVAddr address, size_t size, ListSource source);
     enum class ReadSite { FirstParameter, Parameters, CommandList };

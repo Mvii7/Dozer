@@ -52,6 +52,7 @@ class RasterizerInterface;
 }
 
 namespace Tegra::Engines {
+class KeplerCompute;
 
 /**
  * This Engine is known as GF100_3D. Documentation can be found in:
@@ -3176,6 +3177,7 @@ public:
     }
     MacroEngine& GetNativeMacroEngine() { return native_macro_context ? native_macro_context->engine : macro_engine; }
     /// This channel's MME data RAM (shared with its compute engine).
+    void SetGridOwner(KeplerCompute* owner) { grid_owner = owner; }
     std::array<u32, 0xc00>& GetNativeDataRam() { return native_data_ram; }
     std::span<u32> GetNativeMacroPositions() { return native_macro_context ? std::span<u32>{native_macro_context->positions} : std::span<u32>{macro_positions}; }
 
@@ -3527,6 +3529,7 @@ private:
 
     /// Interpreter for the macro codes uploaded to the GPU.
     std::shared_ptr<NativeMacroContext> native_macro_context;
+    KeplerCompute* grid_owner{};
     std::array<u32, 0xc00> native_data_ram{};
     MacroEngine macro_engine;
 

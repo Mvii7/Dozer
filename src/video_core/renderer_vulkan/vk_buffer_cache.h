@@ -198,6 +198,14 @@ public:
 
     void BindTransformFeedbackBuffers(VideoCommon::HostBindings<Buffer>& bindings);
 
+    struct GridUniform {
+        DAddr address{};
+        const StagingBufferRef* source{};
+        u64* retire{};
+    };
+    GridUniform grid_uniform{};
+    bool BindGridUniform(DAddr address, u32 size, Tegra::MaxwellDeviceMemoryManager& memory);
+
     std::span<u8> BindMappedUniformBuffer([[maybe_unused]] size_t stage,
                                           [[maybe_unused]] u32 binding_index,
                                           u32 size) {

@@ -2756,6 +2756,17 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
         channel_state->fast_bound_uniform_buffers.fill(0);
     }
     u32 binding_index = 0;
+    const auto stream = [&](DAddr address, u32 size) {
+        if constexpr (!IS_OPENGL) {
+            if constexpr (requires { runtime.BindGridUniform(address, size, device_memory); }) {
+                if (runtime.grid_uniform.source && runtime.BindGridUniform(address, size, device_memory)) {
+                    return;
+                }
+            }
+            const auto span = runtime.BindMappedUniformBuffer(0, binding_index, size);
+            device_memory.ReadBlockUnsafe(address, span.data(), size);
+        }
+    };
     const u32 fast_mask = channel_state->fast_compute_uniform_buffers;
     ForEachEnabledBit(channel_state->enabled_compute_uniform_buffer_mask, [&](u32 index) {
         const Binding& binding = channel_state->compute_uniform_buffers[index];
@@ -2763,9 +2774,7 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
             (std::min)(binding.size, (*channel_state->compute_uniform_buffer_sizes)[index]);
         if constexpr (!IS_OPENGL) {
             if (((fast_mask >> index) & 1U) != 0) {
-                const std::span<u8> span =
-                    runtime.BindMappedUniformBuffer(0, binding_index, size);
-                device_memory.ReadBlockUnsafe(binding.device_addr, span.data(), size);
+                stream(binding.device_addr, size);
                 if constexpr (NEEDS_BIND_UNIFORM_INDEX) {
                     ++binding_index;
                 }
@@ -2797,9 +2806,7 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
               !memory_tracker.IsRegionGpuModified(binding.device_addr, size)));
         if constexpr (!IS_OPENGL) {
             if (use_fast_buffer) {
-                const std::span<u8> span =
-                    runtime.BindMappedUniformBuffer(0, binding_index, size);
-                device_memory.ReadBlockUnsafe(binding.device_addr, span.data(), size);
+                stream(binding.device_addr, size);
                 if constexpr (NEEDS_BIND_UNIFORM_INDEX) {
                     ++binding_index;
                 }

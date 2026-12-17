@@ -2000,10 +2000,55 @@ void RasterizerVulkan::DispatchCompute() {
     } else {
         buf_lock.lock();
     }
+    const auto& qmd{kepler_compute->launch_description};
+    const auto indirect_address = kepler_compute->GetIndirectComputeAddress();
+    ListSlot* resident = nullptr;
+    if (const u64 ticket = kepler_compute->ResidentGridTicket(); ticket && !indirect_address) {
+        namespace Profile = VideoCommon::Nx2Profile;
+        const auto find_slot = [ticket](const auto& slots) -> ListSlot* {
+            for (const auto& slot : slots) {
+                if (slot && slot->grid_ticket == ticket) {
+                    return slot.get();
+                }
+            }
+            return nullptr;
+        };
+        resident = find_slot(list_slots);
+        if (!resident) {
+            resident = find_slot(grid_slots);
+        }
+        if (resident) {
+            // The snapshot reader already polled this exact copy to completion. Check the
+            // effective dimensions after QMD masking, including the device limits.
+            Tegra::ResidentGrid::Dimensions raw{};
+            std::memcpy(raw.data(), resident->staging.mapped_span.data(), sizeof(raw));
+            const Tegra::ResidentGrid::Dimensions grid{qmd.grid_dim_x, qmd.grid_dim_y,
+                                                       qmd.grid_dim_z};
+            if (!Tegra::ResidentGrid::Matches(raw, grid, device.GetMaxComputeWorkGroupCount())) {
+                resident = nullptr;
+                if (Profile::GpfifoProfileEnabled()) {
+                    ++Profile::t_data.grid_rejected;
+                }
+            }
+        } else if (Profile::GpfifoProfileEnabled()) {
+            ++Profile::t_data.grid_expired;
+        }
+    }
+    if (resident && VideoCommon::Nx2AsyncReadback::GridUniform()) {
+        const GPUVAddr addr = kepler_compute->GridUploadAddress();
+        if (addr && (addr & 4095) <= 4096 - VideoCommon::GridPredictions::Bytes) {
+            if (const auto device_addr = gpu_memory->GpuToCpuAddress(addr)) {
+                buffer_cache_runtime.grid_uniform = {*device_addr, &resident->staging,
+                                                     &resident->last_dispatch};
+            }
+        }
+    }
+    SCOPE_EXIT { buffer_cache_runtime.grid_uniform = {}; };
     ComputePipeline::BindState bind_state{};
     const auto configured =
         pipeline->Configure(*kepler_compute, *gpu_memory, scheduler, buffer_cache, texture_cache,
                             bind_state, kepler_compute->IsNativeMode() ? &pipeline_cache : nullptr);
+    buffer_cache_runtime.grid_uniform = {};
     if (configured == ComputePipeline::ConfigureResult::Skipped) {
         return;
     }
@@ -2023,7 +2068,6 @@ void RasterizerVulkan::DispatchCompute() {
         }
     };
 
-    const auto& qmd{kepler_compute->launch_description};
     // WaterSurfaceCollisionHeightMap publishes a pitch-linear image. Queue it for the next fence
     // instead of idling the GPU (Lichii, no runtime.Finish).
     const auto publish_collision_map = [&] {
@@ -2038,7 +2082,6 @@ void RasterizerVulkan::DispatchCompute() {
         const u32 index = Tegra::Texture::TexturePair(handle, qmd.linked_tsc != 0).first;
         texture_cache.PublishComputeCollisionImage(index);
     };
-    auto indirect_address = kepler_compute->GetIndirectComputeAddress();
     // Earlier writes must be visible to the dispatch, including its indirect arguments (read at the
     // draw indirect stage, on every GPU), and on AMD what it writes must reach the next render pass.
     const VkDriverId dispatch_driver_id = device.GetDriverID();
@@ -2053,38 +2096,6 @@ void RasterizerVulkan::DispatchCompute() {
     };
     static constexpr VkPipelineStageFlags dst_stages =
         VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-    ListSlot* resident = nullptr;
-    if (const u64 ticket = kepler_compute->ResidentGridTicket(); ticket && !indirect_address) {
-        namespace Profile = VideoCommon::Nx2Profile;
-        const auto find_slot = [ticket](const auto& slots) -> ListSlot* {
-            for (const auto& slot : slots) {
-                if (slot && slot->grid_ticket == ticket) {
-                    return slot.get();
-                }
-            }
-            return nullptr;
-        };
-        resident = find_slot(list_slots);
-        if (!resident) {
-            resident = find_slot(grid_slots);
-        }
-        if (resident) {
-            // The front already polled this exact copy to completion. Check the
-            // effective dimensions after QMD masking, including the device limits.
-            Tegra::ResidentGrid::Dimensions raw{};
-            std::memcpy(raw.data(), resident->staging.mapped_span.data(), sizeof(raw));
-            const Tegra::ResidentGrid::Dimensions grid{qmd.grid_dim_x, qmd.grid_dim_y,
-                                                       qmd.grid_dim_z};
-            if (!Tegra::ResidentGrid::Matches(raw, grid, device.GetMaxComputeWorkGroupCount())) {
-                resident = nullptr;
-                if (Profile::GpfifoProfileEnabled()) {
-                    ++Profile::t_data.grid_rejected;
-                }
-            }
-        } else if (Profile::GpfifoProfileEnabled()) {
-            ++Profile::t_data.grid_expired;
-        }
-    }
     if (indirect_address || resident) {
         VkBuffer indirect_buffer{};
         VkDeviceSize indirect_offset{};
