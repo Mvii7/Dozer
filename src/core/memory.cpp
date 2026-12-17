@@ -640,6 +640,10 @@ struct Memory::Impl {
                 }
             }
         }
+        if (cached) {
+            // Before the caller uploads the pages: pairs with the fence in HandleCachedDuringWrite.
+            std::atomic_thread_fence(std::memory_order_seq_cst);
+        }
     }
 
     /// Read traps (from the ZendNevs fork) replace reactive flushing's blanket read protection of
@@ -1297,7 +1301,11 @@ struct Memory::Impl {
 
     /// A block write to a page the GPU did not cache when it started: the GPU thread may have
     /// started caching it (uploading it) meanwhile, where a guest store would have trapped.
+    /// The fence pairs with the one in RasterizerMarkRegionCached: without both, this thread can
+    /// read the page as not cached while its bytes are still in its store buffer, and the GPU
+    /// thread can mark it cached and upload the old bytes, so neither sees the other's store.
     void HandleCachedDuringWrite(VAddr v_address, size_t size) {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
         if (std::as_const(current_page_table->entries)[v_address >> YUZU_PAGEBITS].Type() ==
                 Common::PageType::RasterizerCachedMemory) {
             HandleRasterizerWrite(v_address, size);
