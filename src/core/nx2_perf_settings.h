@@ -311,8 +311,10 @@ constexpr bool NeedsReactiveUpgrade(int stored_version, bool first_start,
 }
 
 /// Reads every setting through `read(key, default)` and the version and an older preset through
-/// `read_int(key, default)`; missing keys give the first start's (Performance). Older files
-/// (version < FormatVersion) are upgraded once to the current Default boxes unless they are Safe.
+/// `read_int(key, default)`; missing keys give the first start's (Performance). A box stored at
+/// its default follows the current default (the .ini's \default flag); one the user set keeps it.
+/// A file from before the presets went away gets the boxes its preset set: Safe the shortcuts off,
+/// Reactive read traps off and RX_RT_FIT=3.
 template <typename Read, typename ReadInt>
 Switches Load(Read&& read, ReadInt&& read_int) {
     const int stored_version = read_int("version", 0);
@@ -341,12 +343,6 @@ Switches Load(Read&& read, ReadInt&& read_int) {
         // The boxes were stored with the preset; what it set besides them was not
         switches.safe_off = switches.safe_off || preset == LegacyPreset::Safe;
         switches.rt_fit = switches.rt_fit || preset == LegacyPreset::Reactive;
-    }
-    // Existing non-Safe configs from before FormatVersion 2 (e.g. copied user/ folder) pick up
-    // Default's rt_fit and read_traps once; once saved with version=2, user edits are kept.
-    if (stored_version < FormatVersion && !switches.safe_off) {
-        switches.rt_fit = true;
-        switches.read_traps = true;
     }
     return switches;
 }

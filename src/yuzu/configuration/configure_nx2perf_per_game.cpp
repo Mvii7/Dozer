@@ -91,6 +91,18 @@ ConfigureNx2PerfPerGame::ConfigureNx2PerfPerGame(u64 title_id_, QWidget* parent)
     // Match the global Tuning tab order (Render target fit above Timed frame generation).
     static constexpr std::array<std::size_t, Perf::KeyCount> DisplayOrder{0, 1, 2, 3, 4, 8,
                                                                            5, 6, 7, 9, 10};
+    static_assert(
+        [] {
+            std::array<bool, Perf::KeyCount> seen{};
+            for (const std::size_t key : DisplayOrder) {
+                if (key >= Perf::KeyCount || seen[key]) {
+                    return false;
+                }
+                seen[key] = true;
+            }
+            return true;
+        }(),
+        "DisplayOrder must list every key once");
     for (const std::size_t key : DisplayOrder) {
         const Entry* entry = EntryOf(key);
         if (entry->game != Perf::Game::Other && entry->game != game) {

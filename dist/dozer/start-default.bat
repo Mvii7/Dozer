@@ -218,12 +218,22 @@ set "FRESH=1"
 echo  [Dozer] config\sdl2-config.ini was made from qt-config.ini: the controller and settings of
 echo            the menu program (dozer.exe) are used.
 :sdlready
-if not defined FRESH exit /b 0
+if not defined FRESH goto checkbfl
 set "NX2_INI=%SDL%"
 set "NX2_SET=use_reactive_flushing\default=false|use_reactive_flushing=true|barrier_feedback_loops\default=false|barrier_feedback_loops=true"
 call :psset
 if errorlevel 1 exit /b 0
 echo  [Dozer] Reactive flushing and barrier feedback loops on in the new copy.
+exit /b 0
+:checkbfl
+set "NX2_INI=%SDL%"
+set "NX2_MODE=check"
+"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%HERE%dozer-config.ps1"
+rem exit code 43 = barrier feedback loops off; anything else (0, or PowerShell not found) = no note
+if errorlevel 44 exit /b 0
+if not errorlevel 43 exit /b 0
+echo  [Dozer] Note: barrier feedback loops are off in your sdl2-config.ini; render target fit
+echo            (EDEN_NX2_RX_RT_FIT=3) needs them and stays off. The file was not changed.
 exit /b 0
 :noini
 echo.

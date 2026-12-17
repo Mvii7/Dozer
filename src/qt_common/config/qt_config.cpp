@@ -423,17 +423,21 @@ void QtConfig::ReadNx2PerfValues() {
     if (first_start) {
         UISettings::values.nx2perf = Core::Nx2PerfSettings::FirstStart();
     }
-    // First start or upgrading an existing non-Safe config from an older Dozer version: apply
-    // Default's Reactive Flushing and Barrier Feedback Loops settings once.
+    // First start or upgrading an existing non-Safe config from an older Dozer version: Reactive
+    // Flushing on once (older versions turned it off themselves, so a stored "off" is not
+    // necessarily the user's). Barrier feedback loops are on by default; only the first start sets
+    // them, so an upgrade keeps a user's own "off".
     if (Core::Nx2PerfSettings::NeedsReactiveUpgrade(stored_version, first_start,
                                                     UISettings::values.nx2perf)) {
         if (const auto reactive =
                 Core::Nx2PerfSettings::ReactiveFlushing(Core::Nx2PerfSettings::Setup::Default)) {
             Settings::values.use_reactive_flushing.SetValue(*reactive);
         }
-        if (const auto barrier = Core::Nx2PerfSettings::BarrierFeedbackLoops(
-                Core::Nx2PerfSettings::Setup::Default)) {
-            Settings::values.barrier_feedback_loops.SetValue(*barrier);
+        if (first_start) {
+            if (const auto barrier = Core::Nx2PerfSettings::BarrierFeedbackLoops(
+                    Core::Nx2PerfSettings::Setup::Default)) {
+                Settings::values.barrier_feedback_loops.SetValue(*barrier);
+            }
         }
         SaveValues();
     }

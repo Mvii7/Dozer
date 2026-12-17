@@ -195,13 +195,14 @@ TEST_CASE("Nx2PerfSettings: a file from before the presets went away", "[core]")
     REQUIRE(safe.Read() == Stored(AllOff()));
     REQUIRE(safe.Read().safe_off);
 
-    // Legacy Reactive (version 0) upgrades to Default (rt_fit and read_traps on).
+    // Reactive: read traps off as stored, RX_RT_FIT=3 from the preset.
+    Switches reactive_boxes = Performance();
+    reactive_boxes.read_traps = false;
     Ini legacy_reactive;
-    legacy_reactive.Write(Performance());
-    legacy_reactive.values["read_traps"] = false;
+    legacy_reactive.Write(reactive_boxes);
     legacy_reactive.MakeLegacy(LegacyPreset::Reactive);
     legacy_reactive.values.erase("rt_fit");
-    REQUIRE(legacy_reactive.Read() == Performance());
+    REQUIRE(legacy_reactive.Read() == Stored(reactive_boxes));
 
     // Performance had read traps off: such a file is Performance with them on.
     Ini old;
@@ -214,36 +215,40 @@ TEST_CASE("Nx2PerfSettings: a file from before the presets went away", "[core]")
     balanced.Write(Performance());
     balanced.MakeLegacy(LegacyPreset::Quality);
     REQUIRE(balanced.Read() == Performance());
-    // A file from before read_traps: Safe stays off, non-Safe upgrades to read_traps on.
-    Ini before_safe;
-    before_safe.Write(AllOff());
-    before_safe.values.erase("read_traps");
-    before_safe.MakeLegacy(LegacyPreset::Safe);
-    REQUIRE(!before_safe.Read().read_traps);
+    // A file from before read_traps: the key is missing and the preset's value is used.
+    for (const int preset : {LegacyPreset::Reactive, LegacyPreset::Safe}) {
+        Ini before;
+        before.Write(Performance());
+        before.values.erase("read_traps");
+        before.MakeLegacy(preset);
+        REQUIRE(!before.Read().read_traps);
+    }
     Ini before;
     before.Write(Performance());
     before.values.erase("read_traps");
     before.MakeLegacy(LegacyPreset::Quality);
     REQUIRE(before.Read().read_traps);
-    // FormatVersion 1 (copied user/ folder from previous Dozer release): non-Safe upgrades
-    // rt_fit and read_traps to on and triggers Reactive Flushing upgrade; Safe is left alone.
+    // FormatVersion 1 and 2: a box stored at its default (a missing key here, \default=true in
+    // the .ini) follows the new default; one the user set keeps its value. Reactive Flushing is
+    // turned on once unless the file is Safe.
     Ini v1_default;
     v1_default.Write(Performance());
     v1_default.ints["version"] = 1;
-    v1_default.values["rt_fit"] = false;
+    v1_default.values.erase("rt_fit");
     const Switches upgraded_default = v1_default.Read();
     REQUIRE(upgraded_default.rt_fit);
     REQUIRE(upgraded_default.read_traps);
     REQUIRE(NeedsReactiveUpgrade(1, false, upgraded_default));
 
-    Ini v1_experimental;
-    v1_experimental.Write(Performance());
-    v1_experimental.ints["version"] = 1;
-    v1_experimental.values["read_traps"] = false;
-    const Switches upgraded_exp = v1_experimental.Read();
-    REQUIRE(upgraded_exp.rt_fit);
-    REQUIRE(upgraded_exp.read_traps);
-    REQUIRE(NeedsReactiveUpgrade(1, false, upgraded_exp));
+    Ini v1_own;
+    v1_own.Write(Performance());
+    v1_own.ints["version"] = 1;
+    v1_own.values["rt_fit"] = false;
+    v1_own.values["read_traps"] = false;
+    const Switches kept_own = v1_own.Read();
+    REQUIRE(!kept_own.rt_fit);
+    REQUIRE(!kept_own.read_traps);
+    REQUIRE(NeedsReactiveUpgrade(1, false, kept_own));
 
     Ini v1_safe;
     v1_safe.Write(AllOff());
@@ -253,15 +258,14 @@ TEST_CASE("Nx2PerfSettings: a file from before the presets went away", "[core]")
     REQUIRE(!kept_safe.read_traps);
     REQUIRE(!NeedsReactiveUpgrade(1, false, kept_safe));
 
-    // FormatVersion 2 (0.2.10): non-Safe upgrades to FormatVersion 3 (Reactive Flushing + read traps).
     Ini v2_0210;
     v2_0210.Write(Performance());
     v2_0210.ints["version"] = 2;
     v2_0210.values["read_traps"] = false;
-    const Switches upgraded_v2 = v2_0210.Read();
-    REQUIRE(upgraded_v2.rt_fit);
-    REQUIRE(upgraded_v2.read_traps);
-    REQUIRE(NeedsReactiveUpgrade(2, false, upgraded_v2));
+    const Switches kept_v2 = v2_0210.Read();
+    REQUIRE(kept_v2.rt_fit);
+    REQUIRE(!kept_v2.read_traps);
+    REQUIRE(NeedsReactiveUpgrade(2, false, kept_v2));
 
     // FormatVersion 3: user edits are preserved and Reactive Flushing upgrade does not re-run.
     Switches v3_custom = Performance();
