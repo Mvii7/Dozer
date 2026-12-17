@@ -30,14 +30,14 @@ namespace VideoCommon::Nx2BackCpu {
 // core's execution units. Unset (the default): the back runs on one core (both of its logical
 // processors, CPU Sets) and the process's other threads are kept off that core (the process's
 // default CPU Sets; threads of other processes may still use it). With the back stages the front
-// gets the next core the same way. Unset, only with at least 8 cores (AutoMinCores): fewer leave
-// the six guest cores sharing what is left. =1 pins from 4 cores (the front from 6). =0 leaves
-// every thread where Windows puts it. EDEN_NX2_BACK_CORE
-// and EDEN_NX2_FRONT_CORE pick the cores by Windows' CoreIndex, as the log line names them
-// (default: the second core of processor group 0, away from core 0's interrupts, then the next).
-// 2: pinned, and where the back and the front run is logged (verify). 3: not pinned, logged.
-// Read at the first call (the back's StartBack or the front's NoteFront), as the other split
-// switches are, so a front end that sets it in main() is seen.
+// gets the next core the same way, and stage C gets the next after that. Unset, only with at least
+// 8 cores (AutoMinCores): fewer leave the six guest cores sharing what is left. =1 pins from 4
+// cores (the front from 6, stage C from 7). =0 leaves every thread where Windows puts it.
+// EDEN_NX2_BACK_CORE, EDEN_NX2_FRONT_CORE, and EDEN_NX2_STAGE_C_CORE pick the cores by Windows'
+// CoreIndex, as the log line names them (default: the second core of processor group 0, away from
+// core 0's interrupts, then the next). 2: pinned, and where the back and the front run is logged
+// (verify). 3: not pinned, logged. Read at the first call (the back's StartBack or the front's
+// NoteFront), as the other split switches are, so a front end that sets it in main() is seen.
 /// Unset EDEN_NX2_BACK_CPU pins only with this many physical cores (group 0).
 constexpr size_t AutoMinCores = 8;
 
@@ -125,6 +125,9 @@ inline bool g_pinned{};
 /// set before the back (stage B) starts and pins, which keeps the process's threads off it too.
 inline u8 g_front_core{0xff};
 inline DWORD g_front_thread{};
+/// Back (stage B) and stage C cores (CoreIndex, group 0), 0xff: none.
+inline u8 g_back_core{0xff};
+inline u8 g_stage_c_core{0xff};
 
 struct Placement {
     std::array<u32, 64> back{};
@@ -190,7 +193,8 @@ inline void StartBack() {
                 logicals += ' ';
             }
             logicals += std::to_string(u32{set.logical});
-        } else if (set.group != 0 || set.core != g_front_core) {
+        } else if (set.group != 0 ||
+                   (set.core != g_front_core && set.core != g_stage_c_core)) {
             other_ids.push_back(set.id);
         }
     }
@@ -207,6 +211,7 @@ inline void StartBack() {
         SetThreadSelectedCpuSets(GetCurrentThread(), nullptr, 0);
         return;
     }
+    g_back_core = core;
     g_pinned = true;
     LOG_INFO(HW_GPU,
              "GPU thread split: the back runs on core {} (logical processors {}), the process's "
@@ -275,12 +280,91 @@ inline void StartFront() {
     LOG_INFO(HW_GPU, "GPU back stages: the front runs on core {}", u32{front});
 }
 
+/// Stage C thread (EDEN_NX2_BACK_CUTS=c), before it runs anything: pins it to its own core
+/// (modes 1 and 2) and updates the process's default CPU Sets so other threads stay off it too.
+inline void StartStageC() {
+    if (Mode() != 1 && Mode() != 2) {
+        return;
+    }
+    const std::vector<CpuSet> sets = ReadCpuSets();
+    std::vector<BYTE> cores;
+    for (const CpuSet& set : sets) {
+        if (set.group == 0 && std::find(cores.begin(), cores.end(), set.core) == cores.end()) {
+            cores.push_back(set.core);
+        }
+    }
+    std::sort(cores.begin(), cores.end());
+    if (cores.size() < (Automatic() ? AutoMinCores : 7)) {
+        LOG_INFO(HW_GPU, "GPU back stages: stage C is not pinned ({} cores)", cores.size());
+        return;
+    }
+    // Resolve the back's core even if stage C starts before StartBack() finishes.
+    BYTE back = g_back_core;
+    if (back == 0xff) {
+        back = cores[1];
+        if (const char* value = std::getenv("EDEN_NX2_BACK_CORE"); value != nullptr) {
+            char* end = nullptr;
+            const unsigned long wanted = std::strtoul(value, &end, 10);
+            if (end != value &&
+                std::find(cores.begin(), cores.end(), static_cast<BYTE>(wanted)) != cores.end()) {
+                back = static_cast<BYTE>(wanted);
+            }
+        }
+    }
+    BYTE stage_c = 0xff;
+    for (size_t i = 1; i < cores.size(); ++i) {
+        if (cores[i] != back && cores[i] != g_front_core) {
+            stage_c = cores[i];
+            break;
+        }
+    }
+    if (const char* value = std::getenv("EDEN_NX2_STAGE_C_CORE"); value != nullptr) {
+        char* end = nullptr;
+        const unsigned long wanted = std::strtoul(value, &end, 10);
+        if (end != value && wanted != back && wanted != g_front_core &&
+            std::find(cores.begin(), cores.end(), static_cast<BYTE>(wanted)) != cores.end()) {
+            stage_c = static_cast<BYTE>(wanted);
+        } else {
+            LOG_WARNING(HW_GPU,
+                        "EDEN_NX2_STAGE_C_CORE={}: no such core or already taken, stage C "
+                        "takes core {}",
+                        value, u32{stage_c});
+        }
+    }
+    if (stage_c == 0xff) {
+        return;
+    }
+    std::vector<ULONG> c_ids;
+    std::vector<ULONG> other_ids;
+    for (const CpuSet& set : sets) {
+        if (set.group == 0 && set.core == stage_c) {
+            c_ids.push_back(set.id);
+        } else if (set.group != 0 || (set.core != back && set.core != g_front_core)) {
+            other_ids.push_back(set.id);
+        }
+    }
+    if (!SetThreadSelectedCpuSets(GetCurrentThread(), c_ids.data(),
+                                  static_cast<ULONG>(c_ids.size()))) {
+        LOG_WARNING(HW_GPU, "GPU back stages: stage C's CPU Sets were refused (error {})",
+                    GetLastError());
+        return;
+    }
+    g_stage_c_core = stage_c;
+    if (g_pinned) {
+        SetProcessDefaultCpuSets(GetCurrentProcess(), other_ids.data(),
+                                 static_cast<ULONG>(other_ids.size()));
+    }
+    LOG_INFO(HW_GPU, "GPU back stages: stage C runs on core {}", u32{stage_c});
+}
+
 /// Front, once the back thread ended (GpuSplit::Stop): every core is the process's again.
 inline void StopBack() {
     if (g_pinned) {
         SetProcessDefaultCpuSets(GetCurrentProcess(), nullptr, 0);
         g_pinned = false;
     }
+    g_back_core = 0xff;
+    g_stage_c_core = 0xff;
     if (g_front_core != 0xff) {
         // At shutdown the front thread already ended.
         if (GetCurrentThreadId() == g_front_thread) {
@@ -349,6 +433,7 @@ inline void NoteBack() {
 
 inline void StartBack() {}
 inline void StartFront() {}
+inline void StartStageC() {}
 inline void StopBack() {}
 inline void NoteFront() {}
 inline void NoteBack() {}

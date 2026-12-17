@@ -164,6 +164,7 @@ struct GpuHandler {
             Common::SetCurrentThreadName("GPURec");
             Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
             Common::SetCurrentThreadToPerformanceCores();
+            Nx2BackCpu::StartStageC();
         }
         g_system->RegisterHostThread();
     }
