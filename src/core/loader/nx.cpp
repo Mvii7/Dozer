@@ -977,7 +977,8 @@ void AppLoader_NX::RegisterContent(FileSys::ManualContentProvider& provider) con
     }
     for (const auto& extra : impl->native_extras) {
         // An Edition's extras come from its own and its Switch 1 application, so no base filter.
-        const bool edition = (impl->program_id >> 56) == 0x04;
+        // Native Switch 2 games also have 04 IDs; an Edition is program index 1 or later.
+        const bool edition = (impl->program_id >> 56) == 0x04 && (impl->program_id & 0xF) != 0;
         provider.AddEntriesFromContainer(extra, false,
                                          edition ? std::nullopt
                                                  : std::optional<u64>{impl->program_id});

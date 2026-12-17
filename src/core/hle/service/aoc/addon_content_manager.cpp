@@ -153,9 +153,12 @@ Result IAddOnContentManager::GetAddOnContentBaseId(Out<u64> out_title_id,
 
     const auto res = pm.GetControlMetadata();
     if (res.first == nullptr) {
-        // A Switch 2 Edition program keeps the add-ons of its Switch 1 application.
+        // A Switch 2 Edition program (index 1 or later) keeps the add-ons of its Switch 1
+        // application. A native Switch 2 game keeps its own.
+        const bool edition = (title_id & 0xF) != 0;
         *out_title_id = FileSys::GetAOCBaseTitleID(
-            FileSys::GetSwitch1ApplicationID(FileSys::GetBaseTitleID(title_id)));
+            edition ? FileSys::GetSwitch1ApplicationID(FileSys::GetBaseTitleID(title_id))
+                    : title_id);
         R_SUCCEED();
     }
 
