@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <atomic>
 #include <cstdlib>
@@ -66,6 +67,90 @@ YUZU_NO_INLINE void DiagNoteRun(Engines::EngineInterface* engine, Engines::Engin
     }
     VideoCommon::Nx2FrontDiag::NoteFrontRun(increase_once, method >= MacroRegistersStart, count,
                                             in_list);
+}
+
+// Only a clean, fully mapped read can pass queued work. Unlike an MME peek, a GPFIFO
+// read must also wait for draws (storage writes) and arbitrary deferred callbacks.
+bool IndependentRead(const MemoryManager& memory, GPUVAddr address, size_t bytes) {
+    namespace Diag = VideoCommon::Nx2FrontDiag;
+    namespace Profile = VideoCommon::Nx2Profile;
+    auto& split = VideoCommon::GpuSplit::Get();
+    auto& state = Diag::Window();
+    const u64 done = split.DiagConsumed();
+    if (done == split.DiagWritePosition() && split.DiagHeldWrites() == 0) {
+        return false;
+    }
+    const auto pending = state.pending.Query(0, 0, done);
+    if (pending.work || pending.overflow || state.draw_deferred || split.CallPending(done)) {
+        if (pending.work & (1U << static_cast<u32>(Diag::WorkKind::Compute))) {
+            Profile::Add(Profile::Counter::PusherCompute, 1);
+        }
+        if (state.draw_deferred || (pending.work & (1U << static_cast<u32>(Diag::WorkKind::Draw)))) {
+            Profile::Add(Profile::Counter::PusherDraw, 1);
+        }
+        if (split.CallPending(done)) {
+            Profile::Add(Profile::Counter::PusherCallback, 1);
+        }
+        Profile::Add(Profile::Counter::PusherPendingWork, 1);
+        return false;
+    }
+    const u64 epoch = memory.MappingEpoch();
+    if (!memory.IsFullyMappedRange(address, bytes) ||
+        Diag::WritePending(memory, state, address, bytes)) {
+        Profile::Add(Profile::Counter::PusherPendingWrite, 1);
+        return false;
+    }
+    if (memory.IsMemoryDirty(address, bytes, VideoCommon::CacheType::BufferCache) ||
+        memory.MappingEpoch() != epoch) {
+        Profile::Add(Profile::Counter::PusherDirty, 1);
+        return false;
+    }
+    return true;
+}
+
+// True only when the front can read without parking the back. Forced checks and first
+// reads after a compute launch retain the original drain.
+bool ReadWithoutDrain(const MemoryManager& memory, GPUVAddr address, size_t bytes,
+                      VideoCommon::Nx2Profile::DrainSite site, bool allow_skip) {
+    namespace Diag = VideoCommon::Nx2FrontDiag;
+    namespace Profile = VideoCommon::Nx2Profile;
+    auto& split = VideoCommon::GpuSplit::Get();
+    const bool parameters = site == Profile::DrainSite::PusherParameters;
+    const int mode = Diag::PusherReadMode();
+    constexpr size_t max_bytes = 4096;
+    const bool independent = allow_skip && mode != 0 && split.Active() && split.FrontMacros() &&
+                             bytes != 0 && bytes <= max_bytes &&
+                             IndependentRead(memory, address, bytes);
+    std::array<u8, max_bytes> before;
+    if (independent) {
+        Profile::Add(parameters ? Profile::Counter::PusherParameterIndependent
+                                : Profile::Counter::PusherListIndependent, 1);
+        if (mode == 1) {
+            return true;
+        }
+        memory.ReadBlockUnsafe(address, before.data(), bytes);
+    }
+    const u64 start = independent && Profile::Enabled() ? Profile::Ticks() : 0;
+    if ((!parameters || split.Active()) && Diag::CountDrain(split, site)) {
+        if (start) {
+            Profile::Add(Profile::Counter::PusherCandidateTicks, Profile::Ticks() - start);
+        }
+        Profile::Add(parameters ? Profile::Counter::ParameterDrainWaits
+                                : Profile::Counter::CommandListDrainWaits, 1);
+    }
+    if (independent) {
+        // A newly dirty buffer is a failed prediction even when guest RAM still compares equal.
+        std::array<u8, max_bytes> after;
+        memory.ReadBlockUnsafe(address, after.data(), bytes);
+        Profile::Add(Profile::Counter::PusherVerified, 1);
+        if (!std::equal(before.begin(), before.begin() + bytes, after.begin()) ||
+            memory.IsMemoryDirty(address, bytes, VideoCommon::CacheType::BufferCache)) {
+            Profile::Add(Profile::Counter::PusherMismatch, 1);
+            LOG_WARNING(HW_GPU, "GPFIFO {} changed across drain at {:#x} ({} bytes)",
+                        parameters ? "parameters" : "list", address, bytes);
+        }
+    }
+    return false;
 }
 
 } // Anonymous namespace
@@ -164,6 +249,7 @@ bool DmaPusher::Step() {
     }
 
     if (header.size > 0) {
+        bool parameters_independent = false;
         bool indirect_record = false; ///< The GPU reads this entry itself (see below)
         if (subchannels[dma_state.subchannel] && dma_state.method_count) {
             const auto engine = subchannel_type[dma_state.subchannel];
@@ -212,14 +298,19 @@ bool DmaPusher::Step() {
                     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterBlocks, 1);
                     if (flush_all_parameters || IsGpuWrittenRange(address, bytes)) {
                         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterFlushChecks, 1);
-                        if (auto& split = VideoCommon::GpuSplit::Get();
-                            split.Active() &&
-                            VideoCommon::Nx2FrontDiag::CountDrain(
-                                split, VideoCommon::Nx2Profile::DrainSite::PusherParameters)) {
-                            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterDrainWaits, 1);
-                        }
-                        back_idle = true;
-                        if (memory_manager.IsMemoryDirty(address, bytes, VideoCommon::CacheType::BufferCache)) {
+                        const bool can_skip =
+                            !flush_all_parameters && macro_payload && words == header.size &&
+                            VideoCommon::GpuSplit::Get().Active() &&
+                            VideoCommon::GpuSplit::Get().FrontMacros() &&
+                            static_cast<Engines::Maxwell3D*>(engine_state)
+                                ->GetNativeMacroEngine().native_turing;
+                        parameters_independent = ReadWithoutDrain(
+                            memory_manager, address, bytes,
+                            VideoCommon::Nx2Profile::DrainSite::PusherParameters, can_skip);
+                        back_idle = !parameters_independent;
+                        if (back_idle &&
+                            memory_manager.IsMemoryDirty(address, bytes,
+                                                         VideoCommon::CacheType::BufferCache)) {
                             FlushParameterWindow(address, bytes);
                             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterFlushes, 1);
                             flushed_parameters = true;
@@ -231,7 +322,7 @@ bool DmaPusher::Step() {
                         }
                     }
                 }
-                if (indirect_record) {
+                if (indirect_record || parameters_independent) {
                     // Only macros running on the back read current_dirty.
                 } else if (flushed_parameters) {
                     engine_state->current_dirty = false;
@@ -347,7 +438,7 @@ bool DmaPusher::Step() {
             command_resume_offset +=
                 ProcessCommands(commands.subspan(command_resume_offset), command_resume_offset);
         } else {
-            if (!indirect_record) {
+            if (!indirect_record && !parameters_independent) {
                 FlushGpuWrittenCommands(dma_state.dma_get, size_t{header.size} * sizeof(u32));
             }
             Tegra::Memory::GpuGuestMemory<Tegra::CommandHeader, Tegra::Memory::GuestMemoryFlags::UnsafeRead>headers(memory_manager, dma_state.dma_get, header.size, &command_headers);
@@ -879,9 +970,9 @@ void DmaPusher::FlushGpuWrittenCommands(GPUVAddr address, size_t size) {
     // The caches belong to the split's back: it first runs what the front queued (the dispatch
     // or inline upload that writes these words among it).
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CommandListChecks, 1);
-    if (VideoCommon::Nx2FrontDiag::CountDrain(
-            split, VideoCommon::Nx2Profile::DrainSite::PusherCommandList)) {
-        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CommandListDrainWaits, 1);
+    if (ReadWithoutDrain(memory_manager, address, size,
+                         VideoCommon::Nx2Profile::DrainSite::PusherCommandList, !first_read_drain)) {
+        return;
     }
     if (memory_manager.IsMemoryDirty(address, size, VideoCommon::CacheType::BufferCache)) {
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CommandListFlushes, 1);

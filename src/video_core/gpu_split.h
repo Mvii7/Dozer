@@ -122,6 +122,7 @@ public:
         entry[1] = reinterpret_cast<u64>(&CallThunk<Func>);
         std::memcpy(entry + 2, &func, sizeof(Func));
         Commit(2 + payload);
+        last_call_position = write_position;
     }
     void DeferFunction(std::function<void()>&& func);
     /// DeferFunction on `Target`'s stage.
@@ -149,6 +150,7 @@ public:
         entry[1] = reinterpret_cast<u64>(&CallThunk<Func>);
         std::memcpy(entry + 2, &func, sizeof(Func));
         Commit(2 + payload);
+        last_call_position = write_position;
         return entry + 2;
     }
     /// Front: the position the next entry goes to (held macro writes are sent first).
@@ -193,6 +195,11 @@ public:
     /// using back-owned state (the Vulkan scheduler) while the back runs entries.
     static inline bool check_owner{};
     static void CheckOwner(const char* where);
+
+    /// Deferred callbacks can touch arbitrary guest memory, including through other engines.
+    [[nodiscard]] bool CallPending(u64 done) const {
+        return last_call_position > done;
+    }
 
     /// Makes what was sent visible to the back (macro writes held too).
     void Publish();
@@ -412,6 +419,7 @@ private:
     /// NoteSemaphoreWrite's, by word address.
     std::unordered_map<u64, SemaphoreWrite> semaphore_writes;
     size_t semaphore_writes_limit{1024}; ///< Forget what the back ran past this many
+    u64 last_call_position{};
     u64 unknown_write_position{};
     u64 compute_launch_position{};
     u64 sync_diag_position{}; ///< EDEN_NX2_SYNC_DIAG: the last release timed (NoteSemaphoreWrite)

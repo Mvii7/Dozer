@@ -83,9 +83,22 @@ inline int ReadPeekMode() {
     return mode;
 }
 
-/// Whether the front notes the writes and work it sends (the diag lines, or ReadPeekMode).
+// 1 skips proven independent reads, 2 compares the words across the normal drain.
+inline int PusherReadMode() {
+    static const int mode = [] {
+        const char* value = std::getenv("EDEN_NX2_PUSHER_READ");
+        if (!value || (value[0] != '1' && value[0] != '2')) {
+            return 0;
+        }
+        LOG_INFO(HW_GPU, "GPFIFO read dependency checks (EDEN_NX2_PUSHER_READ={})", value);
+        return value[0] - '0';
+    }();
+    return mode;
+}
+
+/// Whether the front notes the writes and work it sends.
 inline bool Tracking() {
-    return On() || ReadPeekMode() != 0;
+    return On() || ReadPeekMode() != 0 || PusherReadMode() != 0;
 }
 
 /// EDEN_NX2_FRONT_DIAG_REGS=0: the register table off (Maxwell3D's front reads it once; its same
@@ -179,6 +192,7 @@ struct State {
     std::vector<u32> snapshot;
     // The last cb data write's GPU range end and device range end (consecutive words share the
     // translation), per address space.
+    u64 translation_epoch{};
     const Tegra::MemoryManager* last_memory{};
     u64 last_gpu_end{};
     u64 last_device_end{};
@@ -235,7 +249,7 @@ inline State& Window() {
         state.session = session;
     }
     if (state.window != data.window_start) [[unlikely]] {
-        if (state.window != 0 && data.window_start > state.window &&
+        if (On() && state.window != 0 && data.window_start > state.window &&
             data.window_start_ticks > state.window_ticks) {
             const u64 window_ns = data.window_start - state.window;
             LogWindow(state, window_ns,
@@ -293,7 +307,9 @@ inline void NoteDeviceWrite(WriteKind kind, u64 begin, u64 size) {
         return;
     }
     state.pending.NoteWrite(kind, begin, begin + size, Bound());
-    state.first.Note(kind, begin, begin + size);
+    if (On()) {
+        state.first.Note(kind, begin, begin + size);
+    }
 }
 
 /// A write of [address, address + size) GPU addresses of `memory` just sent to the back, page by
@@ -311,11 +327,21 @@ inline void NoteWrite(const Tegra::MemoryManager& memory, WriteKind kind, GPUVAd
         return;
     }
     const u64 end = address + size;
+    if (PusherReadMode() != 0) {
+        const u64 epoch = memory.MappingEpoch();
+        if (epoch != state.translation_epoch) {
+            state.last_memory = nullptr;
+            state.repeat_memory = nullptr;
+            state.translation_epoch = epoch;
+        }
+    }
     // A word right after the last one within its page: the same translation.
     if (kind == WriteKind::CbData && &memory == state.last_memory &&
         address == state.last_gpu_end && (address & 0xfff) != 0 && ((end - 1) >> 12) == (address >> 12)) {
         state.pending.NoteWrite(kind, state.last_device_end, state.last_device_end + size, bound);
-        state.first.Note(kind, state.last_device_end, state.last_device_end + size);
+        if (On()) {
+            state.first.Note(kind, state.last_device_end, state.last_device_end + size);
+        }
         state.last_gpu_end = end;
         state.last_device_end += size;
         return;
@@ -345,7 +371,9 @@ inline void NoteWrite(const Tegra::MemoryManager& memory, WriteKind kind, GPUVAd
             if (run_end != *device) {
                 if (run_begin != run_end) {
                     state.pending.NoteWrite(kind, run_begin, run_end, bound);
-                    state.first.Note(kind, run_begin, run_end);
+                    if (On()) {
+                        state.first.Note(kind, run_begin, run_end);
+                    }
                 }
                 run_begin = *device;
             }
@@ -357,7 +385,9 @@ inline void NoteWrite(const Tegra::MemoryManager& memory, WriteKind kind, GPUVAd
     }
     if (run_begin != run_end) {
         state.pending.NoteWrite(kind, run_begin, run_end, bound);
-        state.first.Note(kind, run_begin, run_end);
+        if (On()) {
+            state.first.Note(kind, run_begin, run_end);
+        }
     }
     if (sparse) {
         state.pending.NoteWork(WorkKind::Unranged, bound);
@@ -521,6 +551,9 @@ inline void NoteEngineMethod(const Tegra::MemoryManager& memory, const void* eng
     }
     if (type != EngineTypes::KeplerMemory && type != EngineTypes::KeplerCompute &&
         type != EngineTypes::MaxwellDMA) {
+        if (PusherReadMode() != 0) {
+            NoteWork(WorkKind::Unranged);
+        }
         return;
     }
     State& state = Window();

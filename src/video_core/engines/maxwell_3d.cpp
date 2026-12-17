@@ -2044,7 +2044,8 @@ void Maxwell3D::FrontWrite(VideoCommon::GpuSplit& split, FrontState& fs, u32 met
         FrontNoteReport(split, fs);
     }
     if (VideoCommon::Nx2FrontDiag::On() ||
-        (FrontTrackedMethod(method) && VideoCommon::Nx2FrontDiag::Tracking())) [[unlikely]] {
+        (FrontTrackedMethod(method) && VideoCommon::Nx2FrontDiag::Tracking()) ||
+        (execution_mask[method] && VideoCommon::Nx2FrontDiag::PusherReadMode() != 0)) [[unlikely]] {
         FrontDiagNote(memory_manager, fs.regs, method, 1, execution_mask[method],
                       DrawManager::IsInstanceLoopMethod(method));
     }
@@ -2196,7 +2197,8 @@ void Maxwell3D::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuSplit
         FrontNoteReport(split, fs);
     }
     if (amount != 0 && (VideoCommon::Nx2FrontDiag::On() ||
-                        (FrontTrackedMethod(method) && VideoCommon::Nx2FrontDiag::Tracking())))
+                        (FrontTrackedMethod(method) && VideoCommon::Nx2FrontDiag::Tracking()) ||
+                        (execution_mask[method] && VideoCommon::Nx2FrontDiag::PusherReadMode() != 0)))
         [[unlikely]] {
         FrontDiagNote(memory_manager, fs.regs, method, amount, execution_mask[method],
                       DrawManager::IsInstanceLoopMethod(method));
@@ -2281,7 +2283,7 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
                     fs.draw_pending = false;
                     split.DeferTo<VideoCommon::DeferTarget::OnA>(
                         [this, system_ptr = &system] { FinishFrontMacro(*system_ptr); });
-                    if (diag) [[unlikely]] {
+                    if (diag || Diag::PusherReadMode() != 0) [[unlikely]] {
                         Diag::NoteDeferredDraw(false, false, true);
                     }
                 }
@@ -2345,6 +2347,9 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
             fs.draw_pending = false;
             split.DeferTo<VideoCommon::DeferTarget::OnA>(
                 [this, system_ptr = &system] { FinishFrontMacro(*system_ptr); });
+            if (Diag::PusherReadMode() != 0) {
+                Diag::NoteDeferredDraw(false, false, true);
+            }
         }
         if ((fs.macro_lean ? fs.front_verify : FrontVerifyEnabled()) &&
             (++fs.calls & 4095) == 0) {
@@ -2567,7 +2572,7 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
         fs.draw_pending = false;
         split.DeferTo<VideoCommon::DeferTarget::OnA>(
             [this, system_ptr = &system] { FinishFrontMacro(*system_ptr); });
-        if (diag) [[unlikely]] {
+        if (diag || Diag::PusherReadMode() != 0) [[unlikely]] {
             Diag::NoteDeferredDraw(false, false, true);
         }
     }
