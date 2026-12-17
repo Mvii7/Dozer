@@ -2918,9 +2918,17 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
             const bool fused = Stages::Get().fused;
             if (fused || Stages::BcCaughtUp()) {
                 const auto device = memory_manager.GpuToCpuAddress(address);
-                clean = device && memory_manager.MaxContinuousRange(address, bytes) == bytes &&
-                        (!fused || !Stages::GpuPages().Holds(*device, bytes)) &&
+                const bool mapped =
+                    device && memory_manager.MaxContinuousRange(address, bytes) == bytes;
+                const bool held = mapped && fused && Stages::GpuPages().Holds(*device, bytes);
+                const bool retired = held && Stages::FusedRetired();
+                clean = mapped && (!held || retired) &&
                         rasterizer->BufferDefinitelyClean(*device, bytes);
+                if (profile) {
+                    stats.downstream += held && !retired;
+                    stats.retired += retired && clean;
+                    stats.buffer_unknown += mapped && (!held || retired) && !clean;
+                }
                 if (clean) {
                     load_words();
                 }

@@ -829,6 +829,13 @@ public:
         } while (count != 0);
     }
 
+    /// Only the fused producer can read ring 3's private write position. C publishes
+    /// consumption after executing the records. A sends nothing during the read.
+    [[nodiscard]] bool FusedRetired() const {
+        return options.fused && to_c && to_c->ring.CaughtUp() &&
+               !boundary_work.load(std::memory_order_acquire) && !ParkRequested();
+    }
+
     /// A cannot infer C's progress from ring 2 when the stages are split.
     [[nodiscard]] bool BcCaughtUp() const {
         return to_b && !to_c && options.mode == 1 && to_b->ring.CaughtUp();

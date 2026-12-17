@@ -264,6 +264,9 @@ inline bool GpfifoProfileEnabled() {
 }
 
 struct RenderReadStats {
+    u64 downstream{};
+    u64 retired{};
+    u64 buffer_unknown{};
     u64 busy{};
     u64 unknown{};
     u64 clean{};
@@ -281,6 +284,9 @@ struct ThreadData {
     std::array<u64, static_cast<size_t>(Zone::Count)> exclusive_ticks{}; ///< See Ticks
     std::array<u64, static_cast<size_t>(Zone::Count)> count{};
     std::array<u64, join_names.size()> join_wait_ns{};
+    std::array<u64, join_names.size()> join_work_ns{};
+    u64 target_reuses{};
+    u64 target_walks{};
     std::array<u64, join_names.size()> join_max_ns{};
     RenderReadStats render_reads{};
     std::array<u64, 192> counters{}; ///< See Counter
@@ -290,6 +296,8 @@ struct ThreadData {
     std::array<AsyncListStats, static_cast<size_t>(GpfifoRead::Count)> async_lists{};
     GpfifoRead previous_read{GpfifoRead::Count};
     u64 read_end_ns{};
+    u64 grid_copies{};
+    u64 grid_hits{};
     u64 list_prefetch_batches{};
     u64 child_ticks{}; ///< Time of the zones nested in the current one
     u64 window_start{};       ///< Now() when the window began
@@ -914,16 +922,30 @@ inline void Report(const char* thread_name = "GPU thread") {
                                      data.join_max_ns[i] / 1e3);
             }
         }
+        std::string work;
+        for (size_t i = 0; i < join_names.size(); ++i) {
+            if (data.join_work_ns[i]) {
+                work += fmt::format(" {} {:.2f}", join_names[i],
+                                    data.join_work_ns[i] * 1000.0 / window);
+            }
+        }
+        LOG_INFO(HW_GPU, "A work while joined (ms/s){}", work);
         LOG_INFO(HW_GPU, "A join waits (ms/s, peak us){}", waits);
+    }
+    if (data.target_reuses || data.target_walks) {
+        LOG_INFO(HW_GPU, "A target translations: {} reused, {} walks",
+                 data.target_reuses, data.target_walks);
     }
     const auto& reads = data.render_reads;
     if (reads.busy || reads.unknown || reads.clean || reads.clean_wait_ns || reads.dirty) {
         LOG_INFO(HW_GPU,
                  "A render reads in {:.3f} s: BC busy {}, unknown {}, clean {}, verified {}, "
-                 "mismatches {}, dirty {}, joined clean/dirty waits {:.2f}/{:.2f} ms/s",
+                 "mismatches {}, dirty {}, joined clean/dirty waits {:.2f}/{:.2f} ms/s, "
+                 "held by C {}, buffer uncertain {}, clean after C retired {}",
                  window / 1e9, reads.busy, reads.unknown, reads.clean, reads.checked,
                  reads.mismatches, reads.dirty, reads.clean_wait_ns * 1000.0 / window,
-                 reads.dirty_wait_ns * 1000.0 / window);
+                 reads.dirty_wait_ns * 1000.0 / window, reads.downstream, reads.buffer_unknown,
+                 reads.retired);
     }
     if (any(Counter::JoinsA, Counter::GeometryReplays)) {
         line += fmt::format(
@@ -1012,6 +1034,10 @@ inline void Report(const char* thread_name = "GPU thread") {
         line += fmt::format(" | methods between indirect draws (first 16 of each): {}",
                             TopValues(histograms[static_cast<size_t>(Histogram::IndirectGapMethods)],
                                       interposer, 16));
+    }
+    if (data.grid_copies || data.grid_hits) {
+        LOG_INFO(HW_GPU, "GPFIFO private grids in {:.3f} s: {} copies, {} hits",
+                 window / 1e9, data.grid_copies, data.grid_hits);
     }
     if (data.list_prefetch_batches) {
         LOG_INFO(HW_GPU, "GPFIFO prefetch in {:.3f} s: {} batches submitted after dispatch",

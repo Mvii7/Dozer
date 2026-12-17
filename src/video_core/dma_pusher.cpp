@@ -261,7 +261,7 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
         if (Stages::OnStage(Stages::Stage::B) && Stages::Get().fused) {
             // A clean buffer can still overlap a queued query or texture write on C.
             const auto device = memory->GpuToCpuAddress(address);
-            if (!device || Stages::GpuPages().Holds(*device, size)) {
+            if (!device || (Stages::GpuPages().Holds(*device, size) && !Stages::FusedRetired())) {
                 Stages::JoinFromB(capture);
                 return;
             }

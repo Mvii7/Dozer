@@ -35,6 +35,7 @@
 #include "common/settings.h"
 #include "common/slot_vector.h"
 #include "video_core/buffer_cache/buffer_base.h"
+#include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/buffer_cache/nx2_draw_memo.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
@@ -450,6 +451,32 @@ public:
     /// EDEN_NX2_EARLY_DOWNLOADS: records the early downloads due and lands those the host GPU
     /// ran (after a dispatch, at fences and frames). dispatch: EDEN_NX2_EARLY_SUBMIT may submit.
     void NoteReadBackPoint(bool dispatch = false);
+    void ResetGridPredictions() {
+        grid_predictions.Reset();
+    }
+    u64 ReadGridTicket(DAddr addr) {
+        return grid_predictions.Read(addr);
+    }
+
+    // Speculation must never create a new buffer or upload guest data.
+    template <typename Record>
+    void PrefetchGrids(Record record) {
+        grid_predictions.AfterDispatch([&](DAddr addr, u64 ticket) {
+            constexpr u32 bytes = GridPredictions::Bytes;
+            if (!IsRegionFullyGpuModified(addr, bytes) || IsRegionCpuModified(addr, bytes)) {
+                return false;
+            }
+            bool copied = false;
+            ForEachBufferInRange(addr, bytes, [&](BufferId, Buffer& buffer) {
+                if (addr >= buffer.CpuAddr() &&
+                    addr + bytes <= buffer.CpuAddr() + buffer.SizeBytes()) {
+                    copied = record(buffer, addr - buffer.CpuAddr(), ticket);
+                }
+            });
+            return copied;
+        });
+    }
+
     void NoteListRead(DAddr page) {
         NoteReadBack(page, page + Core::DEVICE_PAGESIZE, true, true);
     }
@@ -1370,8 +1397,12 @@ private:
     /// Bytes early downloads landed that no write changed since (=2 only)
     Common::RangeSet<DAddr> early_landed_ranges;
     void RecordReadCheck(DAddr device_addr, u64 size);
-    /// Guest memory got bytes there that no download brought (=2 only).
+    GridPredictions grid_predictions;
+    /// A guest write also invalidates speculative grid copies.
     void NoteGuestChange(DAddr device_addr, u64 size) {
+        if (!grid_predictions.Empty()) {
+            grid_predictions.Write(device_addr, size, false);
+        }
         if (read_checks.empty() && early_landed_ranges.Empty()) [[likely]] {
             return;
         }

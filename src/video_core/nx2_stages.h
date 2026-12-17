@@ -163,6 +163,7 @@ void PostTarget(Ring ring, Tegra::Engines::Maxwell3D* primary);
 void PostMark(Ring ring, u64 ring1_position);
 
 /// A only, at a record boundary. The answer holds until A sends more work.
+[[nodiscard]] bool FusedRetired();
 [[nodiscard]] bool BcCaughtUp();
 
 /// Why A joins (counted: Counter::JoinsAEngine + reason).

@@ -16,6 +16,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/nx2_stage_ring.h"
 
 namespace {
@@ -517,6 +518,81 @@ void SendToC(const u64* payload, u32) {
     PostCallC(*g_pipe, &RanOnC, payload[0]);
 }
 } // Anonymous namespace
+
+TEST_CASE("Grid predictions expire on writes and are consumed once", "[video_core][fused]") {
+    VideoCommon::GridPredictions grids;
+    constexpr u64 addr = 0x1000;
+    u64 copied = 0;
+    const auto record = [&](u64 source, u64 ticket) {
+        REQUIRE(source == addr);
+        copied = ticket;
+        return true;
+    };
+    REQUIRE(grids.Read(addr) == 0);
+    grids.Write(addr - 16, 16, true);
+    grids.Write(addr + 12, 4, true);
+    grids.AfterDispatch(record);
+    REQUIRE(copied == 0);
+    grids.Write(addr + 11, 1, true);
+    grids.AfterDispatch(record);
+    REQUIRE(copied != 0);
+    REQUIRE(grids.Read(addr) == copied);
+    REQUIRE(grids.Read(addr) == 0);
+
+    grids.Write(addr, 12, true);
+    grids.AfterDispatch(record);
+    grids.Write(addr - 1, 2, false);
+    grids.AfterDispatch(record);
+    REQUIRE(grids.Read(addr) == 0);
+    grids.Write(addr, 4, true);
+    grids.AfterDispatch(record);
+    grids.Write(addr, 8, true);
+    grids.AfterDispatch([](u64, u64) { return false; });
+    REQUIRE(grids.Read(addr) == 0);
+}
+
+TEST_CASE("Grid predictions stop speculating and never recycle a live ticket",
+          "[video_core][fused]") {
+    VideoCommon::GridPredictions grids;
+    u64 last = 0;
+    u32 copies = 0;
+    const auto record = [&](u64, u64 ticket) {
+        REQUIRE(ticket > last);
+        last = ticket;
+        ++copies;
+        return true;
+    };
+    for (int i = 0; i < 2; ++i) {
+        grids.Reset();
+        REQUIRE(grids.Read(0x1000) == 0);
+        for (int n = 0; n < 10; ++n) {
+            grids.Write(0x1000, 12, true);
+            grids.AfterDispatch(record);
+        }
+        REQUIRE(grids.Read(0x1000) == 0);
+    }
+    REQUIRE(copies == 8);
+}
+
+TEST_CASE("Fused retirement includes unpublished C records", "[video_core][fused]") {
+    Watchdog watchdog{"fused retirement"};
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    REQUIRE(pipe.Start(StageOptions{.mode = 1, .cut_c = true, .fused = true,
+                                    .set_role = [](u8) {}, .wake_producer = [] {}}));
+    REQUIRE(pipe.FusedRetired());
+    PostCallB(pipe, &SendToC, 99);
+    REQUIRE_FALSE(pipe.FusedRetired());
+    pipe.PublishC();
+    while (!pipe.FusedRetired()) {
+        std::this_thread::yield();
+    }
+    REQUIRE(g_ran_c.size() == 1);
+    REQUIRE(g_ran_c.front() == 99);
+    pipe.Stop();
+    REQUIRE_FALSE(pipe.FusedRetired());
+}
 
 TEST_CASE("Nx2StagePipeline: fused buffer work is inline and only C retires marks",
           "[video_core][fused]") {
