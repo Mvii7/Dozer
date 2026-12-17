@@ -2882,19 +2882,68 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
                                  u32 expected) {
     namespace Hle = VideoCommon::Nx2HleRenderEnable;
     ConsumeSink(system);
-    // As FrontDmaRead reads them after its drain: the stages parked, as ProcessQueryCondition.
+    namespace Stages = VideoCommon::Nx2Stages;
+    namespace Profile = VideoCommon::Nx2Profile;
     std::array<u32, Hle::ReadWords> words{};
-    const auto read = [&] {
-        constexpr size_t bytes = sizeof(words);
-        if (memory_manager.IsMemoryDirty(address, bytes, VideoCommon::CacheType::BufferCache)) {
-            memory_manager.FlushRegion(address, bytes, VideoCommon::CacheType::BufferCache);
-        }
+    constexpr size_t bytes = sizeof(words);
+    const auto load_words = [&] {
         for (u32 i = 0; i < Hle::ReadWords; ++i) {
             words[i] = memory_manager.Read<u32>(address + u64{i} * sizeof(u32));
         }
     };
-    if (stage_capture && VideoCommon::Nx2Stages::Forwarding()) {
-        VideoCommon::Nx2Stages::JoinFromA(VideoCommon::Nx2Stages::JoinReason::Condition, read);
+    bool gpu_dirty = false;
+    const auto read = [&] {
+        gpu_dirty = memory_manager.IsMemoryDirty(address, bytes,
+                                                 VideoCommon::CacheType::BufferCache);
+        if (gpu_dirty) {
+            memory_manager.FlushRegion(address, bytes, VideoCommon::CacheType::BufferCache);
+        }
+        load_words();
+    };
+    if (stage_capture && Stages::Forwarding()) {
+        static const int stage_read = [] {
+            const char* value = std::getenv("EDEN_NX2_STAGE_A_READ");
+            return value && (*value == '1' || *value == '2') ? *value - '0' : 0;
+        }();
+        const bool profile = Profile::Enabled();
+        auto& stats = Profile::t_data.render_reads;
+        bool clean = false;
+        if (stage_read) {
+            // BC is the only downstream writer. Until A posts another record the page
+            // summary covers all prior commands, provided BC has retired the entire ring.
+            if (Stages::BcCaughtUp()) {
+                const auto device = memory_manager.GpuToCpuAddress(address);
+                clean = device && memory_manager.MaxContinuousRange(address, bytes) == bytes &&
+                        rasterizer->BufferDefinitelyClean(*device, bytes);
+                if (clean) {
+                    load_words();
+                }
+                if (profile) {
+                    ++(clean ? stats.clean : stats.unknown);
+                }
+            } else if (profile) {
+                ++stats.busy;
+            }
+        }
+        if (!clean || stage_read == 2) {
+            // Verification always uses the joined result, even on a mismatch.
+            const auto candidate = words;
+            constexpr auto reason = Stages::JoinReason::Condition;
+            const auto& wait = Profile::t_data.join_wait_ns[static_cast<size_t>(reason)];
+            const u64 before = profile ? wait : 0;
+            Stages::JoinFromA(reason, read);
+            if (profile) {
+                stats.dirty += gpu_dirty;
+                (gpu_dirty ? stats.dirty_wait_ns : stats.clean_wait_ns) += wait - before;
+            }
+            if (clean) {
+                ++stats.checked;
+                if ((gpu_dirty || candidate != words) && ++stats.mismatches <= 4) {
+                    LOG_ERROR(HW_GPU, "Stage A render read at {:#x} disagreed with BC (dirty {})",
+                              address, gpu_dirty);
+                }
+            }
+        }
     } else {
         read();
     }
