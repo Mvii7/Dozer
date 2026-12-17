@@ -518,6 +518,63 @@ void SendToC(const u64* payload, u32) {
 }
 } // Anonymous namespace
 
+TEST_CASE("Nx2StagePipeline: fused buffer work is inline and only C retires marks",
+          "[video_core][fused]") {
+    Watchdog watchdog{"fused stage"};
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    static u8 role;
+    static std::atomic<bool> woke;
+    static std::atomic<bool> parked;
+    role = StageIdA;
+    woke = false;
+    parked = false;
+    handler.on_boundary = [] { g_pipe->ParkB([] { parked = true; }); };
+    StageOptions options{.mode = 1,
+                         .cut_c = true,
+                         .check = true,
+                         .fused = true,
+                         .set_role = [](u8 stage) { role = stage; },
+                         .wake_producer = [] { woke = true; }};
+    REQUIRE(pipe.Start(options));
+    for (u64 n = 0; n < 5000; ++n) {
+        handler.capture.push_back(n);
+        PostCallB(pipe, &RanOnB, n);
+        REQUIRE(g_ran_b.size() == n + 1);
+        REQUIRE(role == StageIdA);
+        PostCallB(pipe, &SendToC, n);
+    }
+    const u32 first[]{1, 2};
+    const u32 second[]{3};
+    pipe.PostCbData(0x1000, first, 2);
+    pipe.PostCbData(0x1008, second, 1);
+    PostMarkB(pipe, 42, true);
+    handler.capture.push_back(5000);
+    Drain(pipe);
+    REQUIRE(handler.logs[StageIdB].cb.size() == 2);
+    REQUIRE(handler.logs[StageIdB].cb.back().data[0] == 3);
+    REQUIRE(handler.logs[StageIdB].marks == 0);
+    REQUIRE(handler.logs[StageIdC].last_mark == 42);
+    REQUIRE(handler.logs[StageIdC].deltas.size() == 5001);
+    REQUIRE(handler.logs[StageIdC].deltas == handler.logs[StageIdB].deltas);
+    REQUIRE(g_ran_c == g_ran_b);
+    REQUIRE(handler.wrote[StageIdB] == 0);
+    REQUIRE(handler.threads == 1);
+
+    // No further submissions. A must still wake to service C's request.
+    pipe.RequestBoundaryWork();
+    while (!woke.load()) {
+        std::this_thread::yield();
+    }
+    REQUIRE(pipe.ServiceFusedPark());
+    REQUIRE(parked.load());
+    REQUIRE(role == StageIdA);
+    pipe.Stop();
+    REQUIRE(handler.bad_sequences == 0);
+    REQUIRE(g_failures == 0);
+}
+
 TEST_CASE("Nx2StagePipeline: a join from A parks B (and C) after everything before it",
           "[video_core]") {
     Watchdog watchdog{"join from A"};

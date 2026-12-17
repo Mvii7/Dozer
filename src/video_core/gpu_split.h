@@ -246,6 +246,12 @@ public:
     /// `position` (D1; Drain, WaitForSpace and BackCaughtUp read it as from BackLoop).
     /// `caught_up`: A had run everything published then (the busy clock's BackStored).
     void StageConsumed(u64 position, bool caught_up);
+
+    /// C can request exclusive cache access even while A is waiting for the front.
+    void WakeFusedProducer() {
+        wake.fetch_add(1, std::memory_order_seq_cst);
+        wake.notify_one();
+    }
     /// Back stages, =3 (ExecA): B runs `words` words of ring 1 from `position` as BackLoop did,
     /// handing ring space back every 4096 words (B is the last stage).
     void StageExecute(u64 position, u64 words);

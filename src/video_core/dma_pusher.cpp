@@ -29,6 +29,8 @@
 #include "video_core/memory_manager.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_front_diag_hooks.h"
+#include "video_core/nx2_gpu_pages.h"
+#include "video_core/nx2_stages.h"
 #include "video_core/nx2_stage_proxy.h"
 #include "video_core/rasterizer_interface.h"
 
@@ -228,7 +230,7 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
     pending_list = read;
     // Capture at the entry's position, before any subsequent channel can overwrite it.
     // Neither the pusher nor a pointer into its command queue is owned by the callback.
-    split.DeferFunction([read, memory = &memory_manager, renderer = rasterizer, address, size] {
+    const auto capture = [read, memory = &memory_manager, renderer = rasterizer, address, size] {
         constexpr auto buffers = VideoCommon::CacheType::BufferCache;
         if (memory->IsMemoryDirty(address, size, buffers)) {
             // Larger first reads use the owner flush. Both the snapshot and verification
@@ -253,6 +255,18 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
         }
         read->recorded.store(true, std::memory_order_release);
         Nx2PendingWake::Get().Notify();
+    };
+    split.DeferFunction([capture, memory = &memory_manager, address, size] {
+        namespace Stages = VideoCommon::Nx2Stages;
+        if (Stages::OnStage(Stages::Stage::B) && Stages::Get().fused) {
+            // A clean buffer can still overlap a queued query or texture write on C.
+            const auto device = memory->GpuToCpuAddress(address);
+            if (!device || Stages::GpuPages().Holds(*device, size)) {
+                Stages::JoinFromB(capture);
+                return;
+            }
+        }
+        capture();
     });
     split.Publish();
     return true;

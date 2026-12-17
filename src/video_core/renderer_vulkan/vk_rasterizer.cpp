@@ -2288,8 +2288,23 @@ std::optional<VideoCore::ReadPoint> RasterizerVulkan::FlushRegionForRead(DAddr a
 
 VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(DAddr addr, u32 size) {
     constexpr u32 capacity = 256;
-    if (split_draws || !buffer_cache_runtime.CanSubmitForRead() || !addr || !size ||
-        size > capacity || ((addr | size) & 3) != 0) {
+    if (!addr || !size || size > capacity || ((addr | size) & 3) != 0) {
+        return {};
+    }
+    if (split_draws) {
+        namespace Stages = VideoCommon::Nx2Stages;
+        // Only the fused buffer owner, between packets. Submit under the same
+        // recording ownership as a synchronous download, then let the front poll.
+        if (!Stages::Get().fused || !Stages::OnStage(Stages::Stage::B) ||
+            buffer_cache_runtime.Target().list != nullptr) {
+            return {};
+        }
+        if (SplitOnB()) {
+            ListPoll result;
+            JoinB([&] { result = SnapshotList(addr, size); });
+            return result;
+        }
+    } else if (!buffer_cache_runtime.CanSubmitForRead()) {
         return {};
     }
     std::scoped_lock lock{buffer_cache.mutex};

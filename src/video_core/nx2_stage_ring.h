@@ -523,6 +523,9 @@ struct StageOptions {
     u8 mode{};
     bool cut_c{};
     bool check{};
+    bool fused{};
+    void (*set_role)(u8){};
+    void (*wake_producer)(){};
     u32 verify_every{1};
 };
 
@@ -641,6 +644,10 @@ public:
         if (options_.mode == 0 || running) {
             return false;
         }
+        if (options_.fused && (options_.mode != 1 || !options_.cut_c ||
+                               !options_.set_role || !options_.wake_producer)) {
+            return false;
+        }
         options = options_;
         options.cut_c = options.cut_c && options.mode != 3;
         options.verify_every = (std::max)(options.verify_every, u32{1});
@@ -672,7 +679,9 @@ public:
         stop_c.store(false, std::memory_order_relaxed);
         b_running.store(true, std::memory_order_seq_cst);
         running = true;
-        b_thread = std::jthread([this] { RunB(); });
+        if (!options.fused) {
+            b_thread = std::jthread([this] { RunB(); });
+        }
         if (to_c) {
             c_thread = std::jthread([this] { RunC(); });
         }
@@ -686,8 +695,12 @@ public:
             return;
         }
         stop_b.store(true, std::memory_order_seq_cst);
-        to_b->ring.Wake();
-        b_thread.join();
+        if (options.fused) {
+            FinishB();
+        } else {
+            to_b->ring.Wake();
+            b_thread.join();
+        }
         if (to_c) {
             stop_c.store(true, std::memory_order_seq_cst);
             to_c->ring.Wake();
@@ -718,10 +731,35 @@ public:
         return Begin(*to_b, deltas, kind, body_words, flags, NoInterrupt{});
     }
     void EndB() {
-        End(*to_b, StageIdB, NoInterrupt{});
+        if (!options.fused) {
+            End(*to_b, StageIdB, NoInterrupt{});
+            return;
+        }
+        // A owns the memory stage. Use the reservation as synchronous scratch space,
+        // never commit it or expose it to a consumer. Only C receives queued records.
+        options.set_role(StageIdB);
+        b.read = 0;
+        Step<true>(*to_b, b);
+        ServeRequest<true>(b);
+        options.set_role(StageIdA);
     }
     void PublishB() {
-        to_b->ring.Publish();
+        if (options.fused) {
+            PublishC();
+        } else {
+            to_b->ring.Publish();
+        }
+    }
+
+    // C can request a park while the fused producer waits on ring 1.
+    bool ServiceFusedPark() {
+        if (!options.fused || park_request.load(std::memory_order_seq_cst) == park_served) {
+            return false;
+        }
+        options.set_role(StageIdB);
+        ServePark();
+        options.set_role(StageIdA);
+        return true;
     }
 
     // Ring 3's producer (B, cut c): the same, with the deltas B passes on to C. Its waits there
@@ -747,7 +785,7 @@ public:
     /// `count` needs (MaxCbDataCount each, in order; K9).
     void PostCbData(u64 address, const u32* data, u32 count) {
         LinkB& link = *to_b;
-        if (link.last_kind == RecordKind::CbData && link.cb_end == address &&
+        if (!options.fused && link.last_kind == RecordKind::CbData && link.cb_end == address &&
             !link.ring.Published(link.last_start) && handler.PendingDeltas() == 0) {
             u64* const record = link.ring.At(link.last_start);
             const u64 header = record[0];
@@ -804,6 +842,17 @@ public:
             return 0;
         }
         LinkB& link = *to_b;
+        if (options.fused) {
+            if (handler.PendingDeltas()) {
+                BeginB(RecordKind::Call, 1)[0] = reinterpret_cast<u64>(&NopThunk);
+                EndB();
+            }
+            if (passed_count) {
+                FlushPassed();
+            }
+            a_in_join = true;
+            return AskJoin();
+        }
         const u32 id = ++link.joins;
         static_cast<void>(BeginB(RecordKind::Join, 0));
         EndB();
@@ -817,6 +866,11 @@ public:
             return;
         }
         a_in_join = false;
+        if (options.fused) {
+            EndJoin(id);
+            ServiceFusedPark();
+            return;
+        }
         Signal(to_b->release, id);
         to_b->ring.PublishSoon();
     }
@@ -882,8 +936,11 @@ public:
         const bool was_holding = c_hold_marks;
         c_hold_marks = true;
         park_request.store(id, std::memory_order_seq_cst);
-        // B may sleep waiting for ring 2's records.
-        to_b->ring.Wake();
+        if (options.fused) {
+            options.wake_producer();
+        } else {
+            to_b->ring.Wake();
+        }
         AwaitParked(id, !in_record);
         op();
         c_hold_marks = was_holding;
@@ -1387,6 +1444,10 @@ private:
     void RunB() {
         handler.ThreadStart(StageIdB);
         Loop<true>(*to_b, b, stop_b);
+        FinishB();
+    }
+
+    void FinishB() {
         // C waiting for B to park (ParkB) runs alone from here.
         b_running.store(false, std::memory_order_seq_cst);
         const u32 id = park_request.load(std::memory_order_seq_cst);

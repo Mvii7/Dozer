@@ -436,10 +436,13 @@ const Config& Get() {
         const StageOptions options = ParseStageOptions(
             std::getenv("EDEN_NX2_BACK_STAGES"), std::getenv("EDEN_NX2_BACK_CUTS"),
             std::getenv("EDEN_NX2_STAGE_CHECK"), std::getenv("EDEN_NX2_BACK_STAGES_EVERY"));
+        const char* buffers = std::getenv("EDEN_NX2_STAGE_A_BUFFERS");
+        const bool fused = options.mode == 1 && buffers && buffers[0] == '1';
         return Config{
             .mode = options.mode,
-            .cut_a = options.mode != 0,
-            .cut_c = options.cut_c,
+            .cut_a = options.mode != 0 && !fused,
+            .cut_c = fused || options.cut_c,
+            .fused = fused,
             .check = options.check,
             .verify_every = options.verify_every,
         };
@@ -730,6 +733,9 @@ void Start(Core::System& system) {
         .mode = config.mode,
         .cut_c = config.cut_c && config.mode != 3,
         .check = config.check,
+        .fused = config.fused,
+        .set_role = [](u8 stage) { Detail::t_stage = stage; },
+        .wake_producer = [] { GpuSplit::Get().WakeFusedProducer(); },
         .verify_every = config.verify_every,
     };
     g_default_owner = options.cut_c ? StageIdC : StageIdB;
@@ -740,7 +746,8 @@ void Start(Core::System& system) {
             const char* text = std::getenv(name);
             return text != nullptr && text[0] != '0';
         };
-        return on("EDEN_NX2_PRESENT_DIAG") || on("EDEN_NX2_MODE_DIAG");
+        return on("EDEN_NX2_PRESENT_DIAG") || on("EDEN_NX2_MODE_DIAG") ||
+               (Get().fused && Nx2Profile::Enabled());
     }();
     g_join_stats.joins = g_join_stats.locked = g_join_stats.wait_ns = 0;
     g_join_stats.wait_max_ns = g_join_stats.op_ns = g_join_stats.second_start_ns = 0;
@@ -764,12 +771,14 @@ void Start(Core::System& system) {
         InstallProxy(system, *g_real);
     }
     Detail::g_active.store(true, std::memory_order_seq_cst);
-    LOG_INFO(HW_GPU, "GPU back stages: A | {}{} (EDEN_NX2_BACK_STAGES={}{}{})",
-             options.cut_c ? "B | C" : "BC",
+    LOG_INFO(HW_GPU, "GPU back stages: {}{} (EDEN_NX2_BACK_STAGES={}{}{})",
+             options.fused ? "AB | C" : options.cut_c ? "A | B | C" : "A | BC",
              config.mode == 2   ? ", lockstep with replica checks"
              : config.mode == 3 ? ", pass-through"
                                 : "",
-             config.mode, options.cut_c ? ", cuts ac" : "", config.check ? ", STAGE_CHECK" : "");
+             config.mode, options.fused ? ", EDEN_NX2_STAGE_A_BUFFERS=1"
+                                        : options.cut_c ? ", cuts ac" : "",
+             config.check ? ", STAGE_CHECK" : "");
     // K2 (cut c) runs B | C before T9 classifies the events that need both: a trial of the
     // plumbing, not for play or measuring. Once per process (Start runs again after a Stop).
     static std::atomic_flag cut_c_warned{};
@@ -817,6 +826,13 @@ void PostExecA(u64 ring1_position, u64 words) {
     body[0] = ring1_position;
     body[1] = words;
     g_pipeline.EndB();
+}
+
+bool ServiceFusedPark() {
+    if (g_join_diag) {
+        JoinDiagReport();
+    }
+    return g_pipeline.ServiceFusedPark();
 }
 
 void PostBatchEnd(u64 ring1_position) {

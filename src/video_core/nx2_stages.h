@@ -43,6 +43,7 @@ struct Config {
     u8 mode{};
     bool cut_a{};        ///< EDEN_NX2_BACK_CUTS holds 'a' (default with mode != 0: "a" in K1)
     bool cut_c{};        ///< ... holds 'c' (K2)
+    bool fused{};        ///< A runs the buffer stage inline and sends packets to C.
     bool check{};        ///< EDEN_NX2_STAGE_CHECK=1: owner checks and hazard counters at full speed
     u32 verify_every{1}; ///< EDEN_NX2_BACK_STAGES_EVERY: =2 compares every n-th record
 };
@@ -61,7 +62,9 @@ inline thread_local bool t_in_join{};
 // T1's own, between A (gpu_split.cpp) and the stages (nx2_stages.cpp); not for other callers.
 /// A, =3: B runs `words` words of ring 1 from `ring1_position` with GpuSplit::Execute (ExecA).
 void PostExecA(u64 ring1_position, u64 words);
-/// A, the end of its batch: a Mark (MarkCaughtUp) for `ring1_position`, then ring 2 published.
+/// Called on A between batches and after arming the ring 1 sleep.
+bool ServiceFusedPark();
+/// A, the end of its batch: send a Mark and publish the downstream ring.
 void PostBatchEnd(u64 ring1_position);
 /// GpuSplit::CheckOwner while Active(): reports a thread other than RecordOwner()'s using the
 /// scheduler (the front only while the record owner runs records; A outside a join counted as
