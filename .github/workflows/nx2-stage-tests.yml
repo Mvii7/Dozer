@@ -1,0 +1,43 @@
+name: nx2-stage-tests
+on:
+  push:
+    paths:
+      - 'src/video_core/nx2_stage_ring.h'
+      - 'src/tests/video_core/nx2_stage_ring.cpp'
+      - '.github/workflows/nx2-stage-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ring:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the project's pinned Catch2
+        run: |
+          version=$(jq -r '.catch2.version' cpmfile.json)
+          hash=$(jq -r '.catch2.hash' cpmfile.json)
+          curl -fsSL --retry 3 "https://github.com/catchorg/Catch2/archive/$version.tar.gz" -o catch.tar.gz
+          echo "$hash  catch.tar.gz" | sha512sum -c -
+          mkdir catch
+          tar -xzf catch.tar.gz --strip-components=1 -C catch
+      - name: Build and run the stage ring tests
+        run: |
+          mkdir ring-ci
+          cat >ring-ci/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.22)
+          project(StageTests LANGUAGES CXX)
+          find_package(Threads REQUIRED)
+          add_subdirectory(../catch catch EXCLUDE_FROM_ALL)
+          add_executable(stage-tests ../src/tests/video_core/nx2_stage_ring.cpp)
+          target_compile_features(stage-tests PRIVATE cxx_std_20)
+          target_include_directories(stage-tests PRIVATE ../src)
+          target_link_libraries(stage-tests PRIVATE Catch2::Catch2WithMain Threads::Threads)
+          EOF
+          cmake -S ring-ci -B build
+          cmake --build build --target stage-tests --parallel 3
+          ./build/stage-tests
