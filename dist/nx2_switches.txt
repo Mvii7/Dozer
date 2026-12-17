@@ -282,6 +282,9 @@
 # to 8 MiB of its device range (a size word only extends a compute or NVN slot binding).
 #EDEN_NX2_SSBO_CBUF0_SIZE=0
 #EDEN_NX2_SSBO_NATIVE_BARE=0
+# SSBO_SIZE_DIAG (on for The Duskbloods network test when unset): every 10 s, how many native
+# storage bindings would size differently without SSBO_NATIVE_BARE, and the first 32 that would.
+#EDEN_NX2_SSBO_SIZE_DIAG=1
 #EDEN_NX2_SYNC_SETS=0
 # SYNC_REGIONS: a synchronization the sync memo cannot skip walks only the 4 MiB regions that may
 # hold CPU-written pages. =0 walks them all.

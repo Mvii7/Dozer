@@ -4424,6 +4424,58 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
 }
 
 template <class P>
+void BufferCache<P>::NoteNativeSizing(GPUVAddr gpu_addr, u64 next_qword, u32 cbuf_index,
+                                      u32 sizing, bool is_written, u32 bare_rule_size,
+                                      u32 main_rule_size) const {
+    auto& stats = native_sizing;
+    stats.sized.fetch_add(1, std::memory_order_relaxed);
+    if (main_rule_size < bare_rule_size) {
+        stats.main_smaller.fetch_add(1, std::memory_order_relaxed);
+        if (is_written) {
+            stats.main_smaller_written.fetch_add(1, std::memory_order_relaxed);
+        }
+        if ((sizing & STORAGE_COMPUTE) != 0) {
+            stats.main_smaller_compute.fetch_add(1, std::memory_order_relaxed);
+        }
+    } else if (main_rule_size > bare_rule_size) {
+        stats.main_larger.fetch_add(1, std::memory_order_relaxed);
+    }
+    if (main_rule_size != bare_rule_size) {
+        std::scoped_lock lock{stats.examples_mutex};
+        if (stats.examples.size() < 32 &&
+            std::find(stats.examples.begin(), stats.examples.end(), gpu_addr) ==
+                stats.examples.end()) {
+            stats.examples.push_back(gpu_addr);
+            LOG_INFO(HW_GPU,
+                     "Native storage binding 0x{:x} in cbuf {} ({}, {}): next word 0x{:x}, "
+                     "{:#x} bytes under EDEN_NX2_SSBO_NATIVE_BARE, {:#x} without (before the "
+                     "device range clip)",
+                     gpu_addr, cbuf_index, (sizing & STORAGE_COMPUTE) != 0 ? "compute" : "graphics",
+                     is_written ? "written" : "read only", next_qword, bare_rule_size,
+                     main_rule_size);
+        }
+    }
+    const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now().time_since_epoch())
+                        .count();
+    s64 last = stats.last_log_ns.load(std::memory_order_relaxed);
+    if (last == 0) {
+        stats.last_log_ns.compare_exchange_strong(last, now, std::memory_order_relaxed);
+        return;
+    }
+    if (now - last < 10'000'000'000LL ||
+        !stats.last_log_ns.compare_exchange_strong(last, now, std::memory_order_relaxed)) {
+        return;
+    }
+    LOG_INFO(HW_GPU,
+             "Native storage sizing in 10 s (EDEN_NX2_SSBO_SIZE_DIAG): {} bindings sized; without "
+             "EDEN_NX2_SSBO_NATIVE_BARE {} would be smaller ({} written, {} compute), {} larger",
+             stats.sized.exchange(0), stats.main_smaller.exchange(0),
+             stats.main_smaller_written.exchange(0), stats.main_smaller_compute.exchange(0),
+             stats.main_larger.exchange(0));
+}
+
+template <class P>
 Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword, u32 cbuf_index,
                                                bool is_written, u32 sizing) const {
     const int fast = Nx2SsboFast();
@@ -4471,6 +4523,7 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
     const bool cbuf0_size = title_rule(ssbo_cbuf0_size, "EDEN_NX2_SSBO_CBUF0_SIZE");
     const bool native_bare = title_rule(ssbo_native_bare, "EDEN_NX2_SSBO_NATIVE_BARE");
     const bool native = native_bare && (sizing & STORAGE_NATIVE) != 0;
+    const bool size_diag = title_rule(ssbo_size_diag, "EDEN_NX2_SSBO_SIZE_DIAG");
     u32 size = [&]() {
         const u32 memory_layout_size =
             static_cast<u32>((std::min)(layout_size(), u64{(std::numeric_limits<u32>::max)()}));
@@ -4507,6 +4560,15 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
         }();
         if ((sizing & STORAGE_TABLE) != 0 && !is_written && table_reach) {
             return (std::min)(memory_layout_size, limit);
+        }
+        if (size_diag && (sizing & STORAGE_NATIVE) != 0) {
+            const u32 bare = (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
+            const u32 bare_rule = (sizing & (STORAGE_COMPUTE | STORAGE_SIZED)) != 0 &&
+                                          next_qword_is_size && packed_size > bare
+                                      ? (std::min)(packed_size, limit)
+                                      : bare;
+            NoteNativeSizing(gpu_addr, next_qword, cbuf_index, sizing, is_written, bare_rule,
+                             next_qword_is_size ? packed_size : bare);
         }
         // A native program's pointer is bare: the word after it is another parameter (a
         // dimension, stride or count). Taken as a size it cut the binding short and the reads
