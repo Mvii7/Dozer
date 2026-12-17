@@ -168,6 +168,9 @@ private:
     static constexpr u32 non_puller_methods = 0x40;
     static constexpr u32 max_subchannels = 8;
     bool Step();
+    enum class ReadSite { FirstParameter, Parameters, CommandList };
+    bool CheckGpuRead(GPUVAddr address, size_t size, size_t entry_words, ReadSite site,
+                      bool first_read, u64& entry_id);
     /// Returns how many words were processed: fewer than given when a semaphore acquire
     /// suspended the channel.
     size_t ProcessCommands(std::span<const CommandHeader> commands, size_t word_offset = 0);
@@ -190,7 +193,7 @@ public:
     void CheckSubmitHash(const CommandListHeader& header, u64 submit_hash);
     void RecordParsedEntry(const CommandListHeader& header, std::span<const CommandHeader> commands);
     /// Brings command list words the GPU wrote (still only in host buffers) to guest memory.
-    void FlushGpuWrittenCommands(GPUVAddr address, size_t size);
+    void FlushGpuWrittenCommands(GPUVAddr address, size_t size, u64 entry_id = 0);
     /// Whether the GPU wrote a page of the range lately (Tegra::Nx2RecentlyGpuWritten).
     bool IsGpuWrittenRange(GPUVAddr address, size_t size) const;
     /// Notes the semaphore an engine method sent to the split's back may release
