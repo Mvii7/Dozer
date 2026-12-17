@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <atomic>
@@ -139,6 +140,12 @@ bool IsSwitch2Program(const FileSys::VirtualFile& file, u64& program_id) {
         FileSys::NupContainer nup{file};
         if (nup.GetStatus() != Loader::ResultStatus::Success) {
             return false;
+        }
+        if (const auto edition = nup.FindEditionProgram()) {
+            if (program_id == 0) {
+                program_id = edition->program_id;
+            }
+            return true;
         }
         const auto base = nup.FindBasePackage();
         const auto update = nup.FindBestUpdatePackage();
@@ -384,9 +391,16 @@ struct System::Impl {
             const char* value = std::getenv("EDEN_NX2_CNTFRQ");
             return value != nullptr ? std::strtoull(value, nullptr, 10) : 0ULL;
         }();
+        // Editions built with an older SDK still convert ticks at 19.2 MHz and run 1.63x fast on a
+        // 31.25 MHz counter (Super Mario Bros. Wonder). Match them by application, ignoring the
+        // platform byte and the program index.
+        constexpr std::array<u64, 1> LegacyTickEditions{0x0015100B514000ULL};
+        const bool legacy_tick_edition =
+            std::find(LegacyTickEditions.begin(), LegacyTickEditions.end(),
+                      params.program_id & 0x00FFFFFFFFFFF000ULL) != LegacyTickEditions.end();
         const u64 cntfrq = forced_cntfrq != 0 ? forced_cntfrq
-                           : switch2_program  ? Common::WallClock::Switch2CNTFRQ
-                                              : Common::WallClock::CNTFRQ;
+                           : switch2_program && !legacy_tick_edition ? Common::WallClock::Switch2CNTFRQ
+                                                                     : Common::WallClock::CNTFRQ;
         Common::g_wall_clock.SetGuestCNTFRQ(cntfrq);
         LOG_INFO(Core, "Guest counter frequency: {} Hz", cntfrq);
 

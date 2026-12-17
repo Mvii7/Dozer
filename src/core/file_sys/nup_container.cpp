@@ -26,7 +26,10 @@
 #include "common/fs/file.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "common/string_util.h"
 #include "common/swap.h"
+#include "core/file_sys/common_funcs.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/file_sys/vfs/vfs_offset.h"
 
 namespace FileSys {
@@ -45,6 +48,15 @@ constexpr std::array<u8, 4> ZstdMagic{0x28, 0xB5, 0x2F, 0xFD};
 constexpr u8 CodecZstd = 1;
 constexpr u8 PackageFlagStandaloneUpdate = 0x01;
 constexpr u32 MaxDirDepth = 128;
+
+bool HasSwitch2ResourceTable(const VirtualDir& dir) {
+    return std::ranges::any_of(dir->GetFiles(),
+                               [](const VirtualFile& file) {
+                                   return file->GetName().find(".Nin_Ounce") !=
+                                          std::string::npos;
+                               }) ||
+           std::ranges::any_of(dir->GetSubdirectories(), HasSwitch2ResourceTable);
+}
 
 #pragma pack(push, 1)
 struct Superblock {
@@ -882,6 +894,108 @@ std::optional<std::size_t> NupContainer::FindBestUpdatePackage() const {
         }
     }
     return best;
+}
+
+std::optional<u64> NupContainer::GetEditionProgramId(u64 title_id) {
+    const u64 platform = title_id >> 56;
+    if (platform != 0x01 && platform != 0x04) {
+        return std::nullopt;
+    }
+    return 0x0400000000000000ULL |
+           (GetBaseTitleIDWithProgramIndex(title_id, 1) & 0x00FFFFFFFFFFFFFFULL);
+}
+
+VirtualDir NupContainer::GetPackageSubdirectory(std::size_t package_index, std::string_view path,
+                                                bool serve_stand_ins) {
+    if (status != Loader::ResultStatus::Success || package_index >= packages.size()) {
+        return nullptr;
+    }
+    u32 index = packages[package_index].root_dir;
+    while (!path.empty()) {
+        const auto separator = path.find('/');
+        const auto name = path.substr(0, separator);
+        const auto& directory = dirs[index];
+        const auto child_dirs =
+            std::span{children}.subspan(directory.first_child, directory.child_count);
+        const auto lower = Common::ToLower(name);
+        const auto child = std::ranges::find_if(child_dirs, [&](u32 entry) {
+            return entry < dirs.size() && Common::ToLower(dirs[entry].name) == lower;
+        });
+        if (child == child_dirs.end()) {
+            return nullptr;
+        }
+        index = *child;
+        if (separator == std::string_view::npos) {
+            // The edition's own RomFS is read by the game, so it gets stand-ins like GetRomFSDir.
+            return BuildPackageDir(index, serve_stand_ins);
+        }
+        path.remove_prefix(separator + 1);
+    }
+    return nullptr;
+}
+
+std::optional<NupContainer::EditionProgram> NupContainer::FindEditionProgram() {
+    const auto base = FindBasePackage();
+    const auto update = FindBestUpdatePackage();
+    const auto application = base ? base : update;
+    if (!application) {
+        return std::nullopt;
+    }
+    const auto expected_id = GetEditionProgramId(packages[*application].title_id);
+    if (!expected_id) {
+        return std::nullopt;
+    }
+    // A Base package of its own whose ExeFS is the edition's.
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        if (packages[i].kind != PackageKind::Base || (base && i == *base)) {
+            continue;
+        }
+        auto exefs = GetExeFSDir(i);
+        const auto npdm = exefs != nullptr ? exefs->GetFile("main.npdm") : nullptr;
+        ProgramMetadata metadata;
+        if (npdm != nullptr && metadata.Load(npdm) == Loader::ResultStatus::Success &&
+            metadata.IsSwitch2() && metadata.GetTitleID() == *expected_id) {
+            return EditionProgram{i, *expected_id, std::move(exefs), GetRomFSDir(i)};
+        }
+    }
+    for (const auto package : {update, base}) {
+        if (!package) {
+            continue;
+        }
+        for (const auto path : EditionProgramPaths) {
+            auto exefs = GetPackageSubdirectory(*package, fmt::format("{}/exefs", path));
+            const auto npdm = exefs != nullptr ? exefs->GetFile("main.npdm") : nullptr;
+            ProgramMetadata metadata;
+            if (npdm == nullptr || metadata.Load(npdm) != Loader::ResultStatus::Success ||
+                !metadata.IsSwitch2() || metadata.GetTitleID() != *expected_id) {
+                continue;
+            }
+            return EditionProgram{*package, *expected_id, std::move(exefs),
+                                  GetPackageSubdirectory(*package, fmt::format("{}/romfs", path),
+                                                         true)};
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::size_t> NupContainer::FindUpgradePack(u64 program_id) {
+    // A Switch 2 program's add-ons are filed under its Switch 1 application ID.
+    const u64 aoc_base = GetAOCBaseTitleID(GetSwitch1ApplicationID(GetBaseTitleID(program_id)));
+    std::optional<std::size_t> pack;
+    for (std::size_t i = 0; i < packages.size(); ++i) {
+        const auto& package = packages[i];
+        if (package.kind != PackageKind::Addon || package.title_id < aoc_base ||
+            package.title_id > aoc_base + AOC_TITLE_ID_MASK ||
+            (pack && package.version <= packages[*pack].version)) {
+            continue;
+        }
+        const auto romfs = GetRomFSDir(i);
+        if (romfs != nullptr && (romfs->GetFileRelative("System/AoCUpgradeVersion.txt") ||
+                                 HasSwitch2ResourceTable(romfs))) {
+            pack = i;
+        }
+    }
+    return pack;
 }
 
 VirtualFile NupContainer::OpenFile(std::size_t file_index) {
