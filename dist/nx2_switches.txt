@@ -60,6 +60,10 @@
 # MEMCPY_HLE (on with the x64 JIT; =0 off): the same for the SDK's memcpy and memmove (a memcpy
 # with overlapping ranges still runs the guest code). =2 only finds them and logs the calls.
 #EDEN_NX2_MEMCPY_HLE=0
+# BLOCK_WRITE_AFTER=0: block writes (WriteBlock, ZeroBlock, so memset and memcpy as host code)
+# tell the GPU about rasterizer-cached pages only before the write, as before. Default: again
+# once the bytes land, and also for pages the GPU started caching during the write.
+#EDEN_NX2_BLOCK_WRITE_AFTER=0
 
 # --- GPU thread shortcuts (on by default; =0 as before; added by Dozer) ---
 # =2 keeps them on and logs what they would get wrong: VERTEX_CLEAN, LIGHT_SYNC_SKIP,
