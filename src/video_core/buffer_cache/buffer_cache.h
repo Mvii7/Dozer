@@ -952,11 +952,15 @@ void BufferCache<P>::NoteReadBackPoint(bool dispatch) {
         if (!runtime.CanSubmitForRead()) {
             return;
         }
-        if (dispatch && !AsyncReadback::EarlySubmit()) {
+        if (dispatch && !list_download_due && !AsyncReadback::EarlySubmit()) {
             WriteRunReadDownloads();
             return;
         }
+        const bool list_batch = list_download_due;
         if (RecordEarlyDownloads() && dispatch) {
+            if (list_batch && Nx2Profile::GpfifoProfileEnabled()) {
+                ++Nx2Profile::t_data.list_prefetch_batches;
+            }
             runtime.SubmitForRead();
             AsyncReadback::Add(AsyncReadback::g_stats.early_submits, 1);
         }
@@ -965,7 +969,7 @@ void BufferCache<P>::NoteReadBackPoint(bool dispatch) {
 }
 
 template <class P>
-void BufferCache<P>::NoteReadBack(DAddr begin, DAddr end, bool gpu_modified) {
+void BufferCache<P>::NoteReadBack(DAddr begin, DAddr end, bool gpu_modified, bool command_list) {
     if constexpr (!IS_OPENGL && USE_MEMORY_MAPS) {
         if (!gpu_modified && read_back_pages.empty()) {
             return;
@@ -989,6 +993,7 @@ void BufferCache<P>::NoteReadBack(DAddr begin, DAddr end, bool gpu_modified) {
                 VideoCommon::Nx2AsyncReadback::Add(VideoCommon::Nx2AsyncReadback::g_stats.learned,
                                                    1);
             }
+            it->command_list |= command_list;
             if (!it->written) {
                 // Nothing new since its last read.
                 continue;
@@ -1032,6 +1037,7 @@ void BufferCache<P>::NoteReadBackWrite(DAddr device_addr, u64 size) {
             if (it->reads >= EarlyAfterReads && !it->queued) {
                 it->queued = true;
                 early_pages.push_back(it->page);
+                list_download_due |= it->command_list;
             }
         }
     }
@@ -1059,6 +1065,7 @@ bool BufferCache<P>::RecordEarlyDownloads() {
             }
         }
         early_pages.clear();
+        list_download_due = false;
         // Bounded: past it, the reads of these pages download on demand.
         if (pending_early_downloads >= MaxPendingEarlyDownloads ||
             early_bytes_this_frame >= EarlyBytesPerFrame) {

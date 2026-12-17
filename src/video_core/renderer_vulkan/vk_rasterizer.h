@@ -8,6 +8,7 @@
 
 #include <array>
 #include <atomic>
+#include <memory>
 #include <span>
 #include <utility>
 #include <vector>
@@ -128,6 +129,7 @@ public:
     }
     VideoCore::RasterizerDownloadArea GetFlushArea(DAddr addr, u64 size) override;
     std::optional<VideoCore::ReadPoint> FlushRegionForRead(DAddr addr, u64 size) override;
+    ListPoll SnapshotList(DAddr addr, u32 size) override;
     void WaitForRead(u64 tick) override;
     void FinishRead(DAddr addr, u64 size, u64 seq, bool on_gpu_thread) override;
     void FinishGpuSideWrite(DAddr addr, u64 size) override;
@@ -529,6 +531,13 @@ private:
     TextureCacheRuntime texture_cache_runtime;
     TextureCache texture_cache;
     BufferCacheRuntime buffer_cache_runtime;
+    // Bounded deferred staging allocations owned by this rasterizer's pool. A polling
+    // channel holds a second reference until it has copied the completed snapshot.
+    struct ListSlot {
+        StagingBufferRef staging;
+        u64 tick;
+    };
+    std::array<std::shared_ptr<ListSlot>, 8> list_slots{};
     BufferCache buffer_cache;
     QueryCacheRuntime query_cache_runtime;
     QueryCache query_cache;

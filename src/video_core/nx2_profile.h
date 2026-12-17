@@ -216,6 +216,15 @@ enum class GpfifoRead : size_t {
     Count,
 };
 
+struct AsyncListStats {
+    u64 completed{};
+    u64 copies{};
+    u64 flushes{};
+    u64 verified{};
+    u64 mismatches{};
+    u64 elapsed_ns{};
+};
+
 struct GpfifoStats {
     u64 checks{};
     u64 first_reads{};
@@ -256,8 +265,10 @@ struct ThreadData {
     std::array<std::array<u64, 3>, 10> drains{}; ///< See DrainSite: calls, waits, wait ticks
     std::array<HistogramData, static_cast<size_t>(Histogram::Count)> histograms{};
     std::array<GpfifoStats, static_cast<size_t>(GpfifoRead::Count)> gpfifo{};
+    std::array<AsyncListStats, static_cast<size_t>(GpfifoRead::Count)> async_lists{};
     GpfifoRead previous_read{GpfifoRead::Count};
     u64 read_end_ns{};
+    u64 list_prefetch_batches{};
     u64 child_ticks{}; ///< Time of the zones nested in the current one
     u64 window_start{};       ///< Now() when the window began
     u64 window_start_ticks{}; ///< Ticks() then
@@ -960,10 +971,24 @@ inline void Report(const char* thread_name = "GPU thread") {
                             TopValues(histograms[static_cast<size_t>(Histogram::IndirectGapMethods)],
                                       interposer, 16));
     }
+    if (data.list_prefetch_batches) {
+        LOG_INFO(HW_GPU, "GPFIFO prefetch in {:.3f} s: {} batches submitted after dispatch",
+                 window / 1e9, data.list_prefetch_batches);
+    }
     constexpr std::array<const char*, static_cast<size_t>(GpfifoRead::Count)> read_names{
         "compute 0xe74 triple", "other compute macro", "other list", "Maxwell parameters",
         "inline parameters"};
     for (size_t i = 0; i < data.gpfifo.size(); ++i) {
+        const auto& pending = data.async_lists[i];
+        if (pending.completed) {
+            LOG_INFO(HW_GPU,
+                     "GPFIFO async {} in {:.3f} s: {} completed, {} GPU snapshots, {} fallback "
+                     "flushes, {} clean, {} verified, {} mismatches, {:.1f} us average queue to "
+                     "resume (includes other work)",
+                     read_names[i], window / 1e9, pending.completed, pending.copies, pending.flushes,
+                     pending.completed - pending.copies - pending.flushes,
+                     pending.verified, pending.mismatches, pending.elapsed_ns / 1e3 / pending.completed);
+        }
         const auto& read = data.gpfifo[i];
         if (read.checks == 0) {
             continue;

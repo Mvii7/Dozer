@@ -118,6 +118,13 @@ public:
 
     virtual RasterizerDownloadArea GetFlushArea(DAddr addr, u64 size) = 0;
 
+    /// On the cache owner, capture the list at its stream position. Poll on the front.
+    /// An empty result requests the existing synchronous buffer flush.
+    using ListPoll = std::function<bool(void*)>;
+    virtual ListPoll SnapshotList(DAddr, u32) {
+        return {};
+    }
+
     /// EDEN_NX2_ASYNC_READBACK: FlushRegion for a guest CPU read, on the GPU thread. Buffer data
     /// may be submitted without waiting for the host GPU: returns where it is, to wait for (any
     /// thread, WaitForRead) before FinishRead writes it to guest memory.
