@@ -574,6 +574,64 @@ TEST_CASE("Grid predictions stop speculating and never recycle a live ticket",
     REQUIRE(copies == 8);
 }
 
+TEST_CASE("Wide grid predictions invalidate across page boundaries and eviction",
+          "[video_core][fused]") {
+    VideoCommon::GridPredictions grids{true};
+    for (u64 i = 0; i < 63; ++i) {
+        grids.Read(0x10000 + i * 16);
+    }
+    constexpr u64 last = 0x1ffc;
+    grids.Read(last);
+    u64 ticket = 0;
+    const auto record = [&](u64 addr, u64 value) {
+        REQUIRE(addr == last);
+        ticket = value;
+        return true;
+    };
+    grids.Write(0x2000, 4, true);
+    grids.AfterDispatch(record);
+    REQUIRE(ticket != 0);
+    grids.Write(0x1fff, 2, false);
+    REQUIRE(grids.Read(last) == 0);
+    grids.Write(0x2007, 1, true);
+    grids.AfterDispatch(record);
+    REQUIRE(grids.Read(last) == ticket);
+
+    grids.Write(0x10000, 12, true);
+    grids.Read(0x30000);
+    grids.AfterDispatch([](u64, u64) {
+        FAIL("Eviction must cancel a pending copy");
+        return false;
+    });
+    grids.Write(last, 12, true);
+    grids.Reset();
+    grids.Read(0x40000);
+    grids.AfterDispatch(record);
+    REQUIRE(grids.Read(0x40000) == 0);
+}
+
+TEST_CASE("A wide grid write invalidates even predictions outside the copy budget",
+          "[video_core][fused]") {
+    VideoCommon::GridPredictions grids{true};
+    for (u64 i = 1; i <= 64; ++i) {
+        grids.Read(i * 4096);
+    }
+    u32 copies = 0;
+    const auto record = [&](u64, u64) {
+        ++copies;
+        return true;
+    };
+    grids.Write(64 * 4096, 12, true);
+    grids.AfterDispatch(record);
+    REQUIRE(copies == 1);
+    grids.Write(0, 65 * 4096, true);
+    grids.AfterDispatch(record);
+    REQUIRE(copies == 5);
+    REQUIRE(grids.Read(64 * 4096) == 0);
+    grids.AfterDispatch(record);
+    REQUIRE(copies == 5);
+}
+
 TEST_CASE("Fused retirement includes unpublished C records", "[video_core][fused]") {
     Watchdog watchdog{"fused retirement"};
     FakeHandler handler;

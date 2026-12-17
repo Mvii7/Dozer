@@ -307,7 +307,8 @@ void GpuSplit::NoteSemaphoreWrite(u64 device_address, u32 payload, bool known) {
         // Once per release (a 16-byte one notes two words): when the back gets past it.
         sync_diag_position = position;
         const u64 words = position - consumed.load(std::memory_order_acquire);
-        Defer([sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
+        DeferTo<DeferTarget::ReleaseTiming>(
+            [sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
         sync_diag_position = WritePosition();
     }
 }
@@ -331,7 +332,8 @@ void GpuSplit::NoteSemaphoreMax(u64 device_address, u32 payload) {
     if (Nx2SyncDiag::On() && position != sync_diag_position) {
         sync_diag_position = position;
         const u64 words = position - done;
-        Defer([sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
+        DeferTo<DeferTarget::ReleaseTiming>(
+            [sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
         sync_diag_position = WritePosition();
     }
 }
@@ -366,7 +368,8 @@ void GpuSplit::NoteSemaphoreAdd(u64 device_address, u32 delta, bool (*read_memor
     if (Nx2SyncDiag::On() && position != sync_diag_position) {
         sync_diag_position = position;
         const u64 words = position - done;
-        Defer([sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
+        DeferTo<DeferTarget::ReleaseTiming>(
+            [sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
         sync_diag_position = WritePosition();
     }
 }
@@ -743,7 +746,8 @@ bool GpuSplit::StagedJoinContinues(const u64* entry) const {
         return !reinterpret_cast<const Tegra::Engines::EngineInterface*>(entry[1])
                     ->stage_methods_on_a;
     case Kind::Call:
-        return CallTarget(head) == DeferTarget::Join;
+        return CallTarget(head) == DeferTarget::Join ||
+               (CallTarget(head) == DeferTarget::ReleaseTiming && Nx2Stages::Get().fused);
     case Kind::Method:
     case Kind::Multi:
     case Kind::Batch: {

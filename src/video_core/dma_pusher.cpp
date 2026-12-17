@@ -109,6 +109,7 @@ struct DmaPusher::PendingList {
     std::atomic<bool> recorded{};
     size_t bytes{};
     bool copied{};
+    bool prefetched{};
     bool flushed{};
     bool verified{};
     bool mismatch{};
@@ -237,7 +238,8 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
             // buffers hold at most 64 words.
             if (size <= 256) {
                 if (const auto device = memory->GpuToCpuAddress(address)) {
-                    read->poll = renderer->SnapshotList(*device, static_cast<u32>(size));
+                    read->poll = renderer->SnapshotList(*device, static_cast<u32>(size),
+                                                        read->prefetched);
                 }
             }
             // Verification always parses the reference, even if the snapshot disagrees.
@@ -359,6 +361,11 @@ bool DmaPusher::Step() {
                 stats.owner_ns += read->recorded_ns - read->queued_ns;
                 if (read->copied) {
                     stats.copy_resume_ns += resumed_ns - read->recorded_ns;
+                    auto& source = read->prefetched ? stats.prefetch : stats.demand;
+                    ++source.count;
+                    source.first_poll += read->polls == 1;
+                    source.elapsed_ns += resumed_ns - read->queued_ns;
+                    source.after_owner_ns += resumed_ns - read->recorded_ns;
                 }
             }
             stats.polls += read->polls;
