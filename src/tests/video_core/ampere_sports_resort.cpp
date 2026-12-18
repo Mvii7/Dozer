@@ -60,6 +60,127 @@ TEST_CASE("ISETP.EX lowers to Maxwell ISETPs", "[ampere][sports_resort]") {
     REQUIRE(Emits(words, "ISETP_reg"));
 }
 
+namespace {
+u32 Field(u64 word, u32 offset, u32 count) {
+    return static_cast<u32>((word >> offset) & ((u64{1} << count) - 1));
+}
+
+bool Compare(u32 op, u32 a, u32 b, bool is_signed) {
+    const s64 x = is_signed ? s64{static_cast<s32>(a)} : s64{a};
+    const s64 y = is_signed ? s64{static_cast<s32>(b)} : s64{b};
+    switch (op) {
+    case 1: return x < y;
+    case 2: return x == y;
+    case 3: return x <= y;
+    case 4: return x > y;
+    case 5: return x != y;
+    case 6: return x >= y;
+    default: return op == 7;
+    }
+}
+
+bool Combine(u32 op, bool a, bool b) {
+    return op == 0 ? a && b : op == 1 ? a || b : a != b;
+}
+
+// The lowered ISETP.EX, run with the semantics the Maxwell translator gives ISETP_reg, PSETP,
+// P2R and R2P (integer_set_predicate.cpp, predicate_set_predicate.cpp, move_*_predicate*.cpp).
+struct PredicateMachine {
+    std::array<u32, 256> regs{};
+    std::array<bool, 7> preds{};
+
+    bool Pred(u32 index, bool negate) const {
+        return (index == 7 || preds[index]) != negate;
+    }
+    void SetPred(u32 index, bool value) {
+        if (index != 7) preds[index] = value;
+    }
+    u32 Reg(u32 index) const {
+        return index == 255 ? 0 : regs[index];
+    }
+
+    void Run(const std::vector<u64>& words) {
+        for (const u64 word : words) {
+            REQUIRE(Field(word, 16, 4) == 7);
+            const auto opcode = MaxwellOpcode(word);
+            if (opcode == "P2R_imm") {
+                u32 value = 0;
+                for (u32 i = 0; i < 7; ++i)
+                    if ((Field(word, 20, 19) >> i) & 1 && preds[i]) value |= 1U << i;
+                regs[Field(word, 0, 8)] = value;
+            } else if (opcode == "R2P_imm") {
+                for (u32 i = 0; i < 7; ++i)
+                    if ((Field(word, 20, 19) >> i) & 1) preds[i] = (Reg(Field(word, 8, 8)) >> i) & 1;
+            } else if (opcode == "ISETP_reg") {
+                const bool result = Compare(Field(word, 49, 3), Reg(Field(word, 8, 8)),
+                                            Reg(Field(word, 20, 8)), Field(word, 48, 1));
+                const bool input = Pred(Field(word, 39, 3), Field(word, 42, 1));
+                SetPred(Field(word, 3, 3), Combine(Field(word, 45, 2), result, input));
+                SetPred(Field(word, 0, 3), Combine(Field(word, 45, 2), !result, input));
+            } else if (opcode == "PSETP") {
+                const bool a = Pred(Field(word, 12, 3), Field(word, 15, 1));
+                const bool b = Pred(Field(word, 29, 3), Field(word, 32, 1));
+                const bool c = Pred(Field(word, 39, 3), Field(word, 42, 1));
+                SetPred(Field(word, 3, 3), Combine(Field(word, 45, 2), Combine(Field(word, 24, 2), a, b), c));
+                SetPred(Field(word, 0, 3), Combine(Field(word, 45, 2), Combine(Field(word, 24, 2), !a, b), c));
+            } else if (opcode != "EXIT") {
+                FAIL("unexpected Maxwell instruction " << opcode);
+            }
+        }
+    }
+};
+} // Anonymous namespace
+
+TEST_CASE("ISETP.EX matches a 64-bit compare", "[ampere][sports_resort]") {
+    // A 64-bit a < b is (high a < high b) OR (high a == high b AND low a < low b): the low words'
+    // result is the input predicate (68-71), then the instruction's combine (74-75) with its
+    // accumulator (87-90) as for any ISETP.
+    constexpr std::array<u32, 7> values{0, 1, 2, 0x7fffffff, 0x80000000, 0xfffffffe, 0xffffffff};
+    constexpr u32 ra = 10, rb = 20, destination = 1;
+    for (u32 compare = 1; compare <= 6; ++compare) {
+        for (u32 is_signed = 0; is_signed < 2; ++is_signed) {
+            for (u32 combine = 0; combine < 3; ++combine) {
+                for (const u32 low : {0U, 3U, 7U, 11U}) {
+                    for (const u32 accumulator : {7U, 2U, 10U}) {
+                        for (const u32 second : {7U, 4U}) {
+                            const Instruction insn{{0x20c | (7U << 12) | (ra << 24), rb,
+                                (1U << 8) | (is_signed << 9) | (combine << 10) | (compare << 12) |
+                                    (low << 4) | (destination << 17) | (second << 20) |
+                                    (accumulator << 23),
+                                0}};
+                            const auto words = Lower(insn);
+                            for (u32 state = 0; state < 128; state += 37) {
+                                for (const u32 a : values) {
+                                    for (const u32 b : values) {
+                                        PredicateMachine machine;
+                                        for (u32 i = 0; i < 7; ++i) machine.preds[i] = (state >> i) & 1;
+                                        machine.regs[ra] = a;
+                                        machine.regs[rb] = b;
+                                        const PredicateMachine before = machine;
+                                        machine.Run(words);
+                                        const bool low_result = before.Pred(low & 7, low >> 3);
+                                        bool high;
+                                        if (compare == 2) high = a == b && low_result;
+                                        else if (compare == 5) high = a != b || low_result;
+                                        else high = Compare(compare <= 3 ? 1 : 4, a, b, is_signed) ||
+                                                    (a == b && low_result);
+                                        const bool input = before.Pred(accumulator & 7, accumulator >> 3);
+                                        auto want = before.preds;
+                                        if (second != 7) want[second] = Combine(combine, !high, input);
+                                        want[destination] = Combine(combine, high, input);
+                                        INFO("compare " << compare << " a " << a << " b " << b);
+                                        REQUIRE(machine.preds == want);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 TEST_CASE("S2UR SR_VARIABLE_RATE reads a 1x1 fragment", "[ampere][sports_resort]") {
     const auto words = Lower({{0x000479c3, 0x00000000, 0x00008400, 0x000ea200}});
     REQUIRE(!Emits(words, "S2R"));
