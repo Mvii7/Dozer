@@ -19,6 +19,7 @@
 #include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/nx2_resident_grid.h"
 #include "video_core/nx2_stage_ring.h"
+#include "video_core/query_cache/fence_operations.h"
 
 namespace {
 using namespace VideoCommon::Nx2Stages;
@@ -2585,6 +2586,40 @@ TEST_CASE("Dispatch readback shares only an already due grid submission") {
                 REQUIRE(copied == (eligible && (grid_due || !shared)));
                 REQUIRE(submits == static_cast<u32>(grid_due) + static_cast<u32>(eligible && !shared));
             }
+        }
+    }
+}
+
+TEST_CASE("Only sample state can defer buffer copies at a query fence") {
+    using Op = VideoCommon::FenceOperation;
+    VideoCommon::FenceOperations batch;
+    REQUIRE_FALSE(batch.StateOnly());
+    REQUIRE_FALSE(batch.CanReleaseState());
+    batch.Add(Op::Cleanup);
+    REQUIRE_FALSE(batch.StateOnly());
+    REQUIRE_FALSE(batch.CanReleaseState());
+
+    for (const auto state : {Op::ResetSamples, Op::AmendSamples}) {
+        batch = {};
+        batch.Add(state);
+        REQUIRE(batch.StateOnly());
+        REQUIRE(batch.CanReleaseState());
+        batch.Add(Op::ResetSamples);
+        batch.Add(Op::AmendSamples);
+        REQUIRE(batch.StateOnly());
+        batch.Add(Op::Cleanup);
+        REQUIRE_FALSE(batch.StateOnly());
+        REQUIRE(batch.CanReleaseState());
+
+        for (const auto strong : {Op::Report, Op::Replicate, Op::Other}) {
+            auto late = batch;
+            late.Add(strong);
+            REQUIRE_FALSE(late.CanReleaseState());
+            VideoCommon::FenceOperations mixed;
+            mixed.Add(strong);
+            mixed.Add(state);
+            REQUIRE_FALSE(mixed.StateOnly());
+            REQUIRE_FALSE(mixed.CanReleaseState());
         }
     }
 }

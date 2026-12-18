@@ -557,6 +557,9 @@ TEST_CASE("Reactive fence line", "[video_core][nx2_reactive]") {
     set(Reactive::Counter::CommitPendingQuery, 3);
     set(Reactive::Counter::CommitOperation, 1);
     set(Reactive::Counter::CommitAfterDeferral, 2);
+    set(Reactive::Counter::QueryReset, 8);
+    set(Reactive::Counter::QueryStateDeferred, 6);
+    set(Reactive::Counter::QueryStateRestored, 1);
     set(Reactive::Counter::FencesTextureCommit, 5);
     set(Reactive::Counter::FencesBufferDeferred, 6);
     set(Reactive::Counter::FenceExtraFlushes, 7);
@@ -584,6 +587,8 @@ TEST_CASE("Reactive fence line", "[video_core][nx2_reactive]") {
                            "feedback 14, target cpu modified 15 sparse 16 alias 17, image cpu "
                            "modified 18 alias 19; masked targets color 20 depth 21; draws 22; "
                            "rt fit in pass barriers 23 (light 24)"));
+    REQUIRE(Contains(line, "; operation batches: reset 8, amend 0, report 0, replica 0, "
+                           "cleanup 0, other 0, state deferred 6, restored 1"));
     REQUIRE(line.ends_with("; buffer commit reasons: uncoalesced 0, delayed 0, texture 0, "
                            "query flush 0, skip limit 0, pending query 3, operation 1, "
                            "frame 0, limit 0 (2 after deferral)"));

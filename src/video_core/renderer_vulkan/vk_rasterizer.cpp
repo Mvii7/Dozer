@@ -3162,12 +3162,17 @@ void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
 }
 
 void RasterizerVulkan::SyncOperation(std::function<void()>&& func) {
+    SyncQueryOperation(VideoCommon::FenceOperation::Other, std::move(func));
+}
+
+void RasterizerVulkan::SyncQueryOperation(VideoCommon::FenceOperation op,
+                                           std::function<void()>&& func) {
     if (SplitOnB() && FenceJoins(FenceCall::Sync, true)) [[unlikely]] {
-        JoinB([&] { SyncOperation(std::move(func)); });
+        JoinB([&] { SyncQueryOperation(op, std::move(func)); });
         return;
     }
     NoteLightWork();
-    fence_manager.SyncOperation(std::move(func));
+    fence_manager.SyncOperation(std::move(func), op);
 }
 
 void RasterizerVulkan::SignalSyncPoint(u32 value) {

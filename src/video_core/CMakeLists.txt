@@ -138,6 +138,7 @@ add_library(video_core STATIC
     nx2_stage_proxy.cpp
     nx2_stage_proxy.h
     nx2_stage_ring.h
+    query_cache/fence_operations.h
     nx2_stages.cpp
     nx2_stages.h
     nx2_uniform_census.h
