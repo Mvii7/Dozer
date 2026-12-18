@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <source_location>
 #include <span>
 #include <utility>
 #include <vector>
@@ -364,7 +365,7 @@ private:
     void Nx2MembarB();
     /// B: a join of its own: C parked, the old bodies run here (b_in_join).
     template <typename Func>
-    void JoinB(Func&& func);
+    void JoinB(Func&& func, std::source_location site = std::source_location::current());
     /// B inside a packet holding the buffer cache mutex: JoinFromBLocked (b_in_join).
     template <typename Func>
     void JoinBLocked(Func&& func);

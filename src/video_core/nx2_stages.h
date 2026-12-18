@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <source_location>
 #include <type_traits>
 
 #include "common/common_types.h"
@@ -116,6 +117,27 @@ void Commit(Ring ring);
 /// Makes what was committed visible to the consumer now (the end of a batch, before a wait).
 void Publish(Ring ring);
 
+/// A non-owning reference to a callable, called before the function taking it returns.
+class FunctionRef {
+public:
+    template <typename F>
+        requires(!std::is_same_v<std::remove_cvref_t<F>, FunctionRef>)
+    FunctionRef(F&& func) noexcept
+        : object{const_cast<void*>(static_cast<const void*>(std::addressof(func)))},
+          call{[](void* callable) { (*static_cast<std::remove_reference_t<F>*>(callable))(); }} {}
+
+    void operator()() const {
+        call(object);
+    }
+
+private:
+    void* object;
+    void (*call)(void*);
+};
+
+/// A only. Runs synchronously on fused B or returns false without invoking op.
+bool TryRunB(FunctionRef op);
+
 template <typename F>
 void PostThunk(const u64* payload, [[maybe_unused]] u32 words) {
     (*reinterpret_cast<const F*>(payload))();
@@ -126,6 +148,9 @@ template <typename F>
 void Post(Ring ring, const F& func) {
     static_assert(std::is_trivially_copyable_v<F> && alignof(F) <= alignof(u64));
     constexpr u32 words = static_cast<u32>((sizeof(F) + sizeof(u64) - 1) / sizeof(u64));
+    if (ring == Ring::ToB && words < MaxBodyWords && TryRunB(func)) {
+        return;
+    }
     u64* const payload = Reserve(ring, &PostThunk<F>, words);
     std::memcpy(payload, &func, sizeof(F));
     Commit(ring);
@@ -177,24 +202,6 @@ enum class JoinReason : u8 {
     Tagged,    ///< A ring 1 Call tagged DeferTarget::Join (RunCommand, dma_pusher's thunk)
     Other,
     Count,
-};
-
-/// A non-owning reference to a callable, called before the function taking it returns.
-class FunctionRef {
-public:
-    template <typename F>
-        requires(!std::is_same_v<std::remove_cvref_t<F>, FunctionRef>)
-    FunctionRef(F&& func) noexcept
-        : object{const_cast<void*>(static_cast<const void*>(std::addressof(func)))},
-          call{[](void* callable) { (*static_cast<std::remove_reference_t<F>*>(callable))(); }} {}
-
-    void operator()() const {
-        call(object);
-    }
-
-private:
-    void* object;
-    void (*call)(void*);
 };
 
 /// A: the stages below run everything sent before this point and park (B writes a Join to ring
@@ -259,7 +266,7 @@ void JoinFromA(JoinReason reason, FunctionRef op);
 /// parks; `op` runs on B, the record owner (RecordOwner, CheckOwner), with every cache and the
 /// scheduler, C's replica's registers equal to B's; then C goes on. Nested (B inside a join's
 /// `op`), without cut c or from another thread, `op` runs at once.
-void JoinFromB(FunctionRef op);
+void JoinFromB(FunctionRef op, std::source_location site = std::source_location::current());
 /// K2, B inside a packet holding the buffer cache mutex: the buffer runtime's record owner hook
 /// (BufferCacheRuntime::JoinRecordOwner: Wait, Finish, a multi-range binding; R2 F6). B keeps the
 /// mutex (K3 (a): the CPU threads' OnCPUWrite / GetFlushArea wait meanwhile, so a download's "copy,
@@ -270,7 +277,7 @@ void JoinFromB(FunctionRef op);
 /// C's replica lags B's by those deltas: `op` uses B's state alone (B's list so far replayed, the
 /// scheduler's waits), never C's replica nor C's caches. Nested, without cut c or from another
 /// thread, `op` runs at once.
-void JoinFromBLocked(FunctionRef op);
+void JoinFromBLocked(FunctionRef op, std::source_location site = std::source_location::current());
 /// K2, C at a record boundary of ring 3 (the stages' own work there: StageTickWork): B parks at
 /// its next park point (a record boundary of ring 2, its wait for ring 2); C runs ring 3 on up to
 /// where B parked; then `op` runs on C with every cache, the buffer cache mutex included: B's

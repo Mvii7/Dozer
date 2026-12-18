@@ -3199,6 +3199,88 @@ u32 Maxwell3D::StageSideWords() {
     return words;
 }
 
+void Maxwell3D::StageTransferSide(Maxwell3D& replica, bool check) {
+    using namespace VideoCommon::Nx2RegReplica;
+    auto& sent = *stage_sent;
+    const u32 parts = sent.parts;
+    replica.stage_side_applied = true;
+    if ((parts & SideConstBuffers) != 0) {
+        for (u32 i = 0; i < sent.cb_count; ++i) {
+            const u32 stage = sent.cb_slots[i] / Regs::MaxConstBuffers;
+            const u32 slot = sent.cb_slots[i] % Regs::MaxConstBuffers;
+            replica.state.shader_stages[stage].const_buffers[slot] =
+                state.shader_stages[stage].const_buffers[slot];
+        }
+        std::memcpy(&sent.const_buffers, &state.shader_stages, sizeof(sent.const_buffers));
+    }
+    // The replica can also have accumulated changes while processing earlier commands.
+    if ((parts & SideRebound) != 0) {
+        for (size_t i = 0; i < light.rebound.size(); ++i) {
+            replica.light.rebound[i] |= light.rebound[i];
+        }
+    }
+    if ((parts & SideEngineState) != 0) {
+        replica.engine_state = sent.engine_state = engine_state;
+    }
+    if ((parts & SideReplaceTable) != 0) {
+        sent.replace_table = replace_table;
+        replica.replace_table = replace_table;
+    }
+    if ((parts & SideExecuteOn) != 0) {
+        replica.execute_on = sent.execute_on = execute_on;
+    }
+    if ((parts & SideDrawState) != 0) {
+        sent.draw_state = draw_manager.draw_state;
+        replica.draw_manager.draw_state = sent.draw_state;
+    }
+    if ((parts & SideIndirectState) != 0) {
+        sent.indirect_state = draw_manager.indirect_state;
+        replica.draw_manager.indirect_state = sent.indirect_state;
+    }
+    if ((parts & SideDrawTexture) != 0) {
+        sent.draw_texture_state = draw_manager.draw_texture_state;
+        replica.draw_manager.draw_texture_state = sent.draw_texture_state;
+    }
+    if ((parts & SideDirtyFlags) != 0) {
+        replica.dirty.flags |= dirty.flags;
+    }
+    if (check) {
+        // Check before the draw can mutate the replica. Unchanged parts can contain
+        // B-local state, so compare only the fields this draw transmitted.
+        bool same = (replica.dirty.flags & dirty.flags) == dirty.flags;
+        for (size_t i = 0; i < light.rebound.size(); ++i) {
+            same &= (replica.light.rebound[i] & light.rebound[i]) == light.rebound[i];
+        }
+        for (u32 i = 0; i < sent.cb_count; ++i) {
+            const u32 stage = sent.cb_slots[i] / Regs::MaxConstBuffers;
+            const u32 slot = sent.cb_slots[i] % Regs::MaxConstBuffers;
+            same &= SameConstBuffer(state.shader_stages[stage].const_buffers[slot],
+                                    replica.state.shader_stages[stage].const_buffers[slot]);
+        }
+        same &= !(parts & SideEngineState) || engine_state == replica.engine_state;
+        same &= !(parts & SideReplaceTable) || replace_table == replica.replace_table;
+        same &= !(parts & SideExecuteOn) || execute_on == replica.execute_on;
+        same &= !(parts & SideDrawState) ||
+                SameDrawState(draw_manager.draw_state, replica.draw_manager.draw_state);
+        same &= !(parts & SideIndirectState) ||
+                SameIndirect(draw_manager.indirect_state, replica.draw_manager.indirect_state);
+        same &= !(parts & SideDrawTexture) ||
+                std::memcmp(&draw_manager.draw_texture_state, &replica.draw_manager.draw_texture_state,
+                            sizeof(DrawTextureState)) == 0;
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::VerifyChecks, 1);
+        if (!same) {
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::VerifyMismatches, 1);
+            if (LogStageDifference()) {
+                LOG_ERROR(HW_GPU, "Fused draw side state mismatch, parts {:#x}", parts);
+            }
+        }
+    }
+    light.rebound.fill(0);
+    dirty.flags.reset();
+    sent.parts = 0;
+    sent.words = 0;
+}
+
 void Maxwell3D::StageWriteSide(u64* out) {
     using namespace VideoCommon::Nx2RegReplica;
     auto& sent = *stage_sent;

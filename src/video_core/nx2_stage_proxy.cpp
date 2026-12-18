@@ -146,6 +146,21 @@ void PostEvent(Event event, bool is_indexed, u32 count) {
         });
         return;
     }
+    if (TryRunB([&] {
+            auto& real = OnBc("Nx2StageProxy draw");
+            if (side_words != 0) {
+                Nx2Profile::Scope apply{Nx2Profile::Zone::ReplicaApply};
+                if (auto* const replica = ReplicaOf(primary, Stage::B)) {
+                    Nx2Profile::Add(Nx2Profile::Counter::SideStates, 1);
+                    primary.StageTransferSide(*replica, g_check);
+                } else {
+                    ReportUnstaged("drew without a replica for B", -1);
+                }
+            }
+            RunEvent(real, event, is_indexed, count);
+        })) {
+        return;
+    }
     u64* const payload = Reserve(Ring::ToB, &EventThunk, 2 + side_words);
     payload[0] = EventWord(event, is_indexed, count);
     payload[1] = reinterpret_cast<u64>(&primary);
@@ -288,6 +303,11 @@ void Nx2StageProxy::SignalFence(std::function<void()>&& func) {
     if (!Forwarding()) {
         return real.SignalFence(std::move(func));
     }
+    if (TryRunB([&] {
+            JoinFromB([&] { OnBc("Nx2StageProxy::SignalFence").SignalFence(std::move(func)); });
+        })) {
+        return;
+    }
     auto* const heap = new std::function<void()>(std::move(func));
     Post(Ring::ToB, [heap] {
         JoinFromB([heap] { OnBc("Nx2StageProxy::SignalFence").SignalFence(std::move(*heap)); });
@@ -298,6 +318,11 @@ void Nx2StageProxy::SignalFence(std::function<void()>&& func) {
 void Nx2StageProxy::SyncOperation(std::function<void()>&& func) {
     if (!Forwarding()) {
         return real.SyncOperation(std::move(func));
+    }
+    if (TryRunB([&] {
+            JoinFromB([&] { OnBc("Nx2StageProxy::SyncOperation").SyncOperation(std::move(func)); });
+        })) {
+        return;
     }
     auto* const heap = new std::function<void()>(std::move(func));
     Post(Ring::ToB, [heap] {
@@ -410,6 +435,12 @@ void Nx2StageProxy::InnerInvalidation(std::span<const std::pair<DAddr, std::size
     }
     for (size_t first = 0; first < sequences.size(); first += MaxRanges) {
         const size_t count = (std::min)(sequences.size() - first, MaxRanges);
+        if (TryRunB([&] {
+                OnBc("Nx2StageProxy::InnerInvalidation")
+                    .InnerInvalidation(sequences.subspan(first, count));
+            })) {
+            continue;
+        }
         u64* const payload =
             Reserve(Ring::ToB, &InvalidationThunk, static_cast<u32>(count * 2));
         for (size_t i = 0; i < count; ++i) {
