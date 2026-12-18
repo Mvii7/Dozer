@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <span>
 #include <string_view>
@@ -621,6 +622,33 @@ private:
     std::once_flag once;
     Result result{};
 };
+
+// The next producer replaces RAM, but the last upload and launch registers
+// can still refer to different generations. Keep at most one of each.
+struct DeferredRegisters {
+    std::shared_ptr<Handoff> dimensions;
+    std::shared_ptr<Handoff> upload;
+    u32 axis{};
+
+    bool Pending(u32 address) const {
+        return (address == 0x6d && upload) ||
+               (address >= 0xd4 && address <= 0xd6 && dimensions);
+    }
+
+    void Restore(std::span<u32> registers) const {
+        if (dimensions) {
+            const auto& words = dimensions->Get().words;
+            std::copy(words.begin(), words.end(), registers.begin() + 0xd4);
+        }
+        if (upload) {
+            registers[0x6d] = upload->Get().words[axis];
+        }
+    }
+};
+
+inline bool CanReplace(const Origin& previous, const Origin& next, bool observed) {
+    return !observed && previous.addresses == next.addresses;
+}
 
 // An intervening macro may run normally only if it neither observes nor
 // overwrites the deferred words. Keep launch and code changes on the slow path.

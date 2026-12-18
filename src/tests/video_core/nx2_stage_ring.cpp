@@ -639,6 +639,44 @@ TEST_CASE("Intervening compute macros must leave the pending grid independent",
     REQUIRE_FALSE(Independent(origin, run, false));
 }
 
+TEST_CASE("Only a complete independent grid overwrite can retire pending RAM",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Origin first{};
+    first.addresses = {40, 41, 42};
+    auto next = first;
+    REQUIRE(CanReplace(first, next, false));
+    REQUIRE_FALSE(CanReplace(first, next, true));
+    next.addresses[2] = 43;
+    REQUIRE_FALSE(CanReplace(first, next, false));
+}
+
+TEST_CASE("Deferred compute registers retain separate upload and launch generations",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    DeferredRegisters pending;
+    pending.dimensions = std::make_shared<Handoff>();
+    pending.dimensions->resolve = [] { return Tegra::ResidentGrid::Result{{16, 4, 1}, 1}; };
+    pending.upload = std::make_shared<Handoff>();
+    pending.upload->resolve = [] { return Tegra::ResidentGrid::Result{{32, 8, 2}, 2}; };
+    pending.axis = 1;
+    REQUIRE(pending.Pending(0xd4));
+    REQUIRE(pending.Pending(0xd6));
+    REQUIRE_FALSE(pending.Pending(0xd7));
+    REQUIRE(pending.Pending(0x6d));
+    std::array<u32, 0x1000> registers{};
+    pending.Restore(registers);
+    REQUIRE(registers[0xd4] == 16);
+    REQUIRE(registers[0xd5] == 4);
+    REQUIRE(registers[0xd6] == 1);
+    REQUIRE(registers[0x6d] == 8);
+    pending.upload.reset();
+    registers[0x6d] = 123;
+    pending.Restore(registers);
+    REQUIRE_FALSE(pending.Pending(0x6d));
+    REQUIRE(registers[0x6d] == 123);
+}
+
 TEST_CASE("Front and owner share one concrete grid snapshot", "[video_core][grid]") {
     using namespace Tegra::ResidentGrid;
     Handoff handoff;

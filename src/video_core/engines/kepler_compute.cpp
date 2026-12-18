@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include "common/assert.h"
@@ -1335,7 +1336,8 @@ Texture::TSCEntry KeplerCompute::GetTSCEntry(u32 tsc_index) const {
 struct KeplerCompute::FrontState {
     std::shared_ptr<ResidentGrid::Handoff> pending;
     bool launched{};
-    int upload_axis{-1};
+    ResidentGrid::DeferredRegisters deferred;
+    bool lazy_restore{};
     u64 next_grid{};
     ResidentGrid::Origin grid;
     ResidentGrid::TaggedRun trace;
@@ -1374,7 +1376,7 @@ void KeplerCompute::FrontApply(FrontState& fs, u32 method, u32 argument) {
     }
     // A concrete upload replaces the register without reading its previous value.
     if (method == 0x6d) {
-        fs.upload_axis = -1;
+        fs.deferred.upload.reset();
     }
     fs.registers[method] = argument;
     switch (method) {
@@ -1555,7 +1557,11 @@ bool KeplerCompute::HandOffGrid(VideoCommon::GpuSplit& split,
     if (fs.executing_macro || !fs.parameters.empty()) {
         return false;
     }
-    ResolveFrontGrid("next producer", 0xe74);
+    const bool replace = fs.pending && fs.launched && fs.lazy_restore;
+    if (!replace) {
+        ResolveFrontGrid("next producer", 0xe74);
+    }
+    bool observed = false;
     const auto positions = FrontMacroPositions(fs);
     const u32 start = positions[0x3a % positions.size()];
     const auto& macro = FrontMacroEngine(fs);
@@ -1563,17 +1569,66 @@ bool KeplerCompute::HandOffGrid(VideoCommon::GpuSplit& split,
     constexpr std::array<u8, 3> tags{1, 1, 1};
     ResidentGrid::RunTagged(
         macro.native_code, start, axes, tags,
-        [&](u32 address) { return std::pair{(*native_data_ram)[address], false}; },
-        [&fs](u32 address) {
+        [&](u32 address) {
+            observed |= replace && std::ranges::find(fs.grid.addresses, address) !=
+                                       fs.grid.addresses.end();
+            return std::pair{(*native_data_ram)[address], false};
+        },
+        [&](u32 address) {
+            observed |= replace && fs.deferred.Pending(address);
             return std::pair{address < fs.registers.size() ? fs.registers[address] : 0U, false};
         },
         fs.decoded, fs.trace);
-    if (!fs.grid.Learn(1, fs.trace, axes)) {
+    ResidentGrid::Origin next_origin;
+    if (!next_origin.Learn(1, fs.trace, axes) ||
+        (replace && !ResidentGrid::CanReplace(fs.grid, next_origin, observed))) {
+        // The ordinary parameter path runs the producer with real values.
+        ResolveFrontGrid("producer dependency", 0xe74);
         return false;
     }
+    if (replace && grid->verify) {
+        // Only the previous capture is published here. Check the new store with
+        // symbolic axes against the previous concrete state, never wait on grid.
+        TuringMacroInterpreter reference;
+        reference.dram = *native_data_ram;
+        const auto& previous = fs.pending->Get().words;
+        for (u32 i = 0; i < 3; ++i) {
+            reference.dram[fs.grid.addresses[i]] = previous[i];
+        }
+        auto registers = fs.registers;
+        fs.deferred.Restore(registers);
+        std::vector<u32> parameters(axes.begin(), axes.end());
+        const auto check = reference.Execute(
+            macro.native_code, start, parameters,
+            [&](u32 reg) { return reg < registers.size() ? registers[reg] : 0U; },
+            [](u32, u32) { return false; });
+        const bool match = check.success && check.consumed == axes.size() &&
+                           std::ranges::equal(reference.data_ram_writes, fs.trace.data_ram,
+                               [](const auto& actual, const auto& expected) {
+                                   return actual.first == expected.address &&
+                                          actual.second == expected.value;
+                               });
+        if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+            ++VideoCommon::Nx2Profile::t_data.handoff_compared;
+            VideoCommon::Nx2Profile::t_data.handoff_failed += !match;
+        }
+        if (!match) {
+            LOG_ERROR(HW_GPU, "Grid producer overwrite verification failed");
+            ResolveFrontGrid("producer verification", 0xe74);
+            return false;
+        }
+    }
+    if (replace && VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+        ++VideoCommon::Nx2Profile::t_data.grid_replaced;
+    }
+    static const bool lazy = [] {
+        const char* value = std::getenv("EDEN_NX2_GRID_LAZY");
+        return value && value[0] == '1';
+    }();
+    fs.lazy_restore = lazy;
+    fs.grid = next_origin;
     fs.pending = std::move(grid);
     fs.launched = false;
-    fs.upload_axis = -1;
     return true;
 #else
     return false;
@@ -1591,16 +1646,28 @@ void KeplerCompute::ResolveFrontGrid(const char* reason, u32 method) {
     const auto& result = fs.pending->Get();
     for (u32 i = 0; i < 3; ++i) {
         (*native_data_ram)[fs.grid.addresses[i]] = result.words[i];
-        if (fs.launched) {
-            fs.registers[0xd4 + i] = result.words[i];
-        }
     }
-    if (fs.upload_axis >= 0) {
-        fs.registers[0x6d] = result.words[fs.upload_axis];
-    }
+    fs.deferred.Restore(fs.registers);
+    fs.deferred = {};
     if (profile) {
         Profile::t_data.handoff_early += !fs.launched;
-        Profile::t_data.handoff_front_ns += Profile::Now() - start;
+        const u64 elapsed = Profile::Now() - start;
+        Profile::t_data.handoff_front_ns += elapsed;
+        if (fs.launched) {
+            const std::string_view site{reason};
+            auto& stats = Profile::t_data;
+            if (site.starts_with("3D")) {
+                stats.restore_3d_ns += elapsed;
+            } else if (method == 0xe74) {
+                stats.restore_producer_ns += elapsed;
+            } else {
+                stats.restore_compute_ns += elapsed;
+            }
+            static thread_local unsigned post_samples{};
+            if (post_samples++ < 16) {
+                LOG_INFO(HW_GPU, "Grid restore after launch by {} method={:#x}", reason, method);
+            }
+        }
     }
     fs.grid.Materialize(result.words, result.ticket, fs.launched);
     if (profile && !fs.launched) {
@@ -1618,7 +1685,7 @@ void KeplerCompute::ResolveFrontGrid(const char* reason, u32 method) {
 KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
     Core::System& system, VideoCommon::GpuSplit& split, FrontState& fs, u32 method, u32 start,
     MacroEngine& macro) {
-    if (fs.launched || method == 0xe74) {
+    if ((fs.launched && !fs.lazy_restore) || method == 0xe74) {
         return GridAction::Resolve;
     }
     bool read_grid = false;
@@ -1635,12 +1702,12 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
             return {(*native_data_ram)[address], false};
         },
         [&](u32 address) {
-            unknown_register |= address == 0x6d && fs.upload_axis >= 0;
+            unknown_register |= fs.deferred.Pending(address);
             return std::pair{address < fs.registers.size() ? fs.registers[address] : 0U, false};
         },
         fs.decoded, fs.trace);
     const bool launch = method == 0xe76;
-    const bool intervening = !launch && method != 0xe7a;
+    const bool intervening = fs.launched || (!launch && method != 0xe7a);
     const bool supported = intervening ? ResidentGrid::Independent(fs.grid, fs.trace, read_grid)
                            : launch   ? ResidentGrid::IsLaunch(fs.grid, fs.trace)
                                       : ResidentGrid::IsUpload(fs.trace);
@@ -1668,9 +1735,7 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
             reference.dram[fs.grid.addresses[i]] = words[i];
         }
         auto registers = fs.registers;
-        if (fs.upload_axis >= 0) {
-            registers[0x6d] = words[fs.upload_axis];
-        }
+        fs.deferred.Restore(registers);
         auto parameters = fs.parameters;
         size_t emitted = 0;
         const auto result = reference.Execute(
@@ -1714,7 +1779,7 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
         }
     }
     // Resolve before parking C, so a late copy cannot hold up the record stage.
-    if (!launch || fs.upload_axis < 0) {
+    if (!launch || fs.deferred.upload != fs.pending) {
         split.DeferFunction([pending = fs.pending] { pending->Get(); });
     }
     split.DeferFunctionTo<VideoCommon::DeferTarget::Join>(
@@ -1749,8 +1814,9 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
         if (!out.tagged) {
             FrontApply(fs, out.address, out.value);
         }
-        if (out.address == 0x6d) {
-            fs.upload_axis = out.tagged ? static_cast<int>(out.value) : -1;
+        if (out.address == 0x6d && out.tagged) {
+            fs.deferred.upload = fs.pending;
+            fs.deferred.axis = out.value;
         }
         if (out.address >= 0x60 && out.address <= 0x6d) {
             FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, out.address,
@@ -1759,6 +1825,10 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
         // The front scheduler examines dependencies and releases only. Grid
         // dimensions are consumed by the back from the real inline descriptor.
         FrontNoteLaunch(split, fs, out.address, out.value);
+    }
+    if (launch) {
+        fs.deferred.dimensions = fs.pending;
+        fs.grid.ticket = 0;
     }
     fs.launched = launch;
     return GridAction::Replayed;

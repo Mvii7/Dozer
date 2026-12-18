@@ -327,6 +327,10 @@ struct ThreadData {
     u64 handoff_launch{};
     u64 handoff_early{};
     u64 handoff_independent{};
+    u64 grid_replaced{};
+    u64 restore_3d_ns{};
+    u64 restore_compute_ns{};
+    u64 restore_producer_ns{};
     u64 handoff_front_ns{};
     u64 handoff_resolved{};
     u64 handoff_wait_ns{};
@@ -1079,6 +1083,11 @@ inline void Report(const char* thread_name = "GPU thread") {
                  data.handoff_taken, data.handoff_upload, data.handoff_launch, data.handoff_early,
                  data.handoff_front_ns / 1e6, data.handoff_compared, data.handoff_failed,
                  data.handoff_independent);
+    }
+    if (data.grid_replaced || data.handoff_front_ns) {
+        LOG_INFO(HW_GPU, "Grid post-launch: {} replaced, restore ms 3D {:.3f}, producer {:.3f}, "
+                         "other compute {:.3f}", data.grid_replaced, data.restore_3d_ns / 1e6,
+                 data.restore_producer_ns / 1e6, data.restore_compute_ns / 1e6);
     }
     if (data.handoff_resolved) {
         LOG_INFO(HW_GPU, "Grid handoff on {}: {} resolved, {} verified, {} mismatches, "
