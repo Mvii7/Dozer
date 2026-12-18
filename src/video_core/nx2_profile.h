@@ -312,6 +312,7 @@ enum class Counter : u32 {
     LightRefusedFeedback, ///< Transform feedback on
     LightRefusedTargets,  ///< Render targets or sampled images: feedback loop, newer alias, CPU-modified
     LightRefusedCutShort, ///< The setup ended early (no pipeline, configure failed, reset fix)
+    LightRefusedHandles,  ///< Texture handles computed per draw from storage buffer words
     // EDEN_NX2_LIGHT_UNIFORM: draws set up the light way with their uniform buffers and descriptors
     LightUniformDraws,
     LightUniformIndirectDraws, ///< Of LightUniformDraws: indirect draws
@@ -696,7 +697,7 @@ inline void Report(const char* thread_name = "GPU thread") {
                             "{:.0f} state, {:.0f} other work, {:.0f} draw kind, {:.0f} fell back; "
                             "not followable: {:.0f} shape, {:.0f} memory writes (uniform way only), "
                             "{:.0f} transform feedback, {:.0f} render targets or images, {:.0f} cut "
-                            "short",
+                            "short, {:.0f} computed handles",
                             counter(Counter::LightDraws), counter(Counter::LightIndirectDraws),
                             counter(Counter::LightNotArmed), counter(Counter::LightStateChanged),
                             counter(Counter::LightOtherWork), counter(Counter::LightShape),
@@ -704,7 +705,8 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::LightRefusedWrites),
                             counter(Counter::LightRefusedFeedback),
                             counter(Counter::LightRefusedTargets),
-                            counter(Counter::LightRefusedCutShort));
+                            counter(Counter::LightRefusedCutShort),
+                            counter(Counter::LightRefusedHandles));
         line += fmt::format(" | light uniform draws {:.0f} ({:.0f} indirect); full: {:.0f} memory, "
                             "{:.0f} caches, {:.0f} binds, {:.0f} handles, {:.0f} storage "
                             "descriptors, {:.0f} TIC, {:.0f} TSC, {:.0f} fell back; rewritten with "

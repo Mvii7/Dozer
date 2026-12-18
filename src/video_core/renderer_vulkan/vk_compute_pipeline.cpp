@@ -25,6 +25,7 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/gpu_logging/gpu_logging.h"
+#include "video_core/shader_handle_program.h"
 #include "common/logging.h"
 #include "common/settings.h"
 
@@ -69,7 +70,9 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
             }
             total_textures += desc.count;
         }
-        can_memo_textures = ok && total_textures > 0 && total_textures <= 160;
+        // The memo keys handles by their constant buffer words, which a computed handle is not.
+        can_memo_textures = ok && total_textures > 0 && total_textures <= 160 &&
+                            info.handle_programs.empty();
     }
     descriptor_set_layout =
         builder.CreateDescriptorSetLayout(uses_push_descriptor, uses_descriptor_buffer);
@@ -261,6 +264,21 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
         }
         if (!memo_hit && !(can_memo_textures && texture_memo_enabled)) {
             const auto read_handle{[&](const auto& desc, u32 index) {
+                if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&>) {
+                    if (desc.handle_program != ~0U) {
+                        // Read by the shader from a storage buffer: computed for this dispatch.
+                        return TexturePair(
+                            VideoCommon::EvaluateTextureHandle(
+                                info, desc.handle_program, gpu_memory,
+                                [&](u32 cbuf) -> GPUVAddr {
+                                    return cbuf < cbufs.size() &&
+                                                   ((qmd.const_buffer_enable_mask >> cbuf) & 1) != 0
+                                               ? cbufs[cbuf].Address()
+                                               : GPUVAddr{};
+                                }),
+                            via_header_index);
+                    }
+                }
                 ASSERT(((qmd.const_buffer_enable_mask >> desc.cbuf_index) & 1) != 0);
                 const u32 index_offset{index << desc.size_shift};
                 const u32 offset{desc.cbuf_offset + index_offset};
