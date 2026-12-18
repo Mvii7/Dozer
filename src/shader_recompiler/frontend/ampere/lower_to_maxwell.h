@@ -745,8 +745,14 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             emit(0x5c30000000070000ULL | 250 | (u64{250} << 20));
             emit(0xef10000000070000ULL | 251 | (u64{insn.Bits(24, 8)} << 8) |
                  (u64{250} << 20) | (u64{1} << 29) | (u64{31} << 34) | (u64{7} << 48));
-            emit(0x5ca0000000070000ULL | target | (u64{251} << 8) |
-                 (u64{target} << 20) | (u64{6} << 39));
+            if (native_predicate == 7) {
+                // Every executing lane is in the ballot, so the keep-old-value fallback is dead and
+                // would only mislead texture handle tracking.
+                emit(0x5c98000000070000ULL | target | (u64{251} << 20) | (u64{15} << 39));
+            } else {
+                emit(0x5ca0000000070000ULL | target | (u64{251} << 8) |
+                     (u64{target} << 20) | (u64{6} << 39));
+            }
             restore_predicate();
             break;
         }
@@ -1469,11 +1475,26 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             if (condition > 6 || target == ~0U || a == ~0U || b == ~0U ||
                 insn.Bits(12, 4) != 7 || (insn.words[2] & ~0x07800000U) != 0x08000000U)
                 return fail(index, "native uniform select mode");
-            if (opcode == 0x887 && index > 0 && insn.words[1] <= 0x7ffff &&
-                code[index - 1].Bits(0, 12) == 0x88c && code[index - 1].Bits(12, 4) == 7 &&
-                code[index - 1].Bits(24, 8) == insn.Bits(24, 8) && code[index - 1].Bits(81, 3) == condition &&
-                code[index - 1].words[1] == insn.words[1] &&
-                (code[index - 1].words[2] & ~(7U << 17)) == 0x0bf01070 &&
+            // The clamp's UISETP may sit a few instructions back (Nintendo Switch Sports Resort),
+            // as long as nothing between writes uniform state, branches, or is a branch target.
+            u32 compare = index;
+            for (u32 back = 1; opcode == 0x887 && back <= 8 && back <= index; ++back) {
+                const u32 earlier = code[index - back].Bits(0, 12), datapath = earlier & 0x1ff;
+                if (earlier == 0x88c) {
+                    compare = index - back;
+                    break;
+                }
+                if ((datapath >= 0x080 && datapath <= 0x0bf) || (datapath >= 0x1c2 && datapath <= 0x1c4) ||
+                    (earlier >= 0x940 && earlier <= 0x95f))
+                    break;
+            }
+            const bool target_between = std::any_of(relocations.begin(), relocations.end(),
+                [&](const Relocation& relocation) { return relocation.target > compare && relocation.target <= index; });
+            if (opcode == 0x887 && compare < index && !target_between && insn.words[1] <= 0x7ffff &&
+                code[compare].Bits(12, 4) == 7 &&
+                code[compare].Bits(24, 8) == insn.Bits(24, 8) && code[compare].Bits(81, 3) == condition &&
+                code[compare].words[1] == insn.words[1] &&
+                (code[compare].words[2] & ~(7U << 17)) == 0x0bf01070 &&
                 (insn.words[2] & ~(7U << 23)) == 0x08000000) {
                 // Preserve the unsigned clamp idiom (through any UPn) for indirect-table analysis.
                 emit(0x3820000000070000ULL | target | (u64{a} << 8) |

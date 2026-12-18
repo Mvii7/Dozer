@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <array>
+#include <span>
 #include <string_view>
 #include <vector>
 #include <catch2/catch_test_macros.hpp>
@@ -223,4 +224,34 @@ TEST_CASE("UPRMT lowers as PRMT on the mapped uniform registers", "[ampere][spor
 TEST_CASE("TLD.SCR.LZ.AOFFI fetches with a texel offset", "[ampere][sports_resort]") {
     REQUIRE(Emits(Lower({{0x00027b66, 0x30800a03, 0x009e1f00, 0x001f4200}}), "TLDS"));
     REQUIRE(Emits(Lower({{0x02047b66, 0x30800a04, 0x009e1f02, 0x001f4200}}), "TLDS"));
+}
+
+namespace {
+size_t CountOpcode(std::span<const Instruction> code, std::string_view opcode) {
+    const auto lowered = LowerToMaxwell(code);
+    INFO(lowered.error);
+    REQUIRE(lowered);
+    size_t count = 0;
+    for (const u64 word : lowered.instructions)
+        count += MaxwellOpcode(word) == opcode;
+    return count;
+}
+} // Anonymous namespace
+
+TEST_CASE("A jump table clamp stays IMNMX with instructions between", "[ampere][sports_resort]") {
+    // UISETP.LT.U32 UP0, UPT, UR4, 5 ... USEL UR4, UR4, 5, UP0
+    constexpr Instruction uisetp{{0x0400788c, 5, 0x0bf01070, 0}};
+    constexpr Instruction usel{{0x04047887, 5, 0x08000000, 0}};
+    constexpr Instruction mov{{0x00027202, 3, 0x00000f00, 0}};
+    constexpr Instruction umov{{0x00047882, 7, 0x00000000, 0}};
+    REQUIRE(CountOpcode(std::array{uisetp, usel, EXIT}, "IMNMX_imm") == 1);
+    REQUIRE(CountOpcode(std::array{uisetp, mov, mov, usel, EXIT}, "IMNMX_imm") == 1);
+    // A uniform write between may change UR4, so the select is kept.
+    REQUIRE(CountOpcode(std::array{uisetp, umov, usel, EXIT}, "IMNMX_imm") == 0);
+}
+
+TEST_CASE("Unpredicated R2UR moves the broadcast lane", "[ampere][sports_resort]") {
+    const auto words = Lower({{0x040473c2, 0, 0x000e0000, 0}});
+    REQUIRE(!Emits(words, "SEL_reg"));
+    REQUIRE(Emits(words, "MOV_reg"));
 }
