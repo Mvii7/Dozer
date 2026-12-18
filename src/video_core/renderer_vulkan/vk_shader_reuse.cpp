@@ -39,6 +39,8 @@ u32 TranslationReads::Ask(Shader::Environment& env, Query query, u32 arg0, u32 a
     }
     case Query::HasHLEMacroState:
         return env.HasHLEMacroState() ? 1 : 0;
+    case Query::GpuWord:
+        return env.ReadGpuWord(static_cast<u64>(arg1) << 32 | arg0).value_or(NoReplacement);
     }
     UNREACHABLE_MSG("Unknown environment query {}", static_cast<u32>(query));
 }
@@ -112,6 +114,15 @@ u64 RecordingEnvironment::ReadInstruction(u32 address) {
 
 u64 RecordingEnvironment::ProgramAddress() const {
     return inner->ProgramAddress();
+}
+
+std::optional<u32> RecordingEnvironment::ReadGpuWord(u64 gpu_addr) {
+    const u32 answer{AskAndRecord(TranslationReads::Query::GpuWord, static_cast<u32>(gpu_addr),
+                                  static_cast<u32>(gpu_addr >> 32))};
+    if (answer == TranslationReads::NoReplacement) {
+        return std::nullopt;
+    }
+    return answer;
 }
 
 u32 RecordingEnvironment::TranslateProgramAddress(u32 address) const {

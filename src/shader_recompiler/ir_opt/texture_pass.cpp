@@ -348,24 +348,95 @@ static inline u32 GetTextureHandleCached(Environment& env, const ConstBufferAddr
     return handle;
 }
 
-// Cached variants of existing helpers
-// A handle computed per draw has no descriptor to read at translation time: assume an ordinary
-// floating-point 2D texture, the instruction's own type deciding the rest.
-static inline TextureType ReadTextureTypeCached(Environment& env, const ConstBufferAddr& cbuf) {
-    if (cbuf.handle_program != ~0U) return TextureType::Color2D;
-    return env.ReadTextureType(GetTextureHandleCached(env, cbuf));
-}
-static inline TexturePixelFormat ReadTexturePixelFormatCached(Environment& env,
-                                                                const ConstBufferAddr& cbuf) {
-    if (cbuf.handle_program != ~0U) return TexturePixelFormat::A8B8G8R8_UNORM;
-    return env.ReadTexturePixelFormat(GetTextureHandleCached(env, cbuf));
-}
-static inline bool IsTexturePixelFormatIntegerCached(Environment& env,
-                                                        const ConstBufferAddr& cbuf) {
-    if (cbuf.handle_program != ~0U) return false;
-    return env.IsTexturePixelFormatInteger(GetTextureHandleCached(env, cbuf));
+// The shader info of the pass running on this thread, for the handle programs' storage buffers.
+thread_local const Info* g_handle_info{};
+
+// The handle a program computes with the environment's words: the texture translation sees.
+// Nothing when a word it needs is unknown (a disk cache entry from before it was recorded).
+std::optional<u32> EvaluateHandleAtTranslation(Environment& env, u32 program) {
+    if (!g_handle_info || program >= g_handle_info->handle_programs.size()) {
+        return std::nullopt;
+    }
+    const Info& info{*g_handle_info};
+    bool known{true};
+    std::optional<u32> handle;
+    try {
+        handle = EvaluateHandleProgram(
+            info.handle_programs[program],
+            [&](u32 index, u32 offset) { return env.ReadCbufValue(index, offset); },
+            [&](u32 binding, u32 offset) -> u32 {
+                if (binding >= info.storage_buffers_descriptors.size()) {
+                    known = false;
+                    return 0U;
+                }
+                const auto& descriptor{info.storage_buffers_descriptors[binding]};
+                const u64 address{static_cast<u64>(env.ReadCbufValue(descriptor.cbuf_index,
+                                                                     descriptor.cbuf_offset + 4))
+                                      << 32 |
+                                  env.ReadCbufValue(descriptor.cbuf_index, descriptor.cbuf_offset)};
+                const u64 base{address & ~u64{info.handle_program_ssbo_alignment - 1}};
+                const std::optional<u32> word{base != 0 ? env.ReadGpuWord(base + offset)
+                                                        : std::nullopt};
+                known = known && word.has_value();
+                return word.value_or(0U);
+            });
+    } catch (const LogicError&) {
+        // A disk cache environment without a word this needs.
+        return std::nullopt;
+    }
+    if (!handle || !known) {
+        return std::nullopt;
+    }
+    return handle;
 }
 
+static inline std::optional<u32> HandleOf(Environment& env, const ConstBufferAddr& cbuf) {
+    if (cbuf.handle_program == ~0U) {
+        return GetTextureHandleCached(env, cbuf);
+    }
+    return EvaluateHandleAtTranslation(env, cbuf.handle_program);
+}
+
+// Cached variants of existing helpers
+// A handle computed per draw whose words are unknown at translation: assume an ordinary
+// floating-point 2D texture, the instruction's own type deciding the rest.
+static inline TextureType ReadTextureTypeCached(Environment& env, const ConstBufferAddr& cbuf) {
+    const std::optional<u32> handle{HandleOf(env, cbuf)};
+    if (!handle) {
+        return TextureType::Color2D;
+    }
+    const TextureType type{env.ReadTextureType(*handle)};
+    if (cbuf.handle_program == ~0U) {
+        return type;
+    }
+    // An empty descriptor reads as 1D; keep the 2D assumption for it.
+    const TextureType result{type == TextureType::Color1D ? TextureType::Color2D : type};
+    static std::atomic<u32> reports{};
+    if (result != TextureType::Color2D && reports.fetch_add(1, std::memory_order_relaxed) < 64) {
+        LOG_WARNING(Shader,
+                    "nx2 handle: shader {:#x} handle program {} reads texture {:#x} of type {}",
+                    env.ProgramAddress(), cbuf.handle_program, *handle, static_cast<u32>(result));
+    }
+    return result;
+}
+static inline TexturePixelFormat ReadTexturePixelFormatCached(Environment& env,
+                                                              const ConstBufferAddr& cbuf) {
+    const std::optional<u32> handle{HandleOf(env, cbuf)};
+    return handle ? env.ReadTexturePixelFormat(*handle) : TexturePixelFormat::A8B8G8R8_UNORM;
+}
+static inline bool IsTexturePixelFormatIntegerCached(Environment& env,
+                                                     const ConstBufferAddr& cbuf) {
+    const std::optional<u32> handle{HandleOf(env, cbuf)};
+    const bool is_integer{handle && env.IsTexturePixelFormatInteger(*handle)};
+    static std::atomic<u32> reports{};
+    if (is_integer && cbuf.handle_program != ~0U &&
+        reports.fetch_add(1, std::memory_order_relaxed) < 64) {
+        LOG_WARNING(Shader,
+                    "nx2 handle: shader {:#x} handle program {} reads integer texture {:#x}",
+                    env.ProgramAddress(), cbuf.handle_program, *handle);
+    }
+    return is_integer;
+}
 
 std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block);
 static inline std::optional<ConstBufferAddr> TrackCached(const IR::Value& v, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
@@ -447,7 +518,7 @@ thread_local std::unordered_map<const IR::Inst*, u32>* g_handle_slots{};
 // Booleans the handle depends on that no program can compute (a float comparison of the pixel's
 // depth picking a shadow cascade): each is a leaf, and the handle a descriptor array with one
 // element per combination of their values, indexed in the shader. Null when not allowed.
-constexpr u32 MAX_HANDLE_LEAVES = 3;
+constexpr u32 MAX_HANDLE_LEAVES = 4;
 constexpr u32 HANDLE_LEAF_OP = 0x4c454146; // in programs being built only, operand: leaf index
 thread_local std::vector<const IR::Inst*>* g_handle_leaves{};
 thread_local const IR::Inst* g_handle_use{};
@@ -873,8 +944,8 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
             auto& leaves{*g_handle_leaves};
             auto it{std::ranges::find(leaves, inst)};
             if (it == leaves.end()) {
-                if (leaves.size() >= MAX_HANDLE_LEAVES) {
-                    g_handle_leaf_refusal = "more than 3 booleans";
+                if (leaves.size() >= 16) {
+                    g_handle_leaf_refusal = "more than 16 booleans";
                     g_handle_failure = inst->GetOpcode();
                     return false;
                 }
@@ -1145,6 +1216,26 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                              g_handle_cycle.empty() ? "" : "; loop: ", g_handle_cycle);
                 return TextureInst{.cbuf = *legacy, .inst = &inst, .block = block};
             }
+            // One descriptor per combination of the leaves, within the host's limits.
+            const u32 sampled_limit{(std::max)(1U, (std::min)(host_info.max_per_stage_descriptor_sampled_images,
+                                                             host_info.max_descriptor_set_sampled_images))};
+            if (leaves.size() > MAX_HANDLE_LEAVES || (1U << leaves.size()) > sampled_limit) {
+                const std::optional<ConstBufferAddr> legacy{IR::BreadthFirstSearch(inst.Arg(0),
+                    [&env, &host_info, block](const IR::Inst* candidate) {
+                        return TryGetConstBuffer(candidate, env, host_info, block);
+                    }, [&](IR::Value operand) { return ResolveConditionalPhi(operand, block); })};
+                if (!legacy) {
+                    throw NotImplementedException("Failed to track bindless texture constant buffer ({} booleans)",
+                                                  leaves.size());
+                }
+                static std::atomic<u32> leaf_reports{};
+                ReportHandle(leaf_reports,
+                             "shader {:#x} {} reads a bindless texture handle picked by {} booleans "
+                             "(at most {}); using cbuf{}[{:#x}] as before",
+                             env.ProgramAddress(), inst.GetOpcode(), leaves.size(),
+                             MAX_HANDLE_LEAVES, legacy->index, legacy->offset);
+                return TextureInst{.cbuf = *legacy, .inst = &inst, .block = block};
+            }
             auto& programs{*g_handle_programs};
             static std::atomic<u32> program_reports{};
             if (leaves.empty()) {
@@ -1400,6 +1491,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     TextureInstVector to_replace;
     g_handle_programs = &program.info.handle_programs;
     g_handle_blocks = &program.blocks;
+    g_handle_info = &program.info;
     program.info.handle_program_ssbo_alignment =
         static_cast<u32>((std::max)(u64{host_info.min_ssbo_alignment}, u64{1}));
     for (IR::Block* const block : program.post_order_blocks) {
@@ -1426,15 +1518,17 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     bool has_last_is_integer{false};
     u32 last_cbuf_index{};
     u32 last_cbuf_offset{};
+    u32 last_handle_program{~0U};
     bool last_is_integer{false};
     const auto is_texture_pixel_format_integer{[&](const ConstBufferAddr& cbuf_addr) {
         if (has_last_is_integer && last_cbuf_index == cbuf_addr.index &&
-            last_cbuf_offset == cbuf_addr.offset) {
+            last_cbuf_offset == cbuf_addr.offset && last_handle_program == cbuf_addr.handle_program) {
             return last_is_integer;
         }
         last_is_integer = IsTexturePixelFormatIntegerCached(env, cbuf_addr);
         last_cbuf_index = cbuf_addr.index;
         last_cbuf_offset = cbuf_addr.offset;
+        last_handle_program = cbuf_addr.handle_program;
         has_last_is_integer = true;
         return last_is_integer;
     }};

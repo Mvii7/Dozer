@@ -53,6 +53,12 @@ static u64 MakeCbufKey(u32 index, u32 offset) {
     return (static_cast<u64>(index) << 32) | offset;
 }
 
+// Guest memory words share the constant buffer words' map (and disk cache entries), under
+// indices no constant buffer has.
+static u64 MakeGpuWordKey(u64 gpu_addr) {
+    return MakeCbufKey(0xC0000000U | static_cast<u32>(gpu_addr >> 32), static_cast<u32>(gpu_addr));
+}
+
 static Shader::TextureType ConvertTextureType(const Tegra::Texture::TICEntry& entry) {
     switch (entry.texture_type) {
     case Tegra::Texture::TextureType::Texture1D:
@@ -219,6 +225,16 @@ size_t GenericEnvironment::CachedSizeBytes() const noexcept {
 
 size_t GenericEnvironment::ReadSizeBytes() const noexcept {
     return read_highest - read_lowest + INST_SIZE;
+}
+
+std::optional<u32> GenericEnvironment::ReadGpuWord(u64 gpu_addr) {
+    if (gpu_addr == 0 || (gpu_addr & 3) != 0 || (gpu_addr >> 56) != 0 ||
+        !gpu_memory->IsFullyMappedRange(gpu_addr, sizeof(u32))) {
+        return std::nullopt;
+    }
+    const u32 value{gpu_memory->Read<u32>(gpu_addr)};
+    cbuf_values.emplace(MakeGpuWordKey(gpu_addr), value);
+    return value;
 }
 
 bool GenericEnvironment::CanBeSerialized() const noexcept {
@@ -993,6 +1009,17 @@ u32 FileEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
     const auto it{cbuf_values.find(MakeCbufKey(cbuf_index, cbuf_offset))};
     if (it == cbuf_values.end()) {
         throw Shader::LogicError("Uncached read texture type");
+    }
+    return it->second;
+}
+
+std::optional<u32> FileEnvironment::ReadGpuWord(u64 gpu_addr) {
+    if ((gpu_addr >> 56) != 0) {
+        return std::nullopt;
+    }
+    const auto it{cbuf_values.find(MakeGpuWordKey(gpu_addr))};
+    if (it == cbuf_values.end()) {
+        return std::nullopt;
     }
     return it->second;
 }

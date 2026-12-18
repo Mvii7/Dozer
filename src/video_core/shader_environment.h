@@ -59,6 +59,8 @@ public:
         return program_base;
     }
 
+    [[nodiscard]] std::optional<u32> ReadGpuWord(u64 gpu_addr) override;
+
     [[nodiscard]] u32 TextureBoundBuffer() const final;
 
     [[nodiscard]] u32 LocalMemorySize() const final;
@@ -258,6 +260,8 @@ public:
     [[nodiscard]] u32 TranslateProgramAddress(u32 address) const override;
 
     [[nodiscard]] u32 ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) override;
+
+    [[nodiscard]] std::optional<u32> ReadGpuWord(u64 gpu_addr) override;
 
     [[nodiscard]] Shader::TextureType ReadTextureType(u32 handle) override;
 

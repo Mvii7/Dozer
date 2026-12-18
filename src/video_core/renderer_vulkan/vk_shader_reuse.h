@@ -99,6 +99,7 @@ public:
         ViewportTransformState,
         ReplaceConstBuffer,
         HasHLEMacroState,
+        GpuWord, ///< arg0/arg1: address low/high; NoReplacement when unknown
     };
     /// GetReplaceConstBuffer's answer when there is no replacement.
     static constexpr u32 NoReplacement = ~0U;
@@ -175,6 +176,7 @@ public:
     std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32 bank, u32 offset) override;
     void Dump(u64 pipeline_hash, u64 shader_hash) override;
     u64 ProgramAddress() const override;
+    std::optional<u32> ReadGpuWord(u64 gpu_addr) override;
 
     /// The reads recorded so far, finished. Call once, after translation.
     [[nodiscard]] TranslationReads TakeReads();

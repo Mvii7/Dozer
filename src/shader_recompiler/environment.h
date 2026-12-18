@@ -105,6 +105,10 @@ public:
     /// The guest address of the program, for diagnostics; 0 when unknown.
     [[nodiscard]] virtual u64 ProgramAddress() const { return 0; }
 
+    /// A word of guest memory, nothing when unknown or unmapped. For texture handles read out of
+    /// storage buffers; recorded with the constant buffer words.
+    [[nodiscard]] virtual std::optional<u32> ReadGpuWord(u64 gpu_addr) { return std::nullopt; }
+
     [[nodiscard]] const ProgramHeader& SPH() const noexcept {
         return sph;
     }
