@@ -110,6 +110,10 @@ u64 RecordingEnvironment::ReadInstruction(u32 address) {
     return inner->ReadInstruction(address);
 }
 
+u64 RecordingEnvironment::ProgramAddress() const {
+    return inner->ProgramAddress();
+}
+
 u32 RecordingEnvironment::TranslateProgramAddress(u32 address) const {
     return inner->TranslateProgramAddress(address);
 }

@@ -174,6 +174,7 @@ public:
     bool HasHLEMacroState() const override;
     std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32 bank, u32 offset) override;
     void Dump(u64 pipeline_hash, u64 shader_hash) override;
+    u64 ProgramAddress() const override;
 
     /// The reads recorded so far, finished. Call once, after translation.
     [[nodiscard]] TranslationReads TakeReads();
