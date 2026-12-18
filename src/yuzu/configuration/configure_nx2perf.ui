@@ -53,11 +53,6 @@
        </item>
        <item>
         <property name="text">
-         <string>Experimental</string>
-        </property>
-       </item>
-       <item>
-        <property name="text">
          <string>Safe</string>
         </property>
        </item>
@@ -213,6 +208,29 @@
        </widget>
       </item>
       <item>
+       <widget class="QCheckBox" name="rt_fit">
+        <property name="text">
+         <string>Render target fit</string>
+        </property>
+       </widget>
+      </item>
+      <item>
+       <widget class="QLabel" name="rt_fit_text">
+        <property name="text">
+         <string>Sets EDEN_NX2_RX_RT_FIT=3 (needs Barrier Feedback Loops on in Graphics, Advanced). Avoids per-draw alias copies when a render target's width is rounded up to block alignment.</string>
+        </property>
+        <property name="wordWrap">
+         <bool>true</bool>
+        </property>
+        <property name="indent">
+         <number>22</number>
+        </property>
+        <property name="buddy">
+         <cstring>rt_fit</cstring>
+        </property>
+       </widget>
+      </item>
+      <item>
        <widget class="QCheckBox" name="fg_timed">
         <property name="text">
          <string>Timed frame generation</string>
@@ -278,29 +296,6 @@
         </property>
         <property name="buddy">
          <cstring>safe_off</cstring>
-        </property>
-       </widget>
-      </item>
-      <item>
-       <widget class="QCheckBox" name="rt_fit">
-        <property name="text">
-         <string>Render target fit for Reactive Flushing</string>
-        </property>
-       </widget>
-      </item>
-      <item>
-       <widget class="QLabel" name="rt_fit_text">
-        <property name="text">
-         <string>Sets EDEN_NX2_RX_RT_FIT=3, which start-reactive-experimental.bat uses with Reactive Flushing on (Graphics, Advanced).</string>
-        </property>
-        <property name="wordWrap">
-         <bool>true</bool>
-        </property>
-        <property name="indent">
-         <number>22</number>
-        </property>
-        <property name="buddy">
-         <cstring>rt_fit</cstring>
         </property>
        </widget>
       </item>

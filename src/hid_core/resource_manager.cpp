@@ -20,6 +20,7 @@
 #include "hid_core/resources/hid_firmware_settings.h"
 #include "hid_core/resources/keyboard/keyboard.h"
 #include "hid_core/resources/mouse/debug_mouse.h"
+#include "hid_core/resources/mouse/jcms.h"
 #include "hid_core/resources/mouse/mouse.h"
 #include "hid_core/resources/npad/npad.h"
 #include "hid_core/resources/palma/palma.h"
@@ -148,6 +149,10 @@ std::shared_ptr<Keyboard> ResourceManager::GetKeyboard() const {
     return keyboard;
 }
 
+std::shared_ptr<Jcms> ResourceManager::GetJcms() const {
+    return jcms;
+}
+
 std::shared_ptr<Mouse> ResourceManager::GetMouse() const {
     return mouse;
 }
@@ -223,6 +228,7 @@ void ResourceManager::InitializeHidCommonSampler() {
     debug_pad = std::make_shared<DebugPad>(system.HIDCore());
     mouse = std::make_shared<Mouse>(system.HIDCore());
     debug_mouse = std::make_shared<DebugMouse>(system.HIDCore());
+    jcms = std::make_shared<Jcms>(system.HIDCore());
     keyboard = std::make_shared<Keyboard>(system.HIDCore());
     unique_pad = std::make_shared<UniquePad>(system.HIDCore());
     npad = std::make_shared<NPad>(system.HIDCore(), service_context);
@@ -233,6 +239,7 @@ void ResourceManager::InitializeHidCommonSampler() {
 
     palma = std::make_shared<Palma>(system.HIDCore(), service_context);
     six_axis = std::make_shared<SixAxis>(system.HIDCore(), npad);
+    six_axis->SetJcms(jcms);
 
     debug_pad->SetAppletResource(applet_resource, &shared_mutex);
     digitizer->SetAppletResource(applet_resource, &shared_mutex);
@@ -316,6 +323,7 @@ void ResourceManager::UnregisterAppletResourceUserId(u64 aruid) {
     std::scoped_lock lock{shared_mutex};
     applet_resource->UnregisterAppletResourceUserId(aruid);
     npad->UnregisterAppletResourceUserId(aruid);
+    jcms->ReleaseAppletResourceUserId(system.Kernel(), aruid);
     // palma->UnregisterAppletResourceUserId(aruid);
 }
 
@@ -499,6 +507,7 @@ void ResourceManager::UpdateMouseKeyboard(std::chrono::nanoseconds ns_late) {
 void ResourceManager::UpdateMotion(std::chrono::nanoseconds ns_late) {
     auto& core_timing = system.CoreTiming();
     six_axis->OnUpdate(core_timing);
+    jcms->OnUpdate(core_timing);
     seven_six_axis->OnUpdate(core_timing);
     console_six_axis->OnUpdate(core_timing);
 }

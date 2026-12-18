@@ -26,6 +26,10 @@ public:
     void HasDone(HLERequestContext& ctx);
     void GetResult(HLERequestContext& ctx);
 
+    bool HasCompletionEvent() const {
+        return completion_event != nullptr;
+    }
+
 protected:
     virtual bool IsComplete() const = 0;
     virtual void Cancel() = 0;

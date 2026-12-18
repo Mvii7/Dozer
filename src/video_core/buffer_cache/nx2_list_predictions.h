@@ -12,6 +12,20 @@
 
 namespace VideoCommon {
 
+// The caller holds the buffer lock throughout. Only defer predictions, never
+// recorded copies. A successful record must have a submitted tick before exit.
+template <typename Record, typename Submit>
+bool SubmitDispatchReads(bool grid_due, bool shared_only, Record record, Submit submit) {
+    if (!shared_only && grid_due) {
+        submit();
+    }
+    const bool recorded = (grid_due || !shared_only) && record();
+    if (recorded || (shared_only && grid_due)) {
+        submit();
+    }
+    return recorded;
+}
+
 // Only predict after CPU demand on two different GPU writes to the same page.
 // This table is advisory. Collisions discard predictions, never actual downloads.
 // The buffer lock serializes access, including the reader's feedback.

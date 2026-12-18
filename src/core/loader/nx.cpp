@@ -20,10 +20,12 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
+#include "core/file_sys/common_funcs.h"
 #include "core/file_sys/content_archive.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/decrypted_nca.h"
 #include "core/file_sys/patch_manager.h"
+#include "core/file_sys/nup_container.h"
 #include "core/file_sys/program_metadata.h"
 #include "core/file_sys/registered_cache.h"
 #include "core/file_sys/romfs.h"
@@ -445,6 +447,28 @@ bool UpdateDisabled(u64 program_id, u32 version) {
            std::find(it->second.begin(), it->second.end(), key) != it->second.end();
 }
 
+// The newest enabled non-add-on snapshot of a program, or Absent.
+u32 NewestSnapshot(const nx::Archive& a, u32 pi) {
+    u32 found = Absent;
+    const auto id = a.programs()[pi].id;
+    const auto& snapshots = a.snapshots();
+    for (u32 i = 0; i < snapshots.size(); ++i) {
+        const auto& s = snapshots[i];
+        if (s.program_index != pi || s.type == AddOn) {
+            continue;
+        }
+        if (IsUpdate(s.type) && UpdateDisabled(id, s.numeric_version)) {
+            continue;
+        }
+        if (found == Absent || s.numeric_version > snapshots[found].numeric_version ||
+            (s.numeric_version == snapshots[found].numeric_version &&
+             s.type > snapshots[found].type)) {
+            found = i;
+        }
+    }
+    return found;
+}
+
 std::string HostPath(const FileSys::VirtualFile& file) {
     if (file == nullptr) {
         return {};
@@ -460,6 +484,112 @@ void CopyText(std::span<char> out, std::string_view text) {
     const auto length = std::min(text.size(), out.size() - 1);
     text.copy(out.data(), length);
     out[length] = '\0';
+}
+
+} // namespace
+
+namespace {
+
+// The Switch 1 application a Switch 2 Edition application upgrades (same ID with 04 for 01 in
+// the top byte), if the archive has it.
+u32 LinkedSwitch1App(const nx::Archive& a, u32 application) {
+    const auto& owner = a.applications()[application];
+    const u64 switch1_id = FileSys::GetSwitch1ApplicationID(owner.id);
+    if (owner.platform != 2 || switch1_id == owner.id) {
+        return Absent;
+    }
+    for (u32 i = 0; i < a.applications().size(); ++i) {
+        if (a.applications()[i].platform == 1 && a.applications()[i].id == switch1_id) {
+            return i;
+        }
+    }
+    return Absent;
+}
+
+// The Switch 2 Edition program of an application: program index 1 under the 04 platform byte.
+u64 EditionProgramId(u64 application_id) {
+    return 0x0400000000000000ULL |
+           (FileSys::GetBaseTitleIDWithProgramIndex(application_id, 1) & 0x00FFFFFFFFFFFFFFULL);
+}
+
+// With no program requested, a linked Switch 2 Edition is booted in place of its Switch 1
+// application.
+u32 PreferredEdition(const nx::Archive& a) {
+    for (u32 i = 0; i < a.applications().size(); ++i) {
+        const auto& owner = a.applications()[i];
+        if (LinkedSwitch1App(a, i) == Absent) {
+            continue;
+        }
+        // Only if the program Open would pick there (its Edition program, else its first kind-0
+        // program) has an enabled snapshot: a DLC-only application has nothing to boot.
+        u32 first = Absent;
+        for (u32 p = owner.first_program;
+             p != Absent && p < owner.first_program + owner.program_count; ++p) {
+            const auto& program = a.programs()[p];
+            if (program.id == EditionProgramId(owner.id) && NewestSnapshot(a, p) != Absent) {
+                return i;
+            }
+            if (program.kind == 0 && first == Absent) {
+                first = p;
+            }
+        }
+        if (first != Absent && NewestSnapshot(a, first) != Absent) {
+            return i;
+        }
+    }
+    return Absent;
+}
+
+// The RomFS of an application's Switch 2 upgrade pack (an add-on marked by
+// System/AoCUpgradeVersion.txt or a .Nin_Ounce resource table), if it has one. Editions that run
+// their Switch 1 program have only this pack.
+FileSys::VirtualDir FindUpgradePackRomFS(const nx::Archive& a, u32 application, u64 program_id,
+                                         const std::shared_ptr<nx::Session>& session) {
+    const auto& disabled = Settings::values.disabled_addons;
+    if (const auto it = disabled.find(program_id);
+        it != disabled.end() && std::ranges::find(it->second, "DLC") != it->second.end()) {
+        return nullptr;
+    }
+    const u64 aoc_base = FileSys::GetAOCBaseTitleID(
+        FileSys::GetSwitch1ApplicationID(FileSys::GetBaseTitleID(program_id)));
+    const auto has_marker = [](const auto& self, const FileSys::VirtualDir& dir) -> bool {
+        return dir->GetFileRelative("System/AoCUpgradeVersion.txt") != nullptr ||
+               std::ranges::any_of(dir->GetFiles(),
+                                   [](const FileSys::VirtualFile& entry) {
+                                       return entry->GetName().find(".Nin_Ounce") !=
+                                              std::string::npos;
+                                   }) ||
+               std::ranges::any_of(dir->GetSubdirectories(),
+                                   [&](const auto& sub) { return self(self, sub); });
+    };
+    FileSys::VirtualDir found;
+    u32 found_version = 0;
+    for (const u32 app : {application, LinkedSwitch1App(a, application)}) {
+        if (app == Absent) {
+            continue;
+        }
+        const auto& owner = a.applications()[app];
+        for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count;
+             ++si) {
+            const auto& snapshot = a.snapshots()[si];
+            const auto title_id = snapshot.addon_title_id();
+            if (!title_id || *title_id < aoc_base ||
+                *title_id > aoc_base + FileSys::AOC_TITLE_ID_MASK ||
+                (found != nullptr && snapshot.numeric_version <= found_version)) {
+                continue;
+            }
+            const auto root = FileSys::NxSnapshotDirectory(session, si);
+            const auto romfs = root != nullptr ? root->GetSubdirectory("romfs") : nullptr;
+            if (romfs != nullptr && has_marker(has_marker, romfs)) {
+                found = romfs;
+                found_version = snapshot.numeric_version;
+            }
+        }
+    }
+    if (found != nullptr) {
+        LOG_INFO(Loader, "NX: Switch 2 upgrade pack found for {:016X}", program_id);
+    }
+    return found;
 }
 
 } // namespace
@@ -502,24 +632,7 @@ struct AppLoader_NX::Impl {
 
     // The snapshot the program starts from: its newest enabled update, else its base.
     u32 Latest(u32 pi) const {
-        u32 found = Absent;
-        const auto id = Archive().programs()[pi].id;
-        const auto& snapshots = Archive().snapshots();
-        for (u32 i = 0; i < snapshots.size(); ++i) {
-            const auto& s = snapshots[i];
-            if (s.program_index != pi || s.type == AddOn) {
-                continue;
-            }
-            if (IsUpdate(s.type) && UpdateDisabled(id, s.numeric_version)) {
-                continue;
-            }
-            if (found == Absent || s.numeric_version > snapshots[found].numeric_version ||
-                (s.numeric_version == snapshots[found].numeric_version &&
-                 s.type > snapshots[found].type)) {
-                found = i;
-            }
-        }
-        return found;
+        return NewestSnapshot(Archive(), pi);
     }
 
     // The base snapshot an update depends on.
@@ -632,6 +745,14 @@ struct AppLoader_NX::Impl {
         return FileSys::BuildPartitionFile(fmt::format("snapshot{}.nsp", si), std::move(files));
     }
 
+    FileSys::VirtualDir UpgradePackRomFS() const {
+        // Only a Switch 2 program goes with the upgrade pack.
+        if (Archive().applications()[app].platform != 2) {
+            return nullptr;
+        }
+        return FindUpgradePackRomFS(Archive(), app, program_id, session);
+    }
+
     void OpenNative(u32 pi, std::size_t program_index) {
         const auto base = BaseOf(selected);
         if (base == Absent) {
@@ -649,13 +770,22 @@ struct AppLoader_NX::Impl {
                                                  system->GetFileSystemController(),
                                                  system->GetContentProvider(), program_id,
                                                  program_index);
-        const auto& owner = Archive().applications()[app];
-        for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count;
-             ++si) {
-            const auto type = Archive().snapshots()[si].type;
-            if ((type == Update || type == AddOn) && !Archive().snapshots()[si].addon_title_id()) {
-                if (auto extra = SnapshotPackage(si)) {
-                    native_extras.push_back(std::move(extra));
+        for (const u32 application : {app, LinkedSwitch1App(Archive(), app)}) {
+            if (application == Absent) {
+                continue;
+            }
+            const auto& owner = Archive().applications()[application];
+            for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count;
+                 ++si) {
+                const auto type = Archive().snapshots()[si].type;
+                if (application != app && type != AddOn) {
+                    continue;
+                }
+                if ((type == Update || type == AddOn) &&
+                    !Archive().snapshots()[si].addon_title_id()) {
+                    if (auto extra = SnapshotPackage(si)) {
+                        native_extras.push_back(std::move(extra));
+                    }
                 }
             }
         }
@@ -672,9 +802,11 @@ struct AppLoader_NX::Impl {
         }
         session = std::move(*opened.value);
         const auto& a = Archive();
+        const u32 preferred = requested == 0 ? PreferredEdition(a) : Absent;
         for (u32 i = 0; i < a.applications().size(); ++i) {
             const auto& owner = a.applications()[i];
-            if (owner.platform != 1 && owner.platform != 2) {
+            if ((owner.platform != 1 && owner.platform != 2) ||
+                (preferred != Absent && i != preferred)) {
                 continue;
             }
             bool matches = requested == 0 || owner.id == requested;
@@ -700,6 +832,25 @@ struct AppLoader_NX::Impl {
                                     : a.programs()[p].kind == 0;
             if (wanted && pi == Absent) {
                 pi = p;
+            }
+        }
+        for (u32 p = owner.first_program;
+             p != Absent && p < owner.first_program + owner.program_count; ++p) {
+            LOG_INFO(Loader, "NX program {:016X} kind {} snapshots {} (application {:016X} platform {})",
+                     a.programs()[p].id, a.programs()[p].kind, a.programs()[p].snapshot_count,
+                     owner.id, owner.platform);
+        }
+        // Nothing requested: the application's Switch 2 Edition program runs in place of its
+        // Switch 1 one, when it has its own snapshots.
+        if (requested == 0 || requested == owner.id) {
+            for (u32 p = owner.first_program;
+                 p != Absent && p < owner.first_program + owner.program_count; ++p) {
+                if (a.programs()[p].id == EditionProgramId(owner.id) && Latest(p) != Absent) {
+                    LOG_INFO(Loader, "NX: booting Switch 2 Edition program {:016X}",
+                             a.programs()[p].id);
+                    pi = p;
+                    break;
+                }
             }
         }
         if (pi == Absent) {
@@ -788,13 +939,17 @@ std::optional<AppLoader_NX::ProgramPlatform> AppLoader_NX::ReadProgramPlatform(
     }
     // The same application and program Impl::Open boots.
     const auto& a = catalog->archive;
-    for (const auto& owner : a.applications()) {
-        if (owner.platform != 1 && owner.platform != 2) {
+    const u32 preferred = program_id == 0 ? PreferredEdition(a) : Absent;
+    for (u32 i = 0; i < a.applications().size(); ++i) {
+        const auto& owner = a.applications()[i];
+        if ((owner.platform != 1 && owner.platform != 2) ||
+            (preferred != Absent && i != preferred)) {
             continue;
         }
         const bool by_program = program_id != 0 && program_id != owner.id;
         bool matches = !by_program;
         std::optional<ProgramPlatform> found;
+        std::optional<ProgramPlatform> edition;
         for (u32 p = owner.first_program;
              p != Absent && p < owner.first_program + owner.program_count; ++p) {
             const auto& program = a.programs()[p];
@@ -802,6 +957,14 @@ std::optional<AppLoader_NX::ProgramPlatform> AppLoader_NX::ReadProgramPlatform(
             if (!found && (by_program ? program.id == program_id : program.kind == 0)) {
                 found = ProgramPlatform{program.id, owner.platform};
             }
+            // The same Switch 2 Edition program Impl::Open prefers.
+            if (!by_program && program.id == EditionProgramId(owner.id) &&
+                NewestSnapshot(a, p) != Absent) {
+                edition = ProgramPlatform{program.id, 2};
+            }
+        }
+        if (edition) {
+            found = edition;
         }
         if (matches) {
             return found;
@@ -820,24 +983,35 @@ void AppLoader_NX::RegisterContent(FileSys::ManualContentProvider& provider) con
         return;
     }
     for (const auto& extra : impl->native_extras) {
-        provider.AddEntriesFromContainer(extra, false, impl->program_id);
+        // An Edition's extras come from its own and its Switch 1 application, so no base filter.
+        // Native Switch 2 games also have 04 IDs; an Edition is program index 1 or later.
+        const bool edition = (impl->program_id >> 56) == 0x04 && (impl->program_id & 0xF) != 0;
+        provider.AddEntriesFromContainer(extra, false,
+                                         edition ? std::nullopt
+                                                 : std::optional<u64>{impl->program_id});
     }
     // Add-ons converted from NUP packages and extracted dumps have no NCA: their RomFS is
     // served as one.
-    const auto& owner = impl->Archive().applications()[impl->app];
-    for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count; ++si) {
-        const auto title_id = impl->Archive().snapshots()[si].addon_title_id();
-        if (!title_id) {
+    for (const u32 application : {impl->app, LinkedSwitch1App(impl->Archive(), impl->app)}) {
+        if (application == Absent) {
             continue;
         }
-        const auto root = FileSys::NxSnapshotDirectory(impl->session, si);
-        const auto romfs = root != nullptr ? root->GetSubdirectory("romfs") : nullptr;
-        if (romfs == nullptr) {
-            LOG_WARNING(Loader, "NX add-on {:016X} has no romfs folder", *title_id);
-            continue;
+        const auto& owner = impl->Archive().applications()[application];
+        for (u32 si = owner.first_snapshot; si < owner.first_snapshot + owner.snapshot_count;
+             ++si) {
+            const auto title_id = impl->Archive().snapshots()[si].addon_title_id();
+            if (!title_id) {
+                continue;
+            }
+            const auto root = FileSys::NxSnapshotDirectory(impl->session, si);
+            const auto romfs = root != nullptr ? root->GetSubdirectory("romfs") : nullptr;
+            if (romfs == nullptr) {
+                LOG_WARNING(Loader, "NX add-on {:016X} has no romfs folder", *title_id);
+                continue;
+            }
+            provider.AddEntry(FileSys::TitleType::AOC, FileSys::ContentRecordType::Data, *title_id,
+                              FileSys::BuildAddOnContentNca(*title_id, FileSys::CreateRomFS(romfs)));
         }
-        provider.AddEntry(FileSys::TitleType::AOC, FileSys::ContentRecordType::Data, *title_id,
-                          FileSys::BuildAddOnContentNca(*title_id, FileSys::CreateRomFS(romfs)));
     }
 }
 
@@ -895,6 +1069,10 @@ ResultStatus AppLoader_NX::ReadRomFS(FileSys::VirtualFile& out_file) {
         return impl->native->ReadRomFS(out_file);
     }
     std::call_once(impl->tree_romfs_once, [this] {
+        if (const auto upgrade = impl->UpgradePackRomFS()) {
+            impl->tree_romfs_dir =
+                FileSys::NupContainer::MergeShadowDirs(impl->tree_romfs_dir, upgrade);
+        }
         if (impl->tree_romfs_dir != nullptr) {
             impl->tree_romfs = FileSys::CreateRomFS(impl->tree_romfs_dir);
         }

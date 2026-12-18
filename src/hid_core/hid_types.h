@@ -269,6 +269,7 @@ enum class NpadStyleSet : u32 {
     Lucia = 1U << 9,
     Lagoon = 1U << 10,
     Lager = 1U << 11,
+    JoyDual2 = 1U << 12,
     SystemExt = 1U << 29,
     System = 1U << 30,
 
@@ -339,6 +340,9 @@ struct NpadStyleTag {
         BitField<9, 1, u32> lucia;
         BitField<10, 1, u32> lagoon;
         BitField<11, 1, u32> lager;
+        // Switch 2 Joy-Con pair. Games that support it ask for it by name, and those that do not
+        // know the bit abort in the SDK if they get it, so it is served by the JoyconDual pad.
+        BitField<12, 1, u32> joycon2_dual;
         BitField<29, 1, u32> system_ext;
         BitField<30, 1, u32> system;
     };

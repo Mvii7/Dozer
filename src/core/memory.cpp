@@ -384,32 +384,46 @@ struct Memory::Impl {
     }
 
     bool WriteBlockImpl(const Common::ProcessAddress addr, const void* buffer, const std::size_t size, bool unsafe) {
+        const bool after = !unsafe && BlockWriteAfter();
         return WalkBlock(addr, size,
         [addr, size](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
             LOG_ERROR(HW_Memory, "Unmapped @ {:#016x} (start address = {:#016x}, size = {})", GetInteger(current_vaddr), GetInteger(addr), size);
         },
         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+            if (after) {
+                HandleCachedDuringWrite(GetInteger(addr) + offset, copy_amount);
+            }
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             if (!unsafe) {
                 HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             }
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+            if (after) {
+                HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
+            }
         });
     }
 
     bool ZeroBlock(const Common::ProcessAddress addr, const std::size_t size) {
+        const bool after = BlockWriteAfter();
         return WalkBlock(addr, size,
         [addr, size](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
             LOG_ERROR(HW_Memory, "Unmapped @ {:#016x} (start address = {:#016x}, size = {})", GetInteger(current_vaddr), GetInteger(addr), size);
         },
-        [=](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
+        [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memset(ptr, 0, copy_amount);
+            if (after) {
+                HandleCachedDuringWrite(GetInteger(addr) + offset, copy_amount);
+            }
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             std::memset(ptr, 0, copy_amount);
+            if (after) {
+                HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
+            }
         });
     }
 
@@ -625,6 +639,10 @@ struct Memory::Impl {
                     UNREACHABLE();
                 }
             }
+        }
+        if (cached) {
+            // Before the caller uploads the pages: pairs with the fence in HandleCachedDuringWrite.
+            std::atomic_thread_fence(std::memory_order_seq_cst);
         }
     }
 
@@ -1279,6 +1297,32 @@ struct Memory::Impl {
             // writes before this one: its bytes would land over the ones stored after this.
             VideoCore::DownloadLanding::Await(address, size);
         });
+    }
+
+    /// A block write to a page the GPU did not cache when it started: the GPU thread may have
+    /// started caching it (uploading it) meanwhile, where a guest store would have trapped.
+    /// The fence pairs with the one in RasterizerMarkRegionCached: without both, this thread can
+    /// read the page as not cached while its bytes are still in its store buffer, and the GPU
+    /// thread can mark it cached and upload the old bytes, so neither sees the other's store.
+    void HandleCachedDuringWrite(VAddr v_address, size_t size) {
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (std::as_const(current_page_table->entries)[v_address >> YUZU_PAGEBITS].Type() ==
+                Common::PageType::RasterizerCachedMemory) {
+            HandleRasterizerWrite(v_address, size);
+        }
+    }
+
+    /// A block write goes through the backing memory, which never traps: between the notify
+    /// before it and the bytes landing, the GPU thread may upload the range and track it again,
+    /// keeping the old bytes as current. Telling it again once they are in place has it upload
+    /// them again. Any size has that window, a 16-byte write too.
+    /// EDEN_NX2_BLOCK_WRITE_AFTER=0: only before the write, as before.
+    static bool BlockWriteAfter() {
+        static const bool enabled = [] {
+            const char* value = std::getenv("EDEN_NX2_BLOCK_WRITE_AFTER");
+            return value == nullptr || value[0] != '0';
+        }();
+        return enabled;
     }
 
     struct GPUDirtyState {

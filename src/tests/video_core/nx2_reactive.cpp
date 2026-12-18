@@ -554,6 +554,9 @@ TEST_CASE("Reactive fence line", "[video_core][nx2_reactive]") {
     set(Reactive::Counter::FencesSkipped, 2);
     set(Reactive::Counter::FencesReal, 3);
     set(Reactive::Counter::FencesBufferCommit, 4);
+    set(Reactive::Counter::CommitPendingQuery, 3);
+    set(Reactive::Counter::CommitOperation, 1);
+    set(Reactive::Counter::CommitAfterDeferral, 2);
     set(Reactive::Counter::FencesTextureCommit, 5);
     set(Reactive::Counter::FencesBufferDeferred, 6);
     set(Reactive::Counter::FenceExtraFlushes, 7);
@@ -581,8 +584,9 @@ TEST_CASE("Reactive fence line", "[video_core][nx2_reactive]") {
                            "feedback 14, target cpu modified 15 sparse 16 alias 17, image cpu "
                            "modified 18 alias 19; masked targets color 20 depth 21; draws 22; "
                            "rt fit in pass barriers 23 (light 24)"));
-    // The line ends with them (appended last: older parsers read the rest as before).
-    REQUIRE(line.ends_with("; draws 22; rt fit in pass barriers 23 (light 24)"));
+    REQUIRE(line.ends_with("; buffer commit reasons: uncoalesced 0, delayed 0, texture 0, "
+                           "query flush 0, skip limit 0, pending query 3, operation 1, "
+                           "frame 0, limit 0 (2 after deferral)"));
     // Appended: the older part ends as before.
     REQUIRE(Contains(line, "latched images 0; fences 101"));
     // The first MAX_IMAGE_LOGS images keeping draws off the light way get a line, no more.

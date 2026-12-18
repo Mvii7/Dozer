@@ -7,6 +7,7 @@
 #pragma once
 
 #include <atomic>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include "common/container/unordered_map.h"
@@ -22,6 +23,7 @@ union SDL_Event;
 namespace InputCommon {
 
 class SDLJoystick;
+class Switch2Ble;
 
 using ButtonBindings =
     std::array<std::pair<Settings::NativeButton::Values, SDL_GamepadButton>, 20>;
@@ -120,5 +122,7 @@ private:
 
     std::atomic<bool> initialized = false;
     bool start_thread;
+    // Null where Switch 2 Bluetooth LE is not built
+    std::shared_ptr<Switch2Ble> switch2_ble;
 };
 } // namespace InputCommon
