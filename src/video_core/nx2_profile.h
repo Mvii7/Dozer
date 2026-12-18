@@ -311,6 +311,10 @@ struct ThreadData {
     u64 grid_learned{};
     u64 grid_upload_words{};
     u64 grid_launches{};
+    u64 grid_gpu_write{};
+    u64 grid_gpu_checked{};
+    u64 grid_gpu_mismatch{};
+    u64 grid_gpu_dispatch{};
     u64 grid_indirect{};
     u64 grid_expired{};
     u64 grid_rejected{};
@@ -1132,6 +1136,11 @@ inline void Report(const char* thread_name = "GPU thread") {
         LOG_INFO(HW_GPU, "Resident grid front: {} snapshots, {} pure stores, {} upload words, "
                          "{} inline candidates",
                  data.grid_producers, data.grid_learned, data.grid_upload_words, data.grid_launches);
+    }
+    if (data.grid_gpu_write || data.grid_gpu_dispatch) {
+        LOG_INFO(HW_GPU, "Deferred grid: {} GPU writes, {} checked, {} mismatches, {} dispatches",
+                 data.grid_gpu_write, data.grid_gpu_checked, data.grid_gpu_mismatch,
+                 data.grid_gpu_dispatch);
     }
     if (data.grid_indirect || data.grid_expired || data.grid_rejected) {
         LOG_INFO(HW_GPU, "Resident grid Vulkan: {} indirect, {} expired, {} rejected",

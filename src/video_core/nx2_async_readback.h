@@ -121,6 +121,15 @@ namespace VideoCommon::Nx2AsyncReadback {
     return enabled;
 }
 
+[[nodiscard]] inline bool DeferredGrid() noexcept {
+    static const bool enabled = [] {
+        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_DEFER");
+        return value && value[0] == '1' && GridHandoff() && GridUniform() &&
+               !Common::Nx2Reactive::GetEnv("EDEN_NATIVE_DRAW_DIAGNOSTICS");
+    }();
+    return enabled;
+}
+
 [[nodiscard]] inline bool WideGrids() noexcept {
     static const bool enabled = [] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_WIDE");

@@ -50,6 +50,7 @@
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
+#include "video_core/renderer_vulkan/vk_compute_pass.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
@@ -1977,6 +1978,88 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
     }
 }
 
+RasterizerVulkan::ListSlot* RasterizerVulkan::FindGridSlot(u64 ticket) {
+    const auto find_slot = [ticket](const auto& slots) -> ListSlot* {
+        for (const auto& slot : slots) {
+            if (slot && slot->grid_ticket == ticket) {
+                return slot.get();
+            }
+        }
+        return nullptr;
+    };
+    if (auto* slot = find_slot(list_slots)) {
+        return slot;
+    }
+    return find_slot(grid_slots);
+}
+
+bool RasterizerVulkan::WriteGrid(GPUVAddr address, u64 ticket, const u32* expected) {
+    namespace Profile = VideoCommon::Nx2Profile;
+    constexpr u32 bytes = sizeof(Tegra::ResidentGrid::Dimensions);
+    if (!ticket || SplitOnB() || (address & 3) || (address & 4095) > 4096 - bytes) {
+        return false;
+    }
+    auto* slot = FindGridSlot(ticket);
+    const auto addr = gpu_memory->GpuToCpuAddress(address);
+    if (!slot || slot->staging.offset || !addr || !*addr) {
+        return false;
+    }
+    gpu_memory->FlushCaching();
+    {
+        std::scoped_lock lock{texture_cache.mutex};
+        if (texture_cache.IsRegionGpuModified(*addr, bytes)) {
+            return false;
+        }
+    }
+    {
+        std::scoped_lock lock{buffer_cache.mutex};
+        if (!buffer_cache.ReadTrapsActive() && !buffer_cache.SoftwareReadTrapsActive()) {
+            return false;
+        }
+        if (!grid_resolve) {
+            grid_resolve = std::make_unique<GridResolvePass>(
+                device, scheduler, descriptor_pool, compute_pass_descriptor_queue);
+        }
+        // MarkAsWritten arms the same read traps and exact dirty ranges as a shader store.
+        const auto [target, offset] = buffer_cache.ObtainCPUBuffer(
+            *addr, bytes, VideoCommon::ObtainBufferSynchronize::FullSynchronize,
+            VideoCommon::ObtainBufferOperation::MarkAsWritten);
+        buffer_cache.NoteUniformWrite(*addr, bytes);
+        target->MarkUsage(offset, bytes);
+        target->setWriteTick(scheduler.CurrentTick());
+        const std::array copies{VideoCommon::BufferCopy{slot->staging.offset, offset, bytes}};
+        buffer_cache_runtime.CopyBuffer(target->Handle(), slot->staging.buffer, copies, true);
+        slot->last_dispatch = scheduler.CurrentTick();
+        if (Profile::GpfifoProfileEnabled()) {
+            ++Profile::t_data.grid_gpu_write;
+        }
+        if (expected) {
+            // Verify the actual destination without clearing the guest read traps.
+            auto check = buffer_cache_runtime.DownloadStagingBuffer(bytes, true);
+            const std::array download{VideoCommon::BufferCopy{offset, check.offset, bytes}};
+            buffer_cache_runtime.CopyBuffer(check.buffer, target->Handle(), download, true);
+            scheduler.Finish();
+            const bool matches = std::memcmp(check.mapped_span.data(), expected, bytes) == 0;
+            buffer_cache_runtime.FreeDeferredStagingBuffer(check);
+            if (Profile::GpfifoProfileEnabled()) {
+                ++Profile::t_data.grid_gpu_checked;
+                Profile::t_data.grid_gpu_mismatch += !matches;
+            }
+            if (!matches) {
+                LOG_ERROR(HW_GPU, "Deferred grid write mismatch at {:#x}", address);
+                return false;
+            }
+        }
+    }
+    query_cache.InvalidateRegion(*addr, bytes);
+    {
+        std::scoped_lock lock{texture_cache.mutex};
+        texture_cache.WriteMemory(*addr, bytes);
+    }
+    pipeline_cache.InvalidateRegion(*addr, bytes);
+    return true;
+}
+
 void RasterizerVulkan::DispatchCompute() {
     NoteLightWork();
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Compute};
@@ -2002,22 +2085,12 @@ void RasterizerVulkan::DispatchCompute() {
     }
     const auto& qmd{kepler_compute->launch_description};
     const auto indirect_address = kepler_compute->GetIndirectComputeAddress();
+    const bool deferred = kepler_compute->DeferredGridDispatch();
     ListSlot* resident = nullptr;
     if (const u64 ticket = kepler_compute->ResidentGridTicket(); ticket && !indirect_address) {
         namespace Profile = VideoCommon::Nx2Profile;
-        const auto find_slot = [ticket](const auto& slots) -> ListSlot* {
-            for (const auto& slot : slots) {
-                if (slot && slot->grid_ticket == ticket) {
-                    return slot.get();
-                }
-            }
-            return nullptr;
-        };
-        resident = find_slot(list_slots);
-        if (!resident) {
-            resident = find_slot(grid_slots);
-        }
-        if (resident) {
+        resident = FindGridSlot(ticket);
+        if (resident && !deferred) {
             // The snapshot reader already polled this exact copy to completion. Check the
             // effective dimensions after QMD masking, including the device limits.
             Tegra::ResidentGrid::Dimensions raw{};
@@ -2030,11 +2103,14 @@ void RasterizerVulkan::DispatchCompute() {
                     ++Profile::t_data.grid_rejected;
                 }
             }
-        } else if (Profile::GpfifoProfileEnabled()) {
+        } else if (!resident && Profile::GpfifoProfileEnabled()) {
             ++Profile::t_data.grid_expired;
         }
     }
-    if (resident && VideoCommon::Nx2AsyncReadback::GridUniform()) {
+    if (deferred && !resident) {
+        throw Shader::RuntimeError("Deferred grid snapshot lost before dispatch");
+    }
+    if (resident && !deferred && VideoCommon::Nx2AsyncReadback::GridUniform()) {
         const GPUVAddr addr = kepler_compute->GridUploadAddress();
         if (addr && (addr & 4095) <= 4096 - VideoCommon::GridPredictions::Bytes) {
             if (const auto device_addr = gpu_memory->GpuToCpuAddress(addr)) {
@@ -2099,7 +2175,16 @@ void RasterizerVulkan::DispatchCompute() {
     if (indirect_address || resident) {
         VkBuffer indirect_buffer{};
         VkDeviceSize indirect_offset{};
-        if (resident) {
+        if (deferred) {
+            // Keep the raw snapshot intact for CPU reads and the guest's uniform data.
+            const auto args = staging_pool.Request(12, MemoryUsage::Download);
+            grid_resolve->Resolve(args.buffer, resident->staging.buffer);
+            indirect_buffer = args.buffer;
+            indirect_offset = args.offset;
+            if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+                ++VideoCommon::Nx2Profile::t_data.grid_gpu_dispatch;
+            }
+        } else if (resident) {
             indirect_buffer = resident->staging.buffer;
             indirect_offset = resident->staging.offset;
         } else {

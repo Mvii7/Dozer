@@ -609,6 +609,16 @@ class Handoff {
 public:
     bool verify{};
     std::function<Result()> resolve;
+    // Keep the snapshot pinned even if the front resolves its own copy first.
+    std::function<u64()> resident_ticket;
+
+    u64 Ticket() {
+        if (verify || !resident_ticket) {
+            return Get().ticket;
+        }
+        return resident_ticket();
+    }
+
 
     const Result& Get() {
         std::call_once(once, [this] {
@@ -725,6 +735,18 @@ inline bool Independent(const Origin& origin, const TaggedRun& run, bool read_pe
             (out.address >= 0xd4 && out.address <= 0xd6) ||
             (out.address >= 0x45 && out.address <= 0x48) ||
             (out.address >= 0xae && out.address <= 0xb0)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool ContiguousUpload(std::span<const TaggedWrite> writes) {
+    if (writes.size() < 3) {
+        return false;
+    }
+    for (u32 i = 0; i < 3; ++i) {
+        if (!writes[i].tagged || writes[i].address != 0x6d || writes[i].value != i) {
             return false;
         }
     }

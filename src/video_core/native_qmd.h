@@ -39,7 +39,7 @@ public:
     }
     template <typename Read, typename Release, typename Dispatch>
     std::string_view Signal(Address address, Word argument, Read read, Release release, Dispatch dispatch,
-                            RootResult* root = nullptr) {
+                            RootResult* root = nullptr, bool indirect_root = false) {
         struct Pending { Address address; Word action; Word count; };
         std::string_view error;
         std::array<Pending, 256> pending{};
@@ -128,7 +128,9 @@ public:
             const auto qmd = state.descriptor;
             // A program Eden can't run is skipped, but the QMD still completes: its releases
             // are what other queues and the CPU wait on (the console never fails a launch).
-            const bool empty = !(qmd[12] && (qmd[13] & 0xffff) && (qmd[14] & 0xffff));
+            // A GPU-resident root tests for zero work at indirect dispatch.
+            const bool empty = !(indirect_root && i == 0) &&
+                               !(qmd[12] && (qmd[13] & 0xffff) && (qmd[14] & 0xffff));
             if (root && i == 0) {
                 *root = empty ? RootResult::Empty : RootResult::Dispatch;
             }

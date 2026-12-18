@@ -2423,6 +2423,10 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
             return alignment > 1 && (offset % alignment) != 0;
         }
     }();
+    if (needs_alignment_stream && VideoCommon::Nx2AsyncReadback::DeferredGrid() &&
+        IsRegionGpuModified(device_addr, size)) {
+        DownloadMemory(device_addr, size);
+    }
     const bool use_fast_buffer = needs_alignment_stream
         || (has_host_buffer && size <= channel_state->uniform_buffer_skip_cache_size
             && ((!fence_accurate && !gpu_modified_ranges.Intersects(device_addr, size))
@@ -2799,6 +2803,10 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
         // Small buffers the GPU has not written are streamed, as graphics ones are: synchronizing
         // them made every dispatch re-protect pages an inline upload had just unprotected (two
         // VirtualProtect calls per dispatch, ~4,000 dispatches a second in title 1).
+        if (needs_alignment_stream && VideoCommon::Nx2AsyncReadback::DeferredGrid() &&
+            IsRegionGpuModified(binding.device_addr, size)) {
+            DownloadMemory(binding.device_addr, size);
+        }
         const bool use_fast_buffer =
             needs_alignment_stream ||
             (has_host_buffer && size <= channel_state->uniform_buffer_skip_cache_size &&

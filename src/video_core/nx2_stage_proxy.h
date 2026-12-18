@@ -43,6 +43,7 @@ public:
     void DrawIndirect() override;
     void DrawTexture() override;
     void Clear(u32 layer_count) override;
+    bool WriteGrid(GPUVAddr address, u64 ticket, const u32* expected) override;
     void DispatchCompute() override;
     void ResetCounter(VideoCommon::QueryType type) override;
     void Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,

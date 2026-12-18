@@ -86,6 +86,8 @@ private:
     Scheduler& scheduler;
 };
 
+class GridResolvePass;
+
 class RasterizerVulkan final : public VideoCore::RasterizerInterface,
                                protected VideoCommon::ChannelSetupCaches<VideoCommon::ChannelInfo> {
 public:
@@ -99,6 +101,7 @@ public:
     void DrawIndirect() override;
     void DrawTexture() override;
     void Clear(u32 layer_count) override;
+    bool WriteGrid(GPUVAddr address, u64 ticket, const u32* expected) override;
     void DispatchCompute() override;
     void ResetCounter(VideoCommon::QueryType type) override;
     void Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
@@ -547,6 +550,8 @@ private:
             return last_dispatch > tick ? last_dispatch : tick;
         }
     };
+    ListSlot* FindGridSlot(u64 ticket);
+    std::unique_ptr<GridResolvePass> grid_resolve;
     u64 next_grid_ticket{};
     std::array<std::shared_ptr<ListSlot>, 8> list_slots{};
     std::array<std::shared_ptr<ListSlot>, VideoCommon::GridPredictions::Wide> grid_slots{};
