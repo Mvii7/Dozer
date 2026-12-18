@@ -352,7 +352,22 @@ Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr, 
     }
     const GPUVAddr descriptor_addr{tic_addr + handle.first * sizeof(Tegra::Texture::TICEntry)};
     gpu_memory->ReadBlock(descriptor_addr, &entry, sizeof(entry));
+    NoteEmptyDescriptor(raw, handle.first, tic_limit, entry);
     return entry;
+}
+
+void GenericEnvironment::NoteEmptyDescriptor(u32 raw, u32 index, u32 limit,
+                                             const Tegra::Texture::TICEntry& entry) const {
+    if (static_cast<u32>(entry.format.Value()) != 0) {
+        return;
+    }
+    static std::atomic<u32> reports{};
+    if (reports.fetch_add(1, std::memory_order_relaxed) < 128) {
+        LOG_WARNING(HW_GPU,
+                    "nx2 handle: shader {:#x} compiles against empty texture descriptor {} "
+                    "(handle {:#x}, pool limit {})",
+                    program_base, index, raw, limit);
+    }
 }
 
 namespace {
@@ -751,6 +766,7 @@ Tegra::Texture::TICEntry GraphicsEnvironment::ReadTextureDescriptor(u32 handle) 
         // Only the pool's own range was checked to be contiguous: never read past it.
         snapshot->device_memory->ReadBlockUnsafe(snapshot->texture_pool + index * sizeof(entry),
                                                  &entry, sizeof(entry));
+        NoteEmptyDescriptor(handle, index, snapshot->texture_pool_limit, entry);
     }
     return entry;
 }

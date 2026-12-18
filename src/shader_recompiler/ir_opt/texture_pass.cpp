@@ -5,6 +5,9 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <atomic>
+#include <queue>
+#include <unordered_set>
 #include <bit>
 #include <optional>
 #include "common/container/unordered_map.h"
@@ -12,6 +15,7 @@
 #include <limits>
 #include <boost/container/small_vector.hpp>
 
+#include "common/logging.h"
 #include "common/settings.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
@@ -520,6 +524,45 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
     };
 }
 
+// The first memory load between a bindless handle and the constant buffer word it was traced
+// to, if any: a handle read from memory is not that word (diagnostics only).
+std::optional<IR::Opcode> MemoryLoadOnPath(const IR::Value& value, const IR::Block* block) {
+    const IR::Value start{ResolveConditionalPhi(value, block)};
+    if (start.IsImmediate()) {
+        return std::nullopt;
+    }
+    std::unordered_set<const IR::Inst*> visited{start.InstRecursive()};
+    std::queue<const IR::Inst*> queue;
+    queue.push(start.InstRecursive());
+    while (!queue.empty() && visited.size() < 512) {
+        const IR::Inst* const inst{queue.front()};
+        queue.pop();
+        switch (inst->GetOpcode()) {
+        case IR::Opcode::GetCbufU32:
+        case IR::Opcode::GetCbufU32x2:
+            continue;
+        case IR::Opcode::LoadGlobalU8: case IR::Opcode::LoadGlobalS8: case IR::Opcode::LoadGlobalU16:
+        case IR::Opcode::LoadGlobalS16: case IR::Opcode::LoadGlobal32: case IR::Opcode::LoadGlobal64:
+        case IR::Opcode::LoadGlobal128: case IR::Opcode::LoadStorageU8: case IR::Opcode::LoadStorageS8:
+        case IR::Opcode::LoadStorageU16: case IR::Opcode::LoadStorageS16: case IR::Opcode::LoadStorage32:
+        case IR::Opcode::LoadStorage64: case IR::Opcode::LoadStorage128: case IR::Opcode::LoadLocal:
+        case IR::Opcode::LoadSharedU8: case IR::Opcode::LoadSharedS8: case IR::Opcode::LoadSharedU16:
+        case IR::Opcode::LoadSharedS16: case IR::Opcode::LoadSharedU32: case IR::Opcode::LoadSharedU64:
+        case IR::Opcode::LoadSharedU128:
+            return inst->GetOpcode();
+        default:
+            break;
+        }
+        for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
+            const IR::Value arg_value{ResolveConditionalPhi(inst->Arg(arg), block)};
+            if (!arg_value.IsImmediate() && visited.insert(arg_value.InstRecursive()).second) {
+                queue.push(arg_value.InstRecursive());
+            }
+        }
+    }
+    return std::nullopt;
+}
+
 TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const HostTranslateInfo& host_info) {
     ConstBufferAddr addr;
     if (IsBindless(inst)) {
@@ -529,6 +572,17 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
             throw NotImplementedException("Failed to track bindless texture constant buffer");
         } else {
             addr = *track_addr;
+        }
+        if (const std::optional load{MemoryLoadOnPath(inst.Arg(0), block)}) {
+            static std::atomic<u32> reports{};
+            if (reports.fetch_add(1, std::memory_order_relaxed) < 128) {
+                const u32 handle{addr.count == 1 ? GetTextureHandleCached(env, addr) : 0U};
+                LOG_WARNING(Shader,
+                            "nx2 handle: shader {:#x} {} reads a bindless texture handle through "
+                            "{}, traced to cbuf{}[{:#x}] = {:#x} (descriptor {}) instead",
+                            env.ProgramAddress(), inst.GetOpcode(), *load, addr.index,
+                            addr.offset, handle, handle & 0xfffff);
+            }
         }
     } else {
         addr = ConstBufferAddr{

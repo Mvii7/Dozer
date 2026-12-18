@@ -101,6 +101,9 @@ public:
 
     virtual void Dump(u64 pipeline_hash, u64 shader_hash) = 0;
 
+    /// The guest address of the program, for diagnostics; 0 when unknown.
+    [[nodiscard]] virtual u64 ProgramAddress() const { return 0; }
+
     [[nodiscard]] const ProgramHeader& SPH() const noexcept {
         return sph;
     }
