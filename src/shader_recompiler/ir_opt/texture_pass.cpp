@@ -8,6 +8,7 @@
 #include <atomic>
 #include <queue>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -451,8 +452,13 @@ constexpr u32 HANDLE_LEAF_OP = 0x4c454146; // in programs being built only, oper
 thread_local std::vector<const IR::Inst*>* g_handle_leaves{};
 thread_local const IR::Inst* g_handle_use{};
 
+// The blocks of the program the pass runs on, entry first (for AvailableAt).
+thread_local const IR::BlockList* g_handle_blocks{};
+// Why the last leaf was refused (diagnostics).
+thread_local std::string_view g_handle_leaf_refusal;
+
 // Whether `value` is available at the texture instruction `use` in `block`: defined before it in
-// that block, or in a block every path to it passes (a chain of single predecessors).
+// that block, or in a block that dominates it (every path from the entry to it passes there).
 bool AvailableAt(const IR::Inst* value, const IR::Inst* use, const IR::Block* block) {
     for (const IR::Inst& inst : block->Instructions()) {
         if (&inst == use) {
@@ -462,15 +468,47 @@ bool AvailableAt(const IR::Inst* value, const IR::Inst* use, const IR::Block* bl
             return true;
         }
     }
-    for (u32 depth = 0; depth < 64 && block->ImmPredecessors().size() == 1; ++depth) {
-        block = block->ImmPredecessors()[0];
-        for (const IR::Inst& inst : block->Instructions()) {
+    if (!g_handle_blocks || g_handle_blocks->empty()) {
+        return false;
+    }
+    const IR::Block* defining{};
+    for (const IR::Block* candidate : *g_handle_blocks) {
+        if (candidate == block) {
+            continue;
+        }
+        for (const IR::Inst& inst : candidate->Instructions()) {
             if (&inst == value) {
-                return true;
+                defining = candidate;
+                break;
+            }
+        }
+        if (defining) {
+            break;
+        }
+    }
+    if (!defining) {
+        return false;
+    }
+    // It dominates `block` when `block` cannot be reached from the entry without passing it.
+    const IR::Block* const entry{g_handle_blocks->front()};
+    if (entry == defining) {
+        return true;
+    }
+    std::vector<const IR::Block*> stack{entry};
+    std::unordered_set<const IR::Block*> seen{entry, defining};
+    while (!stack.empty()) {
+        const IR::Block* const current{stack.back()};
+        stack.pop_back();
+        if (current == block) {
+            return false;
+        }
+        for (const IR::Block* const next : current->ImmSuccessors()) {
+            if (seen.insert(next).second) {
+                stack.push_back(next);
             }
         }
     }
-    return false;
+    return true;
 }
 
 // Diagnostics: the instructions being built, outermost first, and the chain that last reached
@@ -826,11 +864,17 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
         emit(Op::Select);
         return true;
     default:
-        if (g_handle_leaves && inst->Type() == IR::Type::U1 && AvailableAt(inst, g_handle_use, block)) {
+        if (g_handle_leaves && inst->Type() == IR::Type::U1) {
+            if (!AvailableAt(inst, g_handle_use, block)) {
+                g_handle_leaf_refusal = "a boolean not available at the texture instruction";
+                g_handle_failure = inst->GetOpcode();
+                return false;
+            }
             auto& leaves{*g_handle_leaves};
             auto it{std::ranges::find(leaves, inst)};
             if (it == leaves.end()) {
                 if (leaves.size() >= MAX_HANDLE_LEAVES) {
+                    g_handle_leaf_refusal = "more than 3 booleans";
                     g_handle_failure = inst->GetOpcode();
                     return false;
                 }
@@ -1068,6 +1112,7 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
             int budget = 4096;
             g_handle_failure = IR::Opcode::Void;
             g_handle_cycle.clear();
+            g_handle_leaf_refusal = {};
             std::vector<const IR::Inst*> leaves;
             g_handle_leaves = &leaves;
             g_handle_use = &inst;
@@ -1092,9 +1137,10 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 static std::atomic<u32> legacy_reports{};
                 ReportHandle(legacy_reports,
                              "shader {:#x} {} reads a bindless texture handle not computable per "
-                             "draw (stopped at {}); using cbuf{}[{:#x}] as before{}{}",
+                             "draw (stopped at {}{}{}); using cbuf{}[{:#x}] as before{}{}",
                              env.ProgramAddress(), inst.GetOpcode(),
                              storage_image ? IR::Opcode::BindlessImageRead : g_handle_failure,
+                             g_handle_leaf_refusal.empty() ? "" : ": ", g_handle_leaf_refusal,
                              legacy->index, legacy->offset,
                              g_handle_cycle.empty() ? "" : "; loop: ", g_handle_cycle);
                 return TextureInst{.cbuf = *legacy, .inst = &inst, .block = block};
@@ -1353,6 +1399,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     env.track_cache.clear();
     TextureInstVector to_replace;
     g_handle_programs = &program.info.handle_programs;
+    g_handle_blocks = &program.blocks;
     program.info.handle_program_ssbo_alignment =
         static_cast<u32>((std::max)(u64{host_info.min_ssbo_alignment}, u64{1}));
     for (IR::Block* const block : program.post_order_blocks) {
