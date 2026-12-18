@@ -314,6 +314,41 @@ struct ThreadData {
     u64 grid_indirect{};
     u64 grid_expired{};
     u64 grid_rejected{};
+    u64 grid_stored{};
+    u64 grid_empty{};
+    u64 grid_deferred{};
+    u64 grid_invalid{};
+    u64 grid_dispatched{};
+    u64 grid_no_ticket{};
+    u64 grid_patched{};
+    u64 grid_skipped{};
+    u64 handoff_taken{};
+    u64 handoff_upload{};
+    u64 handoff_launch{};
+    u64 handoff_early{};
+    u64 handoff_independent{};
+    struct RestoreMethod {
+        u64 calls{};
+        u64 ns{};
+    };
+    std::array<RestoreMethod, 256> restore_methods{};
+    u64 grid_unused_args{};
+    u64 handoff_record_ns{};
+    u64 handoff_poll_ns{};
+    u64 grid_replaced{};
+    u64 grid_ram_overwritten{};
+    u64 grid_fully_overwritten{};
+    u64 restore_3d_ns{};
+    u64 restore_compute_ns{};
+    u64 restore_producer_ns{};
+    u64 handoff_front_ns{};
+    u64 handoff_resolved{};
+    u64 handoff_wait_ns{};
+    u64 handoff_verified{};
+    u64 handoff_mismatch{};
+    u64 handoff_flush{};
+    u64 handoff_compared{};
+    u64 handoff_failed{};
     u64 list_prefetch_batches{};
     u64 child_ticks{}; ///< Time of the zones nested in the current one
     u64 window_start{};       ///< Now() when the window began
@@ -1050,6 +1085,48 @@ inline void Report(const char* thread_name = "GPU thread") {
         line += fmt::format(" | methods between indirect draws (first 16 of each): {}",
                             TopValues(histograms[static_cast<size_t>(Histogram::IndirectGapMethods)],
                                       interposer, 16));
+    }
+    if (data.handoff_taken || data.handoff_launch || data.handoff_front_ns) {
+        LOG_INFO(HW_GPU, "Grid handoff front: {} stores, {} uploads, {} launches, {} early resolves, "
+                         "{:.3f} ms restoring RAM, {} macro comparisons, {} mismatches, "
+                         "{} independent macros",
+                 data.handoff_taken, data.handoff_upload, data.handoff_launch, data.handoff_early,
+                 data.handoff_front_ns / 1e6, data.handoff_compared, data.handoff_failed,
+                 data.handoff_independent);
+    }
+    if (data.grid_ram_overwritten || data.grid_fully_overwritten) {
+        LOG_INFO(HW_GPU, "Grid overwrites: {} RAM triples, {} fully retired",
+                 data.grid_ram_overwritten, data.grid_fully_overwritten);
+    }
+    if (data.grid_unused_args || data.handoff_front_ns) {
+        LOG_INFO(HW_GPU, "Grid independent calls with unused arguments: {}", data.grid_unused_args);
+        for (size_t slot = 0; slot < data.restore_methods.size(); ++slot) {
+            const auto& sample = data.restore_methods[slot];
+            if (sample.calls) {
+                LOG_INFO(HW_GPU, "Grid compute restore method={:#x} calls={} total={:.3f} ms",
+                         0xe00 + 2 * slot, sample.calls, sample.ns / 1e6);
+            }
+        }
+    }
+    if (data.grid_replaced || data.handoff_front_ns) {
+        LOG_INFO(HW_GPU, "Grid post-launch: {} replaced, restore ms 3D {:.3f}, producer {:.3f}, "
+                         "other compute {:.3f}", data.grid_replaced, data.restore_3d_ns / 1e6,
+                 data.restore_producer_ns / 1e6, data.restore_compute_ns / 1e6);
+    }
+    if (data.handoff_resolved) {
+        LOG_INFO(HW_GPU, "Grid handoff on {}: {} resolved, {} verified, {} mismatches, "
+                         "{} fallback flushes, {:.3f} ms resolving",
+                 thread_name, data.handoff_resolved, data.handoff_verified, data.handoff_mismatch,
+                 data.handoff_flush, data.handoff_wait_ns / 1e6);
+        LOG_INFO(HW_GPU, "Grid resolution on {}: {:.3f} ms awaiting capture, {:.3f} ms polling",
+                 thread_name, data.handoff_record_ns / 1e6, data.handoff_poll_ns / 1e6);
+    }
+    if (data.grid_stored || data.grid_empty || data.grid_deferred || data.grid_invalid ||
+        data.grid_dispatched || data.grid_patched) {
+        LOG_INFO(HW_GPU, "Grid QMD: {} stored only, {} deferred, {} empty, {} invalid, "
+                         "{} nonempty ({} without ticket, {} skipped), {} uniform patches",
+                 data.grid_stored, data.grid_deferred, data.grid_empty, data.grid_invalid,
+                 data.grid_dispatched, data.grid_no_ticket, data.grid_skipped, data.grid_patched);
     }
     if (data.grid_producers || data.grid_launches || data.grid_upload_words) {
         LOG_INFO(HW_GPU, "Resident grid front: {} snapshots, {} pure stores, {} upload words, "

@@ -23,6 +23,7 @@
 #include "video_core/nx2_busy_clock.h"
 #include "video_core/nx2_front_diag_hooks.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_stages.h"
 #include "video_core/nx2_sync_diag.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/renderer_base.h"
@@ -69,7 +70,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
         constexpr std::chrono::nanoseconds WordCheckPeriod = std::chrono::microseconds{2};
         const bool pending_wake = Tegra::Nx2PendingWake::Enabled();
         const char* list_poll = std::getenv("EDEN_NX2_LIST_POLL");
-        const bool poll_lists = list_poll && list_poll[0] == '1';
+        const bool poll_lists = Nx2Stages::PipelineOption(Nx2Stages::Get().fused, list_poll);
         auto& wake = Tegra::Nx2PendingWake::Get();
         auto& waiters = Tegra::Nx2SemaphoreWaiters::Get();
         namespace Profile = VideoCommon::Nx2Profile;

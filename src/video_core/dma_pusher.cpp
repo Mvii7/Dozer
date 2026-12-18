@@ -10,6 +10,8 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <thread>
+#include <utility>
 
 #include "common/nx2_reactive.h"
 #include "common/nx2_slow_frame.h"
@@ -17,6 +19,8 @@
 #include "core/core.h"
 #include "core/memory.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_async_readback.h"
+#include "video_core/nx2_resident_grid.h"
 #include "video_core/dma_pusher.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/engines/kepler_compute.h"
@@ -172,8 +176,9 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
     static const bool params = enabled("EDEN_NX2_PARAM_ASYNC", true);
     static const bool lists = enabled("EDEN_NX2_LIST_ASYNC", true);
     static const bool verify = enabled("EDEN_NX2_LIST_VERIFY", false);
-    static const bool partial = enabled("EDEN_NX2_PARAM_PARTIAL", false);
-    static const bool first = enabled("EDEN_NX2_FIRST_READ_ASYNC", false);
+    static const bool fused = VideoCommon::Nx2Stages::Get().fused;
+    static const bool partial = enabled("EDEN_NX2_PARAM_PARTIAL", fused);
+    static const bool first = enabled("EDEN_NX2_FIRST_READ_ASYNC", fused);
     const bool first_read = source == ListSource::FirstRead;
     if (first_read && (!first || dma_state.method_count != 0)) {
         return false;
@@ -229,10 +234,70 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
     read->bytes = size;
     read->words.resize(size / sizeof(u32));
     read->queued_ns = Profile::GpfifoProfileEnabled() ? Profile::Now() : 0;
-    pending_list = read;
+    static const bool handoff = VideoCommon::Nx2AsyncReadback::GridHandoff() &&
+                                !std::getenv("EDEN_NX2_PB_CHECK");
+    if (handoff && kind == Read::ComputeTriple && VideoCommon::Nx2Stages::Get().fused &&
+        (dma_state.non_incrementing || dma_increment_once)) {
+        auto grid_handoff = std::make_shared<ResidentGrid::Handoff>();
+        grid_handoff->verify = verify;
+        grid_handoff->resolve = [read, address] {
+            namespace P = VideoCommon::Nx2Profile;
+            const bool profile = P::GpfifoProfileEnabled();
+            const u64 start = profile ? P::Now() : 0;
+            read->recorded.wait(false, std::memory_order_acquire);
+            const u64 ready_ns = profile ? P::Now() : 0;
+            ResidentGrid::Result result{};
+            if (read->poll) {
+                while (!read->poll(result.words.data())) {
+                    std::this_thread::yield();
+                }
+                result.ticket = read->grid_ticket;
+                if (read->verified &&
+                    std::memcmp(result.words.data(), read->words.data(), sizeof(result.words))) {
+                    LOG_ERROR(HW_GPU, "Grid handoff mismatch at {:#x}", address);
+                    result.ticket = 0;
+                    if (profile) {
+                        ++P::t_data.handoff_mismatch;
+                    }
+                }
+            }
+            if (!read->poll || read->verified) {
+                std::memcpy(result.words.data(), read->words.data(), sizeof(result.words));
+            }
+            if (profile) {
+                auto& stats = P::t_data;
+                ++stats.handoff_resolved;
+                stats.handoff_verified += read->verified;
+                const u64 end_ns = P::Now();
+                stats.handoff_wait_ns += end_ns - start;
+                stats.handoff_record_ns += ready_ns - start;
+                if (read->poll) {
+                    stats.handoff_poll_ns += end_ns - ready_ns;
+                }
+                stats.handoff_flush += read->flushed;
+            }
+            return result;
+        };
+        auto* compute = static_cast<Engines::KeplerCompute*>(subchannels[dma_state.subchannel]);
+        handed_off_grid = compute->HandOffGrid(split, std::move(grid_handoff));
+        if (handed_off_grid) {
+            if (Profile::GpfifoProfileEnabled()) {
+                ++Profile::t_data.handoff_taken;
+            }
+            // The proven macro only stores its three parameters in shared data RAM.
+            dma_state.method += !dma_state.non_incrementing;
+            dma_state.non_incrementing = true;
+            dma_state.method_count = 0;
+            dma_state.is_last_call = true;
+        }
+    }
+    if (!handed_off_grid) {
+        pending_list = read;
+    }
     // Capture at the entry's position, before any subsequent channel can overwrite it.
     // Neither the pusher nor a pointer into its command queue is owned by the callback.
-    const auto capture = [read, memory = &memory_manager, renderer = rasterizer, address, size] {
+    const auto capture = [read, deferred = handed_off_grid, memory = &memory_manager, renderer = rasterizer,
+                          address, size] {
         constexpr auto buffers = VideoCommon::CacheType::BufferCache;
         if (memory->IsMemoryDirty(address, size, buffers)) {
             // Larger first reads use the owner flush. Both the snapshot and verification
@@ -260,7 +325,11 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
             read->recorded_ns = Profile::Now();
         }
         read->recorded.store(true, std::memory_order_release);
-        Nx2PendingWake::Get().Notify();
+        if (deferred) {
+            read->recorded.notify_all();
+        } else {
+            Nx2PendingWake::Get().Notify();
+        }
     };
     split.DeferFunction([capture, memory = &memory_manager, address, size] {
         namespace Stages = VideoCommon::Nx2Stages;
@@ -537,11 +606,14 @@ bool DmaPusher::Step() {
                     return false;
                 }
             }
-            Tegra::Memory::GpuGuestMemory<Tegra::CommandHeader, Tegra::Memory::GuestMemoryFlags::UnsafeRead>headers(memory_manager, dma_state.dma_get, header.size, &command_headers);
-            const std::span<const CommandHeader> commands{headers.data(), headers.size()};
-            RecordParsedEntry(header, commands);
-            command_resume_offset +=
-                ProcessCommands(commands.subspan(command_resume_offset), command_resume_offset);
+            if (!std::exchange(handed_off_grid, false)) {
+                Tegra::Memory::GpuGuestMemory<Tegra::CommandHeader, Tegra::Memory::GuestMemoryFlags::UnsafeRead>
+                    headers(memory_manager, dma_state.dma_get, header.size, &command_headers);
+                const std::span<const CommandHeader> commands{headers.data(), headers.size()};
+                RecordParsedEntry(header, commands);
+                command_resume_offset +=
+                    ProcessCommands(commands.subspan(command_resume_offset), command_resume_offset);
+            }
         }
     }
     if (header.size > 0) {

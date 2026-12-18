@@ -437,7 +437,7 @@ const Config& Get() {
             std::getenv("EDEN_NX2_BACK_STAGES"), std::getenv("EDEN_NX2_BACK_CUTS"),
             std::getenv("EDEN_NX2_STAGE_CHECK"), std::getenv("EDEN_NX2_BACK_STAGES_EVERY"));
         const char* buffers = std::getenv("EDEN_NX2_STAGE_A_BUFFERS");
-        const bool fused = options.mode == 1 && buffers && buffers[0] == '1';
+        const bool fused = UseFusedBuffers(options.mode, buffers);
         return Config{
             .mode = options.mode,
             .cut_a = options.mode != 0 && !fused,
@@ -523,8 +523,7 @@ void PostMark(Ring ring, u64 ring1_position) {
 
 bool FusedRetired() {
     static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_FUSED_RETIRE");
-        return value && value[0] == '1';
+        return PipelineOption(Get().fused, std::getenv("EDEN_NX2_FUSED_RETIRE"));
     }();
     return enabled && Active() && (Forwarding() || OnStage(Stage::B)) &&
            g_pipeline.FusedRetired();

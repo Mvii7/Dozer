@@ -13,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include "common/assert.h"
@@ -309,6 +310,9 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
             }
         }
         if (!memory_manager.IsFullyMappedRange(address, 256)) {
+            if (tracking_grid && VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+                ++VideoCommon::Nx2Profile::t_data.grid_invalid;
+            }
             native_macro->native_execution_failed = true;
             LOG_ERROR(HW_GPU, "Unmapped native inline QMD destination");
             return true;
@@ -320,6 +324,8 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
             native_registers[0xad] = static_cast<u32>(address >> 8);
             ProcessNativeMethod(system, 0xb0, 3, true);
             native_registers[0xad] = previous;
+        } else if (tracking_grid && VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+            ++VideoCommon::Nx2Profile::t_data.grid_stored;
         }
         return true;
     }
@@ -354,6 +360,8 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                     qmd_address, fmt::join(descriptor, ","));
             }
         }
+        using Root = NativeQmdScheduler::RootResult;
+        auto root = Root::Invalid;
         const auto error = native_qmd.Signal(qmd_address, argument,
             [&](u64 address, NativeQmdScheduler::Descriptor& descriptor) {
                 if (!memory_manager.IsFullyMappedRange(address, sizeof(descriptor))) return false;
@@ -451,7 +459,34 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                         VideoCommon::QueryPropertiesFlags::IsAFence, payload, 0);
                 }
                 return true;
-            }, [&](const auto& descriptor) { return DispatchNativeCompute(descriptor); });
+            }, [&](const auto& descriptor) {
+                // Only the root may consume the inline grid. Its dependent QMDs
+                // have their own launch parameters even when the sizes coincide.
+                const u64 ticket = dispatch_ticket;
+                if (root != Root::Dispatch) {
+                    dispatch_ticket = 0;
+                }
+                SCOPE_EXIT { dispatch_ticket = ticket; };
+                if (dispatch_ticket && VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+                    auto& stats = VideoCommon::Nx2Profile::t_data;
+                    const auto classified = [&] {
+                        return stats.grid_indirect + stats.grid_expired + stats.grid_rejected;
+                    };
+                    const auto before = classified();
+                    const bool ok = DispatchNativeCompute(descriptor);
+                    stats.grid_skipped += classified() == before;
+                    return ok;
+                }
+                return DispatchNativeCompute(descriptor);
+            }, tracking_grid ? &root : nullptr);
+        if (tracking_grid && VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+            auto& stats = VideoCommon::Nx2Profile::t_data;
+            stats.grid_empty += root == Root::Empty;
+            stats.grid_deferred += root == Root::Deferred;
+            stats.grid_invalid += root == Root::Invalid;
+            stats.grid_dispatched += root == Root::Finished;
+            stats.grid_no_ticket += root == Root::Finished && !dispatch_ticket;
+        }
         if (error.empty()) {
             LOG_DEBUG(HW_GPU, "Native QMD control action={:#x}, QMD={:#x}", argument, qmd_address);
             return true;
@@ -1299,6 +1334,11 @@ Texture::TSCEntry KeplerCompute::GetTSCEntry(u32 tsc_index) const {
 // runs compute macros against its own copy of the native registers (which hold the last value
 // written to each, on the back too) and loads and binds the compute macro code itself.
 struct KeplerCompute::FrontState {
+    std::shared_ptr<ResidentGrid::Handoff> pending;
+    bool launched{};
+    ResidentGrid::DeferredRegisters deferred;
+    bool lazy_restore{};
+    bool overwrite{};
     u64 next_grid{};
     ResidentGrid::Origin grid;
     ResidentGrid::TaggedRun trace;
@@ -1334,6 +1374,13 @@ void KeplerCompute::FrontApply(FrontState& fs, u32 method, u32 argument) {
     // As ProcessNativeMethod does with the macro code and bindings.
     if (method == 0x45 || method == 0x47) {
         fs.compute_uploaded = true;
+    }
+    // A concrete upload replaces the register without reading its previous value.
+    if (method == 0x6d) {
+        fs.deferred.upload.reset();
+    }
+    if (fs.pending && fs.launched && fs.overwrite) {
+        fs.deferred.WriteDimension(method);
     }
     fs.registers[method] = argument;
     switch (method) {
@@ -1396,6 +1443,9 @@ void KeplerCompute::FrontCallMethod(Core::System& system, VideoCommon::GpuSplit&
             FrontRunMacro(system, split, fs);
         }
         return;
+    }
+    if (fs.pending && ((method >= 0xd4 && method <= 0xd6) || method == 0x107)) {
+        ResolveFrontGrid("direct compute", method);
     }
     FrontApply(fs, method, argument);
     split.Method(this, method, argument, is_last_call, segment);
@@ -1473,6 +1523,9 @@ void KeplerCompute::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuS
         }
         return;
     }
+    if (fs.pending && ((method >= 0xd4 && method <= 0xd6) || method == 0x107)) {
+        ResolveFrontGrid("direct compute", method);
+    }
     if (method < fs.registers.size()) {
         for (u32 i = 0; i < amount; ++i) {
             FrontApply(fs, method, base_start[i]);
@@ -1498,6 +1551,328 @@ void KeplerCompute::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuS
     }
 }
 
+bool KeplerCompute::HandOffGrid(VideoCommon::GpuSplit& split,
+                                std::shared_ptr<ResidentGrid::Handoff> grid) {
+#ifdef ARCHITECTURE_x86_64
+    if (!native_mode || !native_data_ram) {
+        return false;
+    }
+    auto& fs = Front(split);
+    if (fs.executing_macro || !fs.parameters.empty()) {
+        return false;
+    }
+    const bool replace = fs.pending && fs.launched && fs.lazy_restore;
+    if (!replace) {
+        ResolveFrontGrid("next producer", 0xe74);
+    }
+    bool observed = false;
+    const auto positions = FrontMacroPositions(fs);
+    const u32 start = positions[0x3a % positions.size()];
+    const auto& macro = FrontMacroEngine(fs);
+    constexpr ResidentGrid::Dimensions axes{0, 1, 2};
+    constexpr std::array<u8, 3> tags{1, 1, 1};
+    ResidentGrid::RunTagged(
+        macro.native_code, start, axes, tags,
+        [&](u32 address) {
+            observed |= replace && std::ranges::find(fs.grid.addresses, address) !=
+                                       fs.grid.addresses.end();
+            return std::pair{(*native_data_ram)[address], false};
+        },
+        [&](u32 address) {
+            observed |= replace && fs.deferred.Pending(address);
+            return std::pair{address < fs.registers.size() ? fs.registers[address] : 0U, false};
+        },
+        fs.decoded, fs.trace);
+    ResidentGrid::Origin next_origin;
+    if (!next_origin.Learn(1, fs.trace, axes) ||
+        (replace && !ResidentGrid::CanReplace(fs.grid, next_origin, observed))) {
+        // The ordinary parameter path runs the producer with real values.
+        ResolveFrontGrid("producer dependency", 0xe74);
+        return false;
+    }
+    if (replace && grid->verify) {
+        // Only the previous capture is published here. Check the new store with
+        // symbolic axes against the previous concrete state, never wait on grid.
+        TuringMacroInterpreter reference;
+        reference.dram = *native_data_ram;
+        const auto& previous = fs.pending->Get().words;
+        for (u32 i = 0; i < 3; ++i) {
+            if (fs.deferred.ram_mask & (1U << i)) {
+                reference.dram[fs.grid.addresses[i]] = previous[i];
+            }
+        }
+        auto registers = fs.registers;
+        fs.deferred.Restore(registers);
+        std::vector<u32> parameters(axes.begin(), axes.end());
+        const auto check = reference.Execute(
+            macro.native_code, start, parameters,
+            [&](u32 reg) { return reg < registers.size() ? registers[reg] : 0U; },
+            [](u32, u32) { return false; });
+        const bool match = check.success && check.consumed == axes.size() &&
+                           std::ranges::equal(reference.data_ram_writes, fs.trace.data_ram,
+                               [](const auto& actual, const auto& expected) {
+                                   return actual.first == expected.address &&
+                                          actual.second == expected.value;
+                               });
+        if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+            ++VideoCommon::Nx2Profile::t_data.handoff_compared;
+            VideoCommon::Nx2Profile::t_data.handoff_failed += !match;
+        }
+        if (!match) {
+            LOG_ERROR(HW_GPU, "Grid producer overwrite verification failed");
+            ResolveFrontGrid("producer verification", 0xe74);
+            return false;
+        }
+    }
+    if (replace && VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+        ++VideoCommon::Nx2Profile::t_data.grid_replaced;
+    }
+    static const bool lazy = [] {
+        const char* value = std::getenv("EDEN_NX2_GRID_LAZY");
+        return !value || !*value || value[0] == '1';
+    }();
+    static const bool overwrite = [] {
+        const char* value = std::getenv("EDEN_NX2_GRID_OVERWRITE");
+        return value && value[0] == '1';
+    }();
+    fs.lazy_restore = lazy;
+    fs.overwrite = lazy && overwrite;
+    fs.deferred.ram_mask = 7;
+    fs.grid = next_origin;
+    fs.pending = std::move(grid);
+    fs.launched = false;
+    return true;
+#else
+    return false;
+#endif
+}
+
+void KeplerCompute::ResolveFrontGrid(const char* reason, u32 method, bool shared_ram_only) {
+    if (!front || !front->pending) {
+        return;
+    }
+    auto& fs = *front;
+    namespace Profile = VideoCommon::Nx2Profile;
+    const bool profile = Profile::GpfifoProfileEnabled();
+    const u64 start = profile ? Profile::Now() : 0;
+    if (shared_ram_only && !fs.deferred.ram_mask) {
+        return; // Only the RAM is shared with the 3D engine.
+    }
+    ResidentGrid::Result result{};
+    if (fs.deferred.ram_mask) {
+        result = fs.pending->Get();
+        for (u32 i = 0; i < 3; ++i) {
+            if (fs.deferred.ram_mask & (1U << i)) {
+                (*native_data_ram)[fs.grid.addresses[i]] = result.words[i];
+            }
+        }
+    }
+    fs.deferred.Restore(fs.registers);
+    fs.deferred = {};
+    if (profile) {
+        Profile::t_data.handoff_early += !fs.launched;
+        const u64 elapsed = Profile::Now() - start;
+        Profile::t_data.handoff_front_ns += elapsed;
+        if (fs.launched) {
+            auto& stats = Profile::t_data;
+            if (!shared_ram_only && method >= 0xe00 && method < 0x1000 && !(method & 1)) {
+                auto& sample = stats.restore_methods[(method - 0xe00) / 2];
+                ++sample.calls;
+                sample.ns += elapsed;
+            }
+            if (shared_ram_only) {
+                stats.restore_3d_ns += elapsed;
+            } else if (method == 0xe74) {
+                stats.restore_producer_ns += elapsed;
+            } else {
+                stats.restore_compute_ns += elapsed;
+            }
+            static thread_local unsigned post_samples{};
+            if (post_samples++ < 16) {
+                LOG_INFO(HW_GPU, "Grid restore after launch by {} method={:#x}", reason, method);
+            }
+        }
+    }
+    fs.grid.Materialize(result.words, result.ticket, fs.launched);
+    if (profile && !fs.launched) {
+        static thread_local unsigned samples{};
+        if (samples++ < 16) {
+            LOG_INFO(HW_GPU, "Grid early resolve by {} method={:#x} snapshot={}", reason,
+                     method, result.ticket != 0);
+        }
+    }
+    fs.pending.reset();
+}
+
+// Only replay complete, proven moves. All real uploads and QMD writes still run in
+// order on the owner. Other consumers first materialize the shared data RAM.
+KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
+    Core::System& system, VideoCommon::GpuSplit& split, FrontState& fs, u32 method, u32 start,
+    MacroEngine& macro) {
+    const bool after_launch = fs.launched && fs.overwrite;
+    if ((fs.launched && !fs.lazy_restore) || (method == 0xe74 && !after_launch) ||
+        fs.next_grid) {
+        return GridAction::Resolve;
+    }
+    bool read_grid = false;
+    bool unknown_register = false;
+    ResidentGrid::RunTagged(
+        macro.native_code, start, fs.parameters, {},
+        [&](u32 address) -> std::pair<u32, bool> {
+            for (u32 i = 0; i < 3; ++i) {
+                if ((fs.deferred.ram_mask & (1U << i)) && fs.grid.addresses[i] == address) {
+                    read_grid = true;
+                    return {i, true};
+                }
+            }
+            return {(*native_data_ram)[address], false};
+        },
+        [&](u32 address) {
+            unknown_register |= fs.deferred.Pending(address);
+            return std::pair{address < fs.registers.size() ? fs.registers[address] : 0U, false};
+        },
+        fs.decoded, fs.trace);
+    const bool launch = method == 0xe76;
+    const bool intervening = fs.launched || (!launch && method != 0xe7a);
+    const bool supported = [&] {
+        if (after_launch) {
+            return ResidentGrid::CanRunAfterLaunch(fs.trace, read_grid, fs.deferred.dimension_mask);
+        }
+        if (intervening) {
+            return ResidentGrid::Independent(fs.grid, fs.trace, read_grid);
+        }
+        return launch ? ResidentGrid::IsLaunch(fs.grid, fs.trace) : ResidentGrid::IsUpload(fs.trace);
+    }();
+    const bool unused_args = ResidentGrid::CanLeaveArguments(
+        fs.trace, fs.parameters.size(), after_launch, read_grid || unknown_register);
+    if (unknown_register || !supported ||
+        (!unused_args && fs.trace.consumed != fs.parameters.size())) {
+        if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+            static thread_local unsigned samples{};
+            if (samples++ < 8) {
+                LOG_INFO(HW_GPU, "Grid fallback method={:#x} status={} consumed={}/{} emits={} "
+                                 "RAM writes={} unknown register={} grid read={} reason={}", method,
+                         static_cast<int>(fs.trace.status), fs.trace.consumed, fs.parameters.size(),
+                         fs.trace.emits.size(), fs.trace.data_ram.size(), unknown_register, read_grid,
+                         fs.trace.why);
+            }
+        }
+        return GridAction::Resolve;
+    }
+    namespace Profile = VideoCommon::Nx2Profile;
+    if (fs.pending->verify) {
+        // Verification deliberately waits on A. Execute the original macro on a
+        // private copy of the concrete registers and RAM before publishing any writes.
+        const auto& words = fs.pending->Get().words;
+        TuringMacroInterpreter reference;
+        reference.dram = *native_data_ram;
+        for (u32 i = 0; i < 3; ++i) {
+            if (fs.deferred.ram_mask & (1U << i)) {
+                reference.dram[fs.grid.addresses[i]] = words[i];
+            }
+        }
+        auto registers = fs.registers;
+        fs.deferred.Restore(registers);
+        auto parameters = fs.parameters;
+        size_t emitted = 0;
+        const auto result = reference.Execute(
+            macro.native_code, start, parameters,
+            [&](u32 reg) { return reg < registers.size() ? registers[reg] : 0U; },
+            [&](u32 address, u32 value) {
+                if (emitted >= fs.trace.emits.size() || address >= registers.size()) {
+                    return false;
+                }
+                const auto& out = fs.trace.emits[emitted++];
+                registers[address] = value;
+                return out.address == address && value == (out.tagged ? words[out.value] : out.value);
+            });
+        const bool match = result.success && result.consumed == fs.trace.consumed &&
+                           emitted == fs.trace.emits.size() &&
+                           std::ranges::equal(reference.data_ram_writes, fs.trace.data_ram,
+                               [](const auto& actual, const auto& expected) {
+                                   return actual.first == expected.address &&
+                                          actual.second == expected.value && !expected.tagged;
+                               });
+        if (Profile::GpfifoProfileEnabled()) {
+            ++Profile::t_data.handoff_compared;
+            Profile::t_data.handoff_failed += !match;
+        }
+        if (!match) {
+            LOG_ERROR(HW_GPU, "Grid macro verification failed for {:#x}", method);
+            return GridAction::Resolve;
+        }
+    }
+    if (intervening) {
+        if (Profile::GpfifoProfileEnabled()) {
+            ++Profile::t_data.handoff_independent;
+            Profile::t_data.grid_unused_args += unused_args;
+        }
+        return GridAction::Independent;
+    }
+    if (Profile::GpfifoProfileEnabled()) {
+        if (launch) {
+            ++Profile::t_data.handoff_launch;
+        } else {
+            ++Profile::t_data.handoff_upload;
+        }
+    }
+    // Resolve before parking C, so a late copy cannot hold up the record stage.
+    if (!launch || fs.deferred.upload != fs.pending) {
+        split.DeferFunction([pending = fs.pending] { pending->Get(); });
+    }
+    split.DeferFunctionTo<VideoCommon::DeferTarget::Join>(
+        [this, host = &system, pending = fs.pending, writes = fs.trace.emits, launch] {
+            const auto& data = pending->Get();
+            GPUVAddr base = 0;
+            for (const auto& out : writes) {
+                const u32 word = out.tagged ? data.words[out.value] : out.value;
+                if (out.tagged && !launch) {
+                    const GPUVAddr addr = upload_state.NextLinearWord();
+                    if (out.value == 0) {
+                        base = addr;
+                    } else if (addr != base + out.value * sizeof(u32)) {
+                        base = 0;
+                    }
+                }
+                if (out.address == 0x107) {
+                    tracking_grid = true;
+                    dispatch_ticket = data.ticket;
+                    SCOPE_EXIT { dispatch_ticket = 0; tracking_grid = false; };
+                    CallMethod(*host, out.address, word, true);
+                } else {
+                    CallMethod(*host, out.address, word, true);
+                }
+            }
+            if (!launch) {
+                grid_upload = base;
+                upload_ticket = data.ticket;
+            }
+        });
+    for (const auto& out : fs.trace.emits) {
+        if (!out.tagged) {
+            FrontApply(fs, out.address, out.value);
+        }
+        if (out.address == 0x6d && out.tagged) {
+            fs.deferred.upload = fs.pending;
+            fs.deferred.axis = out.value;
+        }
+        if (out.address >= 0x60 && out.address <= 0x6d) {
+            FrontQmd::Get().NoteUploadMethod(split, memory_manager, this, out.address,
+                                             out.value, false, out.tagged);
+        }
+        // The front scheduler examines dependencies and releases only. Grid
+        // dimensions are consumed by the back from the real inline descriptor.
+        FrontNoteLaunch(split, fs, out.address, out.value);
+    }
+    if (launch) {
+        fs.deferred.dimensions = fs.pending;
+        fs.deferred.dimension_mask = 7;
+        fs.grid.ticket = 0;
+    }
+    fs.launched = launch;
+    return GridAction::Replayed;
+}
+
 void KeplerCompute::FrontGridSnapshot(VideoCommon::GpuSplit& split, u64 ticket) {
     auto& fs = Front(split);
     if (!fs.executing_macro && fs.parameters.empty()) {
@@ -1519,6 +1894,18 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Macro};
     if (!macro.native_jit) {
         macro.native_jit = std::make_shared<TuringMacroJit>();
+    }
+    if (fs.pending) {
+        switch (RunGridConsumer(system, split, fs, method, start, macro)) {
+        case GridAction::Replayed:
+            fs.parameters.clear();
+            return;
+        case GridAction::Independent:
+            break; // Run the normal JIT with the grid still pending.
+        case GridAction::Resolve:
+            ResolveFrontGrid("compute macro", method);
+            break;
+        }
     }
     u64 dispatch = 0;
     const auto snapshot = std::exchange(fs.next_grid, u64{0});
@@ -1576,8 +1963,9 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
             if (address == 0x107 && dispatch) {
                 split.DeferTo<VideoCommon::DeferTarget::Join>(
                     [this, host = &system, ticket = std::exchange(dispatch, u64{0}), value] {
+                        tracking_grid = true;
                         dispatch_ticket = ticket;
-                        SCOPE_EXIT { dispatch_ticket = 0; };
+                        SCOPE_EXIT { dispatch_ticket = 0; tracking_grid = false; };
                         CallMethod(*host, 0x107, value, true);
                     });
             } else {
@@ -1593,6 +1981,19 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
             FrontNoteLaunch(split, fs, address, value);
             return true;
         });
+    if (result.success && fs.pending && fs.launched && fs.overwrite) {
+        const u32 prior_mask = fs.deferred.ram_mask;
+        fs.deferred.RetireStores(fs.grid, fs.trace);
+        if (prior_mask && !fs.deferred.ram_mask && VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+            ++VideoCommon::Nx2Profile::t_data.grid_ram_overwritten;
+        }
+        if (!fs.deferred.ram_mask && !fs.deferred.dimensions && !fs.deferred.upload) {
+            fs.pending.reset();
+            if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+                ++VideoCommon::Nx2Profile::t_data.grid_fully_overwritten;
+            }
+        }
+    }
     if (!result.success) {
         macro.native_execution_failed = true;
         LOG_ERROR(HW_GPU, "Native MME (JIT, split front) failed: compute start={:#x}, consumed={}, error={}",

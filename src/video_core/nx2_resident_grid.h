@@ -10,6 +10,9 @@
 #include <bit>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
 #include <span>
 #include <string_view>
 #include <tuple>
@@ -552,6 +555,12 @@ struct Origin {
         return true;
     }
 
+    // Replace the symbolic axes with the actual snapshot before normal macro reads.
+    void Materialize(const Dimensions& words, u64 snapshot, bool launched) {
+        values = words;
+        ticket = launched ? 0 : snapshot;
+    }
+
     std::pair<u32, bool> Read(u32 address, u32 value) const {
         for (u32 i = 0; i < 3; ++i) {
             if (ticket && addresses[i] == address && values[i] == value) {
@@ -588,6 +597,168 @@ struct Origin {
         return committed;
     }
 };
+
+struct Result {
+    Dimensions words{};
+    u64 ticket{};
+};
+
+// The first real reader (the back, or an unsupported front macro) resolves
+// the ordered snapshot. No placeholder ever enters guest memory.
+class Handoff {
+public:
+    bool verify{};
+    std::function<Result()> resolve;
+
+    const Result& Get() {
+        std::call_once(once, [this] {
+            result = resolve();
+            resolve = {};
+        });
+        return result;
+    }
+
+private:
+    std::once_flag once;
+    Result result{};
+};
+
+// The next producer replaces RAM, but the last upload and launch registers
+// can still refer to different generations. Keep at most one of each.
+struct DeferredRegisters {
+    std::shared_ptr<Handoff> dimensions;
+    std::shared_ptr<Handoff> upload;
+    u32 axis{};
+    u32 ram_mask{7};
+    u32 dimension_mask{7};
+
+    void RetireStores(const Origin& origin, const TaggedRun& run) {
+        for (const auto& store : run.data_ram) {
+            for (u32 i = 0; i < 3; ++i) {
+                if (store.address == origin.addresses[i]) {
+                    ram_mask &= ~(1U << i);
+                }
+            }
+        }
+    }
+
+    void WriteDimension(u32 address) {
+        if (address >= 0xd4 && address <= 0xd6) {
+            dimension_mask &= ~(1U << (address - 0xd4));
+            if (!dimension_mask) {
+                dimensions.reset();
+            }
+        }
+    }
+
+    bool Pending(u32 address) const {
+        return (address == 0x6d && upload) ||
+               (address >= 0xd4 && address <= 0xd6 && dimensions &&
+                (dimension_mask & (1U << (address - 0xd4))));
+    }
+
+    void Restore(std::span<u32> registers) const {
+        if (dimensions) {
+            const auto& words = dimensions->Get().words;
+            for (u32 i = 0; i < 3; ++i) {
+                if (dimension_mask & (1U << i)) {
+                    registers[0xd4 + i] = words[i];
+                }
+            }
+        }
+        if (upload) {
+            registers[0x6d] = upload->Get().words[axis];
+        }
+    }
+};
+
+// FrontRunMacro gives the JIT the entire FIFO and discards unused arguments
+// on return. Only accept a short read for a completed, side-effect-free call.
+inline bool CanLeaveArguments(const TaggedRun& run, size_t supplied, bool after_launch,
+                              bool read_pending) {
+    return after_launch && !read_pending && run.status == TaggedRun::Outcome::Done &&
+           run.consumed > 0 && run.consumed < supplied && run.emits.empty() && run.data_ram.empty();
+}
+
+// After launch, ordinary macros can overwrite individual deferred words. A commit
+// implicitly consumes the inline dimensions even if no register read was emitted.
+inline bool CanRunAfterLaunch(const TaggedRun& run, bool read_pending, u32 pending_dimensions) {
+    if (read_pending || run.status != TaggedRun::Outcome::Done) {
+        return false;
+    }
+    for (const auto& store : run.data_ram) {
+        if (store.tagged) {
+            return false;
+        }
+    }
+    for (const auto& out : run.emits) {
+        if (out.tagged || out.address >= 0xe00 || (out.address >= 0x45 && out.address <= 0x48)) {
+            return false;
+        }
+        if (out.address >= 0xd4 && out.address <= 0xd6) {
+            pending_dimensions &= ~(1U << (out.address - 0xd4));
+        }
+        if (out.address == 0x107 && pending_dimensions) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool CanReplace(const Origin& previous, const Origin& next, bool observed) {
+    return !observed && previous.addresses == next.addresses;
+}
+
+// An intervening macro may run normally only if it neither observes nor
+// overwrites the deferred words. Keep launch and code changes on the slow path.
+inline bool Independent(const Origin& origin, const TaggedRun& run, bool read_pending) {
+    if (read_pending || run.status != TaggedRun::Outcome::Done) {
+        return false;
+    }
+    for (const auto& store : run.data_ram) {
+        if (store.tagged || std::ranges::find(origin.addresses, store.address) != origin.addresses.end()) {
+            return false;
+        }
+    }
+    for (const auto& out : run.emits) {
+        if (out.tagged || out.address >= 0xe00 || out.address == 0x107 ||
+            (out.address >= 0xd4 && out.address <= 0xd6) ||
+            (out.address >= 0x45 && out.address <= 0x48) ||
+            (out.address >= 0xae && out.address <= 0xb0)) {
+            return false;
+        }
+    }
+    return true;
+}
+
+inline bool IsUpload(const TaggedRun& run) {
+    if (run.status != TaggedRun::Outcome::Done || !run.data_ram.empty()) {
+        return false;
+    }
+    u32 next = 0;
+    for (const auto& out : run.emits) {
+        if (out.address < 0x60 || out.address > 0x6d) {
+            return false;
+        }
+        if (out.tagged && (out.address != 0x6d || out.value != next++)) {
+            return false;
+        }
+    }
+    return next == 3;
+}
+
+inline bool IsLaunch(const Origin& origin, const TaggedRun& run) {
+    if (!origin.CanDispatch(run) || !run.data_ram.empty() ||
+        run.emits.back().address != 0x107) {
+        return false;
+    }
+    for (const auto& out : run.emits) {
+        if (out.address != 0xa7 && (out.address < 0xc6 || out.address > 0x107)) {
+            return false;
+        }
+    }
+    return true;
+}
 
 [[nodiscard]] constexpr bool Matches(const Dimensions& snapshot, const Dimensions& grid,
                                      const Dimensions& limits) {

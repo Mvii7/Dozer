@@ -543,6 +543,16 @@ TEST_CASE("Resident grids track only unmodified macro data RAM moves", "[video_c
     REQUIRE(origin.Read(40, 33).second);
     REQUIRE_FALSE(origin.Read(40, 34).second);
     REQUIRE(origin.Read(42, 1).first == 2);
+    REQUIRE(origin.Learn(1, run, axes));
+    origin.Materialize(values, 89, false);
+    REQUIRE(origin.ticket == 89);
+    REQUIRE(origin.Read(40, 33).second);
+    REQUIRE_FALSE(origin.Read(40, 0).second);
+    REQUIRE_FALSE(origin.Read(41, 9).second);
+    origin.Materialize(values, 89, true);
+    REQUIRE_FALSE(origin.Read(40, 33).second);
+    origin.Materialize(values, 0, false);
+    REQUIRE_FALSE(origin.Read(40, 33).second);
     run.data_ram[2].address = 40;
     REQUIRE_FALSE(origin.Learn(8, run, values));
     REQUIRE(origin.ticket == 0);
@@ -578,6 +588,188 @@ TEST_CASE("Resident dispatch needs a complete inline grid and exact Vulkan dimen
     REQUIRE_FALSE(Matches({16, 65540, 1}, grid, limits));
     REQUIRE_FALSE(Matches(grid, grid, {15, 4, 1}));
     REQUIRE_FALSE(Matches({0, 4, 1}, {0, 4, 1}, limits));
+}
+
+TEST_CASE("Grid consumers require complete moves with no extra side effects",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.emits = {{0x60, 12, false}, {0x6d, 0, true}, {0x6d, 1, true}, {0x6d, 2, true}};
+    REQUIRE(IsUpload(run));
+    run.emits[2].value = 0;
+    REQUIRE_FALSE(IsUpload(run));
+    run.emits[2].value = 1;
+    run.emits[0].address = 0x6c3;
+    REQUIRE_FALSE(IsUpload(run));
+    Origin origin{};
+    origin.ticket = 1;
+    REQUIRE_FALSE(IsLaunch(origin, TaggedRun{}));
+    run.emits = {{0xd4, 0, true}, {0xd5, 1, true}, {0xd6, 2, true}, {0x107, 0, false}};
+    REQUIRE(IsLaunch(origin, run));
+    run.emits.push_back({0xc6, 0, false});
+    REQUIRE_FALSE(IsLaunch(origin, run));
+    run.emits.pop_back();
+    run.data_ram.push_back({0, 0, false});
+    REQUIRE_FALSE(IsLaunch(origin, run));
+}
+
+TEST_CASE("Intervening compute macros must leave the pending grid independent",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Origin origin{};
+    origin.addresses = {40, 41, 42};
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.emits = {{0x6d, 12, false}};
+    run.data_ram = {{43, 7, false}};
+    REQUIRE(Independent(origin, run, false));
+    REQUIRE_FALSE(Independent(origin, run, true));
+    run.data_ram[0].address = 41;
+    REQUIRE_FALSE(Independent(origin, run, false));
+    run.data_ram.clear();
+    run.emits[0].tagged = true;
+    REQUIRE_FALSE(Independent(origin, run, false));
+    for (const u32 method : {0xd4U, 0x107U, 0xb0U, 0x46U}) {
+        run.emits[0] = {method, 0, false};
+        REQUIRE_FALSE(Independent(origin, run, false));
+    }
+    run.emits.clear();
+    run.status = TaggedRun::Outcome::Escaped;
+    REQUIRE_FALSE(Independent(origin, run, false));
+}
+
+TEST_CASE("Fused pipeline defaults respect stage modes and environment overrides",
+          "[video_core][fused]") {
+    using namespace VideoCommon::Nx2Stages;
+    REQUIRE(UseFusedBuffers(1, nullptr));
+    REQUIRE_FALSE(UseFusedBuffers(1, "0"));
+    for (const auto mode : {0, 2, 3}) {
+        REQUIRE_FALSE(UseFusedBuffers(static_cast<u8>(mode), nullptr));
+        REQUIRE_FALSE(UseFusedBuffers(static_cast<u8>(mode), "1"));
+    }
+    REQUIRE(PipelineOption(true, nullptr));
+    REQUIRE_FALSE(PipelineOption(true, "0"));
+    REQUIRE_FALSE(PipelineOption(false, nullptr));
+    REQUIRE(PipelineOption(false, "1"));
+}
+
+TEST_CASE("Only independent no-op macro paths can leave unused grid arguments",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.consumed = 1;
+    REQUIRE(CanLeaveArguments(run, 4, true, false));
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, false, false));
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, true));
+    REQUIRE_FALSE(CanLeaveArguments(run, 1, true, false));
+    REQUIRE_FALSE(CanLeaveArguments(run, 0, true, false));
+    run.emits.push_back({0x107, 0, false});
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, false));
+    run.emits.clear();
+    run.data_ram.push_back({13, 1, false});
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, false));
+    run.data_ram.clear();
+    run.status = TaggedRun::Outcome::Escaped;
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, false));
+    run.status = TaggedRun::Outcome::Failed;
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, false));
+}
+
+TEST_CASE("After launch only concrete overwrites retire deferred grid words",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Origin origin{};
+    origin.addresses = {40, 41, 42};
+    DeferredRegisters pending;
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.data_ram = {{41, 22, false}, {44, 8, false}};
+    REQUIRE(CanRunAfterLaunch(run, false, 7));
+    REQUIRE_FALSE(CanRunAfterLaunch(run, true, 7));
+    pending.RetireStores(origin, run);
+    REQUIRE(pending.ram_mask == 5);
+    run.data_ram = {{40, 2, false}, {42, 4, false}};
+    pending.RetireStores(origin, run);
+    REQUIRE(pending.ram_mask == 0);
+    run.emits = {{0xd4, 6, false}, {0x107, 0, false}};
+    REQUIRE_FALSE(CanRunAfterLaunch(run, false, 7));
+    REQUIRE(CanRunAfterLaunch(run, false, 1));
+    run.emits.push_back({0xd5, 2, false});
+    REQUIRE_FALSE(CanRunAfterLaunch(run, false, 3));
+    run.emits[0].tagged = true;
+    REQUIRE_FALSE(CanRunAfterLaunch(run, false, 1));
+    pending.dimensions = std::make_shared<Handoff>();
+    pending.dimensions->resolve = [] { return Tegra::ResidentGrid::Result{{8, 4, 2}, 7}; };
+    pending.WriteDimension(0xd5);
+    REQUIRE_FALSE(pending.Pending(0xd5));
+    std::array<u32, 0x1000> registers{};
+    registers[0xd5] = 55;
+    pending.Restore(registers);
+    REQUIRE(registers[0xd4] == 8);
+    REQUIRE(registers[0xd5] == 55);
+    REQUIRE(registers[0xd6] == 2);
+    pending.WriteDimension(0xd4);
+    pending.WriteDimension(0xd6);
+    REQUIRE_FALSE(pending.dimensions);
+}
+
+TEST_CASE("Only a complete independent grid overwrite can retire pending RAM",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Origin first{};
+    first.addresses = {40, 41, 42};
+    auto next = first;
+    REQUIRE(CanReplace(first, next, false));
+    REQUIRE_FALSE(CanReplace(first, next, true));
+    next.addresses[2] = 43;
+    REQUIRE_FALSE(CanReplace(first, next, false));
+}
+
+TEST_CASE("Deferred compute registers retain separate upload and launch generations",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    DeferredRegisters pending;
+    pending.dimensions = std::make_shared<Handoff>();
+    pending.dimensions->resolve = [] { return Tegra::ResidentGrid::Result{{16, 4, 1}, 1}; };
+    pending.upload = std::make_shared<Handoff>();
+    pending.upload->resolve = [] { return Tegra::ResidentGrid::Result{{32, 8, 2}, 2}; };
+    pending.axis = 1;
+    REQUIRE(pending.Pending(0xd4));
+    REQUIRE(pending.Pending(0xd6));
+    REQUIRE_FALSE(pending.Pending(0xd7));
+    REQUIRE(pending.Pending(0x6d));
+    std::array<u32, 0x1000> registers{};
+    pending.Restore(registers);
+    REQUIRE(registers[0xd4] == 16);
+    REQUIRE(registers[0xd5] == 4);
+    REQUIRE(registers[0xd6] == 1);
+    REQUIRE(registers[0x6d] == 8);
+    pending.upload.reset();
+    registers[0x6d] = 123;
+    pending.Restore(registers);
+    REQUIRE_FALSE(pending.Pending(0x6d));
+    REQUIRE(registers[0x6d] == 123);
+}
+
+TEST_CASE("Front and owner share one concrete grid snapshot", "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Handoff handoff;
+    std::atomic<unsigned> calls{};
+    handoff.resolve = [&] {
+        ++calls;
+        return Tegra::ResidentGrid::Result{{23, 5, 1}, 42};
+    };
+    Tegra::ResidentGrid::Result back{};
+    std::thread owner{[&] { back = handoff.Get(); }};
+    const auto front = handoff.Get();
+    owner.join();
+    REQUIRE(calls.load() == 1);
+    REQUIRE(front.ticket == 42);
+    REQUIRE(back.ticket == front.ticket);
+    REQUIRE(back.words == front.words);
+    REQUIRE_FALSE(handoff.resolve);
 }
 
 TEST_CASE("Grid predictions expire on writes and are consumed once", "[video_core][fused]") {

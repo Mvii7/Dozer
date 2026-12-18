@@ -78,7 +78,8 @@ public:
 
     YUZU_NO_INLINE void NoteUploadMethod(VideoCommon::GpuSplit& split,
                                          const MemoryManager& memory_manager, const void* engine,
-                                         u32 method, u32 argument, bool is_last_call = true) {
+                                         u32 method, u32 argument, bool is_last_call = true,
+                                         bool unknown = false) {
         if (method < 0x60 || method > 0x6d || !UploadOverlayEnabled()) {
             return;
         }
@@ -105,7 +106,7 @@ public:
             cursor.staging_offset = 0;
             return;
         case 0x6d:
-            StageSingleUploadWord(split, memory_manager, cursor, argument, is_last_call);
+            StageSingleUploadWord(split, memory_manager, cursor, argument, is_last_call, unknown);
             return;
         default:
             return;
@@ -567,7 +568,7 @@ private:
     }
 
     void StageSingleUploadWord(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
-                               UploadCursor& cursor, u32 word, bool is_last_call) {
+                               UploadCursor& cursor, u32 word, bool is_last_call, bool unknown) {
         if (!cursor.linear || cursor.write_offset >= cursor.copy_size) {
             return;
         }
@@ -580,6 +581,7 @@ private:
                 ((GPUVAddr{cursor.dest_high} << 32) | cursor.dest_low) + cursor.write_offset;
         }
         cursor.write_offset += bytes;
+        cursor.staging_overflow |= unknown;
         if (!cursor.staging_overflow) {
             if (cursor.staging.size() + bytes <= MaxBufferedUploadBytes) {
                 const std::size_t prev = cursor.staging.size();

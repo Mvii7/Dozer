@@ -18,7 +18,7 @@
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "video_core/dirty_flags.h"
-#include "video_core/engines/maxwell_3d.h"
+#include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/nx2_reg_replica.h"
 #include "video_core/gpu.h"
@@ -1120,8 +1120,8 @@ namespace {
 // without a join.
 bool CondPostEnabled() {
     static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_COND_POST");
-        const bool on = value != nullptr && value[0] == '1';
+        namespace Stages = VideoCommon::Nx2Stages;
+        const bool on = Stages::PipelineOption(Stages::Get().fused, std::getenv("EDEN_NX2_COND_POST"));
         if (on) {
             LOG_INFO(HW_GPU, "Render enable without memory reads: no join (EDEN_NX2_COND_POST=1)");
         }
@@ -2207,6 +2207,9 @@ void Maxwell3D::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuSplit
 void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split,
                               FrontState& fs) {
 #ifdef ARCHITECTURE_x86_64
+    if (grid_owner) {
+        grid_owner->ResolveFrontGrid("3D macro", fs.executing_macro, true);
+    }
     const u32 method = fs.executing_macro;
     fs.executing_macro = 0;
     auto& engine = GetNativeMacroEngine();
@@ -2591,6 +2594,9 @@ void Maxwell3D::FrontDmaRead(VideoCommon::GpuSplit& split, FrontState& fs, u32 m
     const auto cond_start = fs.cond_call ? std::chrono::steady_clock::now()
                                          : std::chrono::steady_clock::time_point{};
     const GPUVAddr source = (GPUVAddr{fs.regs[0x154] & 0x1ffffff} << 32) | fs.regs[0x155];
+    if (grid_owner && method != 0x158) {
+        grid_owner->ResolveFrontGrid("3D DMA", method, true);
+    }
     const u32 ram = fs.regs[0x156];
     const u32 words = std::min<u32>(count, 0x1000);
     const size_t read_bytes = size_t{words} * sizeof(u32);

@@ -9,6 +9,7 @@
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
 #include "common/settings.h"
+#include "video_core/nx2_stages.h"
 
 // EDEN_NX2_ASYNC_READBACK (after Lichii's read-back): a guest CPU read of GPU-written buffer
 // memory (GPU::OnCPURead) has the GPU thread record the copies and submit them without waiting
@@ -93,7 +94,7 @@ namespace VideoCommon::Nx2AsyncReadback {
 [[nodiscard]] inline bool FusedPrefetch() noexcept {
     static const bool enabled = [] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_FUSED_PREFETCH");
-        return value && value[0] == '1' && ListPrefetch();
+        return Nx2Stages::PipelineOption(Nx2Stages::Get().fused, value) && ListPrefetch();
     }();
     return enabled;
 }
@@ -101,7 +102,21 @@ namespace VideoCommon::Nx2AsyncReadback {
 [[nodiscard]] inline bool ResidentGrid() noexcept {
     static const bool enabled = [] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_RESIDENT");
-        return value && value[0] == '1';
+        return Nx2Stages::PipelineOption(Nx2Stages::Get().fused, value);
+    }();
+    return enabled;
+}
+
+[[nodiscard]] inline bool GridHandoff() noexcept {
+    static const bool enabled = ResidentGrid() && Nx2Stages::Get().fused &&
+                                EnvOn("EDEN_NX2_GRID_HANDOFF");
+    return enabled;
+}
+
+[[nodiscard]] inline bool GridUniform() noexcept {
+    static const bool enabled = [] {
+        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_CB");
+        return Nx2Stages::PipelineOption(GridHandoff(), value) && ResidentGrid();
     }();
     return enabled;
 }

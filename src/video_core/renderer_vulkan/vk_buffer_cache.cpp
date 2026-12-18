@@ -16,6 +16,7 @@
 
 #include "common/logging.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
+#include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
@@ -1139,6 +1140,40 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
                                        vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, WRITE_BARRIER);
             }
         });
+}
+
+bool BufferCacheRuntime::BindGridUniform(DAddr address, u32 size,
+                                         Tegra::MaxwellDeviceMemoryManager& memory) {
+    constexpr u32 bytes = VideoCommon::GridPredictions::Bytes;
+    const auto& grid = grid_uniform;
+    if (!grid.source || size < bytes || grid.address < address ||
+        grid.address - address > size - bytes || ((grid.address - address) & 3) ||
+        target.list != nullptr) {
+        return false;
+    }
+    // A later upload or CPU store may have superseded the original dispatch parameters.
+    std::array<u8, bytes> current{};
+    memory.ReadBlockUnsafe(grid.address, current.data(), bytes);
+    if (std::memcmp(current.data(), grid.source->mapped_span.data(), bytes) != 0) {
+        return false;
+    }
+    const u32 prefix = static_cast<u32>(grid.address - address);
+    const u32 suffix = prefix + bytes;
+    const StagingBufferRef dst = RequestStaging(size, MemoryUsage::Upload);
+    if (prefix) {
+        memory.ReadBlockUnsafe(address, dst.mapped_span.data(), prefix);
+    }
+    if (suffix < size) {
+        memory.ReadBlockUnsafe(address + suffix, dst.mapped_span.data() + suffix, size - suffix);
+    }
+    const std::array copies{VideoCommon::BufferCopy{grid.source->offset, dst.offset + prefix, bytes}};
+    CopyBuffer(dst.buffer, grid.source->buffer, copies, true);
+    *grid.retire = scheduler.CurrentTick();
+    descriptor_queue->AddBuffer(dst.buffer, dst.device_address, static_cast<u32>(dst.offset), size);
+    if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+        ++VideoCommon::Nx2Profile::t_data.grid_patched;
+    }
+    return true;
 }
 
 void BufferCacheRuntime::PreCopyBarrier() {
