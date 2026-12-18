@@ -611,10 +611,17 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
         if (resolved.IsImmediate() || resolved.InstRecursive() != inst) {
             return BuildHandleProgram(resolved, code, budget, block);
         }
+        // An incoming value that is the Phi itself (a loop leaving it unchanged) adds nothing,
+        // and neither does an undefined one.
+        const auto adds_nothing = [&](size_t arg) {
+            const IR::Value incoming{inst->Arg(arg)};
+            return !incoming.IsImmediate() && (incoming.InstRecursive() == inst ||
+                                               IsUndefined(incoming.InstRecursive()->GetOpcode()));
+        };
         std::optional<size_t> chosen;
         for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
             const IR::Value incoming{inst->Arg(arg)};
-            if (!incoming.IsImmediate() && IsUndefined(incoming.InstRecursive()->GetOpcode())) {
+            if (adds_nothing(arg)) {
                 continue;
             }
             IR::Value probe{incoming};
@@ -634,13 +641,18 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
             return true;
         }
         for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
-            const IR::Value incoming{inst->Arg(arg)};
-            if (arg == chosen || (!incoming.IsImmediate() && IsUndefined(incoming.InstRecursive()->GetOpcode()))) {
+            if (arg == chosen || adds_nothing(arg)) {
                 continue;
             }
             if (build(arg)) {
                 return true;
             }
+        }
+        if (!chosen) {
+            // Only undefined values and itself: undefined, taken as zero like UndefU32.
+            emit(Op::Immediate);
+            code.push_back(0);
+            return true;
         }
         return false;
     }
