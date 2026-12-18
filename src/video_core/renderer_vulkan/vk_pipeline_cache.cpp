@@ -729,6 +729,16 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
         .max_user_clip_distances = device.GetMaxUserClipDistances()
     };
+    if (device.IsExtMeshShaderSupported()) {
+        const auto& mesh{device.GetMeshShaderProperties()};
+        profile.max_mesh_output_vertices = mesh.maxMeshOutputVertices;
+        profile.max_mesh_output_primitives = mesh.maxMeshOutputPrimitives;
+        profile.max_mesh_shared_memory_size = mesh.maxMeshSharedMemorySize;
+        profile.max_task_payload_size = mesh.maxTaskPayloadSize;
+        // Mesh tasks are emitted as (count, 1, 1).
+        profile.max_mesh_work_group_count =
+            (std::min)(mesh.maxMeshWorkGroupCount[0], mesh.maxMeshWorkGroupTotalCount);
+    }
 
     host_info = Shader::HostTranslateInfo{
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
