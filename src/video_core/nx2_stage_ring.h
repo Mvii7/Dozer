@@ -544,6 +544,7 @@ struct StageOptions {
     void (*set_role)(u8){};
     void (*wake_producer)(){};
     u32 verify_every{1};
+    bool direct_cb{true};
 };
 
 /// The switches' values (null: unset). Anything but 1, 2 or 3 leaves the stages off.
@@ -801,6 +802,9 @@ public:
     /// StageCbWrite (one IsLightSameWrite, SAME_SKIP decision). Else new records, as many as
     /// `count` needs (MaxCbDataCount each, in order; K9).
     void PostCbData(u64 address, const u32* data, u32 count) {
+        if (options.fused && options.direct_cb && TryFusedCb(address, data, count)) {
+            return;
+        }
         LinkB& link = *to_b;
         if (!options.fused && link.last_kind == RecordKind::CbData && link.cb_end == address &&
             !link.ring.Published(link.last_start) && handler.PendingDeltas() == 0) {
@@ -1201,6 +1205,39 @@ private:
             mark_held = false;
             handler.Mark(StageIdC, held_mark, held_caught_up);
         }
+    }
+
+    // Fused AB borrows the payload only for this call. Capture directly into B's pending
+    // deltas for C. Leave overflow to the record path, which flushes the older deltas first.
+    bool TryFusedCb(u64 address, const u32* data, u32 count) {
+        if (a_in_join) [[unlikely]] {
+            Detail::RecordInJoin();
+        }
+        const u32 words = handler.PendingDeltas();
+        if (words > MaxDeltaWords - passed_count) [[unlikely]] {
+            return false;
+        }
+        u64* const pending = passed.data() + passed_count;
+        if (words != 0) {
+            handler.TakeDeltas(pending, words);
+        }
+        options.set_role(StageIdB);
+        if (words != 0) {
+            handler.Apply(StageIdB, pending, words);
+            passed_count += words;
+        }
+        // Preserve the write boundaries and park points of EndB, including pool joins
+        // inside CbData. Only actual records participate in sequence numbering.
+        do {
+            const u32 part = (std::min)(count, MaxCbDataCount);
+            handler.CbData(StageIdB, address, data, part);
+            ServeRequest<true>(b);
+            count -= part;
+            address += u64{part} * sizeof(u32);
+            data += part;
+        } while (count != 0);
+        options.set_role(StageIdA);
+        return true;
     }
 
     /// B: the deltas it ran that C has not got, at most one header's (MaxDeltaWords) before they

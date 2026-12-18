@@ -91,6 +91,8 @@ struct FakeHandler {
     std::atomic<u32> parks{};
     /// Bytes written to each stage's ring (by its one producer).
     std::array<size_t, 3> wrote{};
+    const u32* cb_source{};
+    bool borrowed_cb{};
     /// Called by Mark (the last stage), if set.
     void (*on_mark)(u64 position){};
     /// Called by Verify, if set.
@@ -120,6 +122,7 @@ struct FakeHandler {
         logs[stage].target = primary;
     }
     void CbData(u8 stage, u64 address, const u32* data, u32 count) {
+        borrowed_cb = data == cb_source;
         logs[stage].cb.push_back({address, std::vector<u32>(data, data + count)});
     }
     void ExecA(u64 position, u64 words) {
@@ -989,6 +992,57 @@ TEST_CASE("Fused retirement includes unpublished C records", "[video_core][fused
     REQUIRE(g_ran_c.front() == 99);
     pipe.Stop();
     REQUIRE_FALSE(pipe.FusedRetired());
+}
+
+TEST_CASE("Nx2StagePipeline: fused CB writes preserve splits and delta order across overflow",
+          "[video_core][fused]") {
+    Watchdog watchdog{"fused CB writes"};
+    for (const bool direct : {true, false}) {
+        FakeHandler handler;
+        StagePipeline<FakeHandler> pipe{handler};
+        g_failures = 0;
+        static u8 role;
+        role = StageIdA;
+        StageOptions options{.mode = 1,
+                             .cut_c = true,
+                             .check = true,
+                             .fused = true,
+                             .set_role = [](u8 stage) { role = stage; },
+                             .wake_producer = [] {},
+                             .direct_cb = direct};
+        REQUIRE(pipe.Start(options));
+        constexpr u32 Max = StagePipeline<FakeHandler>::MaxCbDataCount;
+        std::vector<u32> data(Max + 1, 7);
+        data.back() = 9;
+        handler.cb_source = data.data();
+        handler.capture.assign(MaxDeltaWords, 11);
+        pipe.PostCbData(0x1000, data.data(), 1);
+        REQUIRE(handler.borrowed_cb == direct);
+        REQUIRE(role == StageIdA);
+        handler.capture.push_back(12);
+        pipe.PostCbData(0x1004, data.data(), 1);
+        REQUIRE_FALSE(handler.borrowed_cb);
+        handler.capture.push_back(13);
+        handler.cb_source = data.data() + Max;
+        pipe.PostCbData(0x2000, data.data(), Max + 1);
+        REQUIRE(handler.borrowed_cb == direct);
+        REQUIRE(role == StageIdA);
+        pipe.JoinAEnd(pipe.JoinABegin());
+        pipe.Stop();
+
+        const auto& cb = handler.logs[StageIdB].cb;
+        REQUIRE(cb.size() == 4);
+        REQUIRE(cb[2].data.size() == Max);
+        REQUIRE(cb[3].address == 0x2000 + u64{Max} * 4);
+        REQUIRE(cb[3].data == std::vector<u32>{9});
+        std::vector<u64> expected(MaxDeltaWords, 11);
+        expected.push_back(12);
+        expected.push_back(13);
+        REQUIRE(handler.logs[StageIdB].deltas == expected);
+        REQUIRE(handler.logs[StageIdC].deltas == expected);
+        REQUIRE(handler.bad_sequences == 0);
+        REQUIRE(g_failures == 0);
+    }
 }
 
 TEST_CASE("Nx2StagePipeline: fused buffer work is inline and only C retires marks",
