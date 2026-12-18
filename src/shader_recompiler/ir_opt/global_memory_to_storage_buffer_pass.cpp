@@ -6,8 +6,10 @@
 
 #include <deque>
 #include <optional>
+#include <span>
 #include <unordered_map>
 #include <unordered_set>
+#include <vector>
 
 #include <boost/container/flat_set.hpp>
 #include <boost/container/small_vector.hpp>
@@ -851,6 +853,117 @@ void Replace(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
         throw InvalidArgument("Invalid global memory opcode {}", inst.GetOpcode());
     }
 }
+
+/// An indirect storage buffer's base pointer as a value the access can use. The base can be
+/// loaded in a branch the access is not dominated by, when the address reaches it through a phi
+/// (an address chosen in one `if` and read in another on the same condition): used as it is, the
+/// SPIR-V breaks dominance and the driver's result is undefined. It is then carried to the access
+/// by phis, undefined on the paths that don't pass its definition.
+class DominatingBase {
+public:
+    explicit DominatingBase(IR::Program& program_) : program{program_} {}
+
+    IR::Value At(const IR::Value& base, IR::Block& access_block) {
+        if (base.IsImmediate()) {
+            return base;
+        }
+        IR::Inst* const base_inst{base.InstRecursive()};
+        IR::Block* const base_block{BlockOf(base_inst)};
+        if (!base_block || base_block == &access_block) {
+            return base;
+        }
+        def_block = base_block;
+        def_value = IR::Value{base_inst};
+        values.clear();
+        dominated.clear();
+        return Read(&access_block);
+    }
+
+private:
+    IR::Block* BlockOf(const IR::Inst* inst) {
+        if (inst_blocks.empty()) {
+            for (IR::Block* const block : program.blocks) {
+                for (const IR::Inst& block_inst : block->Instructions()) {
+                    inst_blocks.emplace(&block_inst, block);
+                }
+            }
+        }
+        const auto it{inst_blocks.find(inst)};
+        return it != inst_blocks.end() ? it->second : nullptr;
+    }
+
+    /// Whether every path from the entry to `block` passes the base's block
+    bool Dominated(IR::Block* block) {
+        if (const auto it{dominated.find(block)}; it != dominated.end()) {
+            return it->second;
+        }
+        bool result{true};
+        std::unordered_set<IR::Block*> visited{block};
+        std::vector<IR::Block*> pending{block};
+        while (result && !pending.empty()) {
+            IR::Block* const current{pending.back()};
+            pending.pop_back();
+            if (current == def_block) {
+                continue;
+            }
+            const std::span preds{current->ImmPredecessors()};
+            if (preds.empty()) {
+                result = false;
+                break;
+            }
+            for (IR::Block* const pred : preds) {
+                if (visited.insert(pred).second) {
+                    pending.push_back(pred);
+                }
+            }
+        }
+        dominated.emplace(block, result);
+        return result;
+    }
+
+    IR::Value Undef() {
+        if (!undef) {
+            IR::Block* const entry{program.blocks.front()};
+            undef = IR::Value{&*entry->PrependNewInst(entry->begin(), IR::Opcode::UndefU32)};
+        }
+        return *undef;
+    }
+
+    /// The base at the end of `block` (at its start for the access block, which is not the
+    /// base's): the base where its block dominates, else a phi of the predecessors' values
+    IR::Value Read(IR::Block* block) {
+        if (const auto it{values.find(block)}; it != values.end()) {
+            return it->second;
+        }
+        if (Dominated(block)) {
+            return def_value;
+        }
+        const std::span preds{block->ImmPredecessors()};
+        if (preds.empty()) {
+            return Undef();
+        }
+        if (preds.size() == 1) {
+            const IR::Value value{Read(preds.front())};
+            values.emplace(block, value);
+            return value;
+        }
+        IR::Inst* const phi{&*block->PrependNewInst(block->begin(), IR::Opcode::Phi)};
+        phi->SetFlags(IR::Type::U32);
+        values.emplace(block, IR::Value{phi});
+        for (IR::Block* const pred : preds) {
+            phi->AddPhiOperand(pred, Read(pred));
+        }
+        return IR::Value{phi};
+    }
+
+    IR::Program& program;
+    std::unordered_map<const IR::Inst*, IR::Block*> inst_blocks;
+    std::unordered_map<IR::Block*, IR::Value> values;
+    std::unordered_map<IR::Block*, bool> dominated;
+    std::optional<IR::Value> undef;
+    IR::Block* def_block{};
+    IR::Value def_value{};
+};
 } // Anonymous namespace
 
 /// Replaces a load whose address sums several pointers with a load from each of their buffers,
@@ -940,6 +1053,7 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
             .indirect_offset2 = storage_buffer.indirect2,
         });
     }
+    DominatingBase dominating_base{program};
     for (const StorageInst& storage_inst : info.to_replace) {
         const StorageBufferAddr storage_buffer{storage_inst.storage_buffer};
         const auto it{info.set.find(storage_inst.storage_buffer)};
@@ -951,9 +1065,11 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
                               u32(host_info.min_ssbo_alignment));
             continue;
         }
-        const IR::U32 offset{
-            StorageOffset(*block, *inst, storage_buffer, u32(host_info.min_ssbo_alignment),
-                          storage_inst.indirect_base)};
+        const IR::Value indirect_base{storage_buffer.indirect != ~0U
+                                          ? dominating_base.At(storage_inst.indirect_base, *block)
+                                          : storage_inst.indirect_base};
+        const IR::U32 offset{StorageOffset(*block, *inst, storage_buffer,
+                                           u32(host_info.min_ssbo_alignment), indirect_base)};
         Replace(*block, *inst, index, offset);
     }
 }
