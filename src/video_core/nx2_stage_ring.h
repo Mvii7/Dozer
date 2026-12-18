@@ -545,6 +545,8 @@ struct StageOptions {
     void (*wake_producer)(){};
     u32 verify_every{1};
     bool direct_cb{true};
+    bool direct_calls{true};
+    bool join_deltas{true};
 };
 
 /// The switches' values (null: unset). Anything but 1, 2 or 3 leaves the stages off.
@@ -795,6 +797,19 @@ public:
         to_c->ring.Publish();
     }
 
+    // Borrow the caller's state only until the callback returns. A failed attempt
+    // leaves the capture untouched for the ordinary record path.
+    template <typename Op>
+    bool TryRunB(Op&& op) {
+        if (!options.fused || !options.direct_calls || !BeginFused()) {
+            return false;
+        }
+        op();
+        ServeRequest<true>(b);
+        options.set_role(StageIdA);
+        return true;
+    }
+
     /// A: constant buffer data for ring 2 (CbData: [address][bytes][data]). Joins the CbData
     /// record just before when it is the last one written, not published yet, ends at `address`,
     /// A's capture holds no delta (K6: a register written between the two writes applies before
@@ -904,23 +919,26 @@ public:
     }
 
     /// B (cut c), outside a packet, holding no cache lock: C runs everything B sent before and
-    /// parks; `op` runs on B; C goes on. The deltas B has not passed on yet go to C first (a
-    /// record of their own; its waits there serve no park), so C's replica is where B's is. A
+    /// parks; `op` runs on B; C goes on. C takes pending deltas before acknowledging the
+    /// join, either directly from fused AB or in an earlier record. A
     /// flag, not a record (K3): C answers at a park point once it ran up to the join's target
     /// (in its ParkB wait too, running ring 3 on to there). This wait is no park point. Without
-    /// cut c `op` runs at once.
+    /// cut c `op` runs at once. Returns whether C borrowed a delta batch.
     template <typename Op>
-    void JoinFromB(Op&& op) {
+    bool JoinFromB(Op&& op) {
         if (!to_c) {
             op();
-            return;
+            return false;
         }
-        if (passed_count != 0) {
+        const bool borrow = options.fused && options.join_deltas && passed_count != 0;
+        if (!borrow && passed_count != 0) {
             FlushPassed();
         }
-        const u32 id = AskJoin();
+        const u32 id = AskJoin(borrow ? passed_count : 0);
+        passed_count = 0;
         op();
         EndJoin(id);
+        return borrow;
     }
 
     /// B (cut c) inside a packet, holding the buffer cache mutex (K3 (a), R2 F6): as JoinFromB,
@@ -1107,6 +1125,11 @@ private:
     void ServeJoin(u64 read) {
         const u32 id = join_request.load(std::memory_order_acquire);
         join_served = id;
+        // B cannot reuse passed until the ack. C has consumed every older record,
+        // including any target switch, before applying this final batch.
+        if (join_words != 0) {
+            handler.Apply(StageIdC, passed.data(), join_words);
+        }
         join_read.store(read, std::memory_order_relaxed);
         if (options.check) {
             SignalWatched(join_ack, id, join_watch);
@@ -1117,11 +1140,12 @@ private:
     }
 
     /// B: asks C to run ring 3 up to everything B committed and park; returns once it did.
-    u32 AskJoin() {
+    u32 AskJoin(u32 words = 0) {
         LinkC& link = *to_c;
         link.ring.Publish();
         const u32 id = ++join_count;
         const u64 target = link.ring.WritePosition();
+        join_words = words;
         join_target.store(target, std::memory_order_relaxed);
         join_request.store(id, std::memory_order_seq_cst);
         // C may sleep waiting for ring 3's records, in its ParkB wait too.
@@ -1207,9 +1231,9 @@ private:
         }
     }
 
-    // Fused AB borrows the payload only for this call. Capture directly into B's pending
-    // deltas for C. Leave overflow to the record path, which flushes the older deltas first.
-    bool TryFusedCb(u64 address, const u32* data, u32 count) {
+    // Capture directly into B's pending deltas for C. Leave overflow to the
+    // record path, which flushes the older deltas first.
+    bool BeginFused() {
         if (a_in_join) [[unlikely]] {
             Detail::RecordInJoin();
         }
@@ -1225,6 +1249,13 @@ private:
         if (words != 0) {
             handler.Apply(StageIdB, pending, words);
             passed_count += words;
+        }
+        return true;
+    }
+
+    bool TryFusedCb(u64 address, const u32* data, u32 count) {
+        if (!BeginFused()) {
+            return false;
         }
         // Preserve the write boundaries and park points of EndB, including pool joins
         // inside CbData. Only actual records participate in sequence numbering.
@@ -1572,6 +1603,7 @@ private:
     // read position, join_read), B releases.
     alignas(64) std::atomic<u32> join_request{};
     std::atomic<u64> join_target{};
+    u32 join_words{}; ///< Published by join_request, read before join_ack. Zero for locked joins.
     alignas(64) std::atomic<u32> join_ack{};
     std::atomic<u64> join_read{};
     alignas(64) std::atomic<u32> join_release{};

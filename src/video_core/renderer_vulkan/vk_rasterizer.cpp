@@ -4970,7 +4970,7 @@ Tegra::Engines::Maxwell3D& RasterizerVulkan::EngineB() {
 }
 
 template <typename Func>
-void RasterizerVulkan::JoinB(Func&& func) {
+void RasterizerVulkan::JoinB(Func&& func, std::source_location site) {
     // What B has for C goes first: C runs it before it parks.
     FlushStageCWork();
     VideoCommon::Nx2Stages::JoinFromB([&] {
@@ -4984,7 +4984,7 @@ void RasterizerVulkan::JoinB(Func&& func) {
                 return !query_cache.HoldsQueries(begin, end - begin);
             });
         }
-    });
+    }, site);
     // C ran everything B sent before.
     stage_pools.Clear();
     stage_query_writes.Clear();

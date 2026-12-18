@@ -3354,6 +3354,8 @@ public:
     /// StageWriteSide writes them (after StageSideWords) and notes them sent.
     u32 StageSideWords();
     void StageWriteSide(u64* out);
+    /// Fused AB: transfer the changed parts selected by StageSideWords directly to B.
+    void StageTransferSide(Maxwell3D& replica, bool check);
     /// Replica: applies a side state (light.rebound ORed in, S2; =2 checks the light changes).
     void StageApplySide(const u64* words, u32 count);
     /// Primary, =2 (VerifyReplica, K2): whether `replica` holds its registers and A's light

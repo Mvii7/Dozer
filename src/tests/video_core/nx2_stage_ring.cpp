@@ -994,6 +994,79 @@ TEST_CASE("Fused retirement includes unpublished C records", "[video_core][fused
     REQUIRE_FALSE(pipe.FusedRetired());
 }
 
+TEST_CASE("Nx2StagePipeline: fused calls and join deltas respect C order and locked joins",
+          "[video_core][fused]") {
+    Watchdog watchdog{"fused join deltas"};
+    for (const bool borrow : {false, true}) {
+        FakeHandler handler;
+        TestPipeline pipe{handler};
+        ResetGlobals(handler, pipe);
+        static u8 role;
+        role = StageIdA;
+        REQUIRE(pipe.Start(StageOptions{.mode = 1,
+                                        .cut_c = true,
+                                        .check = true,
+                                        .fused = true,
+                                        .set_role = [](u8 stage) { role = stage; },
+                                        .wake_producer = [] {},
+                                        .join_deltas = borrow}));
+        for (u64 n = 0; n < 256; ++n) {
+            pipe.BeginB(RecordKind::Target, 1)[0] = n + 1;
+            pipe.EndB();
+            handler.capture.push_back(n);
+            bool ordered = false;
+            bool locked_pending = false;
+            bool direct = false;
+            const size_t before = handler.wrote[StageIdC];
+            const bool ran = pipe.TryRunB([&] {
+                pipe.JoinFromBLocked([&] {
+                    locked_pending = handler.logs[StageIdC].deltas.size() == n;
+                });
+                direct = pipe.JoinFromB([&] {
+                    const auto& log = handler.logs[StageIdC];
+                    ordered = role == StageIdB && log.target == n + 1 &&
+                              log.deltas.size() == n + 1 && log.deltas.back() == n;
+                });
+            });
+            REQUIRE(ran);
+            REQUIRE(ordered);
+            REQUIRE(locked_pending);
+            REQUIRE(direct == borrow);
+            REQUIRE((handler.wrote[StageIdC] == before) == borrow);
+            REQUIRE(role == StageIdA);
+        }
+        PostMarkB(pipe, 42, true);
+        Drain(pipe);
+        pipe.Stop();
+        REQUIRE(handler.logs[StageIdC].deltas == handler.logs[StageIdB].deltas);
+        REQUIRE(handler.bad_sequences == 0);
+        REQUIRE(g_failures == 0);
+    }
+}
+
+TEST_CASE("Nx2StagePipeline: disabled direct calls leave capture for a record", "[video_core]") {
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    REQUIRE(pipe.Start(StageOptions{.mode = 1,
+                                    .cut_c = true,
+                                    .fused = true,
+                                    .set_role = [](u8) {},
+                                    .wake_producer = [] {},
+                                    .direct_calls = false}));
+    handler.capture.push_back(73);
+    bool ran = false;
+    REQUIRE_FALSE(pipe.TryRunB([&] { ran = true; }));
+    REQUIRE_FALSE(ran);
+    REQUIRE(handler.capture.size() == 1);
+    PostCallB(pipe, &RanOnB, 42);
+    Drain(pipe);
+    pipe.Stop();
+    REQUIRE(handler.logs[StageIdC].deltas == std::vector<u64>{73});
+    REQUIRE(g_ran_b == std::vector<u64>{42});
+    REQUIRE(g_failures == 0);
+}
+
 TEST_CASE("Nx2StagePipeline: fused CB writes preserve splits and delta order across overflow",
           "[video_core][fused]") {
     Watchdog watchdog{"fused CB writes"};

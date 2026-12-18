@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #ifdef _WIN32
@@ -212,7 +213,17 @@ std::atomic<bool> g_c_park_op{};
 
 /// g_join_diag's counts this second: B's joins (B's thread alone) and C's ParkBs (C adds, B
 /// takes them for the line).
+struct JoinSite {
+    std::source_location site;
+    u64 count{};
+    u64 wait_ns{};
+    u64 op_ns{};
+    u64 max_op_ns{};
+};
+
 struct JoinDiag {
+    std::array<JoinSite, 48> sites{};
+    u64 direct_batches{};
     u64 joins{};
     u64 locked{};      ///< JoinFromBLocked's of them
     u64 wait_ns{};     ///< B asked until C parked (the op began)
@@ -233,14 +244,28 @@ u64 DiagNowNs() {
 }
 
 /// B after a join it asked for at `asked`, its op begun at `entered` (C parked).
-void NoteJoinB(u64 asked, u64 entered, bool locked) {
+void NoteJoinB(u64 asked, u64 entered, bool locked, std::source_location site) {
     JoinDiag& d = g_join_stats;
     const u64 wait = entered - asked;
     ++d.joins;
     d.locked += locked ? 1 : 0;
     d.wait_ns += wait;
     d.wait_max_ns = (std::max)(d.wait_max_ns, wait);
-    d.op_ns += DiagNowNs() - entered;
+    const u64 elapsed = DiagNowNs() - entered;
+    d.op_ns += elapsed;
+    for (auto& entry : d.sites) {
+        if (!entry.count) {
+            entry.site = site;
+        } else if (entry.site.line() != site.line() ||
+                   std::string_view{entry.site.file_name()} != site.file_name()) {
+            continue;
+        }
+        ++entry.count;
+        entry.wait_ns += wait;
+        entry.op_ns += elapsed;
+        entry.max_op_ns = (std::max)(entry.max_op_ns, elapsed);
+        break;
+    }
 }
 
 /// C in a ParkB's op, `wait` after it asked.
@@ -291,6 +316,22 @@ void JoinDiagReport() {
              static_cast<double>(d.wait_max_ns) / 1e3, avg_us(d.op_ns, d.joins),
              static_cast<double>(d.wait_ns + d.op_ns) / 1e6, parks, per_frame(parks),
              avg_us(park_wait, parks), static_cast<double>(park_max) / 1e3);
+    std::string sites;
+    for (auto& entry : d.sites) {
+        if (!entry.count) {
+            break;
+        }
+        const std::string_view path{entry.site.file_name()};
+        const auto file = path.substr(path.find_last_of("/\\") + 1);
+        sites += fmt::format(" | {}:{} {} wait {:.2f} ms op {:.2f} ms max {:.0f} us",
+                             file, entry.site.line(), entry.count,
+                             static_cast<double>(entry.wait_ns) / 1e6,
+                             static_cast<double>(entry.op_ns) / 1e6,
+                             static_cast<double>(entry.max_op_ns) / 1e3);
+        entry = {};
+    }
+    LOG_INFO(HW_GPU, "nx2 B join sites: {} direct delta batches{}", d.direct_batches, sites);
+    d.direct_batches = 0;
     d.joins = d.locked = d.wait_ns = d.wait_max_ns = d.op_ns = 0;
     d.second_start_ns = now;
     d.second_presents = presents;
@@ -469,8 +510,16 @@ void Publish(Ring ring) {
     }
 }
 
+bool TryRunB(FunctionRef op) {
+    CheckRecord(0);
+    return g_pipeline.TryRunB(op);
+}
+
 void Forward(Ring ring, Ring1Thunk thunk, const u64* payload, u32 payload_words) {
     CheckRecord(payload_words);
+    if (ring == Ring::ToB && g_pipeline.TryRunB([&] { thunk(payload); })) {
+        return;
+    }
     u64* const body = BeginRecord(ring, RecordKind::Forward, 1 + payload_words);
     body[0] = reinterpret_cast<u64>(thunk);
     std::memcpy(body + 1, payload, size_t{payload_words} * sizeof(u64));
@@ -577,7 +626,7 @@ void JoinFromA(JoinReason reason, FunctionRef op) {
     g_pipeline.JoinAEnd(join);
 }
 
-void JoinFromB(FunctionRef op) {
+void JoinFromB(FunctionRef op, std::source_location site) {
     // Nested: B inside a join's op is the record owner with C parked already.
     if (!Active() || !OnStage(Stage::B) || !g_pipeline.Options().cut_c ||
         g_owner.load(std::memory_order_relaxed) == StageIdB) {
@@ -587,7 +636,7 @@ void JoinFromB(FunctionRef op) {
     Nx2Profile::Add(Counter::JoinsB, 1);
     const u64 asked = g_join_diag ? DiagNowNs() : 0;
     u64 entered = 0;
-    g_pipeline.JoinFromB([&] {
+    const bool borrowed = g_pipeline.JoinFromB([&] {
         if (g_join_diag) {
             entered = DiagNowNs();
         }
@@ -599,11 +648,12 @@ void JoinFromB(FunctionRef op) {
         g_owner.store(g_default_owner, std::memory_order_release);
     });
     if (g_join_diag) {
-        NoteJoinB(asked, entered, false);
+        NoteJoinB(asked, entered, false, site);
+        g_join_stats.direct_batches += borrowed ? 1 : 0;
     }
 }
 
-void JoinFromBLocked(FunctionRef op) {
+void JoinFromBLocked(FunctionRef op, std::source_location site) {
     if (!Active() || !OnStage(Stage::B) || !g_pipeline.Options().cut_c ||
         g_owner.load(std::memory_order_relaxed) == StageIdB) {
         op();
@@ -629,7 +679,7 @@ void JoinFromBLocked(FunctionRef op) {
     });
     t_locked_join = false;
     if (g_join_diag) {
-        NoteJoinB(asked, entered, true);
+        NoteJoinB(asked, entered, true, site);
     }
 }
 
@@ -750,6 +800,8 @@ void Start(Core::System& system) {
         .wake_producer = [] { GpuSplit::Get().WakeFusedProducer(); },
         .verify_every = config.verify_every,
         .direct_cb = PipelineOption(config.fused, std::getenv("EDEN_NX2_FUSED_CB_DIRECT")),
+        .direct_calls = PipelineOption(config.fused, std::getenv("EDEN_NX2_FUSED_CALLS")),
+        .join_deltas = PipelineOption(config.fused, std::getenv("EDEN_NX2_JOIN_DELTAS")),
     };
     g_default_owner = options.cut_c ? StageIdC : StageIdB;
     g_owner.store(g_default_owner, std::memory_order_relaxed);
@@ -762,6 +814,8 @@ void Start(Core::System& system) {
         return on("EDEN_NX2_PRESENT_DIAG") || on("EDEN_NX2_MODE_DIAG") ||
                (Get().fused && Nx2Profile::Enabled());
     }();
+    g_join_stats.sites = {};
+    g_join_stats.direct_batches = 0;
     g_join_stats.joins = g_join_stats.locked = g_join_stats.wait_ns = 0;
     g_join_stats.wait_max_ns = g_join_stats.op_ns = g_join_stats.second_start_ns = 0;
     g_join_stats.parks.store(0, std::memory_order_relaxed);
@@ -794,6 +848,10 @@ void Start(Core::System& system) {
              config.check ? ", STAGE_CHECK" : "",
              options.fused ? (options.direct_cb ? ", FUSED_CB_DIRECT=1" : ", FUSED_CB_DIRECT=0")
                            : "");
+    if (options.fused) {
+        LOG_INFO(HW_GPU, "GPU fused stages: FUSED_CALLS={}, JOIN_DELTAS={}",
+                 options.direct_calls ? 1 : 0, options.join_deltas ? 1 : 0);
+    }
     // K2 (cut c) runs B | C before T9 classifies the events that need both: a trial of the
     // plumbing, not for play or measuring. Once per process (Start runs again after a Stop).
     static std::atomic_flag cut_c_warned{};
