@@ -2139,6 +2139,16 @@ void RasterizerVulkan::DispatchCompute() {
             buffer_cache_runtime.Target().list == nullptr) {
             PrefetchGrids();
         }
+        namespace Stages = VideoCommon::Nx2Stages;
+        if (split_draws && VideoCommon::Nx2AsyncReadback::StagePrefetch() &&
+            buffer_cache_runtime.Staged() && Stages::InJoin() &&
+            Stages::OnStage(Stages::RecordOwner()) && buffer_cache_runtime.Target().list == nullptr &&
+            Settings::values.use_reactive_flushing.GetValue()) {
+            buffer_cache.PrefetchStageReads([&](DAddr page, u64 bytes) {
+                return !MayHoldGpuModifiedImages(page, bytes) &&
+                       !query_cache.HoldsQueries(page, bytes);
+            });
+        }
         if (VideoCommon::Nx2AsyncReadback::EarlyDownloads() || buffer_cache.ListDownloadDue()) {
             buffer_cache.NoteReadBackPoint(true);
         }
@@ -2774,8 +2784,17 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
         const s64 lock_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
         std::unique_lock lock{buffer_cache.mutex};
         if (stats) [[unlikely]] {
-            Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::BufferLockUs,
-                                     Common::Nx2Reactive::MicrosecondsSince(lock_ns));
+            const auto us = Common::Nx2Reactive::MicrosecondsSince(lock_ns);
+            Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::BufferLockUs, us);
+            namespace Rx = VideoCommon::Nx2AsyncReadback;
+            Rx::Add(Rx::g_stats.lock_calls, 1);
+            Rx::Add(Rx::g_stats.lock_us, us);
+            if (us >= 10) {
+                Rx::Add(Rx::g_stats.lock_10, 1);
+            }
+            if (us >= 100) {
+                Rx::Add(Rx::g_stats.lock_100, 1);
+            }
         }
         const bool sw_skip_copyback = buffer_cache.SkipFenceCopyBackForSwTraps();
         const bool newly_noted =
@@ -2838,6 +2857,14 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
             if (flush_buffer && !AsyncReadback::Verify()) {
                 in_flight_point =
                     buffer_cache.FindSubmittedReadDownload(page_start, page_end - page_start);
+            }
+            if (AsyncReadback::StagePrefetch() && buffer_cache_runtime.Staged() &&
+                page_end - page_start == Core::DEVICE_PAGESIZE) {
+                const bool covered = in_flight_point.has_value() ||
+                    (flush_buffer && AsyncReadback::Verify() &&
+                     buffer_cache.FindSubmittedReadDownload(page_start, Core::DEVICE_PAGESIZE)
+                         .has_value());
+                buffer_cache.ObserveStageRead(page_start, flush_buffer, covered);
             }
             if (sw_skip_copyback) {
                 if (flush_buffer) {

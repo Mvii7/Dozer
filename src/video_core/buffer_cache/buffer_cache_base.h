@@ -417,6 +417,7 @@ public:
     /// guest memory gets the value when the query cache writes it): read downloads taken before
     /// it no longer bring the newest bytes, nor are early-landed ones the GPU's any more.
     void OutdateReadDownloads(DAddr device_addr, u64 size) {
+        stage_predictions.Write(device_addr, size, false);
         if (!read_downloads.empty()) [[unlikely]] {
             for (ReadDownload& download : read_downloads) {
                 download.clean_ranges.Subtract(device_addr, size);
@@ -463,8 +464,68 @@ public:
     /// EDEN_NX2_EARLY_DOWNLOADS: records the early downloads due and lands those the host GPU
     /// ran (after a dispatch, at fences and frames). dispatch: EDEN_NX2_EARLY_SUBMIT may submit.
     void NoteReadBackPoint(bool dispatch = false);
+    void ObserveStageRead(DAddr page, bool dirty, bool covered) {
+        namespace Rx = VideoCommon::Nx2AsyncReadback;
+        using Result = StageReadPredictions::Result;
+        switch (stage_predictions.Read(page, dirty, covered)) {
+        case Result::Ready:
+            Rx::Add(Rx::g_stats.ready, 1);
+            break;
+        case Result::Pending:
+            Rx::Add(Rx::g_stats.pending, 1);
+            break;
+        case Result::Miss:
+            Rx::Add(Rx::g_stats.missed, 1);
+            break;
+        case Result::None:
+            break;
+        }
+    }
+
+    // The fused recording owner calls this under the buffer lock at a joined dispatch.
+    template <typename Eligible>
+    void PrefetchStageReads(Eligible eligible) {
+        namespace Rx = VideoCommon::Nx2AsyncReadback;
+        constexpr u64 bytes = StageReadPredictions::PageSize;
+        static_assert(bytes == Core::DEVICE_PAGESIZE);
+        if (!stage_predictions.Due()) {
+            return;
+        }
+        WriteRunReadDownloads();
+        CollectStageWrites();
+        if (pending_early_downloads >= MaxPendingEarlyDownloads ||
+            early_bytes_this_frame >= EarlyBytesPerFrame) {
+            Rx::Add(Rx::g_stats.early_capped, 1);
+            return;
+        }
+        std::array<std::pair<DAddr, u64>, 8> pages;
+        size_t count = 0;
+        stage_predictions.Drain([&](DAddr page) {
+            Rx::Add(Rx::g_stats.candidates, 1);
+            if (count < pages.size() && IsRegionGpuModified(page, bytes) &&
+                !IsRegionCpuModified(page, bytes) && !read_download_ranges.Intersects(page, bytes) &&
+                !CopyBackCovers(page, bytes) && eligible(page, bytes)) {
+                pages[count++] = {page, bytes};
+            }
+        });
+        if (!count || !RecordReadDownload(std::span{pages}.first(count), true)) {
+            return;
+        }
+        // Never expose an unsubmitted tick to an off-thread reader or writer.
+        runtime.SubmitForRead();
+        stage_predictions.Submitted();
+        Rx::Add(Rx::g_stats.early_submits, 1);
+        for (size_t i = 0; i < count; ++i) {
+            if (read_download_ranges.Intersects(pages[i].first, bytes)) {
+                stage_predictions.Sent(pages[i].first);
+                Rx::Add(Rx::g_stats.sent, 1);
+            }
+        }
+    }
+
     void ResetGridPredictions() {
         grid_predictions.Reset();
+        stage_predictions = {};
     }
     u64 ReadGridTicket(DAddr addr) {
         return grid_predictions.Read(addr);
@@ -1415,9 +1476,11 @@ private:
     /// Bytes early downloads landed that no write changed since (=2 only)
     Common::RangeSet<DAddr> early_landed_ranges;
     void RecordReadCheck(DAddr device_addr, u64 size);
+    StageReadPredictions stage_predictions;
     GridPredictions grid_predictions{VideoCommon::Nx2AsyncReadback::WideGrids()};
     /// A guest write also invalidates speculative grid copies.
     void NoteGuestChange(DAddr device_addr, u64 size) {
+        stage_predictions.Write(device_addr, size, false);
         if (!grid_predictions.Empty()) {
             grid_predictions.Write(device_addr, size, false);
         }
