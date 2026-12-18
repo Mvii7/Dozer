@@ -367,14 +367,14 @@ void BufferCache<P>::DownloadMemory(DAddr device_addr, u64 size) {
 }
 
 template <class P>
-std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(DAddr device_addr,
-                                                                         u64 size) {
+std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(
+    DAddr device_addr, u64 size, bool staged_submit) {
     namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
     if constexpr (IS_OPENGL || !USE_MEMORY_MAPS) {
         DownloadMemory(device_addr, size);
         return std::nullopt;
     } else {
-        if (!runtime.CanSubmitForRead()) {
+        if (!staged_submit && !runtime.CanSubmitForRead()) {
             AsyncReadback::Add(AsyncReadback::g_stats.fallbacks, 1);
             DownloadMemory(device_addr, size);
             return std::nullopt;
@@ -383,8 +383,12 @@ std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(DAddr 
             NoteDeferredRead(device_addr, size);
         }
         WriteRunReadDownloads();
-        // Early downloads still to record are of older writes: they go first.
-        RecordEarlyDownloads();
+        if (staged_submit) {
+            CollectStageWrites();
+        } else {
+            // Early downloads still to record are of older writes: they go first.
+            RecordEarlyDownloads();
+        }
         boost::container::small_vector<std::pair<DAddr, u64>, 16> ranges{{device_addr, size}};
         if (SkipFenceCopyBackForSwTraps()) {
             constexpr u64 MaxRunBytes = 256ULL << 10;
@@ -558,6 +562,23 @@ bool BufferCache<P>::RecordReadDownload(std::span<const std::pair<DAddr, u64>> r
     }
 }
 
+// Called under the buffer lock before a new snapshot, a landing or verification.
+// Only existing generations lose bytes. A later snapshot of the same address is valid.
+template <class P>
+void BufferCache<P>::CollectStageWrites() {
+    std::scoped_lock lock{stage_writes_mutex};
+    stage_writes.ForEach([&](DAddr begin, DAddr end) {
+        for (auto& download : read_downloads) {
+            if (download.write_ranges.Intersects(begin, end - begin)) {
+                download.preserved.Add(begin, end - begin);
+                Nx2AsyncReadback::Add(Nx2AsyncReadback::g_stats.staged_overwrites, 1);
+            }
+        }
+        NoteGuestChange(begin, end - begin);
+    });
+    stage_writes.Clear();
+}
+
 template <class P>
 void BufferCache<P>::PublishReadDownloads(DAddr begin, DAddr end, bool added) {
     auto& state = VideoCore::g_read_downloads;
@@ -715,6 +736,12 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                             }
                         });
                 }
+                // The landing is published before draining the writes. A concurrent store
+                // either appears here or waits until we have copied the older bytes.
+                CollectStageWrites();
+                cpu_written.ForEach([&](DAddr lower, DAddr upper) {
+                    download.preserved.Add(lower, upper - lower);
+                });
                 const u8* const mapped = download.staging.mapped_span.data();
                 u64 kept = 0;
                 for (const BufferCopy& copy : download.copies) {
@@ -727,9 +754,8 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                     };
                     download.write_ranges.ForEachInRange(
                         copy_addr, copy.size, [&](DAddr start, DAddr end) {
-                            // A guest CPU write collected and not applied yet keeps its bytes.
                             DAddr next = start;
-                            cpu_written.ForEachInRange(
+                            download.preserved.ForEachInRange(
                                 start, end - start, [&](DAddr lower, DAddr upper) {
                                     if (lower > next) {
                                         write(next, lower);
@@ -886,6 +912,8 @@ void BufferCache<P>::CompareReadChecks(DAddr device_addr, u64 size, u64 seq) {
             if (!runtime.IsFreeForRead(check.tick)) {
                 runtime.WaitForRead(check.tick);
             }
+            VideoCore::DownloadLanding checking{check.begin, check.end};
+            CollectStageWrites();
             Common::RangeSet<DAddr> cpu_written;
             if (VideoCore::g_pending_cpu_writes != nullptr) {
                 VideoCore::g_pending_cpu_writes(
@@ -938,6 +966,9 @@ void BufferCache<P>::CompareReadChecks(DAddr device_addr, u64 size, u64 seq) {
             early_landed_ranges.Subtract(check.begin, check.end - check.begin);
             async_buffers_death_ring.emplace_back(check.staging);
             it = read_checks.erase(it);
+        }
+        if (read_checks.empty()) {
+            VideoCore::g_read_checks.store(false, std::memory_order_relaxed);
         }
     }
 }

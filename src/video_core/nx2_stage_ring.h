@@ -526,6 +526,13 @@ inline bool PipelineOption(bool fused, const char* value) {
     return value && *value ? *value == '1' : fused;
 }
 
+/// A demand read may use the scheduler only at an owned boundary. Packet copies
+/// are still waiting for replay and cannot be assigned the current Vulkan tick.
+[[nodiscard]] constexpr bool CanSubmitStageRead(bool enabled, bool owns_recording,
+                                               bool may_lock, bool in_packet, bool has_query) {
+    return enabled && owns_recording && may_lock && !in_packet && !has_query;
+}
+
 /// How the stages run: EDEN_NX2_BACK_STAGES (mode: 0 off, 1 on, 2 verify, 3 pass-through),
 /// EDEN_NX2_BACK_CUTS (cut c: B | C; never with 3), EDEN_NX2_STAGE_CHECK=1,
 /// EDEN_NX2_BACK_STAGES_EVERY=n (=2 compares every n-th record). Nx2Stages::Get's source.

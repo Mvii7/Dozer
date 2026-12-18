@@ -1678,7 +1678,7 @@ bool KeplerCompute::HandOffGrid(VideoCommon::GpuSplit& split,
     }();
     static const bool overwrite = [] {
         const char* value = std::getenv("EDEN_NX2_GRID_OVERWRITE");
-        return value && value[0] == '1';
+        return VideoCommon::Nx2Stages::PipelineOption(VideoCommon::Nx2Stages::Get().fused, value);
     }();
     fs.lazy_restore = lazy;
     fs.overwrite = lazy && overwrite;

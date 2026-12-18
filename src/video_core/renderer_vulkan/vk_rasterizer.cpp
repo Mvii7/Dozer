@@ -2429,10 +2429,25 @@ std::optional<VideoCore::ReadPoint> RasterizerVulkan::FlushRegionForRead(DAddr a
         texture_cache.DownloadMemory(addr, size);
     }
     std::optional<VideoCore::ReadPoint> point;
+    const bool has_query = split_draws && query_cache.HoldsQueries(addr, size);
     {
         CheckBufferLockOffB("RasterizerVulkan::FlushRegionForRead");
         std::scoped_lock lock{buffer_cache.mutex};
-        point = buffer_cache.DownloadMemoryForRead(addr, size);
+        namespace Stages = VideoCommon::Nx2Stages;
+        namespace Readback = VideoCommon::Nx2AsyncReadback;
+        // StageTickWork runs a CPU request on C with B parked and its packets replayed.
+        // Submit here, before releasing ownership. The reader waits outside this lock.
+        const bool staged = buffer_cache_runtime.Staged();
+        const bool owned = staged && Stages::Active() && Stages::OnStage(Stages::RecordOwner());
+        const bool submit = staged && Stages::CanSubmitStageRead(
+            Readback::StagedReads(), owned, Stages::MayTakeBufferLock(),
+            buffer_cache_runtime.Target().list != nullptr, has_query);
+        point = buffer_cache.DownloadMemoryForRead(addr, size, submit);
+        if (staged) {
+            Readback::Add(Readback::g_stats.staged_requests, 1);
+            Readback::Add(Readback::g_stats.staged_points, point.has_value());
+            Readback::Add(Readback::g_stats.staged_fallbacks, !submit);
+        }
     }
     query_cache.FlushRegion(addr, size);
     return point;
@@ -2641,6 +2656,11 @@ void RasterizerVulkan::FinishRead(DAddr addr, u64 size, u64 seq, bool on_gpu_thr
 void RasterizerVulkan::FinishGpuSideWrite(DAddr addr, u64 size) {
     if (!VideoCore::ReadDownloadsMayCover(addr, size) &&
         !VideoCore::g_read_checks.load(std::memory_order_relaxed)) {
+        return;
+    }
+    if (split_draws && !VideoCommon::Nx2Stages::MayTakeBufferLock()) {
+        // In a C record B may be waiting for C with the cache locked.
+        buffer_cache.PreserveStageWrite(addr, size);
         return;
     }
     std::unique_lock lock{buffer_cache.mutex};
