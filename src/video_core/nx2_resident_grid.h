@@ -554,6 +554,12 @@ struct Origin {
         return true;
     }
 
+    // Replace the symbolic axes with the actual snapshot before normal macro reads.
+    void Materialize(const Dimensions& words, u64 snapshot, bool launched) {
+        values = words;
+        ticket = launched ? 0 : snapshot;
+    }
+
     std::pair<u32, bool> Read(u32 address, u32 value) const {
         for (u32 i = 0; i < 3; ++i) {
             if (ticket && addresses[i] == address && values[i] == value) {

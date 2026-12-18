@@ -1372,6 +1372,10 @@ void KeplerCompute::FrontApply(FrontState& fs, u32 method, u32 argument) {
     if (method == 0x45 || method == 0x47) {
         fs.compute_uploaded = true;
     }
+    // A concrete upload replaces the register without reading its previous value.
+    if (method == 0x6d) {
+        fs.upload_axis = -1;
+    }
     fs.registers[method] = argument;
     switch (method) {
     case 0x45:
@@ -1434,8 +1438,8 @@ void KeplerCompute::FrontCallMethod(Core::System& system, VideoCommon::GpuSplit&
         }
         return;
     }
-    if (fs.pending && (method == 0x6d || (method >= 0xd4 && method <= 0xd6) || method == 0x107)) {
-        ResolveFrontGrid();
+    if (fs.pending && ((method >= 0xd4 && method <= 0xd6) || method == 0x107)) {
+        ResolveFrontGrid("direct compute", method);
     }
     FrontApply(fs, method, argument);
     split.Method(this, method, argument, is_last_call, segment);
@@ -1513,8 +1517,8 @@ void KeplerCompute::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuS
         }
         return;
     }
-    if (fs.pending && (method == 0x6d || (method >= 0xd4 && method <= 0xd6) || method == 0x107)) {
-        ResolveFrontGrid();
+    if (fs.pending && ((method >= 0xd4 && method <= 0xd6) || method == 0x107)) {
+        ResolveFrontGrid("direct compute", method);
     }
     if (method < fs.registers.size()) {
         for (u32 i = 0; i < amount; ++i) {
@@ -1551,7 +1555,7 @@ bool KeplerCompute::HandOffGrid(VideoCommon::GpuSplit& split,
     if (fs.executing_macro || !fs.parameters.empty()) {
         return false;
     }
-    ResolveFrontGrid();
+    ResolveFrontGrid("next producer", 0xe74);
     const auto positions = FrontMacroPositions(fs);
     const u32 start = positions[0x3a % positions.size()];
     const auto& macro = FrontMacroEngine(fs);
@@ -1576,7 +1580,7 @@ bool KeplerCompute::HandOffGrid(VideoCommon::GpuSplit& split,
 #endif
 }
 
-void KeplerCompute::ResolveFrontGrid() {
+void KeplerCompute::ResolveFrontGrid(const char* reason, u32 method) {
     if (!front || !front->pending) {
         return;
     }
@@ -1598,7 +1602,14 @@ void KeplerCompute::ResolveFrontGrid() {
         Profile::t_data.handoff_early += !fs.launched;
         Profile::t_data.handoff_front_ns += Profile::Now() - start;
     }
-    fs.grid.ticket = 0;
+    fs.grid.Materialize(result.words, result.ticket, fs.launched);
+    if (profile && !fs.launched) {
+        static thread_local unsigned samples{};
+        if (samples++ < 16) {
+            LOG_INFO(HW_GPU, "Grid early resolve by {} method={:#x} snapshot={}", reason,
+                     method, result.ticket != 0);
+        }
+    }
     fs.pending.reset();
 }
 
@@ -1762,7 +1773,7 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
             fs.parameters.clear();
             return;
         }
-        ResolveFrontGrid();
+        ResolveFrontGrid("compute macro", method);
     }
     u64 dispatch = 0;
     const auto snapshot = std::exchange(fs.next_grid, u64{0});

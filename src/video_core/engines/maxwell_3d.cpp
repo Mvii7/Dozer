@@ -2208,7 +2208,7 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
                               FrontState& fs) {
 #ifdef ARCHITECTURE_x86_64
     if (grid_owner) {
-        grid_owner->ResolveFrontGrid();
+        grid_owner->ResolveFrontGrid("3D macro", fs.executing_macro);
     }
     const u32 method = fs.executing_macro;
     fs.executing_macro = 0;
@@ -2595,7 +2595,7 @@ void Maxwell3D::FrontDmaRead(VideoCommon::GpuSplit& split, FrontState& fs, u32 m
                                          : std::chrono::steady_clock::time_point{};
     const GPUVAddr source = (GPUVAddr{fs.regs[0x154] & 0x1ffffff} << 32) | fs.regs[0x155];
     if (grid_owner && method != 0x158) {
-        grid_owner->ResolveFrontGrid();
+        grid_owner->ResolveFrontGrid("3D DMA", method);
     }
     const u32 ram = fs.regs[0x156];
     const u32 words = std::min<u32>(count, 0x1000);

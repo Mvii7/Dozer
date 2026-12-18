@@ -543,6 +543,16 @@ TEST_CASE("Resident grids track only unmodified macro data RAM moves", "[video_c
     REQUIRE(origin.Read(40, 33).second);
     REQUIRE_FALSE(origin.Read(40, 34).second);
     REQUIRE(origin.Read(42, 1).first == 2);
+    REQUIRE(origin.Learn(1, run, axes));
+    origin.Materialize(values, 89, false);
+    REQUIRE(origin.ticket == 89);
+    REQUIRE(origin.Read(40, 33).second);
+    REQUIRE_FALSE(origin.Read(40, 0).second);
+    REQUIRE_FALSE(origin.Read(41, 9).second);
+    origin.Materialize(values, 89, true);
+    REQUIRE_FALSE(origin.Read(40, 33).second);
+    origin.Materialize(values, 0, false);
+    REQUIRE_FALSE(origin.Read(40, 33).second);
     run.data_ram[2].address = 40;
     REQUIRE_FALSE(origin.Learn(8, run, values));
     REQUIRE(origin.ticket == 0);
