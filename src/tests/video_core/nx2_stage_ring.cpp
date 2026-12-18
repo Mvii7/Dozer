@@ -753,6 +753,51 @@ TEST_CASE("Deferred compute registers retain separate upload and launch generati
     REQUIRE(registers[0x6d] == 123);
 }
 
+TEST_CASE("Grid tickets avoid resolution until a concrete reader or verification",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Handoff handoff;
+    u32 reads = 0;
+    handoff.resident_ticket = [] { return 42; };
+    handoff.resolve = [&] {
+        ++reads;
+        return Tegra::ResidentGrid::Result{{1, 2, 3}, 0};
+    };
+    REQUIRE(handoff.Ticket() == 42);
+    REQUIRE(reads == 0);
+    handoff.verify = true;
+    REQUIRE(handoff.Ticket() == 0);
+    REQUIRE(handoff.Get().words[1] == 2);
+    REQUIRE(reads == 1);
+}
+
+TEST_CASE("Only consecutive ordered grid upload words can share one transfer",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    std::array<TaggedWrite, 3> writes{{{0x6d, 0, true}, {0x6d, 1, true}, {0x6d, 2, true}}};
+    REQUIRE(ContiguousUpload(writes));
+    REQUIRE_FALSE(ContiguousUpload(std::span{writes}.first(2)));
+    writes[1].address = 0x6c;
+    REQUIRE_FALSE(ContiguousUpload(writes));
+    writes[1] = {0x6d, 1, false};
+    REQUIRE_FALSE(ContiguousUpload(writes));
+    writes[1] = {0x6d, 2, true};
+    REQUIRE_FALSE(ContiguousUpload(writes));
+}
+
+TEST_CASE("Replacing every deferred dimension drops the snapshot without polling",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    DeferredRegisters pending;
+    pending.dimensions = std::make_shared<Handoff>();
+    pending.WriteDimension(0xd5);
+    REQUIRE_FALSE(pending.Pending(0xd5));
+    REQUIRE(pending.Pending(0xd6));
+    pending.WriteDimension(0xd4);
+    pending.WriteDimension(0xd6);
+    REQUIRE_FALSE(pending.dimensions);
+}
+
 TEST_CASE("Front and owner share one concrete grid snapshot", "[video_core][grid]") {
     using namespace Tegra::ResidentGrid;
     Handoff handoff;

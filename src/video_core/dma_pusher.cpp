@@ -240,6 +240,13 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
         (dma_state.non_incrementing || dma_increment_once)) {
         auto grid_handoff = std::make_shared<ResidentGrid::Handoff>();
         grid_handoff->verify = verify;
+        if (VideoCommon::Nx2AsyncReadback::DeferredGrid()) {
+            grid_handoff->resident_ticket = [read]() -> u64 {
+                return read->recorded.load(std::memory_order_acquire) && read->poll
+                           ? read->grid_ticket
+                           : 0;
+            };
+        }
         grid_handoff->resolve = [read, address] {
             namespace P = VideoCommon::Nx2Profile;
             const bool profile = P::GpfifoProfileEnabled();

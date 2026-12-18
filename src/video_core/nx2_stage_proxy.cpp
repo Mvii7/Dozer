@@ -227,6 +227,10 @@ void Nx2StageProxy::Clear(u32 layer_count) {
     PostEvent(Event::Clear, false, layer_count);
 }
 
+bool Nx2StageProxy::WriteGrid(GPUVAddr address, u64 ticket, const u32* expected) {
+    return !Forwarding() && real.WriteGrid(address, ticket, expected);
+}
+
 void Nx2StageProxy::DispatchCompute() {
     if (!Forwarding()) {
         return real.DispatchCompute();

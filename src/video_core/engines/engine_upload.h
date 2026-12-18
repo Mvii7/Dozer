@@ -78,6 +78,16 @@ public:
         return regs.dest.Address() + write_offset;
     }
 
+    GPUVAddr PendingGridAddress() const {
+        const auto addr = NextLinearWord();
+        return addr && flushed_offset == write_offset && copy_size - write_offset >= 12 ? addr : 0;
+    }
+
+    void CommitGridUpload() {
+        write_offset += 12;
+        flushed_offset = write_offset;
+    }
+
     GPUVAddr ExecTargetAddress() const {
         return regs.dest.Address();
     }

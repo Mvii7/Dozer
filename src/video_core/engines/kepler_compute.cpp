@@ -37,6 +37,7 @@
 #include "video_core/macro_turing_jit.h"
 #endif
 #include "video_core/rasterizer_interface.h"
+#include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_resident_grid.h"
 #include "video_core/textures/decoders.h"
 
@@ -317,9 +318,32 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
             LOG_ERROR(HW_GPU, "Unmapped native inline QMD destination");
             return true;
         }
-        rasterizer->AccelerateInlineToMemory(address, 256,
-            std::span<const u8>{reinterpret_cast<const u8*>(native_registers.data() + 0xc8), 256});
-        if ((control & (1U << 24)) || !(native_registers[0xcc] & (1U << 12))) {
+        const bool launch = (control & (1U << 24)) || !(native_registers[0xcc] & (1U << 12));
+        const auto bytes = std::span<const u8>{
+            reinterpret_cast<const u8*>(native_registers.data() + 0xc8), 256};
+        if (back_grid_mask == 7 && launch && tracking_grid && dispatch_ticket &&
+            (native_registers[0xc8 + 18] & 0xff) == 0x30 && !(native_registers[0xcc] & 0x100)) {
+            const auto* expected = back_grid->verify ? back_grid->Get().words.data() : nullptr;
+            deferred_dispatch = rasterizer->WriteGrid(address + 48, dispatch_ticket, expected);
+        }
+        if (deferred_dispatch) {
+            rasterizer->AccelerateInlineToMemory(address, 48, bytes.first(48));
+            rasterizer->AccelerateInlineToMemory(address + 60, 196, bytes.subspan(60));
+        } else {
+            // A later partial QMD can inherit individual words from a previous launch.
+            if (back_grid_mask) {
+                const auto& words = back_grid->Get().words;
+                for (u32 i = 0; i < 3; ++i) {
+                    if (back_grid_mask & (1U << i)) {
+                        native_registers[0xd4 + i] = regs.reg_array[0xd4 + i] = words[i];
+                    }
+                }
+                back_grid_mask = 0;
+                back_grid.reset();
+            }
+            rasterizer->AccelerateInlineToMemory(address, 256, bytes);
+        }
+        if (launch) {
             const u32 previous = native_registers[0xad];
             native_registers[0xad] = static_cast<u32>(address >> 8);
             ProcessNativeMethod(system, 0xb0, 3, true);
@@ -362,10 +386,22 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
         }
         using Root = NativeQmdScheduler::RootResult;
         auto root = Root::Invalid;
+        bool inline_root = DeferredGridDispatch();
         const auto error = native_qmd.Signal(qmd_address, argument,
             [&](u64 address, NativeQmdScheduler::Descriptor& descriptor) {
                 if (!memory_manager.IsFullyMappedRange(address, sizeof(descriptor))) return false;
-                memory_manager.ReadBlockUnsafe(address, descriptor.data(), sizeof(descriptor));
+                if (inline_root) {
+                    inline_root = false;
+                    std::copy_n(native_registers.begin() + 0xc8, descriptor.size(), descriptor.begin());
+                } else {
+                    // A dependency or a later PCAS can reload a previously deferred descriptor.
+                    constexpr auto cache = VideoCommon::CacheType::BufferCache;
+                    if (VideoCommon::Nx2AsyncReadback::DeferredGrid() &&
+                        memory_manager.IsMemoryDirty(address + 48, 12, cache)) {
+                        memory_manager.FlushRegion(address + 48, 12, cache);
+                    }
+                    memory_manager.ReadBlockUnsafe(address, descriptor.data(), sizeof(descriptor));
+                }
                 if (static u32 logged{}; (descriptor[53] & (1U << 23)) && logged < 8) {
                     ++logged;
                     LOG_INFO(HW_GPU, "Native QMD {:#x} releases: {:08x} | {:08x} | {:08x}", address,
@@ -478,7 +514,7 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                     return ok;
                 }
                 return DispatchNativeCompute(descriptor);
-            }, tracking_grid ? &root : nullptr);
+            }, tracking_grid ? &root : nullptr, DeferredGridDispatch());
         if (tracking_grid && VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
             auto& stats = VideoCommon::Nx2Profile::t_data;
             stats.grid_empty += root == Root::Empty;
@@ -525,6 +561,7 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
 
 void KeplerCompute::CallMethod(Core::System& system, u32 method, u32 method_argument, bool is_last_call) {
     if (native_mode) {
+        OverwriteGridWord(method);
         // Most of the compute class's register writes (QMD fields replayed by its macros for
         // each of thousands of dispatches a second) only store the value: ~4% of title 1's GPU
         // thread went through ProcessNativeMethod's checks for them.
@@ -624,6 +661,7 @@ void KeplerCompute::CallMethodBatch(Core::System& system, const u64* writes, u32
     for (u32 i = 0; i < count;) {
         const u32 method = static_cast<u32>(writes[i] & 0xffff);
         const u32 argument = static_cast<u32>(writes[i] >> 32);
+        OverwriteGridWord(method);
         if (native_mode && method < native_plain_methods.size() && native_plain_methods[method]) {
             native_registers[method] = argument;
             if (method < Regs::NUM_REGS) {
@@ -693,6 +731,13 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
             VideoCommon::Nx2ModeDiag::RejectedCompute(regs.code_loc.Address());
         }
         if (std::string_view{error.what()}.find("matrix multiply") != std::string_view::npos) {
+            if (DeferredGridDispatch()) {
+                auto concrete = qmd;
+                const auto& words = back_grid->Get().words;
+                std::copy(words.begin(), words.end(), concrete.begin() + 12);
+                DescribeNativeResources(concrete);
+                return UpscaleInsteadOfNativeProgram(concrete);
+            }
             DescribeNativeResources(qmd);
             // The console runs this on tensor cores; stand in with a plain upscale of its input.
             return UpscaleInsteadOfNativeProgram(qmd);
@@ -1817,15 +1862,36 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
         }
     }
     // Resolve before parking C, so a late copy cannot hold up the record stage.
-    if (!launch || fs.deferred.upload != fs.pending) {
+    if (!fs.pending->resident_ticket && (!launch || fs.deferred.upload != fs.pending)) {
         split.DeferFunction([pending = fs.pending] { pending->Get(); });
     }
     split.DeferFunctionTo<VideoCommon::DeferTarget::Join>(
         [this, host = &system, pending = fs.pending, writes = fs.trace.emits, launch] {
-            const auto& data = pending->Get();
+            const u64 ticket = pending->Ticket();
+            const bool resident = ticket && pending->resident_ticket;
             GPUVAddr base = 0;
-            for (const auto& out : writes) {
-                const u32 word = out.tagged ? data.words[out.value] : out.value;
+            for (size_t i = 0; i < writes.size(); ++i) {
+                const auto& out = writes[i];
+                if (resident && out.tagged) {
+                    if (launch) {
+                        // IsLaunch proves all three registers are replaced before the commit.
+                        back_grid = pending;
+                        back_grid_mask = 7;
+                        continue;
+                    }
+                    if (ResidentGrid::ContiguousUpload(std::span{writes}.subspan(i))) {
+                        const GPUVAddr addr = upload_state.PendingGridAddress();
+                        const auto* expected = pending->verify ? pending->Get().words.data() : nullptr;
+                        if (addr && rasterizer->WriteGrid(addr, ticket, expected)) {
+                            upload_address = current_dma_segment;
+                            upload_dirty = current_dirty = false;
+                            upload_state.CommitGridUpload();
+                            i += 2;
+                            continue;
+                        }
+                    }
+                }
+                const u32 word = out.tagged ? pending->Get().words[out.value] : out.value;
                 if (out.tagged && !launch) {
                     const GPUVAddr addr = upload_state.NextLinearWord();
                     if (out.value == 0) {
@@ -1836,8 +1902,12 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
                 }
                 if (out.address == 0x107) {
                     tracking_grid = true;
-                    dispatch_ticket = data.ticket;
-                    SCOPE_EXIT { dispatch_ticket = 0; tracking_grid = false; };
+                    dispatch_ticket = ticket;
+                    SCOPE_EXIT {
+                        deferred_dispatch = false;
+                        dispatch_ticket = 0;
+                        tracking_grid = false;
+                    };
                     CallMethod(*host, out.address, word, true);
                 } else {
                     CallMethod(*host, out.address, word, true);
@@ -1845,7 +1915,7 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
             }
             if (!launch) {
                 grid_upload = base;
-                upload_ticket = data.ticket;
+                upload_ticket = ticket;
             }
         });
     for (const auto& out : fs.trace.emits) {

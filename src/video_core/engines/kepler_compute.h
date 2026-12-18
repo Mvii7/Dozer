@@ -257,6 +257,9 @@ public:
     [[nodiscard]] u64 ResidentGridTicket() const {
         return dispatch_ticket;
     }
+    [[nodiscard]] bool DeferredGridDispatch() const {
+        return deferred_dispatch && dispatch_ticket != 0;
+    }
     [[nodiscard]] GPUVAddr GridUploadAddress() const {
         return upload_ticket == dispatch_ticket ? grid_upload : 0;
     }
@@ -339,6 +342,19 @@ private:
     std::optional<GPUVAddr> indirect_compute{};
     GPUVAddr grid_upload{};
     u64 upload_ticket{};
+    std::shared_ptr<ResidentGrid::Handoff> back_grid;
+    u32 back_grid_mask{};
+    bool deferred_dispatch{};
+
+    void OverwriteGridWord(u32 method) {
+        const u32 axis = method - 0xd4;
+        if (axis < 3 && back_grid_mask) {
+            back_grid_mask &= ~(1U << axis);
+            if (!back_grid_mask) {
+                back_grid.reset();
+            }
+        }
+    }
     bool tracking_grid{};
     u64 dispatch_ticket{}; // Back only, scoped to an inline QMD commit.
 };
