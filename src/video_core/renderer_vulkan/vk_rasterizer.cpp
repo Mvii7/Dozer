@@ -5223,7 +5223,6 @@ void RasterizerVulkan::SaveAnchorC(const StageDrawReader& in, std::span<const u3
 }
 
 void RasterizerVulkan::DrawB(bool is_indexed, u32 instance_count) {
-    mesh_emulation_draw = {};
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
     Tegra::Engines::Maxwell3D& mb = EngineB();
     // B's replica holds the draw's side state (the proxy's event record).
@@ -5632,7 +5631,12 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
     // Update the engine: B's replica (the channel may be different).
     pipeline->SetEngine(&mb, gpu_memory);
     if (params.reserved != 0 && pipeline->IsEmulatedMesh() && indirect) {
-        LOG_WARNING(HW_GPU, "Indirect mesh draw skipped: the compute fallback has no indirect launch");
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            LOG_WARNING(HW_GPU,
+                        "Indirect mesh draw skipped: the compute fallback has no indirect launch");
+        }
         return;
     }
     if (pipeline->SplitJoins()) {
@@ -5651,6 +5655,8 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
             // every vertex stream (geometri-3).
             ForceVertexBinds(mb);
             geometry_reset_b = true;
+            // C is parked: only here may B touch the state RecordStageDraw reads.
+            mesh_emulation_draw = {};
             if (params.reserved != 0 && pipeline->IsEmulatedMesh() &&
                 !PrepareMeshEmulation(*pipeline, params.num_vertices)) {
                 return;
