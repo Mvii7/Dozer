@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <queue>
+#include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -441,6 +442,26 @@ bool IsUndefined(IR::Opcode opcode) {
 // Values already emitted by the program being built, by the slot that keeps them.
 thread_local std::unordered_map<const IR::Inst*, u32>* g_handle_slots{};
 
+// Diagnostics: the instructions being built, outermost first, and the chain that last reached
+// an instruction already being built (a loop-carried value).
+thread_local std::vector<const IR::Inst*> g_handle_path;
+thread_local std::string g_handle_cycle;
+
+std::string DescribeHandleInst(const IR::Inst* inst) {
+    std::string text{fmt::format("{}", inst->GetOpcode())};
+    if (inst->GetOpcode() != IR::Opcode::Phi) {
+        return text;
+    }
+    text += '(';
+    for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
+        const IR::Value value{inst->Arg(arg)};
+        text += arg > 0 ? ", " : "";
+        text += value.IsImmediate() ? fmt::format("{:#x}", value.U32())
+                                    : fmt::format("{}", value.InstRecursive()->GetOpcode());
+    }
+    return text + ')';
+}
+
 bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget,
                      const IR::Block* block);
 
@@ -462,6 +483,16 @@ bool BuildHandleProgram(const IR::Value& value, std::vector<u32>& code, int& bud
             // Reached again while building it: a loop carries the value, which no single
             // evaluation can give.
             g_handle_failure = IR::Opcode::Phi;
+            if (g_handle_cycle.empty()) {
+                const auto first{std::ranges::find(g_handle_path, inst)};
+                for (auto path_it = first; path_it != g_handle_path.end(); ++path_it) {
+                    g_handle_cycle += DescribeHandleInst(*path_it) + " <- ";
+                }
+                g_handle_cycle += DescribeHandleInst(inst);
+                if (g_handle_cycle.size() > 1024) {
+                    g_handle_cycle = "... " + g_handle_cycle.substr(g_handle_cycle.size() - 1024);
+                }
+            }
             result = false;
         } else {
             code.push_back(static_cast<u32>(Op::Load));
@@ -470,8 +501,10 @@ bool BuildHandleProgram(const IR::Value& value, std::vector<u32>& code, int& bud
         }
     } else {
         g_handle_slots->emplace(inst, ~0U);
+        g_handle_path.push_back(inst);
         const size_t start = code.size();
         result = BuildHandleNode(value, code, budget, block);
+        g_handle_path.pop_back();
         g_handle_slots->erase(inst);
         if (!result) {
             code.resize(start);
@@ -948,6 +981,7 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
             std::vector<u32> code;
             int budget = 4096;
             g_handle_failure = IR::Opcode::Void;
+            g_handle_cycle.clear();
             // Only sampled textures take a computed handle: image descriptors have no field for it.
             const bool storage_image{IsStorageImage(inst.GetOpcode())};
             if (!g_handle_programs || storage_image ||
@@ -965,10 +999,11 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 static std::atomic<u32> legacy_reports{};
                 ReportHandle(legacy_reports,
                              "shader {:#x} {} reads a bindless texture handle not computable per "
-                             "draw (stopped at {}); using cbuf{}[{:#x}] as before",
+                             "draw (stopped at {}); using cbuf{}[{:#x}] as before{}{}",
                              env.ProgramAddress(), inst.GetOpcode(),
                              storage_image ? IR::Opcode::BindlessImageRead : g_handle_failure,
-                             legacy->index, legacy->offset);
+                             legacy->index, legacy->offset,
+                             g_handle_cycle.empty() ? "" : "; loop: ", g_handle_cycle);
                 return TextureInst{.cbuf = *legacy, .inst = &inst, .block = block};
             }
             auto& programs{*g_handle_programs};
