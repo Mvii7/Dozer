@@ -659,7 +659,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                 if (desc.handle_program != ~0U) {
                     // Read by the shader from a storage buffer: computed for this draw.
                     const u32 raw{VideoCommon::EvaluateTextureHandle(
-                        info, desc.handle_program, *gpu_memory, [&](u32 cbuf) -> GPUVAddr {
+                        info, desc.handle_program + index, *gpu_memory, [&](u32 cbuf) -> GPUVAddr {
                             return cbuf < cbufs.size() && cbufs[cbuf].enabled
                                        ? cbufs[cbuf].address
                                        : GPUVAddr{};
@@ -1183,7 +1183,7 @@ GraphicsPipeline::BufferHalf GraphicsPipeline::ConfigureBuffersImpl(bool is_inde
                 if (desc.handle_program != ~0U) {
                     // Read by the shader from a storage buffer: computed for this draw.
                     const u32 raw{VideoCommon::EvaluateTextureHandle(
-                        info, desc.handle_program, *gpu_memory, [&](u32 cbuf) -> GPUVAddr {
+                        info, desc.handle_program + index, *gpu_memory, [&](u32 cbuf) -> GPUVAddr {
                             return cbuf < cbufs.size() && cbufs[cbuf].enabled
                                        ? cbufs[cbuf].address
                                        : GPUVAddr{};

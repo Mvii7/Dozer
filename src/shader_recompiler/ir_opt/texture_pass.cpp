@@ -19,6 +19,7 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/logging.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "shader_recompiler/environment.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
@@ -442,6 +443,36 @@ bool IsUndefined(IR::Opcode opcode) {
 // Values already emitted by the program being built, by the slot that keeps them.
 thread_local std::unordered_map<const IR::Inst*, u32>* g_handle_slots{};
 
+// Booleans the handle depends on that no program can compute (a float comparison of the pixel's
+// depth picking a shadow cascade): each is a leaf, and the handle a descriptor array with one
+// element per combination of their values, indexed in the shader. Null when not allowed.
+constexpr u32 MAX_HANDLE_LEAVES = 3;
+constexpr u32 HANDLE_LEAF_OP = 0x4c454146; // in programs being built only, operand: leaf index
+thread_local std::vector<const IR::Inst*>* g_handle_leaves{};
+thread_local const IR::Inst* g_handle_use{};
+
+// Whether `value` is available at the texture instruction `use` in `block`: defined before it in
+// that block, or in a block every path to it passes (a chain of single predecessors).
+bool AvailableAt(const IR::Inst* value, const IR::Inst* use, const IR::Block* block) {
+    for (const IR::Inst& inst : block->Instructions()) {
+        if (&inst == use) {
+            break;
+        }
+        if (&inst == value) {
+            return true;
+        }
+    }
+    for (u32 depth = 0; depth < 64 && block->ImmPredecessors().size() == 1; ++depth) {
+        block = block->ImmPredecessors()[0];
+        for (const IR::Inst& inst : block->Instructions()) {
+            if (&inst == value) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Diagnostics: the instructions being built, outermost first, and the chain that last reached
 // an instruction already being built (a loop-carried value).
 thread_local std::vector<const IR::Inst*> g_handle_path;
@@ -795,9 +826,52 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
         emit(Op::Select);
         return true;
     default:
+        if (g_handle_leaves && inst->Type() == IR::Type::U1 && AvailableAt(inst, g_handle_use, block)) {
+            auto& leaves{*g_handle_leaves};
+            auto it{std::ranges::find(leaves, inst)};
+            if (it == leaves.end()) {
+                if (leaves.size() >= MAX_HANDLE_LEAVES) {
+                    g_handle_failure = inst->GetOpcode();
+                    return false;
+                }
+                leaves.push_back(inst);
+                it = leaves.end() - 1;
+            }
+            code.push_back(HANDLE_LEAF_OP);
+            code.push_back(static_cast<u32>(it - leaves.begin()));
+            return true;
+        }
         g_handle_failure = inst->GetOpcode();
         return false;
     }
+}
+
+// The program with its leaves set to the bits of `values`.
+std::vector<u32> FixHandleLeaves(std::vector<u32> code, u32 values) {
+    using Op = HandleOp;
+    for (size_t pc = 0; pc < code.size();) {
+        const u32 op{code[pc]};
+        if (op == HANDLE_LEAF_OP) {
+            code[pc] = static_cast<u32>(Op::Immediate);
+            code[pc + 1] = (values >> code[pc + 1]) & 1;
+        }
+        switch (static_cast<Op>(op)) {
+        case Op::Cbuf:
+            pc += 3;
+            break;
+        case Op::Immediate:
+        case Op::CbufDynamic:
+        case Op::Storage:
+        case Op::Tee:
+        case Op::Load:
+            pc += 2;
+            break;
+        default:
+            pc += op == HANDLE_LEAF_OP ? 2 : 1;
+            break;
+        }
+    }
+    return code;
 }
 
 // Programs built while making the texture instructions of the pass running on this thread.
@@ -994,6 +1068,13 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
             int budget = 4096;
             g_handle_failure = IR::Opcode::Void;
             g_handle_cycle.clear();
+            std::vector<const IR::Inst*> leaves;
+            g_handle_leaves = &leaves;
+            g_handle_use = &inst;
+            SCOPE_EXIT {
+                g_handle_leaves = nullptr;
+                g_handle_use = nullptr;
+            };
             // Only sampled textures take a computed handle: image descriptors have no field for it.
             const bool storage_image{IsStorageImage(inst.GetOpcode())};
             if (!g_handle_programs || storage_image ||
@@ -1019,28 +1100,62 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 return TextureInst{.cbuf = *legacy, .inst = &inst, .block = block};
             }
             auto& programs{*g_handle_programs};
-            auto it{std::ranges::find(programs, code)};
-            if (it == programs.end()) {
-                static std::atomic<u32> program_reports{};
+            static std::atomic<u32> program_reports{};
+            if (leaves.empty()) {
+                auto it{std::ranges::find(programs, code)};
+                if (it == programs.end()) {
+                    ReportHandle(program_reports,
+                                 "shader {:#x} {} computes a bindless texture handle per draw "
+                                 "({} words)",
+                                 env.ProgramAddress(), inst.GetOpcode(), code.size());
+                    programs.push_back(std::move(code));
+                    it = programs.end() - 1;
+                }
+                addr = ConstBufferAddr{
+                    .index = 0,
+                    .offset = 0,
+                    .shift_left = 0,
+                    .secondary_index = 0,
+                    .secondary_offset = 0,
+                    .secondary_shift_left = 0,
+                    .dynamic_offset = {},
+                    .count = 1,
+                    .has_secondary = false,
+                    .handle_program = static_cast<u32>(it - programs.begin()),
+                };
+            } else {
+                // One program per combination of the leaves, consecutive; the shader indexes them
+                // with the leaves' values (leaf n is bit n).
+                const u32 count{1U << leaves.size()};
+                const u32 first{static_cast<u32>(programs.size())};
+                for (u32 values = 0; values < count; ++values) {
+                    programs.push_back(FixHandleLeaves(code, values));
+                }
                 ReportHandle(program_reports,
-                             "shader {:#x} {} computes a bindless texture handle per draw "
-                             "({} words)",
-                             env.ProgramAddress(), inst.GetOpcode(), code.size());
-                programs.push_back(std::move(code));
-                it = programs.end() - 1;
+                             "shader {:#x} {} computes {} bindless texture handles per draw, "
+                             "picked by {} booleans in the shader ({} words)",
+                             env.ProgramAddress(), inst.GetOpcode(), count, leaves.size(),
+                             code.size());
+                IR::IREmitter ir{*block, IR::Block::InstructionList::s_iterator_to(inst)};
+                IR::U32 index{ir.Imm32(0)};
+                for (size_t leaf = 0; leaf < leaves.size(); ++leaf) {
+                    const IR::U1 value{IR::Value{const_cast<IR::Inst*>(leaves[leaf])}};
+                    index = ir.BitwiseOr(index, IR::U32{ir.Select(value, ir.Imm32(1U << leaf),
+                                                                  ir.Imm32(0))});
+                }
+                addr = ConstBufferAddr{
+                    .index = 0,
+                    .offset = 0,
+                    .shift_left = 0,
+                    .secondary_index = 0,
+                    .secondary_offset = 0,
+                    .secondary_shift_left = 0,
+                    .dynamic_offset = ir.ShiftLeftLogical(index, ir.Imm32(DESCRIPTOR_SIZE_SHIFT)),
+                    .count = count,
+                    .has_secondary = false,
+                    .handle_program = first,
+                };
             }
-            addr = ConstBufferAddr{
-                .index = 0,
-                .offset = 0,
-                .shift_left = 0,
-                .secondary_index = 0,
-                .secondary_offset = 0,
-                .secondary_shift_left = 0,
-                .dynamic_offset = {},
-                .count = 1,
-                .has_secondary = false,
-                .handle_program = static_cast<u32>(it - programs.begin()),
-            };
         }
     } else {
         addr = ConstBufferAddr{

@@ -110,7 +110,7 @@ void ComputePipeline::Configure() {
             if (desc.handle_program != ~0U) {
                 // Read by the shader from a storage buffer: computed for this dispatch.
                 return TexturePair(VideoCommon::EvaluateTextureHandle(
-                                       info, desc.handle_program, *gpu_memory,
+                                       info, desc.handle_program + index, *gpu_memory,
                                        [&](u32 cbuf) -> GPUVAddr {
                                            return cbuf < cbufs.size() &&
                                                           ((qmd.const_buffer_enable_mask >> cbuf) & 1) != 0
