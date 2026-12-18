@@ -182,7 +182,12 @@ QueryCacheBase<Traits>::QueryCacheBase(Tegra::GPU& gpu_,
                                        VideoCore::RasterizerInterface& rasterizer_,
                                        Tegra::MaxwellDeviceMemoryManager& device_memory_,
                                        RuntimeType& runtime_)
-    : cached_queries{} {
+    : cached_queries{}, hold_fence_reports{[] {
+          if (const char* value = std::getenv("EDEN_NX2_QUERY_FENCE_HOLD")) {
+              return value[0] != '0';
+          }
+          return Settings::GetCurrentProgramID() == 0x0400D1D02399A000ULL;
+      }()} {
     impl = std::make_unique<QueryCacheBase<Traits>::QueryCacheBaseImpl>(
         this, rasterizer_, device_memory_, runtime_, gpu_);
 }
@@ -287,16 +292,8 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     };
     u8* pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);
     u8* pointer_timestamp = impl->device_memory.template GetPointer<u8>(cpu_addr + 8);
-    // EDEN_NX2_QUERY_FENCE_HOLD (unset: on for The Duskbloods network test): a fence-flagged
-    // report stays registered until its fence runs, and that fence is never skipped or run at
-    // once, as at Balanced. Otherwise the report can land before the host GPU ran the work it
+    // hold_fence_reports: otherwise the report can land before the host GPU ran the work it
     // follows (The Duskbloods' black flashes, Lichii's white flashes in Ocarina of Time).
-    static const bool hold_fence_reports = [] {
-        if (const char* value = std::getenv("EDEN_NX2_QUERY_FENCE_HOLD")) {
-            return value[0] != '0';
-        }
-        return Settings::GetCurrentProgramID() == 0x0400D1D02399A000ULL;
-    }();
     bool is_synced = !hold_fence_reports && (Settings::IsGPUFenceBehaviorDefault() ? !VideoCommon::HighPartOn(VideoCommon::HighPart::Queries) : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate()) && is_fence;
     std::function<void()> operation([this, is_synced, streamer, query_base = query, query_location,
                                      pointer, pointer_timestamp, cpu_addr, addr, is_fence,

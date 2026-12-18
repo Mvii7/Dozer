@@ -3072,15 +3072,15 @@ void RasterizerVulkan::ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) {
     buffer_cache.UnmapGPUMemory(as_id, addr, size);
 }
 
-void RasterizerVulkan::SignalFence(std::function<void()>&& func, bool query_report) {
+void RasterizerVulkan::SignalFence(std::function<void()>&& func, bool never_skip) {
     // The puller's deferred fences come here on B without the proxy (T9c, R2 F3): FenceJoinsB.
     if (SplitOnB() && FenceJoins(FenceCall::Signal, true)) [[unlikely]] {
-        JoinB([&] { SignalFence(std::move(func), query_report); });
+        JoinB([&] { SignalFence(std::move(func), never_skip); });
         return;
     }
     NoteLightWork();
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FencesSignaled, 1);
-    fence_manager.SignalFence(std::move(func), query_report);
+    fence_manager.SignalFence(std::move(func), never_skip);
 }
 
 void RasterizerVulkan::SyncOperation(std::function<void()>&& func) {

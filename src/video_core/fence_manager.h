@@ -88,18 +88,19 @@ public:
         uncommitted_operations.emplace_back(std::move(func));
     }
 
-    void SignalFence(std::function<void()>&& func, bool query_report = false) {
+    void SignalFence(std::function<void()>&& func, bool never_skip = false) {
         Nx2Profile::Scope profile_scope{Nx2Profile::Zone::Fence};
         // EDEN_NX2_REACTIVE_STATS: the fence's count and time, by part (common/nx2_reactive.h).
         const bool stats = Common::Nx2Reactive::StatsEnabled();
         const s64 start_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
-        // A fence-flagged query report is never skipped or run at once: it would land before the
-        // host GPU ran the work it follows, and the game reads a wrong report (white flashes).
+        // never_skip: a held fence-flagged query report, never skipped or run at once. It would
+        // land before the host GPU ran the work it follows, and the game reads a wrong report
+        // (The Duskbloods' black flashes, Lichii's white flashes in Ocarina of Time).
         const bool delay_fence =
-            query_report || (Settings::IsGPUFenceBehaviorDefault()
-                                 ? Settings::IsGPULevelHigh()
-                                 : Settings::IsGPUFenceBehaviorBalanced() ||
-                                       Settings::IsGPUFenceBehaviorAccurate());
+            never_skip || (Settings::IsGPUFenceBehaviorDefault()
+                               ? Settings::IsGPULevelHigh()
+                               : Settings::IsGPUFenceBehaviorBalanced() ||
+                                     Settings::IsGPUFenceBehaviorAccurate());
         if constexpr (!can_async_check) {
             TryReleasePendingFences<false>();
         }

@@ -164,6 +164,17 @@ inline const bool g_nx2_tex_touch_skip = [] {
 template <class P>
 TextureCache<P>::TextureCache(Runtime& runtime_, Tegra::MaxwellDeviceMemoryManager& device_memory_)
     : runtime{runtime_}, device_memory{device_memory_} {
+    // EDEN_NX2_JOIN_WRITEBACK and EDEN_NX2_GC_DOWNLOAD_OVERLAPS: 1 on, 0 off; unset, on for The
+    // Duskbloods network test on Vulkan (as Lichii's collector write-backs).
+    const auto title_writeback = [](const char* name) {
+        if (const char* value = std::getenv(name)) {
+            return value[0] != '0';
+        }
+        return Settings::GetCurrentProgramID() == 0x0400D1D02399A000ULL &&
+               Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
+    };
+    join_writeback = title_writeback("EDEN_NX2_JOIN_WRITEBACK");
+    collector_writeback = title_writeback("EDEN_NX2_GC_DOWNLOAD_OVERLAPS");
     // Configure null sampler
     TSCEntry sampler_descriptor{};
     sampler_descriptor.min_filter.Assign(Tegra::Texture::TextureFilter::Linear);
@@ -1363,36 +1374,9 @@ bool TextureCache<P>::IsDownloadable(const ImageBase& image) const noexcept {
 }
 
 template <class P>
-bool TextureCache<P>::JoinWritebackEnabled() {
-    // EDEN_NX2_JOIN_WRITEBACK: 1 on, 0 off; unset, on for The Duskbloods network test on Vulkan.
-    static const bool enabled = [] {
-        if (const char* value = std::getenv("EDEN_NX2_JOIN_WRITEBACK")) {
-            return value[0] != '0';
-        }
-        return Settings::GetCurrentProgramID() == 0x0400D1D02399A000ULL &&
-               Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
-    }();
-    return enabled;
-}
-
-template <class P>
 bool TextureCache<P>::WrittenBackForJoins(const ImageBase& image) const noexcept {
     return image.nx2_written_back_tick == image.modification_tick &&
            False(image.flags & ImageFlagBits::CpuModified);
-}
-
-template <class P>
-bool TextureCache<P>::CollectorWritebackEnabled() {
-    // EDEN_NX2_GC_DOWNLOAD_OVERLAPS: 1 on, 0 off; unset, on for The Duskbloods network test on
-    // Vulkan (as Lichii's collector write-backs).
-    static const bool enabled = [] {
-        if (const char* value = std::getenv("EDEN_NX2_GC_DOWNLOAD_OVERLAPS")) {
-            return value[0] != '0';
-        }
-        return Settings::GetCurrentProgramID() == 0x0400D1D02399A000ULL &&
-               Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
-    }();
-    return enabled;
 }
 
 template <class P>

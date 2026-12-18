@@ -280,14 +280,14 @@ void Nx2StageProxy::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
 // the query cache's, the scheduler's flush) run in a join from B, C parked, B the record owner;
 // as SignalSyncPoint. K1 (BC): at once, as before.
 
-void Nx2StageProxy::SignalFence(std::function<void()>&& func, bool query_report) {
+void Nx2StageProxy::SignalFence(std::function<void()>&& func, bool never_skip) {
     if (!Forwarding()) {
-        return real.SignalFence(std::move(func), query_report);
+        return real.SignalFence(std::move(func), never_skip);
     }
     auto* const heap = new std::function<void()>(std::move(func));
-    Post(Ring::ToB, [heap, query_report] {
-        JoinFromB([heap, query_report] {
-            OnBc("Nx2StageProxy::SignalFence").SignalFence(std::move(*heap), query_report);
+    Post(Ring::ToB, [heap, never_skip] {
+        JoinFromB([heap, never_skip] {
+            OnBc("Nx2StageProxy::SignalFence").SignalFence(std::move(*heap), never_skip);
         });
         delete heap;
     });

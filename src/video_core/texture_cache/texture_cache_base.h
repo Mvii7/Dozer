@@ -366,10 +366,17 @@ public:
 
     /// Join write-back (EDEN_NX2_JOIN_WRITEBACK): GPU-written bad overlaps of a new image go to
     /// guest memory before it loads from there.
-    [[nodiscard]] static bool JoinWritebackEnabled();
+    [[nodiscard]] bool JoinWritebackEnabled() const noexcept {
+        return join_writeback;
+    }
     /// Collector write-back (EDEN_NX2_GC_DOWNLOAD_OVERLAPS): GPU-written bad overlaps go to guest
     /// memory before the collector drops them.
-    [[nodiscard]] static bool CollectorWritebackEnabled();
+    [[nodiscard]] bool CollectorWritebackEnabled() const noexcept {
+        return collector_writeback;
+    }
+    /// Both decided per emulation session, when the cache is made.
+    bool join_writeback = false;
+    bool collector_writeback = false;
     /// Whether an image's GPU-written data can be written back to guest memory at its address.
     [[nodiscard]] bool CanWriteBackOverlap(const ImageBase& image) const;
     void WriteBackBadOverlaps(ImageId new_image_id);
