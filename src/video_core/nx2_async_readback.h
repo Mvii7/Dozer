@@ -167,9 +167,10 @@ namespace VideoCommon::Nx2AsyncReadback {
     return enabled;
 }
 
-// Set to 0 to reproduce the separate per-dispatch submissions in #272.
+// Opt in to waiting for a grid submission. Many predictions expire before one arrives.
 [[nodiscard]] inline bool ShareStagePrefetch() noexcept {
-    static const bool enabled = EnvOn("EDEN_NX2_STAGE_PREFETCH_SHARED");
+    static const bool enabled = Nx2Stages::PipelineOption(
+        false, Common::Nx2Reactive::GetEnv("EDEN_NX2_STAGE_PREFETCH_SHARED"));
     return enabled;
 }
 

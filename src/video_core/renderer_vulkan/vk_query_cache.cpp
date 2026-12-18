@@ -204,7 +204,7 @@ public:
             amend_value = 0;
             accumulation_value = 0;
         });
-        rasterizer->SyncOperation(std::move(func));
+        rasterizer->SyncQueryOperation(VideoCommon::FenceOperation::ResetSamples, std::move(func));
         accumulation_since_last_sync = false;
         first_accumulation_checkpoint = (std::min)(first_accumulation_checkpoint, num_slots_used);
         last_accumulation_checkpoint = (std::max)(last_accumulation_checkpoint, num_slots_used);
@@ -365,7 +365,7 @@ public:
 
         ReplicateCurrentQueryIfNeeded();
         std::function<void()> func([this] { amend_value = accumulation_value; });
-        rasterizer->SyncOperation(std::move(func));
+        rasterizer->SyncQueryOperation(VideoCommon::FenceOperation::AmendSamples, std::move(func));
         AbandonCurrentQuery();
         num_slots_used = 0;
         first_accumulation_checkpoint = (std::numeric_limits<size_t>::max)();
@@ -573,7 +573,7 @@ private:
             SetAccumulationValue(query->value);
             Free(index);
         });
-        rasterizer->SyncOperation(std::move(func));
+        rasterizer->SyncQueryOperation(VideoCommon::FenceOperation::Replicate, std::move(func));
     }
 
     template <bool is_resolve>

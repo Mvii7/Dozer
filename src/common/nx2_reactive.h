@@ -112,6 +112,14 @@ enum class Counter : u32 {
     FencesReal,             ///< Made with a backend fence (not stubbed): each one a submission
     FencesBufferCommit,     ///< That committed the buffer cache's copy backs
     FencesTextureCommit,    ///< That committed the texture cache's downloads
+    QueryReset,
+    QueryAmend,
+    QueryReport,
+    QueryReplica,
+    QueryCleanup,
+    QueryOther,
+    QueryStateDeferred,
+    QueryStateRestored,
     CommitUncoalesced,
     CommitDelayed,
     CommitTexture,
@@ -322,7 +330,9 @@ struct Window {
                        "barriers {} (light {}); fastmem read fallbacks {}, read faults kept {}; traps "
                        "disarmed at copy back {}; copy back waits {} ({} us, {} missed); coalesce limit {} ({} "
                        "reads of held back copies); copy back pops by part: read downloads {} us, "
-                       "{} copies {} us, disarm {} us ({} runs); buffer commit reasons: "
+                       "{} copies {} us, disarm {} us ({} runs); operation batches: reset {}, "
+                       "amend {}, report {}, replica {}, cleanup {}, other {}, state deferred {}, "
+                       "restored {}; buffer commit reasons: "
                        "uncoalesced {}, delayed {}, texture {}, query flush {}, skip limit {}, "
                        "pending query {}, operation {}, frame {}, limit {} ({} after deferral)",
                        w.Get(C::Fences), w.Get(C::FencesSkipped), w.Get(C::FencesReal),
@@ -341,7 +351,10 @@ struct Window {
                        w.Get(C::CopyBackWaitMisses), w.Get(Gauge::CoalesceLimit),
                        w.Get(C::CoalesceDeferredReads), us(C::PopReadDownloadsNs),
                        w.Get(C::PopCopies), us(C::PopWriteNs), us(C::PopDisarmNs),
-                       w.Get(C::PopDisarmRuns), w.Get(C::CommitUncoalesced),
+                       w.Get(C::PopDisarmRuns), w.Get(C::QueryReset), w.Get(C::QueryAmend),
+                       w.Get(C::QueryReport), w.Get(C::QueryReplica), w.Get(C::QueryCleanup),
+                       w.Get(C::QueryOther), w.Get(C::QueryStateDeferred),
+                       w.Get(C::QueryStateRestored), w.Get(C::CommitUncoalesced),
                        w.Get(C::CommitDelayed), w.Get(C::CommitTexture), w.Get(C::CommitQueryFlush),
                        w.Get(C::CommitSkipLimit), w.Get(C::CommitPendingQuery),
                        w.Get(C::CommitOperation), w.Get(C::CommitFrame), w.Get(C::CommitLimit),

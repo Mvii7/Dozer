@@ -31,6 +31,7 @@
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_reactive_flush.h"
 #include "video_core/nx2_stages.h"
+#include "video_core/query_cache/fence_operations.h"
 #include "video_core/rasterizer_interface.h"
 
 namespace VideoCommon {
@@ -80,12 +81,13 @@ public:
         SignalFence(std::move(do_nothing));
     }
 
-    void SyncOperation(std::function<void()>&& func) {
+    void SyncOperation(std::function<void()>&& func, FenceOperation op = FenceOperation::Other) {
         // Not only the GPU thread queues these (query cache work runs elsewhere too), while
         // SignalFence moves the list into pending_operations: unguarded, the list was corrupted
         // and the fencing thread crashed walking it. Its own lock, held for no callbacks.
         std::scoped_lock lock{uncommitted_guard};
         uncommitted_operations.emplace_back(std::move(func));
+        operation_kinds.Add(op);
     }
 
     void SignalFence(std::function<void()>&& func) {
@@ -97,7 +99,7 @@ public:
         if constexpr (!can_async_check) {
             TryReleasePendingFences<false>();
         }
-        auto [should_flush, committed_flushes] = CommitCacheFlushes(delay_fence);
+        auto [should_flush, committed_flushes, state_deferred] = CommitCacheFlushes(delay_fence);
         if (stats) [[unlikely]] {
             CountCommit(start_ns, committed_flushes);
         }
@@ -114,18 +116,42 @@ public:
         skipped_fences = 0;
         should_flush |= query_cache.HasUncommittedFlushes();
         query_cache.CommitAsyncFlushes();
+        // Freeze the callback batch before finalizing a stub. Another producer may
+        // have appended a guest write since the buffer decision. Never take the
+        // buffer mutex while holding the operation queue or fence thread lock.
+        bool restore_commit = false;
+        auto operations = [&] {
+            std::scoped_lock lock{uncommitted_guard};
+            restore_commit = state_deferred && (should_flush || !operation_kinds.CanReleaseState());
+            if (delay_fence) {
+                uncommitted_operations.emplace_back(std::move(func));
+            }
+            operation_kinds = {};
+            auto batch = std::move(uncommitted_operations);
+            uncommitted_operations.clear();
+            return batch;
+        }();
+        if (restore_commit) {
+            Nx2Stages::CheckBufferLock("FenceManager::SignalFence");
+            std::scoped_lock lock{buffer_cache.mutex};
+            buffer_cache.CommitAsyncFlushes();
+            deferred_fences = 0;
+            committed_flushes |= BufferFlushes;
+            should_flush = true;
+            if (stats) {
+                using C = Common::Nx2Reactive::Counter;
+                Common::Nx2Reactive::Add(C::QueryStateRestored, 1);
+                Common::Nx2Reactive::Add(C::FencesBufferCommit, 1);
+                Common::Nx2Reactive::Add(C::CommitOperation, 1);
+            }
+        } else if (state_deferred && stats) {
+            Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::QueryStateDeferred, 1);
+        }
         TFence new_fence = CreateFence(!should_flush);
         if constexpr (can_async_check) {
             guard.lock();
         }
-        {
-            std::scoped_lock lock{uncommitted_guard};
-            if (delay_fence) {
-                uncommitted_operations.emplace_back(std::move(func));
-            }
-            pending_operations.emplace_back(std::move(uncommitted_operations));
-            uncommitted_operations.clear(); // moved-from: make it empty explicitly
-        }
+        pending_operations.emplace_back(std::move(operations));
         pending_flushes.push_back(committed_flushes);
         const s64 submit_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
         const bool real_fence = !new_fence->IsStubbed();
@@ -394,6 +420,7 @@ private:
     struct CacheFlushes {
         bool should_flush;  ///< Downloads to wait for: the fence must reach the host GPU
         u8 committed;       ///< TextureFlushes, BufferFlushes: the caches that committed downloads
+        bool state_deferred; ///< Host-only callbacks kept their fence without forcing a copy
     };
 
     /// Commits the texture and buffer caches' downloads for a new fence (the query cache's are
@@ -440,15 +467,16 @@ private:
     /// leaves them for a later one (nx2_reactive_flush.h). A fence made anyway takes them along:
     /// real for another cache's downloads or query flushes, or stubbed for query fence work,
     /// queued operations or the skip limit (not with EDEN_NX2_RX_COALESCE_LOOSE).
-    bool CommitBufferNow(bool delay_fence, const CacheFlushes& flushes) {
+    bool CommitBufferNow(bool delay_fence, CacheFlushes& flushes) {
         // A fence real without the copy back, or one made stubbed (asked only when it counts:
         // EDEN_NX2_RX_COALESCE_LOOSE leaves the copy back off the latter, nx2_reactive_flush.h).
         using Counter = Common::Nx2Reactive::Counter;
         const bool texture = flushes.should_flush || flushes.committed != 0;
         const bool real_work = texture || query_cache.HasUncommittedFlushes();
         Counter reason = texture ? Counter::CommitTexture : Counter::CommitQueryFlush;
+        bool state_only = false;
         const bool made_anyway = Nx2Reactive::CoalesceMadeAnyway(
-            coalesce_loose, real_work, [&] { return MadeStubbedAnyway(reason); });
+            coalesce_loose, real_work, [&] { return MadeStubbedAnyway(reason, state_only); });
         const bool force = coalesce_force.exchange(false, std::memory_order_relaxed);
         u64 limit = coalesce_fences;
         if (coalesce_auto) {
@@ -482,6 +510,7 @@ private:
             deferred_fences = 0;
             return true;
         }
+        flushes.state_deferred = state_only;
         ++deferred_fences;
         buffer_cache.DeferCopyBacks();
         coalesce_tuner.NoteDeferred();
@@ -493,7 +522,7 @@ private:
 
     /// Whether a fence with nothing to download is made anyway (stubbed), as SkipEmptyFence
     /// decides: the skip limit, query fence work or queued operations.
-    bool MadeStubbedAnyway(Common::Nx2Reactive::Counter& reason) {
+    bool MadeStubbedAnyway(Common::Nx2Reactive::Counter& reason, bool& state_only) {
         using Counter = Common::Nx2Reactive::Counter;
         if (skipped_fences >= 64) {
             reason = Counter::CommitSkipLimit;
@@ -507,7 +536,25 @@ private:
         }
         reason = Counter::CommitOperation;
         std::scoped_lock lock{uncommitted_guard};
-        return !uncommitted_operations.empty();
+        if (uncommitted_operations.empty()) {
+            return false;
+        }
+        if (Common::Nx2Reactive::StatsEnabled()) {
+            const auto source = operation_kinds.other     ? Counter::QueryOther
+                                : operation_kinds.report  ? Counter::QueryReport
+                                : operation_kinds.replica ? Counter::QueryReplica
+                                : operation_kinds.cleanup ? Counter::QueryCleanup
+                                : operation_kinds.amend   ? Counter::QueryAmend
+                                                         : Counter::QueryReset;
+            Common::Nx2Reactive::Add(source, 1);
+        }
+        // SkipEmptyFence still sees the callbacks, so they keep their position
+        // behind older query results even when the buffer copy stays deferred.
+        static const bool enabled = Nx2Stages::PipelineOption(
+            true, Common::Nx2Reactive::GetEnv("EDEN_NX2_RX_QUERY_STATE"));
+        state_only = enabled && operation_kinds.StateOnly() && Nx2Stages::Active() &&
+                     Nx2Stages::Get().fused && Settings::values.use_reactive_flushing.GetValue();
+        return !state_only;
     }
 
     /// EDEN_NX2_REACTIVE_STATS: CommitCacheFlushes' time and what it committed.
@@ -554,6 +601,7 @@ private:
     }
 
     std::queue<TFence> fences;
+    FenceOperations operation_kinds; ///< Protected by uncommitted_guard
     std::deque<std::function<void()>> uncommitted_operations;
     std::deque<std::deque<std::function<void()>>> pending_operations;
     std::deque<u8> pending_flushes; ///< Per fence: the caches that committed downloads

@@ -27,6 +27,7 @@
 #include "video_core/nx2_gpu_pages.h"
 #include "video_core/nx2_mode_diag.h"
 #include "video_core/query_cache/bank_base.h"
+#include "video_core/query_cache/fence_operations.h"
 #include "video_core/query_cache/query_base.h"
 #include "video_core/query_cache/query_cache_base.h"
 #include "video_core/query_cache/query_stream.h"
@@ -371,7 +372,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             streamer->Free(new_query_id);
             return;
         }
-        impl->rasterizer.SyncOperation(std::move(operation));
+        impl->rasterizer.SyncQueryOperation(FenceOperation::Report, std::move(operation));
     }
     if (is_synced) {
         streamer->Free(new_query_id);
@@ -561,7 +562,7 @@ void QueryCacheBase<Traits>::CommitAsyncFlushes() {
         impl->flushes_pending.push_back(mask);
     }
     std::function<void()> func([this] { UnregisterPending(); });
-    impl->rasterizer.SyncOperation(std::move(func));
+    impl->rasterizer.SyncQueryOperation(FenceOperation::Cleanup, std::move(func));
     if (mask == 0) {
         return;
     }
