@@ -10,6 +10,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "common/common_types.h"
@@ -92,6 +93,29 @@ public:
     /// Highest version among Update packages, if any.
     std::optional<std::size_t> FindBestUpdatePackage() const;
 
+    /// Package subfolders that may hold the Switch 2 Edition program (its exefs/ and romfs/).
+    static constexpr std::array<std::string_view, 3> EditionProgramPaths{"program1", "program/1",
+                                                                         "program/program1"};
+
+    /// The Switch 2 Edition program ID of an application: platform byte 04, program index 1.
+    static std::optional<u64> GetEditionProgramId(u64 title_id);
+
+    struct EditionProgram {
+        std::size_t package_index;
+        u64 program_id;
+        VirtualDir exefs;
+        VirtualDir romfs; ///< Null when the program has no RomFS of its own.
+    };
+
+    /// The Switch 2 Edition program of the container, if any: a Base package of its own, or one
+    /// embedded in the newest update or the base package.
+    std::optional<EditionProgram> FindEditionProgram();
+
+    /// Newest add-on package of the application that carries Switch 2 data (the upgrade pack of
+    /// a Switch 2 Edition), for the RomFS of `program_id`. Editions that run their Switch 1
+    /// program have only this pack.
+    std::optional<std::size_t> FindUpgradePack(u64 program_id);
+
     /// Opens a member file by node index; raw extents are zero-copy views into
     /// the container, zstd extents are decompressed only as far as reads reach,
     /// cached in memory or, when large, in a temporary file.
@@ -133,6 +157,8 @@ private:
     bool Parse();
     bool ParseMeta(PackageInfo& package);
     bool ValidateDirTree() const;
+    VirtualDir GetPackageSubdirectory(std::size_t package_index, std::string_view path,
+                                      bool serve_stand_ins = false);
     /// With serve_stand_ins, a .zs member with no zstd header is served from a sound sibling.
     void BuildDirTree(u32 dir_index, VectorVfsDirectory& out, bool serve_stand_ins);
     VirtualFile OpenFileAs(std::size_t file_index, const std::string& name);

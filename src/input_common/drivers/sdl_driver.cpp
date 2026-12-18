@@ -15,10 +15,17 @@
 #include "input_common/drivers/sdl_driver.h"
 #include "input_common/helpers/dualsense_haptics.h"
 #include "input_common/helpers/rumble_mapping.h"
+#ifdef HAVE_SWITCH2_BLE
+#include "input_common/drivers/switch2_ble.h"
+#endif
 
 namespace InputCommon {
 
 namespace {
+constexpr u16 NintendoVendorId = 0x057E;
+constexpr u16 Switch2JoyconRightProductId = 0x2066;
+constexpr u16 Switch2JoyconLeftProductId = 0x2067;
+
 Common::UUID GetGUID(SDL_Joystick* joystick) {
     const SDL_GUID guid = SDL_GetJoystickGUID(joystick);
     std::array<u8, 16> data{};
@@ -333,7 +340,16 @@ public:
         sdl_controller.reset(controller);
     }
 
+    bool IsNintendoSwitch2Product(u16 product_id) const {
+        return sdl_joystick && SDL_GetJoystickVendor(sdl_joystick.get()) == NintendoVendorId &&
+               SDL_GetJoystickProduct(sdl_joystick.get()) == product_id;
+    }
+
     bool IsJoyconLeft() const {
+        // Switch 2 Joy-Cons are named by SDL's HIDAPI driver, so identify them by ID as well
+        if (IsNintendoSwitch2Product(Switch2JoyconLeftProductId)) {
+            return true;
+        }
         const std::string controller_name = GetControllerName();
         if (std::strstr(controller_name.c_str(), "Joy-Con Left") != nullptr) {
             return true;
@@ -345,6 +361,9 @@ public:
     }
 
     bool IsJoyconRight() const {
+        if (IsNintendoSwitch2Product(Switch2JoyconRightProductId)) {
+            return true;
+        }
         const std::string controller_name = GetControllerName();
         if (std::strstr(controller_name.c_str(), "Joy-Con Right") != nullptr) {
             return true;
@@ -653,6 +672,9 @@ void SDLDriver::CloseJoystick(SDL_Joystick* sdl_joystick) {
 
 void SDLDriver::PumpEvents() const {
     if (initialized) {
+#ifdef HAVE_SWITCH2_BLE
+        switch2_ble->Pump();
+#endif
         SDL_PumpEvents();
     }
 }
@@ -770,6 +792,11 @@ SDLDriver::SDLDriver(std::string input_engine_) : InputEngine(std::move(input_en
         SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_VERTICAL_JOY_CONS, "1");
     }
 
+    // Switch 2 Pro Controller, Joy-Con 2 and GameCube controller over USB
+#ifdef SDL_HINT_JOYSTICK_HIDAPI_SWITCH2 // SDL 3.4+
+    SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH2, "1");
+#endif
+
     // Disable hidapi drivers for pro controllers when the custom joycon driver is enabled
     if (Settings::values.enable_procon_driver) {
         SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_SWITCH, "0");
@@ -803,9 +830,15 @@ SDLDriver::SDLDriver(std::string input_engine_) : InputEngine(std::move(input_en
         }
         SDL_free(joysticks);
     }
+#ifdef HAVE_SWITCH2_BLE
+    switch2_ble = std::make_shared<Switch2Ble>();
+#endif
 }
 
 SDLDriver::~SDLDriver() {
+#ifdef HAVE_SWITCH2_BLE
+    switch2_ble.reset();
+#endif
     CloseJoysticks();
     SDL_RemoveEventWatch(&SDLEventWatcher, this);
 

@@ -80,6 +80,16 @@ inline bool OpcodeRejected(u32 opcode) {
 // Lower only operations whose semantics are representable by the existing
 // Maxwell frontend. These are new instructions, not reinterpretations of the
 // native bytes. Scheduling/control words are added by the environment adapter.
+// EDEN_NX2_TEX_SECOND_BUFFER=0: reject shaders that sample a second texture buffer (and the
+// size-query mode 4) instead of lowering them.
+inline bool SecondTextureBufferEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_TEX_SECOND_BUFFER");
+        return value == nullptr || value[0] != '0';
+    }();
+    return enabled;
+}
+
 inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                                     TessellationStage tessellation_stage = TessellationStage::None) {
     LoweredProgram result;
@@ -1974,7 +1984,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
             break;
         }
         case 0xb6f: { // TXQ texture dimensions, two packed scalar outputs.
-            if (insn.Bits(59, 5) || insn.Bits(64, 8) != 255 || insn.Bits(72, 4) == 0 || insn.Bits(72, 4) > 3 ||
+            if (insn.Bits(59, 5) || insn.Bits(64, 8) != 255 || insn.Bits(72, 4) == 0 || insn.Bits(72, 4) > (SecondTextureBufferEnabled() ? 4 : 3) ||
                 insn.Bits(76, 14) || insn.Bits(91, 1) || insn.Bits(54, 5) >= 18 ||
                 insn.Bits(40, 14) > 0x1fff || (insn.Bits(72, 4) == 3 && (dest & 1)) || dest >= 254)
                 return fail(index, "native texture dimension query mode");
@@ -2451,11 +2461,12 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 const u32 texture_handle = opcode == 0x361 ? value(coordinates) : handle;
                 if (bindless && texture_handle >= 246) return false;
                 const u32 binding = insn.Bits(54, 5);
-                if (!bindless) {
-                    if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
-                        return false;
-                    result.required_texture_buffer = binding;
-                }
+                // Maxwell's bound TEX reads one texture buffer per shader. A sample that uses another
+                // one loads its handle from there and goes through the bindless form.
+                const bool other_buffer = !bindless && result.required_texture_buffer != ~0U &&
+                                          result.required_texture_buffer != binding;
+                if (other_buffer && !SecondTextureBufferEnabled()) return false;
+                if (!bindless && !other_buffer) result.required_texture_buffer = binding;
                 const auto copy = [&](u32 target, u32 source) {
                     emit(0x5c98000000000000ULL | predicate | target | (u64{15} << 39) | (u64{source} << 20));
                 };
@@ -2464,10 +2475,14 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 u32 meta = 246;
                 u32 next = coordinates + handle_slot;
                 if (bindless) copy(meta++, texture_handle);
+                if (other_buffer) {
+                    emit(0xef90000000000000ULL | predicate | meta++ | (u64{255} << 8) |
+                         (u64{insn.Bits(40, 14) * 4} << 20) | (u64{binding} << 36) | (u64{4} << 48));
+                }
                 if (has_lod) copy(meta++, value(next++));
                 if (offsets) copy(meta++, value(next++));
                 if (depth_compare) copy(meta++, value(next++));
-                if (bindless) {
+                if (bindless || other_buffer) {
                     // Maxwell TEX.B: AOFFI at 36 and the LOD mode at 37 instead of 54 and 55.
                     emit(0xde80000000000000ULL | predicate | 250 | (u64{250} << 8) | (u64{246} << 20) |
                          (u64{maxwell_type[dimension]} << 28) | (u64{mask} << 31) |
