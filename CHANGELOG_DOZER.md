@@ -164,7 +164,7 @@ and `=0` brings back the 2.0.0 code path.
   is the mesh program. Those draws run as `vkCmdDrawMeshTasksEXT`. A device without the extension
   runs the same programs as compute shaders and draws the primitives they write. Indirect mesh
   draws, and mesh pipelines that are not a task plus a mesh plus a fragment shader, are still
-  skipped.
+  skipped. `EDEN_NX2_NO_MESH_SHADER=1` takes the fallback on a device that has the extension.
 - Mario Kart World's heavy stretch: about 12% faster (21.4 to 18.9 ms per frame on one lap),
   and Donkey Kong Bananza no slower. `=0` turns each off:
   - `EDEN_NX2_LIGHT_INDEX`: an index format change, `render_enable.mode` and
