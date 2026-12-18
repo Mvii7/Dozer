@@ -622,6 +622,28 @@ private:
     Result result{};
 };
 
+// An intervening macro may run normally only if it neither observes nor
+// overwrites the deferred words. Keep launch and code changes on the slow path.
+inline bool Independent(const Origin& origin, const TaggedRun& run, bool read_pending) {
+    if (read_pending || run.status != TaggedRun::Outcome::Done) {
+        return false;
+    }
+    for (const auto& store : run.data_ram) {
+        if (store.tagged || std::ranges::find(origin.addresses, store.address) != origin.addresses.end()) {
+            return false;
+        }
+    }
+    for (const auto& out : run.emits) {
+        if (out.tagged || out.address >= 0xe00 || out.address == 0x107 ||
+            (out.address >= 0xd4 && out.address <= 0xd6) ||
+            (out.address >= 0x45 && out.address <= 0x48) ||
+            (out.address >= 0xae && out.address <= 0xb0)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 inline bool IsUpload(const TaggedRun& run) {
     if (run.status != TaggedRun::Outcome::Done || !run.data_ram.empty()) {
         return false;

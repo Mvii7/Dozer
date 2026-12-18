@@ -1615,17 +1615,20 @@ void KeplerCompute::ResolveFrontGrid(const char* reason, u32 method) {
 
 // Only replay complete, proven moves. All real uploads and QMD writes still run in
 // order on the owner. Other consumers first materialize the shared data RAM.
-bool KeplerCompute::RunGridConsumer(Core::System& system, VideoCommon::GpuSplit& split,
-                                    FrontState& fs, u32 method, u32 start, MacroEngine& macro) {
-    if (fs.launched || (method != 0xe7a && method != 0xe76)) {
-        return false;
+KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
+    Core::System& system, VideoCommon::GpuSplit& split, FrontState& fs, u32 method, u32 start,
+    MacroEngine& macro) {
+    if (fs.launched || method == 0xe74) {
+        return GridAction::Resolve;
     }
+    bool read_grid = false;
     bool unknown_register = false;
     ResidentGrid::RunTagged(
         macro.native_code, start, fs.parameters, {},
         [&](u32 address) -> std::pair<u32, bool> {
             for (u32 i = 0; i < 3; ++i) {
                 if (fs.grid.addresses[i] == address) {
+                    read_grid = true;
                     return {i, true};
                 }
             }
@@ -1637,18 +1640,22 @@ bool KeplerCompute::RunGridConsumer(Core::System& system, VideoCommon::GpuSplit&
         },
         fs.decoded, fs.trace);
     const bool launch = method == 0xe76;
-    if (unknown_register || fs.trace.consumed != fs.parameters.size() ||
-        !(launch ? ResidentGrid::IsLaunch(fs.grid, fs.trace) : ResidentGrid::IsUpload(fs.trace))) {
+    const bool intervening = !launch && method != 0xe7a;
+    const bool supported = intervening ? ResidentGrid::Independent(fs.grid, fs.trace, read_grid)
+                           : launch   ? ResidentGrid::IsLaunch(fs.grid, fs.trace)
+                                      : ResidentGrid::IsUpload(fs.trace);
+    if (unknown_register || fs.trace.consumed != fs.parameters.size() || !supported) {
         if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
             static thread_local unsigned samples{};
             if (samples++ < 8) {
                 LOG_INFO(HW_GPU, "Grid fallback method={:#x} status={} consumed={}/{} emits={} "
-                                 "RAM writes={} unknown register={}", method,
+                                 "RAM writes={} unknown register={} grid read={} reason={}", method,
                          static_cast<int>(fs.trace.status), fs.trace.consumed, fs.parameters.size(),
-                         fs.trace.emits.size(), fs.trace.data_ram.size(), unknown_register);
+                         fs.trace.emits.size(), fs.trace.data_ram.size(), unknown_register, read_grid,
+                         fs.trace.why);
             }
         }
-        return false;
+        return GridAction::Resolve;
     }
     namespace Profile = VideoCommon::Nx2Profile;
     if (fs.pending->verify) {
@@ -1678,15 +1685,26 @@ bool KeplerCompute::RunGridConsumer(Core::System& system, VideoCommon::GpuSplit&
                 return out.address == address && value == (out.tagged ? words[out.value] : out.value);
             });
         const bool match = result.success && result.consumed == fs.parameters.size() &&
-                           emitted == fs.trace.emits.size() && reference.data_ram_writes.empty();
+                           emitted == fs.trace.emits.size() &&
+                           std::ranges::equal(reference.data_ram_writes, fs.trace.data_ram,
+                               [](const auto& actual, const auto& expected) {
+                                   return actual.first == expected.address &&
+                                          actual.second == expected.value && !expected.tagged;
+                               });
         if (Profile::GpfifoProfileEnabled()) {
             ++Profile::t_data.handoff_compared;
             Profile::t_data.handoff_failed += !match;
         }
         if (!match) {
             LOG_ERROR(HW_GPU, "Grid macro verification failed for {:#x}", method);
-            return false;
+            return GridAction::Resolve;
         }
+    }
+    if (intervening) {
+        if (Profile::GpfifoProfileEnabled()) {
+            ++Profile::t_data.handoff_independent;
+        }
+        return GridAction::Independent;
     }
     if (Profile::GpfifoProfileEnabled()) {
         if (launch) {
@@ -1743,7 +1761,7 @@ bool KeplerCompute::RunGridConsumer(Core::System& system, VideoCommon::GpuSplit&
         FrontNoteLaunch(split, fs, out.address, out.value);
     }
     fs.launched = launch;
-    return true;
+    return GridAction::Replayed;
 }
 
 void KeplerCompute::FrontGridSnapshot(VideoCommon::GpuSplit& split, u64 ticket) {
@@ -1769,11 +1787,16 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
         macro.native_jit = std::make_shared<TuringMacroJit>();
     }
     if (fs.pending) {
-        if (RunGridConsumer(system, split, fs, method, start, macro)) {
+        switch (RunGridConsumer(system, split, fs, method, start, macro)) {
+        case GridAction::Replayed:
             fs.parameters.clear();
             return;
+        case GridAction::Independent:
+            break; // Run the normal JIT with the grid still pending.
+        case GridAction::Resolve:
+            ResolveFrontGrid("compute macro", method);
+            break;
         }
-        ResolveFrontGrid("compute macro", method);
     }
     u64 dispatch = 0;
     const auto snapshot = std::exchange(fs.next_grid, u64{0});

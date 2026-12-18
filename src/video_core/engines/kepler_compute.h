@@ -273,8 +273,9 @@ private:
     void FrontApply(FrontState& state, u32 method, u32 argument);
     MacroEngine& FrontMacroEngine(FrontState& state);
     std::span<u32> FrontMacroPositions(FrontState& state);
-    bool RunGridConsumer(Core::System& system, VideoCommon::GpuSplit& split, FrontState& fs,
-                         u32 method, u32 start, MacroEngine& macro);
+    enum class GridAction { Resolve, Independent, Replayed };
+    GridAction RunGridConsumer(Core::System& system, VideoCommon::GpuSplit& split, FrontState& fs,
+                               u32 method, u32 start, MacroEngine& macro);
     void FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split, FrontState& state);
     /// The release SET_REPORT_SEMAPHORE_D (`control`) makes on the back
     /// (GpuSplit::NoteSemaphoreWrite).

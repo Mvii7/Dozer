@@ -614,6 +614,31 @@ TEST_CASE("Grid consumers require complete moves with no extra side effects",
     REQUIRE_FALSE(IsLaunch(origin, run));
 }
 
+TEST_CASE("Intervening compute macros must leave the pending grid independent",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Origin origin{};
+    origin.addresses = {40, 41, 42};
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.emits = {{0x6d, 12, false}};
+    run.data_ram = {{43, 7, false}};
+    REQUIRE(Independent(origin, run, false));
+    REQUIRE_FALSE(Independent(origin, run, true));
+    run.data_ram[0].address = 41;
+    REQUIRE_FALSE(Independent(origin, run, false));
+    run.data_ram.clear();
+    run.emits[0].tagged = true;
+    REQUIRE_FALSE(Independent(origin, run, false));
+    for (const u32 method : {0xd4U, 0x107U, 0xb0U, 0x46U}) {
+        run.emits[0] = {method, 0, false};
+        REQUIRE_FALSE(Independent(origin, run, false));
+    }
+    run.emits.clear();
+    run.status = TaggedRun::Outcome::Escaped;
+    REQUIRE_FALSE(Independent(origin, run, false));
+}
+
 TEST_CASE("Front and owner share one concrete grid snapshot", "[video_core][grid]") {
     using namespace Tegra::ResidentGrid;
     Handoff handoff;
