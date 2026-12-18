@@ -255,3 +255,17 @@ TEST_CASE("Unpredicated R2UR moves the broadcast lane", "[ampere][sports_resort]
     REQUIRE(!Emits(words, "SEL_reg"));
     REQUIRE(Emits(words, "MOV_reg"));
 }
+
+TEST_CASE("UIMAD.WIDE.U32 takes an immediate multiplier", "[ampere][sports_resort]") {
+    // UIMAD.WIDE.U32 UR4, UR4, 0xcccccccd, URZ: the high word divides by 5.
+    const auto words = Lower({{0x040478a5, 0xcccccccd, 0x0f8e003f, 0x000fc800}});
+    REQUIRE(Emits(words, "XMAD_imm"));
+}
+
+TEST_CASE("LDC.64.IS loads from a segmented constant buffer address", "[ampere][sports_resort]") {
+    const auto words = Lower({{0x0a0a7b82, 0x00000000, 0x00008a00, 0x000e2200}});
+    bool segmented = false;
+    for (const u64 word : words)
+        segmented |= MaxwellOpcode(word) == "LDC" && Field(word, 44, 2) == 2 && Field(word, 48, 3) == 5;
+    REQUIRE(segmented);
+}
