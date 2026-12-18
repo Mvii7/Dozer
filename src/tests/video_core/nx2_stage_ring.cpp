@@ -639,6 +639,16 @@ TEST_CASE("Intervening compute macros must leave the pending grid independent",
     REQUIRE_FALSE(Independent(origin, run, false));
 }
 
+TEST_CASE("Only owned stage boundaries submit demand readbacks", "[video_core][fused]") {
+    using namespace VideoCommon::Nx2Stages;
+    REQUIRE(CanSubmitStageRead(true, true, true, false, false));
+    REQUIRE_FALSE(CanSubmitStageRead(false, true, true, false, false));
+    REQUIRE_FALSE(CanSubmitStageRead(true, false, true, false, false));
+    REQUIRE_FALSE(CanSubmitStageRead(true, true, false, false, false));
+    REQUIRE_FALSE(CanSubmitStageRead(true, true, true, true, false));
+    REQUIRE_FALSE(CanSubmitStageRead(true, true, true, false, true));
+}
+
 TEST_CASE("Fused pipeline defaults respect stage modes and environment overrides",
           "[video_core][fused]") {
     using namespace VideoCommon::Nx2Stages;
@@ -928,6 +938,36 @@ TEST_CASE("A wide grid write invalidates even predictions outside the copy budge
     REQUIRE(grids.Read(64 * 4096) == 0);
     grids.AfterDispatch(record);
     REQUIRE(copies == 5);
+}
+
+TEST_CASE("A staged read releases the producer before the reader finishes", "[video_core][fused]") {
+    Watchdog watchdog{"staged read"};
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    static std::atomic<bool> woke;
+    static std::atomic<bool> submitted;
+    woke = false;
+    submitted = false;
+    handler.on_boundary = [] { g_pipe->ParkB([] { submitted = true; }); };
+    REQUIRE(pipe.Start(StageOptions{.mode = 1, .cut_c = true, .fused = true,
+                                    .set_role = [](u8) {}, .wake_producer = [] { woke = true; }}));
+    PostCallB(pipe, &SendToC, 17);
+    pipe.PublishC();
+    pipe.RequestBoundaryWork();
+    while (!woke.load()) {
+        std::this_thread::yield();
+    }
+    REQUIRE(pipe.ServiceFusedPark());
+    REQUIRE(submitted.load());
+    REQUIRE(g_ran_c == std::vector<u64>{17});
+    // The request is submitted but the simulated GPU has not signalled the reader.
+    PostCallB(pipe, &SendToC, 18);
+    Drain(pipe);
+    REQUIRE(g_ran_c.size() == 2);
+    REQUIRE(g_ran_c.back() == 18);
+    pipe.Stop();
+    REQUIRE(g_failures == 0);
 }
 
 TEST_CASE("Fused retirement includes unpublished C records", "[video_core][fused]") {

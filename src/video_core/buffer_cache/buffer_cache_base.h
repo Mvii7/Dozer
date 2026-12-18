@@ -41,6 +41,7 @@
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/nx2.h"
+#include "video_core/rasterizer_download_area.h"
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_reactive_flush.h"
 #include "video_core/delayed_destruction_ring.h"
@@ -394,7 +395,8 @@ public:
     /// waiting for the host GPU. Returns where the read's bytes are (the tick to wait for and the
     /// newest download the read lands), nothing once guest memory is up to date there. The bytes
     /// stay GPU-modified until FinishReadDownloads writes them.
-    std::optional<VideoCore::ReadPoint> DownloadMemoryForRead(DAddr device_addr, u64 size);
+    std::optional<VideoCore::ReadPoint> DownloadMemoryForRead(DAddr device_addr, u64 size,
+                                                             bool staged_submit = false);
 
     /// Waits for a tick DownloadMemoryForRead returned, on any thread without the lock.
     void WaitForReadDownload(u64 tick) {
@@ -424,6 +426,16 @@ public:
         if (!early_landed_ranges.Empty()) [[unlikely]] {
             early_landed_ranges.Subtract(device_addr, size);
         }
+    }
+
+    /// A stage that cannot take the cache lock publishes the guest bytes it will
+    /// replace, just as a CPU writer publishes its write before awaiting a landing.
+    void PreserveStageWrite(DAddr device_addr, u64 size) {
+        {
+            std::scoped_lock lock{stage_writes_mutex};
+            stage_writes.Add(device_addr, size);
+        }
+        VideoCore::DownloadLanding::Await(device_addr, size);
     }
 
     /// A write to guest memory from the GPU's side, after FinishReadDownloads landed what was
@@ -1359,6 +1371,7 @@ private:
         Common::RangeSet<DAddr> write_ranges;
         /// The bytes no GPU write changed since: GPU-modified no longer once written.
         Common::RangeSet<DAddr> clean_ranges;
+        Common::RangeSet<DAddr> preserved; ///< Newer guest stores made outside the buffer lock.
     };
     std::deque<ReadDownload> read_downloads;
     /// What the read downloads bring that is still the GPU's latest
@@ -1394,6 +1407,11 @@ private:
         Common::RangeSet<DAddr> changed;
     };
     std::deque<ReadCheck> read_checks;
+    std::mutex stage_writes_mutex;
+    Common::RangeSet<DAddr> stage_writes;
+
+    void CollectStageWrites();
+
     /// Bytes early downloads landed that no write changed since (=2 only)
     Common::RangeSet<DAddr> early_landed_ranges;
     void RecordReadCheck(DAddr device_addr, u64 size);

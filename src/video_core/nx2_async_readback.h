@@ -66,6 +66,13 @@ namespace VideoCommon::Nx2AsyncReadback {
     return enabled;
 }
 
+// Demand reads only. Early downloads and list prefetch have separate submission rules.
+[[nodiscard]] inline bool StagedReads() noexcept {
+    static const bool enabled = Nx2Stages::PipelineOption(
+        Nx2Stages::Get().fused, Common::Nx2Reactive::GetEnv("EDEN_NX2_STAGE_READBACK"));
+    return enabled && Enabled() && ReaderLanding();
+}
+
 [[nodiscard]] inline bool EarlyDownloads() noexcept {
     static const bool enabled = [] {
         if (!Enabled()) {
@@ -124,7 +131,8 @@ namespace VideoCommon::Nx2AsyncReadback {
 [[nodiscard]] inline bool DeferredGrid() noexcept {
     static const bool enabled = [] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_DEFER");
-        return value && value[0] == '1' && GridHandoff() && GridUniform() &&
+        return Nx2Stages::PipelineOption(Nx2Stages::Get().fused, value) && GridHandoff() &&
+               GridUniform() &&
                !Common::Nx2Reactive::GetEnv("EDEN_NATIVE_DRAW_DIAGNOSTICS");
     }();
     return enabled;
@@ -176,6 +184,10 @@ enum class Landing : u8 {
 };
 
 struct Stats {
+    std::atomic<u64> staged_requests{};
+    std::atomic<u64> staged_points{};
+    std::atomic<u64> staged_fallbacks{};
+    std::atomic<u64> staged_overwrites{};
     std::atomic<u64> reads{};         ///< Reads served by read downloads
     std::atomic<u64> recorded{};      ///< Read downloads recorded (the rest found theirs in flight)
     std::atomic<u64> bytes{};
@@ -222,6 +234,13 @@ inline void Report() noexcept {
     const auto take = [](std::atomic<u64>& counter) {
         return counter.exchange(0, std::memory_order_relaxed);
     };
+    const u64 requests = take(g_stats.staged_requests);
+    if (requests != 0) {
+        LOG_INFO(HW_GPU, "Staged read-back: {} requests, {} read points, {} synchronous fallbacks, "
+                         "{} overlapping writes preserved",
+                 requests, take(g_stats.staged_points), take(g_stats.staged_fallbacks),
+                 take(g_stats.staged_overwrites));
+    }
     const u64 reads = take(g_stats.reads);
     const u64 recorded = take(g_stats.recorded);
     const u64 bytes = take(g_stats.bytes);
