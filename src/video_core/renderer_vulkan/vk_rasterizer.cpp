@@ -5062,7 +5062,7 @@ void RasterizerVulkan::SendStageDraw() {
     Stages::Commit(Stages::Ring::ToC);
     static const bool publish_draw = [] {
         const char* value = std::getenv("EDEN_NX2_C_PUBLISH");
-        return Stages::Get().fused && value && value[0] == '1';
+        return Stages::Get().fused && Stages::PipelineOption(true, value);
     }();
     if (publish_draw) {
         Stages::Publish(Stages::Ring::ToC);
@@ -5237,7 +5237,7 @@ void RasterizerVulkan::PreSetTargets(Tegra::Engines::Maxwell3D& mb, u64 seq, boo
         targets.key != key) {
         static const bool cache_targets = [] {
             const char* value = std::getenv("EDEN_NX2_FUSED_TARGETS");
-            return Stages::Get().fused && value && value[0] == '1';
+            return Stages::Get().fused && Stages::PipelineOption(true, value);
         }();
         if (cache_targets) {
             for (auto& cached : recent_targets) {

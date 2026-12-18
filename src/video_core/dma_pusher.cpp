@@ -176,8 +176,9 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
     static const bool params = enabled("EDEN_NX2_PARAM_ASYNC", true);
     static const bool lists = enabled("EDEN_NX2_LIST_ASYNC", true);
     static const bool verify = enabled("EDEN_NX2_LIST_VERIFY", false);
-    static const bool partial = enabled("EDEN_NX2_PARAM_PARTIAL", false);
-    static const bool first = enabled("EDEN_NX2_FIRST_READ_ASYNC", false);
+    static const bool fused = VideoCommon::Nx2Stages::Get().fused;
+    static const bool partial = enabled("EDEN_NX2_PARAM_PARTIAL", fused);
+    static const bool first = enabled("EDEN_NX2_FIRST_READ_ASYNC", fused);
     const bool first_read = source == ListSource::FirstRead;
     if (first_read && (!first || dma_state.method_count != 0)) {
         return false;
@@ -233,8 +234,7 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
     read->bytes = size;
     read->words.resize(size / sizeof(u32));
     read->queued_ns = Profile::GpfifoProfileEnabled() ? Profile::Now() : 0;
-    static const bool handoff = enabled("EDEN_NX2_GRID_HANDOFF", false) &&
-                                VideoCommon::Nx2AsyncReadback::ResidentGrid() &&
+    static const bool handoff = VideoCommon::Nx2AsyncReadback::GridHandoff() &&
                                 !std::getenv("EDEN_NX2_PB_CHECK");
     if (handoff && kind == Read::ComputeTriple && VideoCommon::Nx2Stages::Get().fused &&
         (dma_state.non_incrementing || dma_increment_once)) {

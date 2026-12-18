@@ -252,7 +252,7 @@ public:
     /// the front instead of CallMethod for native compute engines: runs their macros and macro
     /// uploads against a copy of the registers and sends the register writes to the back.
     bool HandOffGrid(VideoCommon::GpuSplit& split, std::shared_ptr<ResidentGrid::Handoff> grid);
-    void ResolveFrontGrid(const char* reason, u32 method);
+    void ResolveFrontGrid(const char* reason, u32 method, bool shared_ram_only = false);
     void FrontGridSnapshot(VideoCommon::GpuSplit& split, u64 ticket);
     [[nodiscard]] u64 ResidentGridTicket() const {
         return dispatch_ticket;

@@ -639,6 +639,59 @@ TEST_CASE("Intervening compute macros must leave the pending grid independent",
     REQUIRE_FALSE(Independent(origin, run, false));
 }
 
+TEST_CASE("Fused pipeline defaults respect stage modes and environment overrides",
+          "[video_core][fused]") {
+    using namespace VideoCommon::Nx2Stages;
+    REQUIRE(UseFusedBuffers(1, nullptr));
+    REQUIRE_FALSE(UseFusedBuffers(1, "0"));
+    for (const auto mode : {0, 2, 3}) {
+        REQUIRE_FALSE(UseFusedBuffers(static_cast<u8>(mode), nullptr));
+        REQUIRE_FALSE(UseFusedBuffers(static_cast<u8>(mode), "1"));
+    }
+    REQUIRE(PipelineOption(true, nullptr));
+    REQUIRE_FALSE(PipelineOption(true, "0"));
+    REQUIRE_FALSE(PipelineOption(false, nullptr));
+    REQUIRE(PipelineOption(false, "1"));
+}
+
+TEST_CASE("After launch only concrete overwrites retire deferred grid words",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Origin origin{};
+    origin.addresses = {40, 41, 42};
+    DeferredRegisters pending;
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.data_ram = {{41, 22, false}, {44, 8, false}};
+    REQUIRE(CanRunAfterLaunch(run, false, 7));
+    REQUIRE_FALSE(CanRunAfterLaunch(run, true, 7));
+    pending.RetireStores(origin, run);
+    REQUIRE(pending.ram_mask == 5);
+    run.data_ram = {{40, 2, false}, {42, 4, false}};
+    pending.RetireStores(origin, run);
+    REQUIRE(pending.ram_mask == 0);
+    run.emits = {{0xd4, 6, false}, {0x107, 0, false}};
+    REQUIRE_FALSE(CanRunAfterLaunch(run, false, 7));
+    REQUIRE(CanRunAfterLaunch(run, false, 1));
+    run.emits.push_back({0xd5, 2, false});
+    REQUIRE_FALSE(CanRunAfterLaunch(run, false, 3));
+    run.emits[0].tagged = true;
+    REQUIRE_FALSE(CanRunAfterLaunch(run, false, 1));
+    pending.dimensions = std::make_shared<Handoff>();
+    pending.dimensions->resolve = [] { return Tegra::ResidentGrid::Result{{8, 4, 2}, 7}; };
+    pending.WriteDimension(0xd5);
+    REQUIRE_FALSE(pending.Pending(0xd5));
+    std::array<u32, 0x1000> registers{};
+    registers[0xd5] = 55;
+    pending.Restore(registers);
+    REQUIRE(registers[0xd4] == 8);
+    REQUIRE(registers[0xd5] == 55);
+    REQUIRE(registers[0xd6] == 2);
+    pending.WriteDimension(0xd4);
+    pending.WriteDimension(0xd6);
+    REQUIRE_FALSE(pending.dimensions);
+}
+
 TEST_CASE("Only a complete independent grid overwrite can retire pending RAM",
           "[video_core][grid]") {
     using namespace Tegra::ResidentGrid;

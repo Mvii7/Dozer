@@ -328,6 +328,8 @@ struct ThreadData {
     u64 handoff_early{};
     u64 handoff_independent{};
     u64 grid_replaced{};
+    u64 grid_ram_overwritten{};
+    u64 grid_fully_overwritten{};
     u64 restore_3d_ns{};
     u64 restore_compute_ns{};
     u64 restore_producer_ns{};
@@ -1083,6 +1085,10 @@ inline void Report(const char* thread_name = "GPU thread") {
                  data.handoff_taken, data.handoff_upload, data.handoff_launch, data.handoff_early,
                  data.handoff_front_ns / 1e6, data.handoff_compared, data.handoff_failed,
                  data.handoff_independent);
+    }
+    if (data.grid_ram_overwritten || data.grid_fully_overwritten) {
+        LOG_INFO(HW_GPU, "Grid overwrites: {} RAM triples, {} fully retired",
+                 data.grid_ram_overwritten, data.grid_fully_overwritten);
     }
     if (data.grid_replaced || data.handoff_front_ns) {
         LOG_INFO(HW_GPU, "Grid post-launch: {} replaced, restore ms 3D {:.3f}, producer {:.3f}, "

@@ -629,22 +629,73 @@ struct DeferredRegisters {
     std::shared_ptr<Handoff> dimensions;
     std::shared_ptr<Handoff> upload;
     u32 axis{};
+    u32 ram_mask{7};
+    u32 dimension_mask{7};
+
+    void RetireStores(const Origin& origin, const TaggedRun& run) {
+        for (const auto& store : run.data_ram) {
+            for (u32 i = 0; i < 3; ++i) {
+                if (store.address == origin.addresses[i]) {
+                    ram_mask &= ~(1U << i);
+                }
+            }
+        }
+    }
+
+    void WriteDimension(u32 address) {
+        if (address >= 0xd4 && address <= 0xd6) {
+            dimension_mask &= ~(1U << (address - 0xd4));
+            if (!dimension_mask) {
+                dimensions.reset();
+            }
+        }
+    }
 
     bool Pending(u32 address) const {
         return (address == 0x6d && upload) ||
-               (address >= 0xd4 && address <= 0xd6 && dimensions);
+               (address >= 0xd4 && address <= 0xd6 && dimensions &&
+                (dimension_mask & (1U << (address - 0xd4))));
     }
 
     void Restore(std::span<u32> registers) const {
         if (dimensions) {
             const auto& words = dimensions->Get().words;
-            std::copy(words.begin(), words.end(), registers.begin() + 0xd4);
+            for (u32 i = 0; i < 3; ++i) {
+                if (dimension_mask & (1U << i)) {
+                    registers[0xd4 + i] = words[i];
+                }
+            }
         }
         if (upload) {
             registers[0x6d] = upload->Get().words[axis];
         }
     }
 };
+
+// After launch, ordinary macros can overwrite individual deferred words. A commit
+// implicitly consumes the inline dimensions even if no register read was emitted.
+inline bool CanRunAfterLaunch(const TaggedRun& run, bool read_pending, u32 pending_dimensions) {
+    if (read_pending || run.status != TaggedRun::Outcome::Done) {
+        return false;
+    }
+    for (const auto& store : run.data_ram) {
+        if (store.tagged) {
+            return false;
+        }
+    }
+    for (const auto& out : run.emits) {
+        if (out.tagged || out.address >= 0xe00 || (out.address >= 0x45 && out.address <= 0x48)) {
+            return false;
+        }
+        if (out.address >= 0xd4 && out.address <= 0xd6) {
+            pending_dimensions &= ~(1U << (out.address - 0xd4));
+        }
+        if (out.address == 0x107 && pending_dimensions) {
+            return false;
+        }
+    }
+    return true;
+}
 
 inline bool CanReplace(const Origin& previous, const Origin& next, bool observed) {
     return !observed && previous.addresses == next.addresses;

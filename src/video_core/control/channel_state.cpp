@@ -83,8 +83,7 @@ void ChannelState::Init(Core::System& system, u64 program_id_) {
         payload->maxwell_3d.SetNativeTuringMacroMode(true);
         payload->kepler_compute.SetNativeMacroMode(&macros->engine, macros->positions,
                                                    macros.get());
-        const auto* handoff = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_HANDOFF");
-        if (handoff && handoff[0] == '1') {
+        if (VideoCommon::Nx2AsyncReadback::GridHandoff()) {
             payload->maxwell_3d.SetGridOwner(&payload->kepler_compute);
         }
         payload->kepler_compute.SetNativeDataRam(&payload->maxwell_3d.GetNativeDataRam());

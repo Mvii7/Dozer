@@ -516,6 +516,16 @@ void AwaitServing(Done&& done, std::atomic<u32>& wake, Serve&& serve) {
     }
 }
 
+// Normal staged execution uses fused buffers by default. Keep disabled,
+// verification and pass-through modes on their original configurations.
+inline bool UseFusedBuffers(u8 mode, const char* value) {
+    return mode == 1 && (!value || !*value || *value == '1');
+}
+
+inline bool PipelineOption(bool fused, const char* value) {
+    return value && *value ? *value == '1' : fused;
+}
+
 /// How the stages run: EDEN_NX2_BACK_STAGES (mode: 0 off, 1 on, 2 verify, 3 pass-through),
 /// EDEN_NX2_BACK_CUTS (cut c: B | C; never with 3), EDEN_NX2_STAGE_CHECK=1,
 /// EDEN_NX2_BACK_STAGES_EVERY=n (=2 compares every n-th record). Nx2Stages::Get's source.

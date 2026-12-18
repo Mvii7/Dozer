@@ -1338,6 +1338,7 @@ struct KeplerCompute::FrontState {
     bool launched{};
     ResidentGrid::DeferredRegisters deferred;
     bool lazy_restore{};
+    bool overwrite{};
     u64 next_grid{};
     ResidentGrid::Origin grid;
     ResidentGrid::TaggedRun trace;
@@ -1377,6 +1378,9 @@ void KeplerCompute::FrontApply(FrontState& fs, u32 method, u32 argument) {
     // A concrete upload replaces the register without reading its previous value.
     if (method == 0x6d) {
         fs.deferred.upload.reset();
+    }
+    if (fs.pending && fs.launched && fs.overwrite) {
+        fs.deferred.WriteDimension(method);
     }
     fs.registers[method] = argument;
     switch (method) {
@@ -1593,7 +1597,9 @@ bool KeplerCompute::HandOffGrid(VideoCommon::GpuSplit& split,
         reference.dram = *native_data_ram;
         const auto& previous = fs.pending->Get().words;
         for (u32 i = 0; i < 3; ++i) {
-            reference.dram[fs.grid.addresses[i]] = previous[i];
+            if (fs.deferred.ram_mask & (1U << i)) {
+                reference.dram[fs.grid.addresses[i]] = previous[i];
+            }
         }
         auto registers = fs.registers;
         fs.deferred.Restore(registers);
@@ -1623,9 +1629,15 @@ bool KeplerCompute::HandOffGrid(VideoCommon::GpuSplit& split,
     }
     static const bool lazy = [] {
         const char* value = std::getenv("EDEN_NX2_GRID_LAZY");
+        return !value || !*value || value[0] == '1';
+    }();
+    static const bool overwrite = [] {
+        const char* value = std::getenv("EDEN_NX2_GRID_OVERWRITE");
         return value && value[0] == '1';
     }();
     fs.lazy_restore = lazy;
+    fs.overwrite = lazy && overwrite;
+    fs.deferred.ram_mask = 7;
     fs.grid = next_origin;
     fs.pending = std::move(grid);
     fs.launched = false;
@@ -1635,7 +1647,7 @@ bool KeplerCompute::HandOffGrid(VideoCommon::GpuSplit& split,
 #endif
 }
 
-void KeplerCompute::ResolveFrontGrid(const char* reason, u32 method) {
+void KeplerCompute::ResolveFrontGrid(const char* reason, u32 method, bool shared_ram_only) {
     if (!front || !front->pending) {
         return;
     }
@@ -1643,9 +1655,17 @@ void KeplerCompute::ResolveFrontGrid(const char* reason, u32 method) {
     namespace Profile = VideoCommon::Nx2Profile;
     const bool profile = Profile::GpfifoProfileEnabled();
     const u64 start = profile ? Profile::Now() : 0;
-    const auto& result = fs.pending->Get();
-    for (u32 i = 0; i < 3; ++i) {
-        (*native_data_ram)[fs.grid.addresses[i]] = result.words[i];
+    if (shared_ram_only && !fs.deferred.ram_mask) {
+        return; // Only the RAM is shared with the 3D engine.
+    }
+    ResidentGrid::Result result{};
+    if (fs.deferred.ram_mask) {
+        result = fs.pending->Get();
+        for (u32 i = 0; i < 3; ++i) {
+            if (fs.deferred.ram_mask & (1U << i)) {
+                (*native_data_ram)[fs.grid.addresses[i]] = result.words[i];
+            }
+        }
     }
     fs.deferred.Restore(fs.registers);
     fs.deferred = {};
@@ -1654,9 +1674,8 @@ void KeplerCompute::ResolveFrontGrid(const char* reason, u32 method) {
         const u64 elapsed = Profile::Now() - start;
         Profile::t_data.handoff_front_ns += elapsed;
         if (fs.launched) {
-            const std::string_view site{reason};
             auto& stats = Profile::t_data;
-            if (site.starts_with("3D")) {
+            if (shared_ram_only) {
                 stats.restore_3d_ns += elapsed;
             } else if (method == 0xe74) {
                 stats.restore_producer_ns += elapsed;
@@ -1685,7 +1704,9 @@ void KeplerCompute::ResolveFrontGrid(const char* reason, u32 method) {
 KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
     Core::System& system, VideoCommon::GpuSplit& split, FrontState& fs, u32 method, u32 start,
     MacroEngine& macro) {
-    if ((fs.launched && !fs.lazy_restore) || method == 0xe74) {
+    const bool after_launch = fs.launched && fs.overwrite;
+    if ((fs.launched && !fs.lazy_restore) || (method == 0xe74 && !after_launch) ||
+        fs.next_grid) {
         return GridAction::Resolve;
     }
     bool read_grid = false;
@@ -1694,7 +1715,7 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
         macro.native_code, start, fs.parameters, {},
         [&](u32 address) -> std::pair<u32, bool> {
             for (u32 i = 0; i < 3; ++i) {
-                if (fs.grid.addresses[i] == address) {
+                if ((fs.deferred.ram_mask & (1U << i)) && fs.grid.addresses[i] == address) {
                     read_grid = true;
                     return {i, true};
                 }
@@ -1708,9 +1729,15 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
         fs.decoded, fs.trace);
     const bool launch = method == 0xe76;
     const bool intervening = fs.launched || (!launch && method != 0xe7a);
-    const bool supported = intervening ? ResidentGrid::Independent(fs.grid, fs.trace, read_grid)
-                           : launch   ? ResidentGrid::IsLaunch(fs.grid, fs.trace)
-                                      : ResidentGrid::IsUpload(fs.trace);
+    const bool supported = [&] {
+        if (after_launch) {
+            return ResidentGrid::CanRunAfterLaunch(fs.trace, read_grid, fs.deferred.dimension_mask);
+        }
+        if (intervening) {
+            return ResidentGrid::Independent(fs.grid, fs.trace, read_grid);
+        }
+        return launch ? ResidentGrid::IsLaunch(fs.grid, fs.trace) : ResidentGrid::IsUpload(fs.trace);
+    }();
     if (unknown_register || fs.trace.consumed != fs.parameters.size() || !supported) {
         if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
             static thread_local unsigned samples{};
@@ -1732,7 +1759,9 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
         TuringMacroInterpreter reference;
         reference.dram = *native_data_ram;
         for (u32 i = 0; i < 3; ++i) {
-            reference.dram[fs.grid.addresses[i]] = words[i];
+            if (fs.deferred.ram_mask & (1U << i)) {
+                reference.dram[fs.grid.addresses[i]] = words[i];
+            }
         }
         auto registers = fs.registers;
         fs.deferred.Restore(registers);
@@ -1828,6 +1857,7 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
     }
     if (launch) {
         fs.deferred.dimensions = fs.pending;
+        fs.deferred.dimension_mask = 7;
         fs.grid.ticket = 0;
     }
     fs.launched = launch;
@@ -1942,6 +1972,19 @@ void KeplerCompute::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& s
             FrontNoteLaunch(split, fs, address, value);
             return true;
         });
+    if (result.success && fs.pending && fs.launched && fs.overwrite) {
+        const u32 prior_mask = fs.deferred.ram_mask;
+        fs.deferred.RetireStores(fs.grid, fs.trace);
+        if (prior_mask && !fs.deferred.ram_mask && VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+            ++VideoCommon::Nx2Profile::t_data.grid_ram_overwritten;
+        }
+        if (!fs.deferred.ram_mask && !fs.deferred.dimensions && !fs.deferred.upload) {
+            fs.pending.reset();
+            if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+                ++VideoCommon::Nx2Profile::t_data.grid_fully_overwritten;
+            }
+        }
+    }
     if (!result.success) {
         macro.native_execution_failed = true;
         LOG_ERROR(HW_GPU, "Native MME (JIT, split front) failed: compute start={:#x}, consumed={}, error={}",
