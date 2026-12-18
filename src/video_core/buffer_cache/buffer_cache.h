@@ -179,6 +179,7 @@ void BufferCache<P>::TickFrame() {
     if (VideoCommon::Nx2AsyncReadback::Enabled()) [[unlikely]] {
         NoteReadBackPoint();
         early_bytes_this_frame = 0;
+        stage_predictions.Tick();
         if (frame_tick % 600 == 599) {
             VideoCommon::Nx2AsyncReadback::Report();
         }
@@ -802,6 +803,9 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                 ++written_state_epoch;
             }
             for (const auto& [start, end] : landed) {
+                if (download.early) {
+                    stage_predictions.Landed(start);
+                }
                 gpu_modified_ranges.Subtract(start, end - start);
                 if (download.early && AsyncReadback::Verify()) [[unlikely]] {
                     early_landed_ranges.Add(start, end - start);
@@ -815,9 +819,12 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                     }
                 }
             }
-            // Only this download brought these (newer ones skip what it brings).
-            download.write_ranges.ForEach([&](DAddr lower, DAddr upper) {
-                read_download_ranges.Subtract(lower, upper - lower);
+            // A newer GPU write may already have its own download in flight. Retire
+            // only coverage that survived both GPU writes and guest overwrites.
+            download.clean_ranges.ForEach([&](DAddr lower, DAddr upper) {
+                download.write_ranges.ForEachInRange(lower, upper - lower, [&](DAddr from, DAddr to) {
+                    read_download_ranges.Subtract(from, to - from);
+                });
             });
             if (download.early) {
                 --pending_early_downloads;
@@ -926,7 +933,9 @@ void BufferCache<P>::CompareReadChecks(DAddr device_addr, u64 size, u64 seq) {
             std::vector<u8> guest;
             const u8* const base = check.staging.mapped_span.data();
             bool mismatch = false;
+            bool checked_early = false;
             for (const auto& piece : check.pieces) {
+                checked_early |= piece.early_landed;
                 guest.resize(piece.size);
                 device_memory.ReadBlockUnsafe(piece.addr, guest.data(), piece.size);
                 const u8* const gpu = base + piece.offset;
@@ -958,6 +967,9 @@ void BufferCache<P>::CompareReadChecks(DAddr device_addr, u64 size, u64 seq) {
                                   read_downloads.size());
                     }
                 }
+            }
+            if (checked_early) {
+                AsyncReadback::Add(AsyncReadback::g_stats.early_checks, 1);
             }
             if (mismatch) {
                 AsyncReadback::Add(AsyncReadback::g_stats.mismatches, 1);
@@ -1180,6 +1192,7 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
         if (!grid_predictions.Empty()) {
             grid_predictions.Write(pair.first, pair.second, true);
         }
+        stage_predictions.Write(pair.first, pair.second, true);
         NoteReadBackWrite(pair.first, pair.second);
         if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
             Tegra::Nx2MarkGpuWritten(pair.first, pair.second);
@@ -3440,6 +3453,7 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     if (!grid_predictions.Empty()) {
         grid_predictions.Write(device_addr, size, true);
     }
+    stage_predictions.Write(device_addr, size, true);
     static const bool written_memo_enabled = [] {
         const char* value = std::getenv("EDEN_NX2_WRITTEN_MEMO");
         return value == nullptr || value[0] != '0';

@@ -2494,3 +2494,69 @@ TEST_CASE("Nx2StagePipeline: =2 checks no Target record, the record after it (R1
         REQUIRE(handler.logs[StageIdC].verifies == (cut_c ? 1U : 0U));
     }
 }
+
+TEST_CASE("Staged read prediction requires distinct writes and consumes a prediction once") {
+    using Table = VideoCommon::StageReadPredictions;
+    using Result = Table::Result;
+    constexpr DAddr page = 7 * Table::PageSize;
+    Table table;
+    table.Read(page, true, false);
+    table.Read(page, true, false);
+    table.Write(page + 8, 4, true);
+    REQUIRE_FALSE(table.Due());
+    table.Read(page, true, false);
+    table.Write(page - 1, 2, true);
+    table.Write(page + 8, 4, true);
+    REQUIRE(table.Due());
+    u32 count = 0;
+    table.Drain([&](DAddr candidate) {
+        REQUIRE(candidate == page);
+        ++count;
+        table.Sent(candidate);
+    });
+    REQUIRE(count == 1);
+    SECTION("Landed bytes") {
+        table.Landed(page + 8);
+        REQUIRE(table.Read(page, false, false) == Result::Ready);
+        REQUIRE(table.Read(page, false, false) == Result::None);
+    }
+    SECTION("Submitted but still pending") {
+        REQUIRE(table.Read(page, true, true) == Result::Pending);
+    }
+    SECTION("A newer GPU generation supersedes the copy without resubmitting") {
+        table.Write(0, 512 * Table::PageSize, true);
+        REQUIRE_FALSE(table.Due());
+        table.Landed(page);
+        REQUIRE(table.Read(page, false, false) == Result::None);
+    }
+    SECTION("Guest overwrite") {
+        table.Write(page, 1, false);
+        table.Landed(page);
+        REQUIRE(table.Read(page, false, false) == Result::None);
+    }
+}
+
+TEST_CASE("Staged read prediction bounds work and forgets stale addresses") {
+    using Table = VideoCommon::StageReadPredictions;
+    Table table;
+    constexpr DAddr page = Table::PageSize;
+    table.Read(page, true, false);
+    table.Write(page, 4, true);
+    table.Read(page, true, false);
+    table.Write(page, 4, true);
+    for (u32 i = 0; i < Table::FrameLimit; ++i) {
+        table.Submitted();
+    }
+    REQUIRE_FALSE(table.Due());
+    table.Tick();
+    REQUIRE(table.Due());
+    SECTION("Slot replacement") {
+        table.Read(page + 256 * Table::PageSize, true, false);
+    }
+    SECTION("Age out") {
+        for (u32 i = 0; i < 120; ++i) {
+            table.Tick();
+        }
+    }
+    table.Drain([](DAddr) { FAIL("stale candidate"); });
+}
