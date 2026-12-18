@@ -749,6 +749,7 @@ void Start(Core::System& system) {
         .set_role = [](u8 stage) { Detail::t_stage = stage; },
         .wake_producer = [] { GpuSplit::Get().WakeFusedProducer(); },
         .verify_every = config.verify_every,
+        .direct_cb = PipelineOption(config.fused, std::getenv("EDEN_NX2_FUSED_CB_DIRECT")),
     };
     g_default_owner = options.cut_c ? StageIdC : StageIdB;
     g_owner.store(g_default_owner, std::memory_order_relaxed);
@@ -783,14 +784,16 @@ void Start(Core::System& system) {
         InstallProxy(system, *g_real);
     }
     Detail::g_active.store(true, std::memory_order_seq_cst);
-    LOG_INFO(HW_GPU, "GPU back stages: {}{} (EDEN_NX2_BACK_STAGES={}{}{})",
+    LOG_INFO(HW_GPU, "GPU back stages: {}{} (EDEN_NX2_BACK_STAGES={}{}{}{})",
              options.fused ? "AB | C" : options.cut_c ? "A | B | C" : "A | BC",
              config.mode == 2   ? ", lockstep with replica checks"
              : config.mode == 3 ? ", pass-through"
                                 : "",
              config.mode, options.fused ? ", EDEN_NX2_STAGE_A_BUFFERS=1"
                                         : options.cut_c ? ", cuts ac" : "",
-             config.check ? ", STAGE_CHECK" : "");
+             config.check ? ", STAGE_CHECK" : "",
+             options.fused ? (options.direct_cb ? ", FUSED_CB_DIRECT=1" : ", FUSED_CB_DIRECT=0")
+                           : "");
     // K2 (cut c) runs B | C before T9 classifies the events that need both: a trial of the
     // plumbing, not for play or measuring. Once per process (Start runs again after a Stop).
     static std::atomic_flag cut_c_warned{};
