@@ -421,8 +421,12 @@ private:
                 buffer_cache.NoteReadBackPoint();
             }
             if (buffer_cache.HasUncommittedFlushes()) {
-                if (coalesce_on && !CommitBufferNow(delay_fence, flushes)) {
-                    return flushes;
+                if (coalesce_on) {
+                    if (!CommitBufferNow(delay_fence, flushes)) {
+                        return flushes;
+                    }
+                } else if (Common::Nx2Reactive::StatsEnabled()) {
+                    Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::CommitUncoalesced, 1);
                 }
                 buffer_cache.CommitAsyncFlushes();
                 flushes.should_flush = true;
@@ -439,10 +443,12 @@ private:
     bool CommitBufferNow(bool delay_fence, const CacheFlushes& flushes) {
         // A fence real without the copy back, or one made stubbed (asked only when it counts:
         // EDEN_NX2_RX_COALESCE_LOOSE leaves the copy back off the latter, nx2_reactive_flush.h).
-        const bool real_work = flushes.should_flush || flushes.committed != 0 ||
-                               query_cache.HasUncommittedFlushes();
+        using Counter = Common::Nx2Reactive::Counter;
+        const bool texture = flushes.should_flush || flushes.committed != 0;
+        const bool real_work = texture || query_cache.HasUncommittedFlushes();
+        Counter reason = texture ? Counter::CommitTexture : Counter::CommitQueryFlush;
         const bool made_anyway = Nx2Reactive::CoalesceMadeAnyway(
-            coalesce_loose, real_work, [this] { return MadeStubbedAnyway(); });
+            coalesce_loose, real_work, [&] { return MadeStubbedAnyway(reason); });
         const bool force = coalesce_force.exchange(false, std::memory_order_relaxed);
         u64 limit = coalesce_fences;
         if (coalesce_auto) {
@@ -459,6 +465,20 @@ private:
         }
         if (Nx2Reactive::CommitBufferCopyBack(limit, delay_fence, made_anyway, force,
                                               deferred_fences)) {
+            // Attribute once, using the same decisions and locks as the actual fence.
+            if (Common::Nx2Reactive::StatsEnabled()) {
+                if (limit <= 1) {
+                    reason = Counter::CommitUncoalesced;
+                } else if (delay_fence) {
+                    reason = Counter::CommitDelayed;
+                } else if (!made_anyway) {
+                    reason = force ? Counter::CommitFrame : Counter::CommitLimit;
+                }
+                Common::Nx2Reactive::Add(reason, 1);
+                if (deferred_fences != 0) {
+                    Common::Nx2Reactive::Add(Counter::CommitAfterDeferral, 1);
+                }
+            }
             deferred_fences = 0;
             return true;
         }
@@ -473,15 +493,19 @@ private:
 
     /// Whether a fence with nothing to download is made anyway (stubbed), as SkipEmptyFence
     /// decides: the skip limit, query fence work or queued operations.
-    bool MadeStubbedAnyway() {
+    bool MadeStubbedAnyway(Common::Nx2Reactive::Counter& reason) {
+        using Counter = Common::Nx2Reactive::Counter;
         if (skipped_fences >= 64) {
+            reason = Counter::CommitSkipLimit;
             return true;
         }
         if constexpr (requires { query_cache.HasPendingFenceWork(); }) {
             if (query_cache.HasPendingFenceWork()) {
+                reason = Counter::CommitPendingQuery;
                 return true;
             }
         }
+        reason = Counter::CommitOperation;
         std::scoped_lock lock{uncommitted_guard};
         return !uncommitted_operations.empty();
     }

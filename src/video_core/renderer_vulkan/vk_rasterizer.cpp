@@ -2154,20 +2154,27 @@ void RasterizerVulkan::DispatchCompute() {
     }
     // EDEN_NX2_EARLY_DOWNLOADS: downloads of the pages it writes go right behind it.
     SCOPE_EXIT {
-        if (split_draws && VideoCommon::Nx2AsyncReadback::FusedPrefetch() &&
-            VideoCommon::Nx2Stages::Get().fused && VideoCommon::Nx2Stages::InJoin() &&
-            buffer_cache_runtime.Target().list == nullptr) {
-            PrefetchGrids();
-        }
         namespace Stages = VideoCommon::Nx2Stages;
-        if (split_draws && VideoCommon::Nx2AsyncReadback::StagePrefetch() &&
-            buffer_cache_runtime.Staged() && Stages::InJoin() &&
-            Stages::OnStage(Stages::RecordOwner()) && buffer_cache_runtime.Target().list == nullptr &&
-            Settings::values.use_reactive_flushing.GetValue()) {
-            buffer_cache.PrefetchStageReads([&](DAddr page, u64 bytes) {
-                return !MayHoldGpuModifiedImages(page, bytes) &&
-                       !query_cache.HoldsQueries(page, bytes);
-            });
+        namespace Rx = VideoCommon::Nx2AsyncReadback;
+        if (split_draws && Stages::Get().fused && Stages::InJoin() &&
+            buffer_cache_runtime.Target().list == nullptr) {
+            const bool grid_due = Rx::FusedPrefetch() && RecordGridPrefetch();
+            const bool shared = Rx::ShareStagePrefetch();
+            const auto record = [&] {
+                if (!Rx::StagePrefetch() || !buffer_cache_runtime.Staged() ||
+                    !Stages::OnStage(Stages::RecordOwner()) ||
+                    !Settings::values.use_reactive_flushing.GetValue()) {
+                    return false;
+                }
+                return buffer_cache.RecordStageReads([&](DAddr page, u64 bytes) {
+                    return !MayHoldGpuModifiedImages(page, bytes) &&
+                           !query_cache.HoldsQueries(page, bytes);
+                });
+            };
+            if (VideoCommon::SubmitDispatchReads(grid_due, shared, record,
+                                                [&] { buffer_cache_runtime.SubmitForRead(); })) {
+                Rx::Add(shared ? Rx::g_stats.shared_batches : Rx::g_stats.early_submits, 1);
+            }
         }
         if (VideoCommon::Nx2AsyncReadback::EarlyDownloads() || buffer_cache.ListDownloadDue()) {
             buffer_cache.NoteReadBackPoint(true);
@@ -2485,7 +2492,7 @@ std::optional<VideoCore::ReadPoint> RasterizerVulkan::FlushRegionForRead(DAddr a
 
 // DispatchCompute holds the buffer lock and recording ownership here. Private copies
 // never clear dirty bits or land in guest memory. The front owns each slot while polling.
-void RasterizerVulkan::PrefetchGrids() {
+bool RasterizerVulkan::RecordGridPrefetch() {
     constexpr u32 bytes = VideoCommon::GridPredictions::Bytes;
     namespace Profile = VideoCommon::Nx2Profile;
     const size_t limit = VideoCommon::Nx2AsyncReadback::WideGrids()
@@ -2520,14 +2527,13 @@ void RasterizerVulkan::PrefetchGrids() {
     });
     if (recorded) {
         const bool submit = !VideoCommon::Nx2AsyncReadback::BatchGrids();
-        if (submit) {
-            buffer_cache_runtime.SubmitForRead();
-        }
         if (Profile::GpfifoProfileEnabled()) {
             Profile::t_data.list_prefetch_batches += submit;
             Profile::t_data.grid_copies += recorded;
         }
+        return submit;
     }
+    return false;
 }
 
 VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::PollList(std::shared_ptr<ListSlot> held,

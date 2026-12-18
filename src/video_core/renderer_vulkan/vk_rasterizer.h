@@ -556,7 +556,7 @@ private:
     std::array<std::shared_ptr<ListSlot>, 8> list_slots{};
     std::array<std::shared_ptr<ListSlot>, VideoCommon::GridPredictions::Wide> grid_slots{};
     size_t next_grid_slot{};
-    void PrefetchGrids();
+    [[nodiscard]] bool RecordGridPrefetch();
     ListPoll SnapshotListOwned(DAddr addr, u32 size, u64* grid_ticket);
     ListPoll PollList(std::shared_ptr<ListSlot> held, u32 size);
     BufferCache buffer_cache;

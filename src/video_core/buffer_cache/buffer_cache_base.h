@@ -484,19 +484,19 @@ public:
 
     // The fused recording owner calls this under the buffer lock at a joined dispatch.
     template <typename Eligible>
-    void PrefetchStageReads(Eligible eligible) {
+    [[nodiscard]] bool RecordStageReads(Eligible eligible) {
         namespace Rx = VideoCommon::Nx2AsyncReadback;
         constexpr u64 bytes = StageReadPredictions::PageSize;
         static_assert(bytes == Core::DEVICE_PAGESIZE);
         if (!stage_predictions.Due()) {
-            return;
+            return false;
         }
         WriteRunReadDownloads();
         CollectStageWrites();
         if (pending_early_downloads >= MaxPendingEarlyDownloads ||
             early_bytes_this_frame >= EarlyBytesPerFrame) {
             Rx::Add(Rx::g_stats.early_capped, 1);
-            return;
+            return false;
         }
         std::array<std::pair<DAddr, u64>, 8> pages;
         size_t count = 0;
@@ -509,18 +509,16 @@ public:
             }
         });
         if (!count || !RecordReadDownload(std::span{pages}.first(count), true)) {
-            return;
+            return false;
         }
-        // Never expose an unsubmitted tick to an off-thread reader or writer.
-        runtime.SubmitForRead();
         stage_predictions.Submitted();
-        Rx::Add(Rx::g_stats.early_submits, 1);
         for (size_t i = 0; i < count; ++i) {
             if (read_download_ranges.Intersects(pages[i].first, bytes)) {
                 stage_predictions.Sent(pages[i].first);
                 Rx::Add(Rx::g_stats.sent, 1);
             }
         }
+        return true;
     }
 
     void ResetGridPredictions() {

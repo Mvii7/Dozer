@@ -167,6 +167,12 @@ namespace VideoCommon::Nx2AsyncReadback {
     return enabled;
 }
 
+// Set to 0 to reproduce the separate per-dispatch submissions in #272.
+[[nodiscard]] inline bool ShareStagePrefetch() noexcept {
+    static const bool enabled = EnvOn("EDEN_NX2_STAGE_PREFETCH_SHARED");
+    return enabled;
+}
+
 /// EDEN_NX2_EARLY_SUBMIT=1: early downloads recorded after a dispatch are submitted at once,
 /// so the host GPU runs them before the read comes (more submissions). Off: they go with the
 /// next submission.
@@ -202,6 +208,7 @@ struct Stats {
     std::atomic<u64> pending{};
     std::atomic<u64> missed{};
     std::atomic<u64> early_checks{};
+    std::atomic<u64> shared_batches{};
     std::atomic<u64> staged_requests{};
     std::atomic<u64> staged_points{};
     std::atomic<u64> staged_fallbacks{};
@@ -259,9 +266,11 @@ inline void Report() noexcept {
     }
     if (StagePrefetch()) {
         LOG_INFO(HW_GPU, "Staged prefetch: {} candidates, {} pages sent, {} ready, {} pending, "
-                         "{} other reads of sent pages, {} checks including early landings",
+                         "{} other reads of sent pages, {} checks including early landings, "
+                         "{} batches shared with grids",
                  take(g_stats.candidates), take(g_stats.sent), take(g_stats.ready),
-                 take(g_stats.pending), take(g_stats.missed), take(g_stats.early_checks));
+                 take(g_stats.pending), take(g_stats.missed), take(g_stats.early_checks),
+                 take(g_stats.shared_batches));
     }
     const u64 requests = take(g_stats.staged_requests);
     if (requests != 0) {

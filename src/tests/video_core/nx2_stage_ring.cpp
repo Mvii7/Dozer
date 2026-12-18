@@ -2560,3 +2560,31 @@ TEST_CASE("Staged read prediction bounds work and forgets stale addresses") {
     }
     table.Drain([](DAddr) { FAIL("stale candidate"); });
 }
+
+TEST_CASE("Dispatch readback shares only an already due grid submission") {
+    for (bool shared : {false, true}) {
+        for (bool grid_due : {false, true}) {
+            for (bool eligible : {false, true}) {
+                CAPTURE(shared, grid_due, eligible);
+                u32 submits = 0;
+                u32 attempts = 0;
+                bool pending = false;
+                const auto record = [&] {
+                    ++attempts;
+                    REQUIRE(submits == static_cast<u32>(grid_due && !shared));
+                    pending = eligible;
+                    return eligible;
+                };
+                const auto submit = [&] {
+                    ++submits;
+                    pending = false;
+                };
+                const bool copied = VideoCommon::SubmitDispatchReads(grid_due, shared, record, submit);
+                REQUIRE_FALSE(pending);
+                REQUIRE(attempts == static_cast<u32>(grid_due || !shared));
+                REQUIRE(copied == (eligible && (grid_due || !shared)));
+                REQUIRE(submits == static_cast<u32>(grid_due) + static_cast<u32>(eligible && !shared));
+            }
+        }
+    }
+}
