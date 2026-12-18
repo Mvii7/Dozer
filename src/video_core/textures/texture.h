@@ -165,6 +165,20 @@ static_assert(sizeof(TextureHandle) == 4, "TextureHandle has wrong size");
     }
 }
 
+/// Nintendo Switch Sports Resort's scenery takes bindless handles whose texture part is the
+/// header's byte offset in the pool (index * 32), not its index: 0x96e46000 names header 8960,
+/// where the plain index, 286720, runs far past the pool. Read such a handle as an offset only
+/// for that game, only when the plain index is past the pool and the offset lands inside it.
+/// Other games are left alone: Ocarina of Time has an out-of-range handle (0xbe000) that would
+/// read as a header it reuses for render targets.
+[[nodiscard]] constexpr u32 TextureHeaderIndex(u32 index, u32 limit, u64 program_id) {
+    if (program_id == 0x04008E001F098000ULL && index > limit && index % 32 == 0 &&
+        index / 32 <= limit) {
+        return index / 32;
+    }
+    return index;
+}
+
 struct TICEntry {
     union {
         struct {

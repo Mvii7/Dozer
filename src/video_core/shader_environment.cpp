@@ -318,7 +318,9 @@ std::optional<u64> GenericEnvironment::TryFindSize() {
 
 Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr, u32 tic_limit,
                                                              bool via_header_index, u32 raw) {
-    const auto handle{Tegra::Texture::TexturePair(raw, via_header_index)};
+    auto handle{Tegra::Texture::TexturePair(raw, via_header_index)};
+    handle.first = Tegra::Texture::TextureHeaderIndex(handle.first, tic_limit,
+                                                      Settings::GetCurrentProgramID());
     Tegra::Texture::TICEntry entry;
     if (handle.first > tic_limit) {
         // Past the pool the bytes are not a descriptor and gave the shader a random texture type
@@ -709,7 +711,9 @@ Tegra::Texture::TICEntry GraphicsEnvironment::ReadTextureDescriptor(u32 handle) 
         return ReadTextureInfo(regs.tex_header.Address(), regs.tex_header.limit,
                                via_header_index, handle);
     }
-    const u32 index{Tegra::Texture::TexturePair(handle, snapshot->via_header_index).first};
+    const u32 index{Tegra::Texture::TextureHeaderIndex(
+        Tegra::Texture::TexturePair(handle, snapshot->via_header_index).first,
+        snapshot->texture_pool_limit, Settings::GetCurrentProgramID())};
     ASSERT(index <= snapshot->texture_pool_limit);
     Tegra::Texture::TICEntry entry{};
     if (index <= snapshot->texture_pool_limit) {
