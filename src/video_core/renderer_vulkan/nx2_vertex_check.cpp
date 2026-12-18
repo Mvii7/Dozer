@@ -62,6 +62,14 @@ bool Enabled() {
     return enabled;
 }
 
+bool ChecksPixels() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_VERTEX_CHECK_PIXELS");
+        return value != nullptr && value[0] == '1';
+    }();
+    return enabled;
+}
+
 u32 FloorBits(size_t program_index) {
     // Colors past the largest half float become Inf in 16-bit float render targets.
     return std::bit_cast<u32>(program_index == 5 ? 65504.0f : Floor());

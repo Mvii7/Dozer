@@ -16,9 +16,14 @@ class MemoryAllocator;
 // the largest |position| component any vertex reaches past the floor (default 100000), and each
 // program whose largest value grows (4x, or to NaN/Inf) is logged with its guest address, so a
 // single exploding vertex is caught without a trace.
+// EDEN_NX2_VERTEX_CHECK_PIXELS=1 also checks pixel shaders' colors. Off by default, so fewer
+// programs are changed: NVIDIA's shader compiler (nvgpucomp64.dll) crashed in The Duskbloods with
+// the checks on.
 namespace Vulkan::Nx2VertexCheck {
 
 bool Enabled();
+
+bool ChecksPixels();
 
 void Init(const Device& device, MemoryAllocator& allocator);
 
