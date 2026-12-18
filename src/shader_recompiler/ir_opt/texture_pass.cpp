@@ -518,7 +518,7 @@ thread_local std::unordered_map<const IR::Inst*, u32>* g_handle_slots{};
 // Booleans the handle depends on that no program can compute (a float comparison of the pixel's
 // depth picking a shadow cascade): each is a leaf, and the handle a descriptor array with one
 // element per combination of their values, indexed in the shader. Null when not allowed.
-constexpr u32 MAX_HANDLE_LEAVES = 4;
+constexpr u32 MAX_HANDLE_LEAVES = 6;
 constexpr u32 HANDLE_LEAF_OP = 0x4c454146; // in programs being built only, operand: leaf index
 thread_local std::vector<const IR::Inst*>* g_handle_leaves{};
 thread_local const IR::Inst* g_handle_use{};
