@@ -1683,18 +1683,27 @@ void RasterizerVulkan::TraceDraw(bool indirect, bool is_indexed, u32 instance_co
     static u64 draw_number{};
     ++draw_number;
     if (VideoCommon::Nx2PassDump::Enabled()) {
-        // EDEN_NX2_TRACE_EACH_DRAW=1: each draw is its own pass, with only its first target (or its
-        // depth), named after the draw and its shaders: the first image showing a broken mesh
-        // names the draw that drew it.
+        // EDEN_NX2_TRACE_EACH_DRAW=1: each draw is its own pass, with only its largest target (the
+        // scene passes put a 1x1 one first) and its depth, named after the draw and its shaders:
+        // the first image showing a broken mesh names the draw that drew it.
         static const bool each_draw = [] {
             const char* value = std::getenv("EDEN_NX2_TRACE_EACH_DRAW");
             return value != nullptr && value[0] == '1';
         }();
         // A draw to other targets starts a new pass (depth-only draws: another depth target)
-        const u32 targets = each_draw ? std::min<u32>(regs.rt_control.count.Value(), 1)
-                                      : std::min<u32>(regs.rt_control.count.Value(), 8);
-        const bool writes_depth = regs.zeta_enable != 0 && regs.depth_write_enabled != 0 &&
-                                  (!each_draw || targets == 0);
+        const u32 targets = std::min<u32>(regs.rt_control.count.Value(), 8);
+        u32 first_target = 0;
+        u32 end_target = targets;
+        if (each_draw && targets > 0) {
+            for (u32 rt = 1; rt < targets; ++rt) {
+                if (u64{regs.rt[rt].width} * regs.rt[rt].height >
+                    u64{regs.rt[first_target].width} * regs.rt[first_target].height) {
+                    first_target = rt;
+                }
+            }
+            end_target = first_target + 1;
+        }
+        const bool writes_depth = regs.zeta_enable != 0 && regs.depth_write_enabled != 0;
         const GPUVAddr key = targets > 0 ? regs.rt[0].Address() : regs.zeta.Address();
         if (each_draw || !VideoCommon::Nx2PassDump::Pending(key)) {
             VideoCommon::Nx2PassDump::Flush(*this, *gpu_memory);
@@ -1702,7 +1711,7 @@ void RasterizerVulkan::TraceDraw(bool indirect, bool is_indexed, u32 instance_co
                 each_draw ? fmt::format("draw{}_vs{:x}_ps{:x}", draw_number, vs, ps)
                           : fmt::format("draw_ps{:x}", ps));
         }
-        for (u32 rt = 0; rt < targets; ++rt) {
+        for (u32 rt = first_target; rt < end_target; ++rt) {
             const auto& target = regs.rt[rt];
             VideoCommon::Nx2PassDump::Add({
                 .address = target.Address(),
