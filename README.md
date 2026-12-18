@@ -167,14 +167,13 @@ needs that much free disk space).
 ## The Tuning tab
 
 The tab is the settings every game runs with. At the top is a **Preset** box: choosing
-**Default**, **Experimental** or **Safe** ticks and unticks the boxes below. You can change any of
+**Default** or **Safe** ticks and unticks the boxes below. You can change any of
 them afterwards.
 
 | Preset | What it sets | Same as |
 |---|---|---|
-| **Default** (the first start's) | the fastest settings: the boxes below on, read traps too, but not the FPS overlay, *Enable Reactive Flushing* off (Graphics > Advanced). Dozer's first start also turns Reactive Flushing off in `qt-config.ini` by itself; choosing Default later turns it off too | `start-default.bat` |
-| **Experimental** | Default with Reactive Flushing instead of read traps: read traps off, barrier feedback loops on (Graphics > Advanced; Reactive Flushing needs it) and *Render target fit for Reactive Flushing* ticked (`EDEN_NX2_RX_RT_FIT=3`) | `start-reactive-experimental.bat` |
-| **Safe** | the seven boxes off and *Turn off the per-draw shortcuts* ticked: the GPU shortcuts Dozer keeps on by default off (`EDEN_NX2_LIGHT_DRAW=0` and the rest of `start-safe.bat`'s list), in every game. Other graphics settings such as Reactive Flushing stay as they are; Dozer's fixes and its changes without a switch stay in | `start-safe.bat` |
+| **Default** (the first start's) | the fastest settings: the boxes below on (including read traps and *Render target fit*, `EDEN_NX2_RX_RT_FIT=3`), but not the FPS overlay, with *Enable Reactive Flushing* and *Barrier Feedback Loops* on (Graphics > Advanced) | `start-default.bat` |
+| **Safe** | the boxes off and *Turn off the per-draw shortcuts* ticked: the GPU shortcuts Dozer keeps on by default off (`EDEN_NX2_LIGHT_DRAW=0` and the rest of `start-safe.bat`'s list), in every game. Other graphics settings such as Reactive Flushing stay as they are; Dozer's fixes and its changes without a switch stay in | `start-safe.bat` |
 
 **Per game.** A game's **Properties > Tuning** tab (right-click the game, or **Emulation >
 Configure Current Game**) shows this tab's boxes as that game runs them. A game follows this tab
@@ -186,21 +185,21 @@ set one of the three by hand.
 Bananza and Mario Kart World also have a **Dynamic frame
 rate** box, only in their own Properties (on by default, no cross: it has no global setting). A game with changes starts with
 them, and Dozer asks to restart when the session's first game used others. Mario Kart World needs
-read traps on, which Default has (Experimental and Safe do not).
+read traps on, which Default has (Safe does not).
 
 Below are the nine settings:
 
 | Setting | Switches it sets (`EDEN_NX2_...`) | Group |
 |---|---|---|
-| Read traps | On with Default (the first start's), off with Experimental and Safe: `READ_TRAPS=0`. With Reactive Flushing off as well, foliage is not rendered. On: left unset. In Donkey Kong Bananza with foliage off, on is faster than off. Does nothing while Reactive Flushing is on | All games |
+| Read traps | On with Default (the first start's), off with Safe: `READ_TRAPS=0`. With Reactive Flushing off as well, foliage is not rendered. On: left unset. In Donkey Kong Bananza with foliage off, on is faster than off. Does nothing while Reactive Flushing is on (as Default has it) | All games |
 | Split GPU thread | `BACK_STAGES=1`, `BACK_CUTS=a` | All games |
 | Acquire peek | `ACQUIRE_PEEK=1` | All games |
 | Same-value filter in the macro JIT | `JIT_SAME=1` | All games |
 | Lean front macro path | `FRONT_MACRO_LEAN=1` | All games |
+| Render target fit | `RX_RT_FIT=3` (needs Barrier Feedback Loops on); on by default | All games |
 | Timed frame generation | `FG_TIMED=1` (only does something with frame generation on) | All games |
 | FPS overlay in RivaTuner | `OSD=1` (RTSS, if it runs); off until ticked | All games |
 | Turn off the per-draw shortcuts | the list of `=0` variables of `start-safe.bat`; off by default | All games |
-| Render target fit for Reactive Flushing | `RX_RT_FIT=3`; off by default | All games |
 
 These are the switches `start-default.bat` sets ("Launchers", "Main switches"). The program
 sets them in its own environment just before a game starts. The dynamic frame rate settings
@@ -258,9 +257,10 @@ The tab's settings are kept in the `[Dozer]` group of `user\config\qt-config.ini
 as `dozer.exe` (the one next to the programs): the same keys, firmware and saves. It keeps its
 settings in `user\config\sdl2-config.ini`, apart from the menu program's `qt-config.ini`. When
 `sdl2-config.ini` does not exist yet, the launcher makes it as a copy of `qt-config.ini`, so the
-controller and settings you set up in `dozer.exe` come along, and turns reactive flushing off in
-the copy (the recommended setup). It never changes an existing
-`sdl2-config.ini`, nor `qt-config.ini`. The editing is done by `dozer-config.ps1` next to the
+controller and settings you set up in `dozer.exe` come along, and turns reactive flushing and
+barrier feedback loops on in the copy (the recommended setup). It never changes an existing
+`sdl2-config.ini`, nor `qt-config.ini`; `start-default.bat` only notes when an existing one has
+barrier feedback loops off, which render target fit (`RX_RT_FIT=3`) needs. The editing is done by `dozer-config.ps1` next to the
 launchers, a small, readable PowerShell script; without it the launchers skip this step and
 start the game. If neither file exists, the launcher stops with a message: start `dozer.exe`
 once and set up your controller there, then start the launcher again. With more than one game
@@ -274,8 +274,8 @@ The game starts in full screen; dozer-cli has no menu. **Quit with Alt+F4.**
 
 | Launcher | When to use it |
 |---|---|
-| `start-default.bat` | **Default.** The fastest settings, read traps on, reactive flushing off. Bananza with low foliage, medium shadows and very low reflection updates. |
-| `start-reactive-experimental.bat` | **Experimental.** The default settings with Reactive Flushing instead of read traps. |
+| `start-default.bat` | **Default.** The fastest settings, read traps and render target fit (`RX_RT_FIT=3`) on, reactive flushing on in a new `sdl2-config.ini`. Bananza with low foliage, medium shadows and very low reflection updates. |
+| `start-reactive-experimental.bat` | The default settings with read traps off, in its own `sdl2-config-reactive.ini`. |
 | `start-safe.bat` | The GPU shortcuts Dozer keeps on by default off, read traps off, the opt-in switches that change play cleared; Dozer's fixes and its changes without a switch stay in: for troubleshooting and for games other than Bananza. |
 
 A launcher starts, in this order: a game file dragged onto it, the `GAME=` line, or the game in
@@ -342,7 +342,7 @@ without a launcher; the menu program sets the recommended ones from its Tuning t
 
 | Switch | Default | What it does |
 |---|---|---|
-| `READ_TRAPS=0` | **on** (unset; `0` from the Experimental and Safe presets and launchers) | read traps: a buffer page the GPU writes stays protected until the game's first read. Foliage is rendered at a performance cost. `=0` turns them off; with reactive flushing off as well, foliage is not rendered. With reactive flushing on they do nothing. Performance and Quality leave this unset; Experimental and Safe set `0` |
+| `READ_TRAPS=0` | **on** (unset; `0` from the Safe preset, `start-safe.bat` and `start-reactive-experimental.bat`) | read traps: a buffer page the GPU writes stays protected until the game's first read. Foliage is rendered at a performance cost. `=0` turns them off; with reactive flushing off as well, foliage is not rendered. With reactive flushing on they do nothing. Default leaves this unset; Safe sets `0` |
 | `BACK_STAGES=1`, `BACK_CUTS=a` | off | the split GPU thread's back runs as a pipeline of stages |
 | `ACQUIRE_PEEK=1` | off | a GPU semaphore wait already met goes on without draining the back |
 | `JIT_SAME=1`, `FRONT_MACRO_LEAN=1` | off | the front's macro JIT drops writes that change nothing |
@@ -357,7 +357,7 @@ without a launcher; the menu program sets the recommended ones from its Tuning t
 | `OSD=1` | off | game FPS, display FPS (with frame generation's multiplier) and speed in RTSS |
 | `LIGHT_DRAW`, `LIGHT_UNIFORM`, `UBO_*`, `SYNC_*`, `VERTEX_*`, `RESET_*`, ... (about 60) | **on** | per-draw shortcuts on the GPU thread; `=0` is the 2.0.0 code path, many accept `=2` to check themselves and log |
 | `HLE_INDIRECT`, `INDIRECT_BATCH`, `PBFLUSH_WINDOW_KIB` | **on** | Bananza's terrain: indirect draws on the host GPU, merged; GPU-written parameters flushed in 256 KiB windows |
-| `RX_RT_FIT=3` | off | meant for reactive flushing (it acts without it too, not measured that way): Bananza's opening renders into one image instead of copying it per draw, ordered by a barrier inside the render pass (experimental; `=1` ends the render pass instead, slower; both need `barrier_feedback_loops=true`) |
+| `RX_RT_FIT=3` | off (on with the Default preset and `start-default.bat`) | Bananza's opening renders into one image instead of copying it per draw, ordered by a barrier inside the render pass (experimental; `=1` ends the render pass instead, slower; both need `barrier_feedback_loops=true`: with it off the fit stays off) |
 | `FLUSH_FIRST_READ`, `READ_LATCH_AGE`, `RX_ONE_SUBMIT`, `RX_COALESCE`, `RX_PITCH_FORCED` | off | reactive flushing experiments; no gain measured, not recommended |
 | `RX_MASKED_TARGETS` | off | **known defect, do not turn on** |
 | `RX_COALESCE_LOOSE` | off | diagnostic only (it weakens the ordering reactive flushing gives): not for play |
@@ -421,7 +421,7 @@ the remaining ones are stretched over the same distance, so shadows further away
 main module is patched as it loads, where the game sets up each shadow; the log says whether it
 was ("sun shadow cascades capped at ..."). In the menu program it is the **Shadow quality** box in
 Bananza's Properties > Tuning: Low (1), Medium (2), High (3) and Very high (the game's own, unset).
-Performance and Experimental (and their launchers) set Medium; Quality and Safe Very high. It applies when the game starts.
+Default (and its launchers) set Medium; Quality and Safe Very high. It applies when the game starts.
 
 ## Donkey Kong Bananza reflections
 
@@ -432,7 +432,7 @@ and reflections that follow changes later; it changes how fresh the reflections 
 detailed. The cube map itself is never turned off: the game's drawing code reads it whether or
 not it is used. In the menu program it is **Reflection updates** in Bananza's Properties >
 Tuning: Very low (`240`), Low (`32`), Medium (`16`) and High (the game's 8, nothing set).
-Performance and Experimental (and their launchers) set Very low; Quality and Safe High. A game's
+Default (and its launchers) set Very low; Quality and Safe High. A game's
 choice of the Static reflections box this replaces is kept (ticked: Very low, unticked: High).
 It is patched in the main module as it loads; the log says whether it was. It applies when the
 game starts.

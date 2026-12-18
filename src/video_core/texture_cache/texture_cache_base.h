@@ -795,8 +795,11 @@ private:
     /// EDEN_NX2_RX_MASKED_TARGETS: a draw marks only the render targets it can write
     const bool masked_targets = Nx2Reactive::MaskedTargets();
     /// EDEN_NX2_RX_RT_FIT (0: off; 1: with color feedback loop barriers; 2: without; 3: with
-    /// them inside the render pass)
-    const u32 rt_fit = Nx2Reactive::RtFit();
+    /// them inside the render pass). Modes 1 and 3 need barrier_feedback_loops: off, they are 0.
+    const u32 rt_fit = Nx2Reactive::FitOrdersFeedback(Nx2Reactive::RtFit()) &&
+                               !Settings::values.barrier_feedback_loops.GetValue()
+                           ? 0U
+                           : Nx2Reactive::RtFit();
     /// EDEN_NX2_RX_RT_FIT: the surface clip and engine RescaleRenderTargets last saw
     /// (Nx2FitForcesLookup)
     Nx2Reactive::FitClipMemo nx2_fit_clip{};
