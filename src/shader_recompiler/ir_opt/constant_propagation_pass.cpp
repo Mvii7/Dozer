@@ -339,6 +339,29 @@ bool FoldXmadMultiply(IR::Block& block, IR::Inst& inst) {
     return true;
 }
 
+/// Replaces (BitFieldUExtract(a, 16, 16) << 16) + BitFieldUExtract(a, 0, 16) with a: what an XMAD
+/// multiplication by 1 leaves once its products by 0 and 1 are folded. From Lichii.
+bool FoldHalvesRecombine(IR::Inst& inst) {
+    for (size_t arg = 0; arg < 2; ++arg) {
+        IR::Inst* const shl{inst.Arg(arg).TryInstRecursive()};
+        IR::Inst* const low{inst.Arg(1 - arg).TryInstRecursive()};
+        if (!shl || !low || shl->GetOpcode() != IR::Opcode::ShiftLeftLogical32 ||
+            shl->Arg(1) != IR::Value{16U} || low->GetOpcode() != IR::Opcode::BitFieldUExtract ||
+            low->Arg(1) != IR::Value{0U} || low->Arg(2) != IR::Value{16U}) {
+            continue;
+        }
+        IR::Inst* const high{shl->Arg(0).TryInstRecursive()};
+        if (!high || high->GetOpcode() != IR::Opcode::BitFieldUExtract ||
+            high->Arg(1) != IR::Value{16U} || high->Arg(2) != IR::Value{16U} ||
+            high->Arg(0).Resolve() != low->Arg(0).Resolve()) {
+            continue;
+        }
+        inst.ReplaceUsesWith(low->Arg(0));
+        return true;
+    }
+    return false;
+}
+
 template <typename T>
 void FoldAdd(IR::Block& block, IR::Inst& inst) {
     if (inst.HasAssociatedPseudoOperation()) {
@@ -357,6 +380,32 @@ void FoldAdd(IR::Block& block, IR::Inst& inst) {
             return;
         }
         if (FoldXmadMultiplyAdd(block, inst)) {
+            return;
+        }
+        if (FoldHalvesRecombine(inst)) {
+            return;
+        }
+    }
+}
+
+/// Folds products by 0 and 1. An XMAD multiplication by a 16-bit immediate leaves them behind, and
+/// The Duskbloods' pointer + offset sums then hid one pointer from storage buffer tracking. From
+/// Lichii.
+void FoldIMul32(IR::Inst& inst) {
+    if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a * b; })) {
+        return;
+    }
+    for (size_t arg = 0; arg < 2; ++arg) {
+        const IR::Value factor{inst.Arg(arg)};
+        if (!factor.IsImmediate()) {
+            continue;
+        }
+        if (factor.U32() == 0) {
+            inst.ReplaceUsesWith(IR::Value{0U});
+            return;
+        }
+        if (factor.U32() == 1) {
+            inst.ReplaceUsesWith(inst.Arg(1 - arg));
             return;
         }
     }
@@ -1005,8 +1054,7 @@ void ConstantPropagation(Environment& env, IR::Block& block, IR::Inst& inst) {
     case IR::Opcode::SMax32:
         return FoldSMax32(block, inst);
     case IR::Opcode::IMul32:
-        FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a * b; });
-        return;
+        return FoldIMul32(inst);
     case IR::Opcode::ShiftRightArithmetic32:
         FoldWhenAllImmediates(inst, [](s32 a, s32 b) { return static_cast<u32>(a >> b); });
         return;

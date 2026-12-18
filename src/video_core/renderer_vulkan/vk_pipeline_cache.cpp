@@ -38,6 +38,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
+#include "video_core/renderer_vulkan/nx2_vertex_check.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/pipeline_stats.h"
@@ -122,7 +123,7 @@ using VideoCommon::GraphicsEnvironment;
 
 // The disk cache stores lowered native code, so lowering changes need a new version. Ours count
 // from 1000 + upstream's: 2.5.0's 19 is another file layout and must never be read here.
-constexpr u32 CACHE_VERSION = 1018;
+constexpr u32 CACHE_VERSION = 1019;
 constexpr size_t VULKAN_CACHE_FLUSH_PIPELINES = 128;
 constexpr size_t VULKAN_CACHE_FLUSH_MIN_SECONDS = 30;
 constexpr std::array<char, 8> VULKAN_CACHE_MAGIC_NUMBER{'y', 'u', 'z', 'u', 'v', 'k', 'c', 'h'};
@@ -1445,7 +1446,14 @@ std::shared_ptr<ReusableShaders> PipelineCache::BuildGraphicsShaders(
         const size_t stage_index{index - 1};
         infos[stage_index] = &program.info;
 
-        const auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage)};
+        auto runtime_info{MakeRuntimeInfo(programs, key, program, previous_stage)};
+        if (Nx2VertexCheck::Enabled() && key.unique_hashes[index] != 0 &&
+            (index == 1 || index == 3 || index == 4 ||
+             (index == 5 && Nx2VertexCheck::ChecksPixels()))) [[unlikely]] {
+            runtime_info.vertex_check_address =
+                Nx2VertexCheck::RecordAddress(key.unique_hashes[index], index);
+            runtime_info.vertex_check_floor = Nx2VertexCheck::FloorBits(index);
+        }
         ConvertLegacyToGeneric(program, runtime_info);
         if (index == static_cast<size_t>(Maxwell::ShaderType::Geometry)) {
             PruneUnreadGeometryOutputs(

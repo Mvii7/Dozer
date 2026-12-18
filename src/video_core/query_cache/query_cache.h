@@ -19,6 +19,7 @@
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#include "video_core/nx2_high_parts.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
@@ -181,7 +182,12 @@ QueryCacheBase<Traits>::QueryCacheBase(Tegra::GPU& gpu_,
                                        VideoCore::RasterizerInterface& rasterizer_,
                                        Tegra::MaxwellDeviceMemoryManager& device_memory_,
                                        RuntimeType& runtime_)
-    : cached_queries{} {
+    : cached_queries{}, hold_fence_reports{[] {
+          if (const char* value = std::getenv("EDEN_NX2_QUERY_FENCE_HOLD")) {
+              return value[0] != '0';
+          }
+          return Settings::GetCurrentProgramID() == 0x0400D1D02399A000ULL;
+      }()} {
     impl = std::make_unique<QueryCacheBase<Traits>::QueryCacheBaseImpl>(
         this, rasterizer_, device_memory_, runtime_, gpu_);
 }
@@ -286,7 +292,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     };
     u8* pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);
     u8* pointer_timestamp = impl->device_memory.template GetPointer<u8>(cpu_addr + 8);
-    bool is_synced = (Settings::IsGPUFenceBehaviorDefault() ? !Settings::IsGPULevelHigh() : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate()) && is_fence;
+    // hold_fence_reports: otherwise the report can land before the host GPU ran the work it
+    // follows (The Duskbloods' black flashes, Lichii's white flashes in Ocarina of Time).
+    bool is_synced = !hold_fence_reports && (Settings::IsGPUFenceBehaviorDefault() ? !VideoCommon::HighPartOn(VideoCommon::HighPart::Queries) : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate()) && is_fence;
     std::function<void()> operation([this, is_synced, streamer, query_base = query, query_location,
                                      pointer, pointer_timestamp, cpu_addr, addr, is_fence,
                                      diag_source, diag_issued] {
@@ -329,7 +337,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             impl->pending_unregister.push_back(query_location);
         }
     });
-    if (counter_type == QueryType::Payload && (is_fence || Settings::IsGPULevelHigh())) {
+    if (counter_type == QueryType::Payload && (is_fence || VideoCommon::HighPartOn(VideoCommon::HighPart::Queries))) {
         // Written later, from the fence: remembered until then for GPU acquires (PendingRelease).
         {
             std::scoped_lock lock{pending_releases_mutex};
@@ -345,9 +353,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         };
     }
     if (is_fence) {
-        impl->rasterizer.SignalFence(std::move(operation));
+        impl->rasterizer.SignalFence(std::move(operation), hold_fence_reports);
     } else {
-        if (!Settings::IsGPULevelHigh() && counter_type == QueryType::Payload) {
+        if (!VideoCommon::HighPartOn(VideoCommon::HighPart::Queries) && counter_type == QueryType::Payload) {
             if (VideoCore::ReadDownloadsMayCover(cpu_addr, 2 * sizeof(u64)) ||
                 VideoCore::g_read_checks.load(std::memory_order_relaxed)) [[unlikely]] {
                 impl->rasterizer.FinishGpuSideWrite(cpu_addr, 2 * sizeof(u64));

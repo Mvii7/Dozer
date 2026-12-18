@@ -123,8 +123,10 @@ namespace Vulkan {
 
         vk::Buffer CreateBuffer(const VkBufferCreateInfo &ci, MemoryUsage usage) const;
 
+        /// `memory_types` narrows the memory types tried first (a sparse buffer binds only
+        /// some); the buffer falls back to any type when none of them fits.
         vk::Buffer CreateBuffer(const VkBufferCreateInfo &ci, MemoryUsage usage,
-                                VkDeviceSize min_alignment) const;
+                                VkDeviceSize min_alignment, u32 memory_types = ~0u) const;
 
         /**
          * Commits a memory with the specified requirements.

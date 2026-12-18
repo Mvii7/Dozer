@@ -7,6 +7,8 @@
 #include <algorithm>
 #include <cstring>
 #include <bit>
+#include <cstdlib>
+#include <string_view>
 #include <numeric>
 #include <ranges>
 #include "common/cityhash.h"
@@ -320,6 +322,39 @@ void FixedPipelineState::BlendingAttachment::Refresh(const Maxwell& regs, size_t
     setup_blend(regs.blend_per_target[index]);
 }
 
+namespace {
+enum class CullOverride { None, Off, Flip };
+
+CullOverride GetCullOverride() {
+    static const CullOverride value = [] {
+        const char* env = std::getenv("EDEN_NX2_CULL");
+        const std::string_view mode = env ? env : "";
+        return mode == "none" ? CullOverride::Off
+               : mode == "flip" ? CullOverride::Flip
+                                : CullOverride::None;
+    }();
+    return value;
+}
+} // Anonymous namespace
+
+bool EffectiveCullEnabled(const Maxwell& regs) {
+    return regs.gl_cull_test_enabled != 0 && GetCullOverride() != CullOverride::Off;
+}
+
+Maxwell::CullFace EffectiveCullFace(const Maxwell& regs) {
+    if (GetCullOverride() != CullOverride::Flip) {
+        return regs.gl_cull_face;
+    }
+    switch (regs.gl_cull_face) {
+    case Maxwell::CullFace::Front:
+        return Maxwell::CullFace::Back;
+    case Maxwell::CullFace::Back:
+        return Maxwell::CullFace::Front;
+    default:
+        return regs.gl_cull_face;
+    }
+}
+
 void FixedPipelineState::DynamicState::Refresh(const Maxwell& regs) {
     u32 packed_front_face = PackFrontFace(regs.gl_front_face);
     if (regs.window_origin.flip_y != 0) {
@@ -348,8 +383,8 @@ void FixedPipelineState::DynamicState::Refresh(const Maxwell& regs) {
     depth_test_enable.Assign(regs.depth_test_enable);
     front_face.Assign(packed_front_face);
     depth_test_func.Assign(PackComparisonOp(regs.depth_test_func));
-    cull_face.Assign(PackCullFace(regs.gl_cull_face));
-    cull_enable.Assign(regs.gl_cull_test_enabled != 0 ? 1 : 0);
+    cull_face.Assign(PackCullFace(EffectiveCullFace(regs)));
+    cull_enable.Assign(EffectiveCullEnabled(regs) ? 1 : 0);
 }
 
 void FixedPipelineState::DynamicState::Refresh2(const Maxwell& regs,

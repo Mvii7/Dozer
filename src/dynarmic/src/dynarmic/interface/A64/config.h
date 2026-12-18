@@ -303,6 +303,10 @@ struct UserConfig {
     /// through the guest state and a GPR for every instruction.
     bool scalar_vector_forwarding = false;
 
+    /// With scalar_vector_forwarding: element 0 of such a zero-extended scalar is read as the
+    /// scalar itself instead of extracted from the vector.
+    bool scalar_element_forwarding = true;
+
     /// x64 only. When an instruction overwrites an operand that is still needed later, the
     /// register allocator writes into a copy in a free register instead of evicting the original.
     bool scratch_copy_to_free_reg = false;

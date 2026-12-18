@@ -13,8 +13,10 @@ public:
     Result Observe(const Instruction& instruction, u32 index) {
         const u32 opcode = instruction.Bits(0, 12);
         if (opcode == 0x944 || opcode == 0x947 || opcode == 0x945) {
+            // BRA keeps its .DIV/.CONV mode in the offset's two low bits (values 2 and 3).
+            const bool convergence_mode = opcode == 0x947 && instruction.Bits(32, 2) >= 2;
             const u64 raw = opcode == 0x947
-                                ? BranchOffsetField(instruction)
+                                ? BranchOffsetField(instruction) & (convergence_mode ? ~u64{3} : ~u64{0})
                                 : instruction.words[1] | (u64{instruction.words[2] & 0x3ffff} << 32);
             const s64 relative = opcode == 0x945 ? static_cast<s32>(instruction.words[1])
                                                 : static_cast<s64>(raw << 14) >> 14;
@@ -24,9 +26,11 @@ public:
             // CALL.REL.NOINC (bit 86) pushes no return address, but its callee still returns
             // with RET.REL.NODEC through the link register set ahead of the call (the lowering
             // pairs them), so the program ends at that RET, not at the EXIT before the callee.
+            // A .DIV branch is never taken here (the lowering drops it), so it extends nothing.
+            const bool diverged_only = opcode == 0x947 && instruction.Bits(32, 2) == 2;
             if (opcode == 0x944) {
                 last_call_target = std::max(last_call_target, static_cast<u32>(target / 16));
-            } else {
+            } else if (!diverged_only) {
                 last_forward_target = std::max(last_forward_target, static_cast<u32>(target / 16));
             }
             // The compiler ends every program with an unconditional branch to itself; with a jump

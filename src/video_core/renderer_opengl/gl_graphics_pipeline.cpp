@@ -15,6 +15,7 @@
 #include "shader_recompiler/shader_info.h"
 #include "video_core/renderer_opengl/gl_graphics_pipeline.h"
 #include "video_core/renderer_opengl/gl_shader_manager.h"
+#include "video_core/memory_handle.h"
 #include "video_core/renderer_opengl/gl_shader_util.h"
 #include "video_core/renderer_opengl/gl_state_tracker.h"
 #include "video_core/shader_notify.h"
@@ -302,7 +303,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             for (const auto& desc : info.storage_buffers_descriptors) {
                 ASSERT(desc.count == 1);
                 buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                       desc.cbuf_offset, desc.is_written);
+                                                       desc.cbuf_offset, desc.is_written,
+                                                       desc.indirect_offset,
+                                                       desc.indirect_offset2);
                 ++ssbo_index;
             }
         }
@@ -312,6 +315,19 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             const u32 index_offset{index << desc.size_shift};
             const u32 offset{desc.cbuf_offset + index_offset};
             const GPUVAddr addr{cbufs[desc.cbuf_index].address + offset};
+            if constexpr (requires { desc.memory_offset; }) {
+                GPUVAddr secondary_addr{};
+                if constexpr (requires { desc.has_secondary; }) {
+                    secondary_addr = cbufs[desc.secondary_cbuf_index].address +
+                                     desc.secondary_cbuf_offset + index_offset;
+                }
+                if (const std::optional<u32> handle{VideoCommon::MemoryHandle(
+                        desc, addr, secondary_addr, index_offset,
+                        [&](GPUVAddr at) { return gpu_memory->Read<u32>(at); },
+                        [&](GPUVAddr at) { return gpu_memory->Read<u64>(at); })}) {
+                    return TexturePair(*handle, via_header_index);
+                }
+            }
             if constexpr (std::is_same_v<decltype(desc), const TextureDescriptor&> ||
                           std::is_same_v<decltype(desc), const TextureBufferDescriptor&>) {
                 if (desc.has_secondary) {

@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <deque>
 #include <optional>
 #include <unordered_map>
 #include <unordered_set>
@@ -17,6 +18,7 @@
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/frontend/ir/value.h"
 #include "shader_recompiler/host_translate_info.h"
+#include "shader_recompiler/ir_opt/carried_value.h"
 #include "shader_recompiler/ir_opt/passes.h"
 
 namespace Shader::Optimization {
@@ -27,6 +29,10 @@ struct StorageBufferAddr {
 
     u32 index;
     u32 offset;
+    /// Not ~0U: the buffer's address is loaded from this far into the buffer at index/offset
+    u32 indirect{~0U};
+    /// Not ~0U: that address is itself a table, and the buffer's address is this far into it
+    u32 indirect2{~0U};
 };
 
 /// Block iterator to a global memory instruction and the storage buffer it uses
@@ -34,6 +40,11 @@ struct StorageInst {
     StorageBufferAddr storage_buffer;
     IR::Inst* inst;
     IR::Block* block;
+    /// Low word of the loaded address of an indirect storage buffer
+    IR::Value indirect_base{};
+    /// Other pointers summed into the address: a load reads the buffer whose base is the
+    /// closest one at or below the address
+    boost::container::small_vector<StorageBufferAddr, 2> alternatives{};
 };
 
 /// Bias towards a certain range of constant buffers when looking for storage buffers
@@ -173,6 +184,22 @@ bool IsGlobalMemoryWrite(const IR::Inst& inst) {
     case IR::Opcode::GlobalAtomicMinF32x2:
     case IR::Opcode::GlobalAtomicMaxF16x2:
     case IR::Opcode::GlobalAtomicMaxF32x2:
+        return true;
+    default:
+        return false;
+    }
+}
+
+/// Returns true when the instruction is a global memory load
+bool IsGlobalLoad(const IR::Inst& inst) {
+    switch (inst.GetOpcode()) {
+    case IR::Opcode::LoadGlobalS8:
+    case IR::Opcode::LoadGlobalU8:
+    case IR::Opcode::LoadGlobalS16:
+    case IR::Opcode::LoadGlobalU16:
+    case IR::Opcode::LoadGlobal32:
+    case IR::Opcode::LoadGlobal64:
+    case IR::Opcode::LoadGlobal128:
         return true;
     default:
         return false;
@@ -379,7 +406,229 @@ std::optional<StorageBufferAddr> Track(const IR::Value& value, const Bias* bias,
         }
         return storage_buffer;
     }};
-    return BreadthFirstSearchPruned(value, pred, exhausted);
+    // A pointer loaded from memory is a new address, not an offset into the buffer that supplied
+    // it: do not follow that load back to its own constant-buffer descriptor. From Lichii.
+    const auto expand = [](const IR::Inst& inst) { return !IsGlobalMemory(inst); };
+    return BreadthFirstSearchPruned(value, pred, exhausted, expand);
+}
+
+struct IndirectAddr {
+    StorageBufferAddr storage_buffer;
+    IR::Value base;
+};
+
+/// Returns the 64-bit global load and word index a value extracts, if it does
+std::optional<std::pair<IR::Inst*, u32>> LoadedWord(const IR::Inst& inst) {
+    if (inst.GetOpcode() != IR::Opcode::CompositeExtractU32x2 &&
+        inst.GetOpcode() != IR::Opcode::CompositeExtractU32x4) {
+        return std::nullopt;
+    }
+    const IR::Value vector{inst.Arg(0)};
+    const IR::Value element{inst.Arg(1)};
+    if (vector.IsImmediate() || !element.IsImmediate()) {
+        return std::nullopt;
+    }
+    IR::Inst* const load{vector.InstRecursive()};
+    if (load->GetOpcode() != IR::Opcode::LoadGlobal64 &&
+        load->GetOpcode() != IR::Opcode::LoadGlobal128) {
+        return std::nullopt;
+    }
+    return std::pair{load, element.U32()};
+}
+
+/// Tracks an address whose base is a pointer the program loads from a fixed offset of a buffer
+/// whose own address is in a constant buffer (a table of pointers), or one table further
+std::optional<IndirectAddr> TrackIndirect(IR::Inst& inst, const LowAddrInfo& low_addr,
+                                          bool nested = false) {
+    const IR::Inst* const addr_inst{inst.Arg(0).IsImmediate() ? nullptr
+                                                              : inst.Arg(0).InstRecursive()};
+    if (low_addr.value.IsImmediate() || !addr_inst) {
+        return std::nullopt;
+    }
+    // The base pointer's low word, among the terms of the low address
+    const auto base{BreadthFirstSearch(
+        low_addr.value, [](const IR::Inst* candidate) -> std::optional<const IR::Inst*> {
+            if (const auto word{LoadedWord(*candidate)}; word && word->second % 2 == 0) {
+                return candidate;
+            }
+            return std::nullopt;
+        })};
+    if (!base) {
+        return std::nullopt;
+    }
+    const auto loaded{*LoadedWord(**base)};
+    IR::Inst* const load{loaded.first};
+    const u32 element{loaded.second};
+    // The high word must come from the same pointer
+    const IR::Inst* high_inst{addr_inst};
+    if (high_inst->GetOpcode() == IR::Opcode::IAdd64 && !high_inst->Arg(0).IsImmediate()) {
+        high_inst = high_inst->Arg(0).InstRecursive();
+    }
+    if (high_inst->GetOpcode() == IR::Opcode::PackUint2x32 && !high_inst->Arg(0).IsImmediate()) {
+        high_inst = high_inst->Arg(0).InstRecursive();
+    }
+    if (high_inst->GetOpcode() != IR::Opcode::CompositeConstructU32x2) {
+        return std::nullopt;
+    }
+    const bool same_high{BreadthFirstSearch(
+                             high_inst->Arg(1),
+                             [&](const IR::Inst* candidate) -> std::optional<bool> {
+                                 const auto word{LoadedWord(*candidate)};
+                                 if (word && word->first == load && word->second == element + 1) {
+                                     return true;
+                                 }
+                                 return std::nullopt;
+                             })
+                             .has_value()};
+    if (!same_high) {
+        return std::nullopt;
+    }
+    // The pointer is read at a constant offset from a constant buffer address
+    const std::optional<LowAddrInfo> load_addr{TrackLowAddress(load)};
+    if (!load_addr || load_addr->value.IsImmediate()) {
+        return std::nullopt;
+    }
+    // A loop can keep the table's address in a register
+    IR::Value table_addr{ResolveCarriedValue(load_addr->value)};
+    if (table_addr.IsImmediate()) {
+        return std::nullopt;
+    }
+    // The entry's offset can be added to the low word before the loop that carries it: The
+    // Duskbloods' light tiling reads its tiles per row through c0[0x60] + 0x20, and untracked the
+    // read came back zero, so every tile row was culled into the first.
+    s64 carried_offset{0};
+    if (const IR::Inst* const add{table_addr.InstRecursive()};
+        add->GetOpcode() == IR::Opcode::IAdd32 && add->Arg(1).IsImmediate() &&
+        !add->Arg(0).IsImmediate()) {
+        carried_offset = static_cast<s32>(add->Arg(1).U32());
+        table_addr = add->Arg(0).Resolve();
+        if (table_addr.IsImmediate()) {
+            return std::nullopt;
+        }
+    }
+    const IR::Inst* cbuf{table_addr.InstRecursive()};
+    u32 element_index{0};
+    if (cbuf->GetOpcode() == IR::Opcode::CompositeExtractU32x2 && cbuf->Arg(1).IsImmediate() &&
+        !cbuf->Arg(0).IsImmediate()) {
+        element_index = cbuf->Arg(1).U32();
+        cbuf = cbuf->Arg(0).InstRecursive();
+    }
+    const s64 imm_offset{load_addr->imm_offset + carried_offset};
+    if (imm_offset < 0) {
+        return std::nullopt;
+    }
+    const u32 entry_offset{static_cast<u32>(imm_offset) + element * 4};
+    if ((cbuf->GetOpcode() != IR::Opcode::GetCbufU32 &&
+         cbuf->GetOpcode() != IR::Opcode::GetCbufU32x2) ||
+        element_index != 0 || !cbuf->Arg(0).IsImmediate() || !cbuf->Arg(1).IsImmediate() ||
+        !Common::IsAligned(cbuf->Arg(1).U32(), 8)) {
+        if (nested) {
+            return std::nullopt;
+        }
+        // The table's address is itself loaded from a table
+        IR::Inst* const table_load{load};
+        const std::optional<IndirectAddr> table{TrackIndirect(*table_load, *load_addr, true)};
+        if (!table || table_addr.InstRecursive() != table->base.InstRecursive()) {
+            return std::nullopt;
+        }
+        IndirectAddr result{*table};
+        result.storage_buffer.indirect2 = entry_offset;
+        result.base = IR::Value{const_cast<IR::Inst*>(*base)};
+        return result;
+    }
+    return IndirectAddr{
+        .storage_buffer{
+            .index = cbuf->Arg(0).U32(),
+            .offset = cbuf->Arg(1).U32(),
+            .indirect = entry_offset,
+        },
+        .base{IR::Value{const_cast<IR::Inst*>(*base)}},
+    };
+}
+
+struct SummedPointer {
+    StorageBufferAddr word;
+    /// Additions, phis and selects between the word and the address
+    u32 depth;
+};
+
+/// Returns the constant buffer words that are pointers summed into the address, nearest first:
+/// words whose low half is added into the low half of the address and whose high half into the
+/// high half
+small_vector<SummedPointer, 2> SummedPointers(const IR::Inst& inst, const LowAddrInfo& low_addr) {
+    const IR::Inst* high_inst{inst.Arg(0).IsImmediate() ? nullptr : inst.Arg(0).InstRecursive()};
+    if (high_inst && high_inst->GetOpcode() == IR::Opcode::IAdd64 &&
+        !high_inst->Arg(0).IsImmediate()) {
+        high_inst = high_inst->Arg(0).InstRecursive();
+    }
+    if (high_inst && high_inst->GetOpcode() == IR::Opcode::PackUint2x32 &&
+        !high_inst->Arg(0).IsImmediate()) {
+        high_inst = high_inst->Arg(0).InstRecursive();
+    }
+    if (!high_inst || high_inst->GetOpcode() != IR::Opcode::CompositeConstructU32x2) {
+        return {};
+    }
+    // Looks through additions, phis and the values of selects only, breadth first: a word that
+    // reaches the address through other arithmetic (a count compared or converted) is not its base
+    const auto summed_words{[](const IR::Value& value) {
+        small_vector<SummedPointer, 4> words;
+        std::deque<std::pair<IR::Value, u32>> pending{{value, 0}};
+        std::unordered_set<const IR::Inst*> visited;
+        while (!pending.empty()) {
+            const auto [term, depth] = pending.front();
+            pending.pop_front();
+            if (term.IsImmediate()) {
+                continue;
+            }
+            const IR::Inst* const term_inst{term.InstRecursive()};
+            if (!visited.insert(term_inst).second) {
+                continue;
+            }
+            const IR::Inst* cbuf{term_inst};
+            u32 offset{0};
+            if (term_inst->GetOpcode() == IR::Opcode::CompositeExtractU32x2 &&
+                !term_inst->Arg(0).IsImmediate() && term_inst->Arg(1).IsImmediate()) {
+                cbuf = term_inst->Arg(0).InstRecursive();
+                offset = term_inst->Arg(1).U32() * 4;
+            }
+            if ((cbuf->GetOpcode() == IR::Opcode::GetCbufU32 ||
+                 cbuf->GetOpcode() == IR::Opcode::GetCbufU32x2) &&
+                cbuf->Arg(0).IsImmediate() && cbuf->Arg(1).IsImmediate()) {
+                const StorageBufferAddr word{.index = cbuf->Arg(0).U32(),
+                                             .offset = cbuf->Arg(1).U32() + offset};
+                if (std::ranges::find(words, word, &SummedPointer::word) == words.end()) {
+                    words.push_back({word, depth});
+                }
+                continue;
+            }
+            switch (term_inst->GetOpcode()) {
+            case IR::Opcode::IAdd32:
+            case IR::Opcode::Phi:
+                for (size_t arg = 0; arg < term_inst->NumArgs(); ++arg) {
+                    pending.emplace_back(term_inst->Arg(arg), depth + 1);
+                }
+                break;
+            case IR::Opcode::SelectU32:
+                pending.emplace_back(term_inst->Arg(1), depth + 1);
+                pending.emplace_back(term_inst->Arg(2), depth + 1);
+                break;
+            default:
+                break;
+            }
+        }
+        return words;
+    }};
+    const auto high_words{summed_words(high_inst->Arg(1))};
+    small_vector<SummedPointer, 2> pointers;
+    for (const SummedPointer& low : summed_words(low_addr.value)) {
+        StorageBufferAddr high_word{low.word};
+        high_word.offset += 4;
+        if (Common::IsAligned(low.word.offset, 8) &&
+            std::ranges::find(high_words, high_word, &SummedPointer::word) != high_words.end()) {
+            pointers.push_back(low);
+        }
+    }
+    return pointers;
 }
 
 /// Collects the storage buffer used by a global memory instruction and the instruction itself
@@ -416,6 +665,28 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
     if (!storage_buffer) {
         // If it fails, track without a bias
         storage_buffer = cached_track(nullptr, info.unbiased_tracks, info.unbiased_exhausted);
+        // The search without a bias takes the nearest constant buffer word, which can be a count
+        // the offset is computed from (The Duskbloods' tessellated effects compare c3[0x280] while
+        // their base is a pointer read from a table): a table pointer summed into the address wins
+        const auto pointers{SummedPointers(inst, *low_addr_info)};
+        const bool summed{storage_buffer &&
+                          std::ranges::find(pointers, *storage_buffer, &SummedPointer::word) !=
+                              pointers.end()};
+        if (!summed) {
+            if (const std::optional<IndirectAddr> indirect{TrackIndirect(inst, *low_addr_info)}) {
+                if (IsGlobalMemoryWrite(inst)) {
+                    info.writes.insert(indirect->storage_buffer);
+                }
+                info.set.insert(indirect->storage_buffer);
+                info.to_replace.push_back(StorageInst{
+                    .storage_buffer{indirect->storage_buffer},
+                    .inst = &inst,
+                    .block = &block,
+                    .indirect_base{indirect->base},
+                });
+                return;
+            }
+        }
         if (!storage_buffer) {
             // If that also fails, use NVN fallbacks
             LOG_WARNING(Shader, "Storage buffer failed to track, using global memory fallbacks");
@@ -423,6 +694,37 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
         }
         LOG_DEBUG(Shader, "Storage buffer tracked without bias, index {} offset {}",
                     storage_buffer->index, storage_buffer->offset);
+        // The pointer summed nearest to the address is its base. Pointers tied for nearest (The
+        // Duskbloods' c1[0] + c3[0x18]) are a base and an offset that only their values tell
+        // apart: loads read the buffer whose base is the closest one at or below the address, as
+        // Lichii routes them.
+        if (summed) {
+            small_vector<StorageBufferAddr, 2> nearest;
+            for (const SummedPointer& pointer : pointers) {
+                if (pointer.depth == pointers.front().depth) {
+                    nearest.push_back(pointer.word);
+                }
+            }
+            if (std::ranges::find(nearest, *storage_buffer) == nearest.end()) {
+                storage_buffer = nearest.front();
+            }
+            if (nearest.size() > 1 && IsGlobalLoad(inst)) {
+                StorageInst routed{
+                    .storage_buffer{*storage_buffer},
+                    .inst = &inst,
+                    .block = &block,
+                };
+                info.set.insert(*storage_buffer);
+                for (const StorageBufferAddr& pointer : nearest) {
+                    if (pointer != *storage_buffer) {
+                        info.set.insert(pointer);
+                        routed.alternatives.push_back(pointer);
+                    }
+                }
+                info.to_replace.push_back(routed);
+                return;
+            }
+        }
     }
     // Collect storage buffer and the instruction
     if (IsGlobalMemoryWrite(inst)) {
@@ -437,7 +739,8 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
 }
 
 /// Returns the offset in indices (not bytes) for an equivalent storage instruction
-IR::U32 StorageOffset(IR::Block& block, IR::Inst& inst, StorageBufferAddr buffer, u32 alignment) {
+IR::U32 StorageOffset(IR::Block& block, IR::Inst& inst, StorageBufferAddr buffer, u32 alignment,
+                      const IR::Value& indirect_base) {
     IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
     IR::U32 offset;
     if (const std::optional<LowAddrInfo> low_addr{TrackLowAddress(&inst)}) {
@@ -450,7 +753,9 @@ IR::U32 StorageOffset(IR::Block& block, IR::Inst& inst, StorageBufferAddr buffer
     }
     // Subtract the least significant 32 bits from the guest offset. The result is the storage
     // buffer offset in bytes.
-    IR::U32 low_cbuf{ir.GetCbuf(ir.Imm32(buffer.index), ir.Imm32(buffer.offset))};
+    IR::U32 low_cbuf{buffer.indirect != ~0U
+                         ? IR::U32{indirect_base}
+                         : ir.GetCbuf(ir.Imm32(buffer.index), ir.Imm32(buffer.offset))};
 
     // Align the offset base to match the host alignment requirements
     low_cbuf = ir.BitwiseAnd(low_cbuf, ir.Imm32(~(alignment - 1U)));
@@ -548,6 +853,73 @@ void Replace(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
 }
 } // Anonymous namespace
 
+/// Replaces a load whose address sums several pointers with a load from each of their buffers,
+/// keeping the one from the buffer whose base is the closest one at or below the address. Every
+/// other load reads offset 0, so none of them reads past its buffer.
+void ReplaceRoutedLoad(IR::Block& block, IR::Inst& inst, const StorageBufferSet& set,
+                       const StorageInst& storage_inst, u32 alignment) {
+    IR::IREmitter ir{block, IR::Block::InstructionList::s_iterator_to(inst)};
+    const IR::Value addr{ir.UnpackUint2x32(IR::U64{inst.Arg(0)})};
+    const IR::U32 addr_lo{ir.CompositeExtract(addr, 0)};
+    const IR::U32 addr_hi{ir.CompositeExtract(addr, 1)};
+    const auto less{[&](const IR::U32& a_lo, const IR::U32& a_hi, const IR::U32& b_lo,
+                        const IR::U32& b_hi) {
+        return ir.LogicalOr(ir.ILessThan(a_hi, b_hi, false),
+                            ir.LogicalAnd(ir.IEqual(a_hi, b_hi), ir.ILessThan(a_lo, b_lo, false)));
+    }};
+    small_vector<StorageBufferAddr, 3> buffers{storage_inst.storage_buffer};
+    buffers.insert(buffers.end(), storage_inst.alternatives.begin(),
+                   storage_inst.alternatives.end());
+    // The tracked buffer is kept when no base is at or below the address
+    IR::U32 route{ir.Imm32(0)};
+    IR::U32 best_lo{ir.Imm32(~0U)};
+    IR::U32 best_hi{ir.Imm32(~0U)};
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        const IR::U32 binding{ir.Imm32(buffers[i].index)};
+        const IR::U32 base_lo{ir.BitwiseAnd(ir.GetCbuf(binding, ir.Imm32(buffers[i].offset)),
+                                            ir.Imm32(~(alignment - 1U)))};
+        const IR::U32 base_hi{ir.GetCbuf(binding, ir.Imm32(buffers[i].offset + 4))};
+        const IR::U1 borrow{ir.ILessThan(addr_lo, base_lo, false)};
+        const IR::U32 distance_lo{ir.ISub(addr_lo, base_lo)};
+        const IR::U32 distance_hi{
+            ir.ISub(ir.ISub(addr_hi, base_hi), IR::U32{ir.Select(borrow, ir.Imm32(1), ir.Imm32(0))})};
+        const IR::U1 better{ir.LogicalAnd(ir.LogicalNot(less(addr_lo, addr_hi, base_lo, base_hi)),
+                                          less(distance_lo, distance_hi, best_lo, best_hi))};
+        route = IR::U32{ir.Select(better, ir.Imm32(static_cast<u32>(i)), route)};
+        best_lo = IR::U32{ir.Select(better, distance_lo, best_lo)};
+        best_hi = IR::U32{ir.Select(better, distance_hi, best_hi)};
+    }
+    const size_t components{inst.GetOpcode() == IR::Opcode::LoadGlobal128  ? 4U
+                            : inst.GetOpcode() == IR::Opcode::LoadGlobal64 ? 2U
+                                                                           : 1U};
+    const auto select{[&](const IR::U1& condition, const IR::Value& lhs, const IR::Value& rhs) {
+        if (components == 1) {
+            return ir.Select(condition, lhs, rhs);
+        }
+        std::array<IR::Value, 4> elements;
+        for (size_t element = 0; element < components; ++element) {
+            elements[element] = ir.Select(condition, ir.CompositeExtract(lhs, element),
+                                          ir.CompositeExtract(rhs, element));
+        }
+        return components == 2 ? ir.CompositeConstruct(elements[0], elements[1])
+                               : ir.CompositeConstruct(elements[0], elements[1], elements[2],
+                                                       elements[3]);
+    }};
+    const IR::Opcode new_opcode{GlobalToStorage(inst.GetOpcode())};
+    const auto it{IR::Block::InstructionList::s_iterator_to(inst)};
+    IR::Value result;
+    for (size_t i = 0; i < buffers.size(); ++i) {
+        const IR::U1 picked{ir.IEqual(route, ir.Imm32(static_cast<u32>(i)))};
+        const IR::U32 offset{StorageOffset(block, inst, buffers[i], alignment, {})};
+        const IR::U32 index{
+            IR::Value{static_cast<u32>(set.index_of(set.find(buffers[i])))}};
+        const IR::Value load{&*block.PrependNewInst(
+            it, new_opcode, {index, IR::U32{ir.Select(picked, offset, ir.Imm32(0))}})};
+        result = i == 0 ? load : select(picked, load, result);
+    }
+    inst.ReplaceUsesWith(result);
+}
+
 void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateInfo& host_info) {
     StorageInfo info;
     for (IR::Block* const block : program.post_order_blocks) {
@@ -564,6 +936,8 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
             .cbuf_offset = storage_buffer.offset,
             .count = 1,
             .is_written = info.writes.contains(storage_buffer),
+            .indirect_offset = storage_buffer.indirect,
+            .indirect_offset2 = storage_buffer.indirect2,
         });
     }
     for (const StorageInst& storage_inst : info.to_replace) {
@@ -572,8 +946,14 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
         const IR::U32 index{IR::Value{static_cast<u32>(info.set.index_of(it))}};
         IR::Block* const block{storage_inst.block};
         IR::Inst* const inst{storage_inst.inst};
+        if (!storage_inst.alternatives.empty() && host_info.support_int64) {
+            ReplaceRoutedLoad(*block, *inst, info.set, storage_inst,
+                              u32(host_info.min_ssbo_alignment));
+            continue;
+        }
         const IR::U32 offset{
-            StorageOffset(*block, *inst, storage_buffer, u32(host_info.min_ssbo_alignment))};
+            StorageOffset(*block, *inst, storage_buffer, u32(host_info.min_ssbo_alignment),
+                          storage_inst.indirect_base)};
         Replace(*block, *inst, index, offset);
     }
 }
@@ -583,7 +963,9 @@ void JoinStorageInfo(Info& base, Info& source) {
     for (auto& desc : source.storage_buffers_descriptors) {
         auto it{std::ranges::find_if(descriptors, [&desc](const auto& existing) {
             return desc.cbuf_index == existing.cbuf_index &&
-                   desc.cbuf_offset == existing.cbuf_offset && desc.count == existing.count;
+                   desc.cbuf_offset == existing.cbuf_offset && desc.count == existing.count &&
+                   desc.indirect_offset == existing.indirect_offset &&
+                   desc.indirect_offset2 == existing.indirect_offset2;
         })};
         if (it != descriptors.end()) {
             it->is_written |= desc.is_written;

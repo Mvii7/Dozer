@@ -172,6 +172,11 @@ struct StorageBufferDescriptor {
     u32 cbuf_offset;
     u32 count;
     bool is_written;
+    /// Not ~0U: the buffer's descriptor is this far into the buffer whose address is at
+    /// cbuf_index/cbuf_offset (a pointer the program loads from memory)
+    u32 indirect_offset{~0U};
+    /// Not ~0U: the address found there is itself a table, and the descriptor is this far into it
+    u32 indirect_offset2{~0U};
 
     auto operator<=>(const StorageBufferDescriptor&) const = default;
 };
@@ -219,6 +224,8 @@ struct TextureDescriptor {
     u32 secondary_shift_left;
     u32 count;
     u32 size_shift;
+    /// Not ~0U: the handle is the word this far past the 64-bit pointer at cbuf_index/cbuf_offset
+    u32 memory_offset{~0U};
 
     auto operator<=>(const TextureDescriptor&) const = default;
 };
@@ -234,6 +241,8 @@ struct ImageDescriptor {
     u32 cbuf_offset;
     u32 count;
     u32 size_shift;
+    /// Not ~0U: the handle is the word this far past the 64-bit pointer at cbuf_index/cbuf_offset
+    u32 memory_offset{~0U};
 
     auto operator<=>(const ImageDescriptor&) const = default;
 };

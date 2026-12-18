@@ -4,6 +4,11 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
+#include <span>
+
+#include <boost/container/static_vector.hpp>
+
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/backend/spirv/emit_spirv_instructions.h"
 #include "shader_recompiler/backend/spirv/spirv_emit_context.h"
@@ -18,6 +23,101 @@ void ConvertDepthMode(EmitContext& ctx) {
     const Id screen_depth{ctx.OpFMul(type, ctx.OpFAdd(type, z, w), ctx.Constant(type, 0.5f))};
     const Id vector{ctx.OpCompositeInsert(ctx.F32[4], screen_depth, position, 2u)};
     ctx.OpStore(ctx.output_position, vector);
+}
+
+// Atomically raises the program's record to the largest |component| of the given vec4s past
+// the floor (NaN/Inf as NaN) and counts such vertices (or pixels).
+void ValueCheck(EmitContext& ctx, std::span<const Id> vectors) {
+    const u64 address{ctx.runtime_info.vertex_check_address};
+    if (address == 0 || vectors.empty()) {
+        return;
+    }
+    ctx.AddCapability(spv::Capability::PhysicalStorageBufferAddresses);
+    ctx.AddExtension("SPV_KHR_physical_storage_buffer");
+    ctx.SetMemoryModel(spv::AddressingModel::PhysicalStorageBuffer64, spv::MemoryModel::GLSL450);
+    const Id type{ctx.F32[1]};
+    Id largest{};
+    Id not_finite{};
+    for (const Id variable : vectors) {
+        const Id vector{ctx.OpLoad(ctx.F32[4], variable)};
+        for (u32 i = 0; i < 4; ++i) {
+            const Id component{ctx.OpCompositeExtract(type, vector, i)};
+            const Id magnitude{ctx.OpFAbs(type, component)};
+            const Id bad{ctx.OpLogicalOr(ctx.U1, ctx.OpIsNan(ctx.U1, component),
+                                         ctx.OpIsInf(ctx.U1, component))};
+            const bool first{!Sirit::ValidId(largest)};
+            largest = first ? magnitude : ctx.OpFMax(type, largest, magnitude);
+            not_finite = first ? bad : ctx.OpLogicalOr(ctx.U1, not_finite, bad);
+        }
+    }
+    const Id bits{ctx.OpSelect(ctx.U32[1], not_finite, ctx.Const(0x7fc00000u),
+                               ctx.OpBitcast(ctx.U32[1], largest))};
+    const Id condition{
+        ctx.OpUGreaterThan(ctx.U1, bits, ctx.Const(ctx.runtime_info.vertex_check_floor))};
+    const Id record_label{ctx.OpLabel()};
+    const Id merge_label{ctx.OpLabel()};
+    ctx.OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+    ctx.OpBranchConditional(condition, record_label, merge_label);
+    ctx.AddLabel(record_label);
+    const Id pointer_type{ctx.TypePointer(spv::StorageClass::PhysicalStorageBuffer, ctx.U32[1])};
+    const auto pointer = [&](u64 word_address) {
+        const Id words{ctx.ConstantComposite(ctx.U32[2], ctx.Const(static_cast<u32>(word_address)),
+                                             ctx.Const(static_cast<u32>(word_address >> 32)))};
+        return ctx.OpBitcast(pointer_type, words);
+    };
+    const Id device_scope{ctx.Const(static_cast<u32>(spv::Scope::Device))};
+    const Id previous{
+        ctx.OpAtomicUMax(ctx.U32[1], pointer(address), device_scope, ctx.u32_zero_value, bits)};
+    ctx.OpAtomicIAdd(ctx.U32[1], pointer(address + 4), device_scope, ctx.u32_zero_value,
+                     ctx.Const(1u));
+    if (Sirit::ValidId(ctx.vertex_check_vertex)) {
+        // The vertex that raised the record names itself (racy among equal values).
+        const Id raised{ctx.OpUGreaterThanEqual(ctx.U1, bits, previous)};
+        const Id index_label{ctx.OpLabel()};
+        const Id index_merge{ctx.OpLabel()};
+        ctx.OpSelectionMerge(index_merge, spv::SelectionControlMask::MaskNone);
+        ctx.OpBranchConditional(raised, index_label, index_merge);
+        ctx.AddLabel(index_label);
+        Id first_index{};
+        Id second_index{};
+        if (ctx.stage == Stage::Fragment) {
+            // The pixel's window coordinates.
+            const Id coord{ctx.OpLoad(ctx.F32[4], ctx.vertex_check_vertex)};
+            first_index = ctx.OpConvertFToU(ctx.U32[1], ctx.OpCompositeExtract(type, coord, 0u));
+            second_index = ctx.OpConvertFToU(ctx.U32[1], ctx.OpCompositeExtract(type, coord, 1u));
+        } else {
+            first_index = ctx.OpLoad(ctx.U32[1], ctx.vertex_check_vertex);
+            second_index = ctx.OpLoad(ctx.U32[1], ctx.vertex_check_instance);
+        }
+        ctx.OpAtomicExchange(ctx.U32[1], pointer(address + 8), device_scope, ctx.u32_zero_value,
+                             first_index);
+        ctx.OpAtomicExchange(ctx.U32[1], pointer(address + 12), device_scope, ctx.u32_zero_value,
+                             second_index);
+        ctx.OpBranch(index_merge);
+        ctx.AddLabel(index_merge);
+    }
+    ctx.OpBranch(merge_label);
+    ctx.AddLabel(merge_label);
+}
+
+void VertexCheck(EmitContext& ctx) {
+    if (Sirit::ValidId(ctx.output_position)) {
+        const std::array vectors{ctx.output_position};
+        ValueCheck(ctx, vectors);
+    }
+}
+
+// Float color outputs: an Inf or NaN there spreads through bloom and exposure as a flash.
+void PixelCheck(EmitContext& ctx) {
+    boost::container::static_vector<Id, 8> vectors;
+    for (size_t index = 0; index < ctx.frag_color.size(); ++index) {
+        if (Sirit::ValidId(ctx.frag_color[index]) &&
+            ((ctx.stored_frag_colors >> index) & 1) != 0 &&
+            ctx.runtime_info.color_output_types[index] == AttributeType::Float) {
+            vectors.push_back(ctx.frag_color[index]);
+        }
+    }
+    ValueCheck(ctx, vectors);
 }
 
 void SetFixedPipelinePointSize(EmitContext& ctx) {
@@ -105,6 +205,17 @@ void EmitPrologue(EmitContext& ctx) {
             }
         }
     }
+    if (ctx.stage == Stage::Fragment && ctx.runtime_info.vertex_check_address != 0) {
+        // Components the program leaves unwritten would otherwise be checked undefined.
+        const Id zero{ctx.Const(0.0f)};
+        const Id zero_vector{ctx.ConstantComposite(ctx.F32[4], zero, zero, zero, zero)};
+        for (size_t index = 0; index < ctx.frag_color.size(); ++index) {
+            if (((ctx.stored_frag_colors >> index) & 1) != 0 &&
+                ctx.runtime_info.color_output_types[index] == AttributeType::Float) {
+                ctx.OpStore(ctx.frag_color[index], zero_vector);
+            }
+        }
+    }
     if (ctx.stage == Stage::VertexB) {
         const Id zero{ctx.Const(0.0f)};
         const Id one{ctx.Const(1.0f)};
@@ -144,8 +255,12 @@ void EmitEpilogue(EmitContext& ctx) {
         !ctx.profile.support_native_ndc) {
         ConvertDepthMode(ctx);
     }
+    if (ctx.stage == Stage::VertexB || ctx.stage == Stage::TessellationEval) {
+        VertexCheck(ctx);
+    }
     if (ctx.stage == Stage::Fragment) {
         AlphaTest(ctx);
+        PixelCheck(ctx);
     }
 }
 
@@ -153,6 +268,7 @@ void EmitEmitVertex(EmitContext& ctx, const IR::Value& stream) {
     if (ctx.runtime_info.convert_depth_mode && !ctx.profile.support_native_ndc) {
         ConvertDepthMode(ctx);
     }
+    VertexCheck(ctx);
     if (!ctx.profile.support_geometry_streams) {
         throw NotImplementedException("Geometry streams");
     } else if (stream.IsImmediate()) {

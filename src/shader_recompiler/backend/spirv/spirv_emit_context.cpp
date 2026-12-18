@@ -1601,6 +1601,20 @@ void EmitContext::DefineInputs(const IR::Program& program) {
     if (loads[IR::Attribute::DrawID]) {
         draw_index = DefineInput(*this, U32[1], true, spv::BuiltIn::DrawIndex);
     }
+    if (runtime_info.vertex_check_address != 0 && stage == Stage::VertexB) {
+        vertex_check_vertex = Sirit::ValidId(vertex_index)
+                                  ? vertex_index
+                                  : DefineInput(*this, U32[1], true, spv::BuiltIn::VertexIndex);
+        vertex_check_instance =
+            Sirit::ValidId(instance_index)
+                ? instance_index
+                : DefineInput(*this, U32[1], true, spv::BuiltIn::InstanceIndex);
+    }
+    if (runtime_info.vertex_check_address != 0 && stage == Stage::Fragment) {
+        vertex_check_vertex = Sirit::ValidId(input_position)
+                                  ? input_position
+                                  : DefineInput(*this, F32[4], true, spv::BuiltIn::FragCoord);
+    }
     if (loads[IR::Attribute::FrontFace]) {
         front_face = DefineInput(*this, U1, true, spv::BuiltIn::FrontFacing);
     }
@@ -1748,6 +1762,9 @@ void EmitContext::DefineOutputs(const IR::Program& program) {
             }
             const Id type{GetAttributeType(*this, runtime_info.color_output_types[index])};
             frag_color[index] = DefineOutput(*this, type, std::nullopt);
+            if (info.stores_frag_color[index]) {
+                stored_frag_colors |= 1U << index;
+            }
             // Correct mapping for dual-source blending
             if (runtime_info.dual_source_blend && index <= 1) {
                 Decorate(frag_color[index], spv::Decoration::Location, 0u);

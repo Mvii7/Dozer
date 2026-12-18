@@ -220,6 +220,7 @@ struct Binding {
     BufferId buffer_id;
     u32 segment_first{};
     u32 segment_count{};
+    u32 segment_offset{}; ///< Where the binding starts in its first segment (widened for sparse)
 };
 
 struct MultiRangeSegment {
@@ -509,7 +510,8 @@ public:
     void UnbindGraphicsStorageBuffers(size_t stage);
 
     bool BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                   bool is_written);
+                                   bool is_written, u32 indirect_offset = ~0U,
+                                   u32 indirect_offset2 = ~0U);
 
     void UnbindGraphicsTextureBuffers(size_t stage);
 
@@ -519,7 +521,13 @@ public:
     void UnbindComputeStorageBuffers();
 
     void BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                  bool is_written);
+                                  bool is_written, u32 indirect_offset = ~0U,
+                                  u32 indirect_offset2 = ~0U);
+
+    /// The binding BindComputeStorageBuffer made at ssbo_index (for traces)
+    [[nodiscard]] const Binding& ComputeStorageBufferBinding(size_t ssbo_index) const {
+        return channel_state->compute_storage_buffers[ssbo_index];
+    }
 
     void UnbindComputeTextureBuffers();
 
@@ -881,16 +889,30 @@ private:
 
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
 
+    /// Where a storage buffer's descriptor is: in the constant buffer, or at indirect_offset in
+    /// the table the constant buffer points to (and at indirect_offset2 in the table found there)
+    [[nodiscard]] GPUVAddr StorageDescriptorAddress(GPUVAddr cbuf_addr, u32 indirect_offset,
+                                                    u32 indirect_offset2) const;
+
+    /// How StorageBufferBindingAt sizes a binding
+    enum StorageSizing : u32 {
+        STORAGE_NATIVE = 1U << 0,  ///< A native program's pointer: the next word is not a size
+        STORAGE_TABLE = 1U << 1,   ///< A pointer read from a table in memory
+        STORAGE_COMPUTE = 1U << 2, ///< Bound for a dispatch
+        STORAGE_SIZED = 1U << 3,   ///< In an NVN descriptor slot, which declares a size
+    };
+
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                               bool is_written) const;
+                                               bool is_written, u32 sizing) const;
 
     /// StorageBufferBinding from the two words already read at ssbo_addr (gpu_addr non-zero).
     [[nodiscard]] Binding StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword,
-                                                 u32 cbuf_index, bool is_written) const;
+                                                 u32 cbuf_index, bool is_written,
+                                                 u32 sizing) const;
 
     /// StorageBufferBinding through storage_binding_memo (EDEN_NX2_SSBO_MEMO).
     [[nodiscard]] Binding MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                   bool is_written);
+                                                   bool is_written, u32 sizing);
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);
@@ -1054,12 +1076,33 @@ private:
         u64 map_epoch;
         size_t owner;
         Binding binding;
+        u32 cbuf_index;
+        u32 sizing;
         bool is_written;
     };
     static constexpr size_t STORAGE_BINDING_MEMO_SIZE = 256;
     std::array<StorageBindingMemo, STORAGE_BINDING_MEMO_SIZE> storage_binding_memo{};
     /// EDEN_NX2_SSBO_FAST: GetMemoryLayoutSize answers (StorageBufferBindingAt).
     mutable LayoutRunMemo layout_runs;
+    mutable ContinuousRunIndex continuous_runs;
+    /// Storage buffer sizing rules made for The Duskbloods (StorageBufferBindingAt); -1 until read.
+    mutable s8 ssbo_cbuf0_size = -1;
+    mutable s8 ssbo_native_bare = -1;
+    /// EDEN_NX2_SSBO_SIZE_DIAG: how native storage bindings size under each rule (NoteNativeSizing).
+    mutable s8 ssbo_size_diag = -1;
+    struct NativeSizingStats {
+        std::atomic<u64> sized{};
+        std::atomic<u64> main_smaller{};
+        std::atomic<u64> main_smaller_written{};
+        std::atomic<u64> main_smaller_compute{};
+        std::atomic<u64> main_larger{};
+        std::atomic<s64> last_log_ns{};
+        std::mutex examples_mutex;
+        std::vector<GPUVAddr> examples;
+    };
+    mutable NativeSizingStats native_sizing;
+    void NoteNativeSizing(GPUVAddr gpu_addr, u64 next_qword, u32 cbuf_index, u32 sizing,
+                          bool is_written, u32 bare_rule_size, u32 main_rule_size) const;
 
     MemoryTracker memory_tracker;
     SummarizedRangeSet<false> uncommitted_gpu_modified_ranges;

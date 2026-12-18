@@ -11,6 +11,7 @@
 #include "common/settings.h"
 #include "video_core/renderer_opengl/gl_compute_pipeline.h"
 #include "video_core/renderer_opengl/gl_shader_manager.h"
+#include "video_core/memory_handle.h"
 #include "video_core/renderer_opengl/gl_shader_util.h"
 
 namespace OpenGL {
@@ -87,7 +88,8 @@ void ComputePipeline::Configure() {
     for (const auto& desc : info.storage_buffers_descriptors) {
         ASSERT(desc.count == 1);
         buffer_cache.BindComputeStorageBuffer(ssbo_index, desc.cbuf_index, desc.cbuf_offset,
-                                              desc.is_written);
+                                              desc.is_written, desc.indirect_offset,
+                                              desc.indirect_offset2);
         ++ssbo_index;
     }
     texture_cache.SynchronizeDescriptors(true);
@@ -109,6 +111,19 @@ void ComputePipeline::Configure() {
         const u32 index_offset{index << desc.size_shift};
         const u32 offset{desc.cbuf_offset + index_offset};
         const GPUVAddr addr{cbufs[desc.cbuf_index].Address() + offset};
+        if constexpr (requires { desc.memory_offset; }) {
+            GPUVAddr secondary_addr{};
+            if constexpr (requires { desc.has_secondary; }) {
+                secondary_addr = cbufs[desc.secondary_cbuf_index].Address() +
+                                 desc.secondary_cbuf_offset + index_offset;
+            }
+            if (const std::optional<u32> handle{VideoCommon::MemoryHandle(
+                    desc, addr, secondary_addr, index_offset,
+                    [&](GPUVAddr at) { return gpu_memory->Read<u32>(at); },
+                    [&](GPUVAddr at) { return gpu_memory->Read<u64>(at); })}) {
+                return TexturePair(*handle, via_header_index);
+            }
+        }
         if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&> ||
                       std::is_same_v<decltype(desc), const Shader::TextureBufferDescriptor&>) {
             if (desc.has_secondary) {

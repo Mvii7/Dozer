@@ -271,7 +271,29 @@
 #EDEN_NX2_UBO_KEEP=0
 #EDEN_NX2_SSBO_FAST=0
 #EDEN_NX2_SSBO_MEMO=0
+# RANGE_RUNS: a storage range inside a mapping run an earlier walk found is taken as one segment
+# without walking the GPU page table again. =0 walks it.
+#EDEN_NX2_RANGE_RUNS=0
+# TABLE_REACH: a read-only storage pointer read from a table is bound to the end of its device
+# range (at most ~1 GiB), as Lichii does. =0 caps it at 8 MiB as other bindings.
+#EDEN_NX2_TABLE_REACH=0
+# SSBO_CBUF0_SIZE / SSBO_NATIVE_BARE: storage buffer sizing made for The Duskbloods network test,
+# on for it and off for other titles when unset. CBUF0_SIZE: the word after a storage buffer's
+# address is its size only in constant buffer 0. NATIVE_BARE: a native program's pointer binds up
+# to 8 MiB of its device range (a size word only extends a compute or NVN slot binding).
+#EDEN_NX2_SSBO_CBUF0_SIZE=0
+#EDEN_NX2_SSBO_NATIVE_BARE=0
+# SSBO_SIZE_DIAG (on for The Duskbloods network test when unset): every 10 s, how many native
+# storage bindings would size differently without SSBO_NATIVE_BARE, and the first 32 that would.
+#EDEN_NX2_SSBO_SIZE_DIAG=1
+# QUERY_FENCE_HOLD (on for The Duskbloods network test when unset): a fence-flagged query report
+# waits for its fence, which is never skipped, as at fence behaviour Balanced. Off elsewhere: it
+# turns off the empty-fence skip and RX_COALESCE for every such report.
+#EDEN_NX2_QUERY_FENCE_HOLD=1
 #EDEN_NX2_SYNC_SETS=0
+# SYNC_REGIONS: a synchronization the sync memo cannot skip walks only the 4 MiB regions that may
+# hold CPU-written pages. =0 walks them all.
+#EDEN_NX2_SYNC_REGIONS=0
 #EDEN_NX2_SYNC_SKIP=0
 #EDEN_NX2_SYNC_EXACT=0
 #EDEN_NX2_INDEX_SKIP=0
@@ -627,6 +649,8 @@
 #EDEN_NX2_VDEC_EOS_RELEASE_NOW=1
 
 # --- diagnostics and unattended runs (logging only; leave them off for play) ---
+# MEMORY_WATCH=1: logs the process's memory every 10 s, and every second while it grows.
+#EDEN_NX2_MEMORY_WATCH=1
 #EDEN_NX2_PRESENT_DIAG=1
 #EDEN_NX2_MODE_DIAG=1
 #EDEN_NX2_MODE_DIAG_MAX=48
