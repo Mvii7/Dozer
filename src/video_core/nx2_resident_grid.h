@@ -672,6 +672,14 @@ struct DeferredRegisters {
     }
 };
 
+// FrontRunMacro gives the JIT the entire FIFO and discards unused arguments
+// on return. Only accept a short read for a completed, side-effect-free call.
+inline bool CanLeaveArguments(const TaggedRun& run, size_t supplied, bool after_launch,
+                              bool read_pending) {
+    return after_launch && !read_pending && run.status == TaggedRun::Outcome::Done &&
+           run.consumed > 0 && run.consumed < supplied && run.emits.empty() && run.data_ram.empty();
+}
+
 // After launch, ordinary macros can overwrite individual deferred words. A commit
 // implicitly consumes the inline dimensions even if no register read was emitted.
 inline bool CanRunAfterLaunch(const TaggedRun& run, bool read_pending, u32 pending_dimensions) {

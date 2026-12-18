@@ -245,6 +245,7 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
             const bool profile = P::GpfifoProfileEnabled();
             const u64 start = profile ? P::Now() : 0;
             read->recorded.wait(false, std::memory_order_acquire);
+            const u64 ready_ns = profile ? P::Now() : 0;
             ResidentGrid::Result result{};
             if (read->poll) {
                 while (!read->poll(result.words.data())) {
@@ -267,7 +268,12 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
                 auto& stats = P::t_data;
                 ++stats.handoff_resolved;
                 stats.handoff_verified += read->verified;
-                stats.handoff_wait_ns += P::Now() - start;
+                const u64 end_ns = P::Now();
+                stats.handoff_wait_ns += end_ns - start;
+                stats.handoff_record_ns += ready_ns - start;
+                if (read->poll) {
+                    stats.handoff_poll_ns += end_ns - ready_ns;
+                }
                 stats.handoff_flush += read->flushed;
             }
             return result;

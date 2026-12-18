@@ -327,6 +327,14 @@ struct ThreadData {
     u64 handoff_launch{};
     u64 handoff_early{};
     u64 handoff_independent{};
+    struct RestoreMethod {
+        u64 calls{};
+        u64 ns{};
+    };
+    std::array<RestoreMethod, 256> restore_methods{};
+    u64 grid_unused_args{};
+    u64 handoff_record_ns{};
+    u64 handoff_poll_ns{};
     u64 grid_replaced{};
     u64 grid_ram_overwritten{};
     u64 grid_fully_overwritten{};
@@ -1090,6 +1098,16 @@ inline void Report(const char* thread_name = "GPU thread") {
         LOG_INFO(HW_GPU, "Grid overwrites: {} RAM triples, {} fully retired",
                  data.grid_ram_overwritten, data.grid_fully_overwritten);
     }
+    if (data.grid_unused_args || data.handoff_front_ns) {
+        LOG_INFO(HW_GPU, "Grid independent calls with unused arguments: {}", data.grid_unused_args);
+        for (size_t slot = 0; slot < data.restore_methods.size(); ++slot) {
+            const auto& sample = data.restore_methods[slot];
+            if (sample.calls) {
+                LOG_INFO(HW_GPU, "Grid compute restore method={:#x} calls={} total={:.3f} ms",
+                         0xe00 + 2 * slot, sample.calls, sample.ns / 1e6);
+            }
+        }
+    }
     if (data.grid_replaced || data.handoff_front_ns) {
         LOG_INFO(HW_GPU, "Grid post-launch: {} replaced, restore ms 3D {:.3f}, producer {:.3f}, "
                          "other compute {:.3f}", data.grid_replaced, data.restore_3d_ns / 1e6,
@@ -1100,6 +1118,8 @@ inline void Report(const char* thread_name = "GPU thread") {
                          "{} fallback flushes, {:.3f} ms resolving",
                  thread_name, data.handoff_resolved, data.handoff_verified, data.handoff_mismatch,
                  data.handoff_flush, data.handoff_wait_ns / 1e6);
+        LOG_INFO(HW_GPU, "Grid resolution on {}: {:.3f} ms awaiting capture, {:.3f} ms polling",
+                 thread_name, data.handoff_record_ns / 1e6, data.handoff_poll_ns / 1e6);
     }
     if (data.grid_stored || data.grid_empty || data.grid_deferred || data.grid_invalid ||
         data.grid_dispatched || data.grid_patched) {

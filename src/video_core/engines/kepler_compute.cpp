@@ -1675,6 +1675,11 @@ void KeplerCompute::ResolveFrontGrid(const char* reason, u32 method, bool shared
         Profile::t_data.handoff_front_ns += elapsed;
         if (fs.launched) {
             auto& stats = Profile::t_data;
+            if (!shared_ram_only && method >= 0xe00 && method < 0x1000 && !(method & 1)) {
+                auto& sample = stats.restore_methods[(method - 0xe00) / 2];
+                ++sample.calls;
+                sample.ns += elapsed;
+            }
             if (shared_ram_only) {
                 stats.restore_3d_ns += elapsed;
             } else if (method == 0xe74) {
@@ -1738,7 +1743,10 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
         }
         return launch ? ResidentGrid::IsLaunch(fs.grid, fs.trace) : ResidentGrid::IsUpload(fs.trace);
     }();
-    if (unknown_register || fs.trace.consumed != fs.parameters.size() || !supported) {
+    const bool unused_args = ResidentGrid::CanLeaveArguments(
+        fs.trace, fs.parameters.size(), after_launch, read_grid || unknown_register);
+    if (unknown_register || !supported ||
+        (!unused_args && fs.trace.consumed != fs.parameters.size())) {
         if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
             static thread_local unsigned samples{};
             if (samples++ < 8) {
@@ -1778,7 +1786,7 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
                 registers[address] = value;
                 return out.address == address && value == (out.tagged ? words[out.value] : out.value);
             });
-        const bool match = result.success && result.consumed == fs.parameters.size() &&
+        const bool match = result.success && result.consumed == fs.trace.consumed &&
                            emitted == fs.trace.emits.size() &&
                            std::ranges::equal(reference.data_ram_writes, fs.trace.data_ram,
                                [](const auto& actual, const auto& expected) {
@@ -1797,6 +1805,7 @@ KeplerCompute::GridAction KeplerCompute::RunGridConsumer(
     if (intervening) {
         if (Profile::GpfifoProfileEnabled()) {
             ++Profile::t_data.handoff_independent;
+            Profile::t_data.grid_unused_args += unused_args;
         }
         return GridAction::Independent;
     }

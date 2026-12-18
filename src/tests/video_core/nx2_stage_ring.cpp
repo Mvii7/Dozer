@@ -654,6 +654,29 @@ TEST_CASE("Fused pipeline defaults respect stage modes and environment overrides
     REQUIRE(PipelineOption(false, "1"));
 }
 
+TEST_CASE("Only independent no-op macro paths can leave unused grid arguments",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.consumed = 1;
+    REQUIRE(CanLeaveArguments(run, 4, true, false));
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, false, false));
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, true));
+    REQUIRE_FALSE(CanLeaveArguments(run, 1, true, false));
+    REQUIRE_FALSE(CanLeaveArguments(run, 0, true, false));
+    run.emits.push_back({0x107, 0, false});
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, false));
+    run.emits.clear();
+    run.data_ram.push_back({13, 1, false});
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, false));
+    run.data_ram.clear();
+    run.status = TaggedRun::Outcome::Escaped;
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, false));
+    run.status = TaggedRun::Outcome::Failed;
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, false));
+}
+
 TEST_CASE("After launch only concrete overwrites retire deferred grid words",
           "[video_core][grid]") {
     using namespace Tegra::ResidentGrid;
