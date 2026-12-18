@@ -214,3 +214,13 @@ TEST_CASE("ATOMS.POPC.INC takes an immediate offset", "[ampere][sports_resort]")
 TEST_CASE("SULD.P loads a 3D surface", "[ampere][sports_resort]") {
     REQUIRE(Emits(Lower({{0x04087b97, 0xa0000800, 0x001e0100, 0x004f6400}}), "SULD"));
 }
+
+TEST_CASE("UPRMT lowers as PRMT on the mapped uniform registers", "[ampere][sports_resort]") {
+    const auto words = Lower({{0x04057896, 0x00007772, 0x0800003f, 0x004fe200}});
+    REQUIRE(Emits(words, "BFI_imm"));
+}
+
+TEST_CASE("TLD.SCR.LZ.AOFFI fetches with a texel offset", "[ampere][sports_resort]") {
+    REQUIRE(Emits(Lower({{0x00027b66, 0x30800a03, 0x009e1f00, 0x001f4200}}), "TLDS"));
+    REQUIRE(Emits(Lower({{0x02047b66, 0x30800a04, 0x009e1f02, 0x001f4200}}), "TLDS"));
+}
