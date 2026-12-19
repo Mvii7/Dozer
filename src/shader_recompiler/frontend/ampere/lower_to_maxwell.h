@@ -73,6 +73,16 @@ inline bool OpcodeRejected(u32 opcode) {
 // Lower only operations whose semantics are representable by the existing
 // Maxwell frontend. These are new instructions, not reinterpretations of the
 // native bytes. Scheduling/control words are added by the environment adapter.
+// EDEN_NX2_TEX_SECOND_BUFFER=0: reject shaders that sample a second texture buffer (and the
+// size-query mode 4) instead of lowering them.
+inline bool SecondTextureBufferEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_TEX_SECOND_BUFFER");
+        return value == nullptr || value[0] != '0';
+    }();
+    return enabled;
+}
+
 inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
     LoweredProgram result;
     struct Relocation { u32 output_index; s64 target; u32 output_target = ~0U; };
@@ -2361,12 +2371,13 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                     return false;
                 const u32 texture_handle = opcode == 0x361 ? value(coordinates) : handle;
                 if (bindless && texture_handle >= 246) return false;
-                if (!bindless) {
-                    const u32 binding = insn.Bits(54, 5);
-                    if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
-                        return false;
-                    result.required_texture_buffer = binding;
-                }
+                const u32 binding = insn.Bits(54, 5);
+                // Maxwell's bound TEX reads one texture buffer per shader. A sample that uses another
+                // one loads its handle from there and goes through the bindless form.
+                const bool other_buffer = !bindless && result.required_texture_buffer != ~0U &&
+                                          result.required_texture_buffer != binding;
+                if (other_buffer && !SecondTextureBufferEnabled()) return false;
+                if (!bindless && !other_buffer) result.required_texture_buffer = binding;
                 const auto copy = [&](u32 target, u32 source) {
                     emit(0x5c98000000000000ULL | predicate | target | (u64{15} << 39) | (u64{source} << 20));
                 };
@@ -2376,10 +2387,14 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 u32 meta = 246;
                 u32 next = coordinates + handle_slot;
                 if (bindless) copy(meta++, texture_handle);
+                if (other_buffer) {
+                    emit(0xef90000000000000ULL | predicate | meta++ | (u64{255} << 8) |
+                         (u64{insn.Bits(40, 14) * 4} << 20) | (u64{binding} << 36) | (u64{4} << 48));
+                }
                 if (has_lod) copy(meta++, value(next++));
                 if (offsets) copy(meta++, value(next++));
                 if (depth_compare) copy(meta++, value(next++));
-                if (bindless) {
+                if (bindless || other_buffer) {
                     // Maxwell TEX.B: AOFFI at 36 and the LOD mode at 37 instead of 54 and 55.
                     emit(0xde80000000000000ULL | predicate | 250 | (u64{250} << 8) | (u64{246} << 20) |
                          (u64{maxwell_type[dimension]} << 28) | (u64{mask} << 31) | (u64{ndv} << 35) |
@@ -2515,12 +2530,31 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             }
             break;
         }
-        case 0x923: // ISBERD map read: geometry vertex index to attribute handle. ALD takes the index
-                    // itself (Maxwell ISBERD in this mode is a copy), so this is a move.
-            if (insn.Bits(32, 32) || insn.words[2] || insn.Bits(24, 8) == 255)
-                return fail(index, "native stage buffer read mode");
-            emit(base(0x5c98000000000000ULL) | (u64{15} << 39) | (u64{insn.Bits(24, 8)} << 20));
+        case 0x923: case 0x927: { // ISBERD / ISBEWR
+            // Geometry map read: the index register is copied. ALD takes the index itself.
+            if (opcode == 0x923 && !insn.Bits(32, 32) && !insn.words[2] && insn.Bits(24, 8) != 255) {
+                emit(base(0x5c98000000000000ULL) | (u64{15} << 39) | (u64{insn.Bits(24, 8)} << 20));
+                break;
+            }
+            // Task and mesh stage buffer. Ampere: Ra 24-31, offset 40-63, ISBERD dest 16-23,
+            // ISBEWR data 32-39; 75 = .32, 76-77 = 3 .ATTR (0 the map), 79 = .O. Kept as an nx2
+            // pseudo instruction (Maxwell 0xefc0): data/dest 0-7, Ra 8-15, offset 20-43, .32 44,
+            // .ATTR 45, .SKEW 46, .O 47, write 48.
+            const bool write = opcode == 0x927;
+            const u32 region = insn.Bits(76, 2);
+            const bool output = insn.Bits(79, 1) != 0;
+            const bool output_read =
+                !write && output && insn.Bits(75, 1) != 0 && insn.Bits(78, 1) == 0;
+            if ((insn.words[2] & ~0xf800U) != 0 || (region != 0 && region != 3) ||
+                (write != output && !output_read) || (!write && region != 3) ||
+                (!write && dest == 255))
+                return fail(index, "native stage buffer access mode");
+            emit(0xefc0000000000000ULL | predicate | (write ? u64{insn.Bits(32, 8)} : dest) |
+                 (u64{insn.Bits(24, 8)} << 8) | (u64{insn.Bits(40, 24)} << 20) |
+                 (u64{insn.Bits(75, 1)} << 44) | (u64{region == 3} << 45) |
+                 (u64{insn.Bits(78, 1)} << 46) | (u64{output} << 47) | (u64{write} << 48));
             break;
+        }
         case 0x34e: { // LEPC: 64-bit address of the next instruction
             // Only seen in geometry shader prologues, where the address is consumed by opcode 0x357
             // and the registers are overwritten right after. Native code addresses mean nothing in

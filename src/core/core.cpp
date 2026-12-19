@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <atomic>
@@ -62,7 +63,6 @@
 #include "core/loader/nx.h"
 #include "core/memory.h"
 #include "core/memory/cheat_engine.h"
-#include "core/nx2_perf_settings.h"
 #include "core/perf_stats.h"
 #include "core/reporter.h"
 #include "core/tools/freezer.h"
@@ -140,6 +140,12 @@ bool IsSwitch2Program(const FileSys::VirtualFile& file, u64& program_id) {
         FileSys::NupContainer nup{file};
         if (nup.GetStatus() != Loader::ResultStatus::Success) {
             return false;
+        }
+        if (const auto edition = nup.FindEditionProgram()) {
+            if (program_id == 0) {
+                program_id = edition->program_id;
+            }
+            return true;
         }
         const auto base = nup.FindBasePackage();
         const auto update = nup.FindBestUpdatePackage();
@@ -373,20 +379,6 @@ struct System::Impl {
             Settings::values.memory_layout_mode.SetGlobal(false);
             Settings::values.memory_layout_mode.SetValue(Settings::MemoryLayout::Memory_12Gb);
         }
-        // With read traps on, Reactive Flushing stays on only for the games that need it
-        // (Nx2PerfSettings::ReactiveFlushingFor); a per-game value too. Before the process and the
-        // GPU are made: both read it once.
-        const char* read_traps = std::getenv("EDEN_NX2_READ_TRAPS");
-        if (Settings::values.use_reactive_flushing.GetValue() &&
-            !Nx2PerfSettings::ReactiveFlushingFor(
-                params.program_id, true,
-                (read_traps == nullptr || read_traps[0] != '0') &&
-                    Settings::values.cpu_backend.GetValue() != Settings::CpuBackend::Nce)) {
-            LOG_INFO(Core, "Reactive flushing off for {:016X}: read traps instead",
-                     params.program_id);
-            Settings::values.use_reactive_flushing.SetGlobal(false);
-            Settings::values.use_reactive_flushing.SetValue(false);
-        }
         if (params.program_id != 0) {
             program_id = params.program_id;
         }
@@ -399,9 +391,16 @@ struct System::Impl {
             const char* value = std::getenv("EDEN_NX2_CNTFRQ");
             return value != nullptr ? std::strtoull(value, nullptr, 10) : 0ULL;
         }();
+        // Editions built with an older SDK still convert ticks at 19.2 MHz and run 1.63x fast on a
+        // 31.25 MHz counter (Super Mario Bros. Wonder). Match them by application, ignoring the
+        // platform byte and the program index.
+        constexpr std::array<u64, 1> LegacyTickEditions{0x0015100B514000ULL};
+        const bool legacy_tick_edition =
+            std::find(LegacyTickEditions.begin(), LegacyTickEditions.end(),
+                      params.program_id & 0x00FFFFFFFFFFF000ULL) != LegacyTickEditions.end();
         const u64 cntfrq = forced_cntfrq != 0 ? forced_cntfrq
-                           : switch2_program  ? Common::WallClock::Switch2CNTFRQ
-                                              : Common::WallClock::CNTFRQ;
+                           : switch2_program && !legacy_tick_edition ? Common::WallClock::Switch2CNTFRQ
+                                                                     : Common::WallClock::CNTFRQ;
         Common::g_wall_clock.SetGuestCNTFRQ(cntfrq);
         LOG_INFO(Core, "Guest counter frequency: {} Hz", cntfrq);
 

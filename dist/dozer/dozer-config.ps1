@@ -12,8 +12,8 @@
 #             replaced, a missing key is added at the end of [Renderer] (the section is added
 #             when missing). Nothing else changes: same encoding (UTF-8, with a BOM only if the
 #             file had one), same line endings.
-#   NX2_MODE  "set" or "check": check exits 42 when reactive flushing is on (the default, or
-#             use_reactive_flushing=true), 0 when it is off.
+#   NX2_MODE  "set" or "check": check exits 43 when barrier feedback loops are off
+#             (barrier_feedback_loops=false), which EDEN_NX2_RX_RT_FIT=3 needs, 0 otherwise.
 $ErrorActionPreference = 'Stop'
 $path = $env:NX2_INI
 $bytes = [IO.File]::ReadAllBytes($path)
@@ -50,10 +50,10 @@ function Get-Value([string]$key) {
 }
 
 if ($env:NX2_MODE -eq 'check') {
-    $def = Get-Value 'use_reactive_flushing\default'
-    $val = Get-Value 'use_reactive_flushing'
-    if ($def -eq 'false' -and $val -eq 'false') { exit 0 }
-    exit 42
+    $def = Get-Value 'barrier_feedback_loops\default'
+    $val = Get-Value 'barrier_feedback_loops'
+    if ($def -eq 'false' -and $val -eq 'false') { exit 43 }
+    exit 0
 }
 
 if ($start -lt 0) {

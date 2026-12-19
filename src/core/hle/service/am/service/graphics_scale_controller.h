@@ -19,12 +19,18 @@ public:
         // clang-format off
         static const FunctionInfo functions[] = {
             {10, D<&IGraphicsScaleController::GetCurrentGraphicsScale>, "GetCurrentGraphicsScale"},
+            {1050, D<&IGraphicsScaleController::Unknown1050>, "Unknown1050"},
         };
         // clang-format on
         RegisterHandlers(functions);
     }
 
 private:
+    Result Unknown1050() {
+        LOG_WARNING(Service_AM, "(STUBBED) called");
+        R_SUCCEED();
+    }
+
     Result GetCurrentGraphicsScale(Out<u32> out_scale) {
         LOG_WARNING(Service_AM, "(STUBBED) called, returning 10");
         *out_scale = 10;

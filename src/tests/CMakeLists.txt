@@ -19,6 +19,7 @@ add_executable(tests
     common/range_sets.cpp
     common/ring_buffer.cpp
     common/scratch_buffer.cpp
+    common/spin_recursive_mutex.cpp
     common/undefined_fix.cpp
     common/unique_function.cpp
     common/zstd_compression.cpp
@@ -81,6 +82,7 @@ add_executable(tests
     video_core/nx2_write_history.cpp
     input_common/calibration_configuration_job.cpp
     input_common/rumble_mapping.cpp
+    input_common/switch2_protocol.cpp
     yuzu_cmd/nx2_auto_script.cpp
     ../yuzu_cmd/nx2_auto_script.cpp
 )

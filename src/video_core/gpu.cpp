@@ -516,15 +516,19 @@ struct GPU::Impl {
         // =0: the GPU thread does, in a second request).
         namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
         std::optional<VideoCore::ReadPoint> read_point;
-        RunReadFlush([this, &raster_area, area_size, &read_point]() {
-            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkFlushes, 1);
-            if (AsyncReadback::Enabled()) {
-                read_point = renderer->ReadRasterizer()->FlushRegionForRead(
-                    raster_area.start_address, area_size);
-            } else {
-                renderer->ReadRasterizer()->FlushRegion(raster_area.start_address, area_size);
-            }
-        });
+        if (raster_area.in_flight) {
+            read_point = raster_area.read_point;
+        } else {
+            RunReadFlush([this, &raster_area, area_size, &read_point]() {
+                VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkFlushes, 1);
+                if (AsyncReadback::Enabled()) {
+                    read_point = renderer->ReadRasterizer()->FlushRegionForRead(
+                        raster_area.start_address, area_size);
+                } else {
+                    renderer->ReadRasterizer()->FlushRegion(raster_area.start_address, area_size);
+                }
+            });
+        }
         if (read_point) {
             const s64 wait_ns = Common::Nx2Reactive::NowNs();
             LOG_DEBUG(HW_GPU, "CPU read waits for host GPU tick {:#x}", read_point->tick);
