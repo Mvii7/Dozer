@@ -463,10 +463,20 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
             entries.submitted_words.resize(words);
             entries.submitted_offsets.reserve(entries.command_lists.size());
             size_t offset = 0;
-            for (const auto& entry : entries.command_lists) {
+            for (u32 i = 0; i < entries.command_lists.size(); ++i) {
+                const auto& entry = entries.command_lists[i];
                 entries.submitted_offsets.push_back(static_cast<u32>(offset));
-                channel_state->memory_manager->ReadBlockUnsafe(
-                    entry.addr, entries.submitted_words.data() + offset, entry.size * sizeof(u32));
+                // GMMU maps run on the GPU thread (GPU::MapInOrder): an entry on addresses a queued
+                // map changes would copy as zeros, and The Duskbloods' first lists are submitted
+                // right after their memory is mapped. Such an entry is read when it runs (from
+                // Lichii).
+                if (system.GPU().IsMapPending(entry.addr, u64{entry.size} * sizeof(u32))) {
+                    entries.deferred_entries.push_back(i);
+                } else {
+                    channel_state->memory_manager->ReadBlockUnsafe(
+                        entry.addr, entries.submitted_words.data() + offset,
+                        entry.size * sizeof(u32));
+                }
                 offset += entry.size;
             }
         }

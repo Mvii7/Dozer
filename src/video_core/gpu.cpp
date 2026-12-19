@@ -32,6 +32,7 @@
 #include "core/frontend/graphics_context.h"
 #include "core/hle/service/nvdrv/nvdata.h"
 #include "core/perf_stats.h"
+#include "video_core/pending_maps.h"
 #include "video_core/cdma_pusher.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/control/scheduler.h"
@@ -420,6 +421,20 @@ struct GPU::Impl {
         gpu_thread.Run(std::move(func), is_async, front_waits);
     }
 
+    void MapInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func) {
+        const u64 id = pending_maps.Add(gpu_addr, size);
+        gpu_thread.Run(
+            [this, id, func = std::move(func)] {
+                func();
+                pending_maps.Remove(id);
+            },
+            is_async, true);
+    }
+
+    bool IsMapPending(GPUVAddr gpu_addr, u64 size) const {
+        return pending_maps.Overlaps(gpu_addr, size);
+    }
+
     /// Notify rasterizer that any caches of the specified region should be flushed to Switch memory
     void FlushRegion(DAddr addr, u64 size) {
         gpu_thread.FlushRegion(addr, size, is_async);
@@ -663,6 +678,9 @@ struct GPU::Impl {
     std::atomic<std::chrono::steady_clock::rep> last_video_frame{};
     /// OrderedReads for the running title: -1 until known.
     mutable std::atomic<int> ordered_reads{-1};
+
+    /// Before gpu_thread: the maps it runs remove themselves from here.
+    VideoCommon::PendingMaps pending_maps;
 
     // Destruction of thread must be done before all (non trivial)
     // previous members has been destroyed
@@ -923,6 +941,14 @@ void GPU::FlushRegion(DAddr addr, u64 size) {
 
 void GPU::RunInOrder(std::function<void()>&& func, bool front_waits) {
     impl->RunInOrder(std::move(func), front_waits);
+}
+
+void GPU::MapInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func) {
+    impl->MapInOrder(gpu_addr, size, std::move(func));
+}
+
+bool GPU::IsMapPending(GPUVAddr gpu_addr, u64 size) const {
+    return impl->IsMapPending(gpu_addr, size);
 }
 
 void GPU::InvalidateRegion(DAddr addr, u64 size, bool preserve_gpu_writes) {

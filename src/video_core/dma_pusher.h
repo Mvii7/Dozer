@@ -126,6 +126,8 @@ struct CommandList final {
     /// executed instead of the memory, which the game may already be refilling for a later frame.
     std::vector<CommandHeader> submitted_words;
     std::vector<u32> submitted_offsets;
+    /// Entries (ascending) on a GMMU map still queued at the submit, read from memory instead.
+    std::vector<u32> deferred_entries;
 };
 
 /// FNV-1a over pushbuffer words (EDEN_NX2_PB_CHECK).

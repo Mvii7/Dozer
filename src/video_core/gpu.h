@@ -269,6 +269,13 @@ public:
     /// GPU thread split, the command lists submitted after it are parsed only once func ran.
     void RunInOrder(std::function<void()>&& func, bool front_waits = false);
 
+    /// RunInOrder for a GMMU map of [gpu_addr, +size): until the GPU thread ran it,
+    /// IsMapPending reports the range.
+    void MapInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func);
+
+    /// A map MapInOrder queued over part of [gpu_addr, +size) has not run yet.
+    [[nodiscard]] bool IsMapPending(GPUVAddr gpu_addr, u64 size) const;
+
     /// Notify rasterizer that any caches of the specified region should be invalidated
     void InvalidateRegion(DAddr addr, u64 size, bool preserve_gpu_writes = false);
 
