@@ -4246,8 +4246,9 @@ Binding BufferCache<P>::IndirectStorageBufferBinding(GPUVAddr ssbo_addr, u32 ind
     if (gpu_addr == 0) {
         return NULL_BINDING;
     }
-    // The table holds addresses only: no size follows, the memory layout gives it.
-    return StorageBufferBindingAt(gpu_addr, 0, cbuf_index, is_written);
+    // The table holds addresses only: no size follows, the memory layout gives it. Such buffers
+    // are pools indexed far past 8 MiB (Sports Resort's light probes are read ~42 MiB in).
+    return StorageBufferBindingAt(gpu_addr, 0, cbuf_index, is_written, 64U << 20);
 }
 
 template <class P>
@@ -4306,7 +4307,7 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword, u32 cbuf_index,
-                                               bool is_written) const {
+                                               bool is_written, u32 max_size) const {
     const int fast = Nx2SsboFast();
     const auto layout_size = [&]() -> u64 {
         if (fast == 0) {
@@ -4345,7 +4346,7 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
         if (next_qword_is_size) {
             return packed_size;
         }
-        return (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
+        return (std::min)(memory_layout_size, max_size);
     }();
 
     // Alignment only applies to the offset of the buffer
