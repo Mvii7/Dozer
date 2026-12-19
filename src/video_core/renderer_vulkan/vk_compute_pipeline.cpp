@@ -134,6 +134,8 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
             .basePipelineHandle = 0,
             .basePipelineIndex = 0,
         };
+        build_started = true;
+        const auto compile_begin{std::chrono::steady_clock::now()};
         try {
             const PipelineStats::ScopedTimer stats_timer{PipelineStats::Kind::Compute,
                                                          PipelineStats::Stage::Driver};
@@ -155,6 +157,13 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
             GPU::Logging::GPULogger::GetInstance().LogPipelineStateChange(
                 "ComputePipeline created"
             );
+        }
+
+        const auto compile_time{std::chrono::steady_clock::now() - compile_begin};
+        if (compile_time > std::chrono::seconds{1}) {
+            LOG_WARNING(Render_Vulkan, "Compute pipeline {:016x}: the driver compile took {} ms",
+                        shader_hash,
+                        std::chrono::duration_cast<std::chrono::milliseconds>(compile_time).count());
         }
 
         if (pipeline_statistics) {

@@ -269,3 +269,16 @@ TEST_CASE("LDC.64.IS loads from a segmented constant buffer address", "[ampere][
         segmented |= MaxwellOpcode(word) == "LDC" && Field(word, 44, 2) == 2 && Field(word, 48, 3) == 5;
     REQUIRE(segmented);
 }
+
+TEST_CASE("STL.128 through a register address lowers to Maxwell STL", "[ampere][sports_resort]") {
+    // STL.128 [R50], R56 (Switch Sports Resort skateboarding vertex shader)
+    const auto words = Lower({{0x32007387, 0x00000038, 0x00100c00, 0x0087e400}});
+    bool found = false;
+    for (const u64 word : words)
+        found |= MaxwellOpcode(word) == "STL" && Field(word, 0, 8) == 56 && Field(word, 8, 8) == 50 &&
+                 Field(word, 48, 3) == 6 && Field(word, 20, 24) == 0;
+    REQUIRE(found);
+    // A 128-bit store from a register that is not a multiple of four stays refused.
+    const std::array misaligned{Instruction{0x32007387, 0x00000039, 0x00100c00, 0x0087e400}, EXIT};
+    REQUIRE(!LowerToMaxwell(misaligned));
+}

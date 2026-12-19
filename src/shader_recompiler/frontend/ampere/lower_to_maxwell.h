@@ -2159,15 +2159,19 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             result.instructions.push_back(translated);
             break;
         }
-        case 0x387: case 0x983: { // Captured scalar local spill at an immediate byte offset.
+        case 0x387: case 0x983: { // STL/LDL [Ra + imm24], 32/64/128-bit (size in bits 73-75)
             const bool store = opcode == 0x387;
-            const u32 data = insn.Bits(32, 8), offset = insn.Bits(40, 24);
-            if (insn.Bits(24, 8) != 255 || (store && (insn.Bits(16, 8) || data > 247)) ||
-                (!store && (data || dest >= 248)) || (offset & 3) || offset > 0x7fffff ||
-                insn.words[2] != (store ? 0x00100800U : 0x00300800U))
+            const u32 address = insn.Bits(24, 8), data = insn.Bits(32, 8), offset = insn.Bits(40, 24);
+            const u32 size = insn.Bits(73, 3); // 4: 32-bit, 5: 64-bit, 6: 128-bit, as on Maxwell
+            const u32 words = size == 4 ? 1 : size == 5 ? 2 : 4;
+            const u32 reg = store ? data : static_cast<u32>(dest);
+            if (size < 4 || size > 6 || (store && insn.Bits(16, 8)) || (!store && data) ||
+                reg % words || reg + words > 248 || (offset & (words * 4 - 1)) ||
+                (address == 255 && offset > 0x7fffff) ||
+                (insn.words[2] & ~0xe00U) != (store ? 0x00100000U : 0x00300000U))
                 return fail(index, "native local scalar spill mode");
-            emit((store ? 0xef50000000000000ULL : 0xef40000000000000ULL) | predicate |
-                 (store ? data : dest) | (u64{255} << 8) | (u64{offset} << 20) | (u64{4} << 48));
+            emit((store ? 0xef50000000000000ULL : 0xef40000000000000ULL) | predicate | reg |
+                 (u64{address} << 8) | (u64{offset} << 20) | (u64{size} << 48));
             break;
         }
         case 0x803: { // P2R PR, register merge source, immediate mask, byte select (76-77)
