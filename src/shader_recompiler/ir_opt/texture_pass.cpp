@@ -13,7 +13,6 @@
 #include <unordered_set>
 #include <vector>
 #include <bit>
-#include <cstdlib>
 #include <optional>
 #include "common/container/unordered_map.h"
 #include <tuple>
@@ -668,25 +667,6 @@ std::string DescribeHandleLeaf(const IR::Value& value, int depth = 0) {
     return text + ')';
 }
 
-// EDEN_NX2_HANDLE_LEAVES=0: no per-pixel choice between handles; such a handle is read from the
-// constant buffer as before the handle programs.
-bool HandleLeavesAllowed() {
-    static const bool allowed = [] {
-        const char* const value = std::getenv("EDEN_NX2_HANDLE_LEAVES");
-        return value == nullptr || value[0] != '0';
-    }();
-    return allowed;
-}
-
-// EDEN_NX2_HANDLE_LEAVES_FLIP=1: take each per-pixel choice the other way (a diagnostic).
-bool HandleLeavesFlipped() {
-    static const bool flipped = [] {
-        const char* const value = std::getenv("EDEN_NX2_HANDLE_LEAVES_FLIP");
-        return value != nullptr && value[0] == '1';
-    }();
-    return flipped;
-}
-
 bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget,
                      const IR::Block* block);
 
@@ -1273,7 +1253,7 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
             g_handle_cycle.clear();
             g_handle_leaf_refusal = {};
             std::vector<const IR::Inst*> leaves;
-            g_handle_leaves = HandleLeavesAllowed() ? &leaves : nullptr;
+            g_handle_leaves = &leaves;
             g_handle_use = &inst;
             SCOPE_EXIT {
                 g_handle_leaves = nullptr;
@@ -1371,9 +1351,8 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 IR::U32 index{ir.Imm32(0)};
                 for (size_t leaf = 0; leaf < leaves.size(); ++leaf) {
                     const IR::U1 value{IR::Value{const_cast<IR::Inst*>(leaves[leaf])}};
-                    const bool flip{HandleLeavesFlipped()};
-                    index = ir.BitwiseOr(index, IR::U32{ir.Select(value, ir.Imm32(flip ? 0U : 1U << leaf),
-                                                                  ir.Imm32(flip ? 1U << leaf : 0U))});
+                    index = ir.BitwiseOr(index, IR::U32{ir.Select(value, ir.Imm32(1U << leaf),
+                                                                  ir.Imm32(0U))});
                 }
                 addr = ConstBufferAddr{
                     .index = 0,
