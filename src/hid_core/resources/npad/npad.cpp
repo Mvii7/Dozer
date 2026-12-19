@@ -295,6 +295,12 @@ void NPad::InitNewlyAddedController(Kernel::KernelCore& kernel, u64 aruid, Core:
         shared_memory->fullkey_color.attribute = ColorAttribute::Ok;
         shared_memory->joycon_color.attribute = ColorAttribute::Ok;
         shared_memory->style_tag.joycon_dual.Assign(1);
+        {
+            Core::HID::NpadStyleSet supported{};
+            if (npad_resource.GetSupportedNpadStyleSet(supported, aruid).IsSuccess()) {
+                SyncJoycon2DualStyle(shared_memory->style_tag, supported);
+            }
+        }
         if (controller.is_dual_left_connected) {
             shared_memory->joycon_color.left = body_colors.left;
             shared_memory->battery_level_left = battery_level.left.battery_level;
@@ -740,6 +746,15 @@ Result NPad::SetSupportedNpadStyleSet(Kernel::KernelCore& kernel, u64 aruid, Cor
     hid_core.SetSupportedStyleTag({supported_style_set});
     const Result result = npad_resource.SetSupportedNpadStyleSet(aruid, supported_style_set);
     if (result.IsSuccess()) {
+        // A game may narrow its set to the Joy-Con 2 bit without a reconnect.
+        for (std::size_t i = 0; i < MaxSupportedNpadIdTypes; ++i) {
+            const auto npad_id = IndexToNpadIdType(i);
+            auto& controller = GetControllerFromNpadIdType(aruid, npad_id);
+            if (controller.is_connected && controller.shared_memory != nullptr &&
+                SyncJoycon2DualStyle(controller.shared_memory->style_tag, supported_style_set)) {
+                npad_resource.SignalStyleSetUpdateEvent(kernel, aruid, npad_id);
+            }
+        }
         OnUpdate(kernel, {});
     }
     return result;

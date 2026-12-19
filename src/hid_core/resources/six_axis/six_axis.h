@@ -13,12 +13,15 @@ class EmulatedController;
 } // namespace Core::HID
 
 namespace Service::HID {
+class Jcms;
 class NPad;
 
 class SixAxis final : public ControllerBase {
 public:
     explicit SixAxis(Core::HID::HIDCore& hid_core_, std::shared_ptr<NPad> npad_);
     ~SixAxis() override;
+
+    void SetJcms(std::shared_ptr<Jcms> jcms_);
 
     // Called when the controller is initialized
     void OnInit() override;
@@ -106,6 +109,7 @@ private:
     const NpadControllerData& GetControllerFromNpadIdType(Core::HID::NpadIdType npad_id) const;
 
     std::shared_ptr<NPad> npad;
+    std::shared_ptr<Jcms> jcms;
     std::array<NpadControllerData, NPAD_COUNT> controller_data{};
 };
 } // namespace Service::HID

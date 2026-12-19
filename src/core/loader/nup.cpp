@@ -3,13 +3,17 @@
 
 #include "core/loader/nup.h"
 
+#include <cstdlib>
 #include <algorithm>
 #include <cstring>
 
 #include "common/logging.h"
+#include "common/settings.h"
 #include "common/string_util.h"
 #include "core/core.h"
+#include "core/file_sys/common_funcs.h"
 #include "core/file_sys/nup_container.h"
+#include "core/file_sys/program_metadata.h"
 #include "core/file_sys/control_metadata.h"
 #include "core/file_sys/patch_manager.h"
 #include "core/file_sys/romfs.h"
@@ -100,6 +104,20 @@ std::string DecodeVersion(u32 version) {
     return fmt::format("{}.{}.{}", version >> 16, (version >> 8) & 0xFF, version & 0xFF);
 }
 
+// One line per directory with its file count, to see how an edition is laid out in a package.
+void LogDirectoryTree(const FileSys::VirtualDir& dir, const std::string& path, u32 depth) {
+    if (dir == nullptr) {
+        return;
+    }
+    LOG_INFO(Loader, "NUP   {}/ ({} files)", path, dir->GetFiles().size());
+    if (depth == 0) {
+        return;
+    }
+    for (const auto& sub : dir->GetSubdirectories()) {
+        LogDirectoryTree(sub, path + "/" + sub->GetName(), depth - 1);
+    }
+}
+
 } // namespace
 
 AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
@@ -110,6 +128,24 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
 
     const auto base_index = nup->FindBasePackage();
     const auto update_index = nup->FindBestUpdatePackage();
+
+    // DOZER_NUP_TREE=1: log how each package is laid out and which ExeFS holds which program.
+    if (const char* tree = std::getenv("DOZER_NUP_TREE"); tree != nullptr && tree[0] == '1') {
+        for (std::size_t i = 0; i < nup->GetPackages().size(); ++i) {
+            const auto& package = nup->GetPackages()[i];
+            LOG_INFO(Loader, "NUP package {}: kind {} title {:016X} version {}", i,
+                     static_cast<int>(package.kind), package.title_id, package.version);
+            if (const auto exefs = nup->GetExeFSDir(i)) {
+                const auto npdm = exefs->GetFile("main.npdm");
+                FileSys::ProgramMetadata metadata;
+                if (npdm != nullptr && metadata.Load(npdm) == ResultStatus::Success) {
+                    LOG_INFO(Loader, "NUP   exefs program {:016X} switch2 {}",
+                             metadata.GetTitleID(), metadata.IsSwitch2());
+                }
+            }
+            LogDirectoryTree(nup->GetPackageDir(i), "package", 2);
+        }
+    }
 
     // The program comes from the base package; a standalone update container
     // (SPEC §4.1.2) carries a complete patched tree and boots on its own.
@@ -169,7 +205,15 @@ AppLoader_NUP::AppLoader_NUP(FileSys::VirtualFile file_)
     }
     has_program = true;
 
-    const auto exefs = nup->GetExeFSDir(*exefs_index);
+    // A Switch 2 Edition carries its own program inside the package; it runs in place of the
+    // Switch 1 one.
+    edition = nup->FindEditionProgram();
+    auto exefs = nup->GetExeFSDir(*exefs_index);
+    if (edition) {
+        LOG_INFO(Loader, "NUP: booting Switch 2 Edition program {:016X}", edition->program_id);
+        exefs = edition->exefs;
+        base_title_id = edition->program_id;
+    }
     if (exefs == nullptr || exefs->GetFile("main") == nullptr ||
         exefs->GetFile("main.npdm") == nullptr) {
         LOG_ERROR(Loader, "NUP package has no usable ExeFS");
@@ -260,7 +304,24 @@ ResultStatus AppLoader_NUP::ReadRomFS(FileSys::VirtualFile& out_file) {
         update_index ? nup->GetRomFSDir(*update_index) : FileSys::VirtualDir{};
     // A standalone update carries the complete merged tree; a base+update pair
     // overlays the update onto the base (SPEC §4.1.4).
-    const auto merged = FileSys::NupContainer::MergeShadowDirs(base_romfs, update_romfs);
+    auto merged = FileSys::NupContainer::MergeShadowDirs(base_romfs, update_romfs);
+    // The Switch 2 upgrade pack carries the edition's data. It goes with a Switch 2 program only:
+    // a Switch 1 program has no use for it.
+    const bool switch2_program = (base_title_id >> 56) == 0x04;
+    const auto& disabled = Settings::values.disabled_addons;
+    const auto it = disabled.find(base_title_id);
+    const bool dlc_disabled =
+        it != disabled.end() && std::ranges::find(it->second, "DLC") != it->second.end();
+    if (switch2_program && !dlc_disabled) {
+        if (const auto pack = nup->FindUpgradePack(base_title_id)) {
+            merged = FileSys::NupContainer::MergeShadowDirs(merged, nup->GetRomFSDir(*pack));
+            LOG_INFO(Loader, "NUP upgrade pack {:016X} included in the program RomFS",
+                     nup->GetPackages()[*pack].title_id);
+        }
+    }
+    if (edition && edition->romfs != nullptr) {
+        merged = FileSys::NupContainer::MergeShadowDirs(merged, edition->romfs);
+    }
     if (merged == nullptr) {
         return ResultStatus::ErrorNoRomFS;
     }

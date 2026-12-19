@@ -208,3 +208,23 @@ TEST_CASE("Ampere: uniform-handle TEX rejects spans crossing into the uniform ba
     REQUIRE_FALSE(Lower({{0xd7047f60, 0x50000402, 0x0c1e0f06, 0x10014200}}));
 }
 
+// Instructions from a Super Mario Bros. Wonder Switch 2 Edition log: a shader that samples through
+// texture buffers 2 and 6 was rejected, which skipped its draws.
+TEST_CASE("Ampere: a sample from a second texture buffer loads its handle and lowers to TEX.B",
+          "[video_core]") {
+    const Instruction first{{0x10097b60, (0x51802009U & ~(0x1fU << 22)) | (2U << 22), 0x041e01ff, 0x00014200}};
+    const Instruction second{{0x10097b60, 0x51802009, 0x041e01ff, 0x00014200}};
+    const std::array code{first, second, EXIT};
+    const auto lowered = LowerToMaxwell(code);
+    REQUIRE(lowered);
+    REQUIRE(lowered.required_texture_buffer == 2);
+    REQUIRE(Contains(lowered.instructions, "TEX"));
+    REQUIRE(Contains(lowered.instructions, "LDC"));
+    REQUIRE(Contains(lowered.instructions, "TEX_b"));
+}
+
+TEST_CASE("Ampere: a texture size query of the third component lowers to TXQ", "[video_core]") {
+    const auto lowered = Lower({{0x23237b6f, 0x00800800, 0x000004ff, 0x000f4400}});
+    REQUIRE(lowered);
+    REQUIRE(Contains(lowered.instructions, "TXQ"));
+}

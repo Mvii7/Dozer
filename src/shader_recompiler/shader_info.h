@@ -239,11 +239,30 @@ struct ImageDescriptor {
 };
 using ImageDescriptors = boost::container::small_vector<ImageDescriptor, 4>;
 
+/// Switch 2 task and mesh programs. Sizes come from the mesh registers. For a mesh program,
+/// vertex_lines and primitive_lines are the attribute (IR::Attribute index) of each 128-byte
+/// line of a 32-element group: per-vertex lines from the program header, per-primitive lines
+/// from the pass-through geometry header bound with it.
+struct MeshInfo {
+    u32 payload_words{};
+    u32 max_vertices{};
+    u32 max_primitives{};
+    u32 topology{}; ///< 0 points, 1 lines, 4 triangles
+    boost::container::static_vector<u32, 136> vertex_lines;
+    boost::container::static_vector<u32, 136> primitive_lines;
+
+    [[nodiscard]] u32 PrimitiveVertices() const noexcept {
+        return topology == 0 ? 1 : topology == 1 ? 2 : 3;
+    }
+};
+
 struct Info {
     static constexpr size_t MAX_INDIRECT_CBUFS{14};
     static constexpr size_t MAX_CBUFS{18};
     static constexpr size_t MAX_SSBOS{32};
 
+    bool is_task{};
+    bool is_mesh{};
     bool uses_workgroup_id{};
     bool uses_local_invocation_id{};
     bool uses_invocation_id{};

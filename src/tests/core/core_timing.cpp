@@ -4,6 +4,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <array>
+#include <atomic>
 #include <bitset>
 #include <chrono>
 #include <cstdlib>
@@ -138,4 +139,37 @@ TEST_CASE("CoreTiming[BasicOrderNoPausing]", "[core]") {
     printf("HostTimer No Pausing Scheduling Time: %.3f %.6f\n", micro, mili);
     printf("HostTimer No Pausing Timer Time: %.3f %.6f\n", timer_time / 1000.f,
            timer_time / 1000000.f);
+}
+
+TEST_CASE("CoreTiming[RescheduleEvent]", "[core]") {
+    ScopeInit guard;
+    auto& core_timing = guard.core_timing;
+    std::atomic<int> fire_count{0};
+    auto evt = Core::Timing::CreateEvent(
+        "reschedule_test", [&](s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
+            fire_count.fetch_add(1, std::memory_order_relaxed);
+            return std::nullopt;
+        });
+
+    // Duplicate entries for the same event type collapse into a single rescheduled firing.
+    core_timing.SyncPause(true);
+    core_timing.ScheduleEvent(std::chrono::milliseconds{50}, evt);
+    core_timing.ScheduleEvent(std::chrono::milliseconds{100}, evt);
+    core_timing.ScheduleEvent(std::chrono::milliseconds{200}, evt);
+    core_timing.RescheduleEvent(std::chrono::microseconds{500}, evt);
+    core_timing.Pause(false);
+
+    while (core_timing.HasPendingEvents())
+        ;
+
+    REQUIRE(fire_count.load() == 1);
+
+    // Rescheduling a far-future event earlier wakes HostTiming without waiting for the old deadline.
+    core_timing.RescheduleEvent(std::chrono::seconds{5}, evt);
+    core_timing.RescheduleEvent(std::chrono::microseconds{500}, evt);
+
+    while (core_timing.HasPendingEvents())
+        ;
+
+    REQUIRE(fire_count.load() == 2);
 }

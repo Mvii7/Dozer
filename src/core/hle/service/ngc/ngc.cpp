@@ -4,9 +4,13 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstring>
+
 #include "common/string_util.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_client_session.h"
+#include "core/hle/kernel/k_shared_memory.h"
+#include "core/hle/kernel/svc_results.h"
 #include "core/hle/result.h"
 #include "core/hle/service/acc/profile_manager.h"
 #include "core/hle/service/cmif_types.h"
@@ -182,6 +186,7 @@ public:
     explicit IUserShimScopedObject(Core::System& system_) : ServiceFramework(system_, "IUserShimScopedObject") {
         // clang-format off
         static const FunctionInfo functions[] = {
+            {300, &IUserShimScopedObject::GetHidSharedMemory, "GetHidSharedMemory (guessed)"},
             {450, nullptr, "InitializeForSaveData"},
             {451, nullptr, "FinalizeForSaveData"},
             {452, D<&IUserShimScopedObject::OpenSaveData>, "OpenSaveData"},
@@ -193,6 +198,49 @@ public:
         };
         // clang-format on
         RegisterHandlers(functions);
+    }
+
+    ~IUserShimScopedObject() override {
+        if (hid_memory != nullptr) {
+            hid_memory->Close(system.Kernel());
+        }
+    }
+
+    // nn::streamplay maps this read-only right after opening the service: a copy handle plus a
+    // (u64 size, u64 offset) config. Zeroed memory means no remote players; a missing size makes
+    // MapSharedMemory fail with 0xCA01 and the game aborts.
+    void GetHidSharedMemory(HLERequestContext& ctx) {
+        constexpr u64 HidSharedMemorySize = 0x80000;
+        LOG_WARNING(Service_NGC, "(STUBBED) called, returning {:#x} bytes of HID shared memory",
+                    HidSharedMemorySize);
+        if (hid_memory == nullptr) {
+            auto& kernel_core = system.Kernel();
+            auto* const memory = Kernel::KSharedMemory::Create(kernel_core);
+            if (memory == nullptr) {
+                LOG_ERROR(Service_NGC, "Out of shared memory objects");
+                IPC::ResponseBuilder rb{ctx, 2};
+                rb.Push(Kernel::ResultOutOfResource);
+                return;
+            }
+            if (const Result result = memory->Initialize(
+                    kernel_core, system.DeviceMemory(), nullptr, Kernel::Svc::MemoryPermission::None,
+                    Kernel::Svc::MemoryPermission::Read, HidSharedMemorySize);
+                result.IsError()) {
+                LOG_ERROR(Service_NGC, "Failed to make the HID shared memory: {:#x}", result.raw);
+                memory->Close(kernel_core);
+                IPC::ResponseBuilder rb{ctx, 2};
+                rb.Push(result);
+                return;
+            }
+            Kernel::KSharedMemory::Register(kernel_core, memory);
+            std::memset(memory->GetPointer(), 0, HidSharedMemorySize);
+            hid_memory = memory;
+        }
+        IPC::ResponseBuilder rb{ctx, 6, 1};
+        rb.Push(ResultSuccess);
+        rb.Push<u64>(HidSharedMemorySize);
+        rb.Push<u64>(0);
+        rb.PushCopyObjects(ctx, *hid_memory);
     }
 
     Result OpenSaveData(Account::Uid unk0, Out<SaveDataHandle> unk1) {
@@ -210,6 +258,8 @@ public:
         // to implement
         R_SUCCEED();
     }
+
+    Kernel::KSharedMemory* hid_memory{};
 };
 
 class IUserService final : public ServiceFramework<IUserService> {

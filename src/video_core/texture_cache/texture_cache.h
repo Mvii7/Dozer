@@ -696,12 +696,16 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
 
 template <class P>
 bool TextureCache<P>::TextureMemoStillHolds(const SampledTextureMemo& memo,
-                                            std::span<const GPUVAddr> handle_addresses) const {
-    const auto& image_table = channel_state->graphics_image_table;
-    const auto& sampler_table = channel_state->graphics_sampler_table;
+                                            std::span<const GPUVAddr> handle_addresses,
+                                            bool is_compute) const {
+    const auto& image_table =
+        is_compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
+    const auto& sampler_table =
+        is_compute ? channel_state->compute_sampler_table : channel_state->graphics_sampler_table;
     const bool via_header_index =
-        maxwell3d->regs.sampler_binding ==
-        Tegra::Engines::Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding;
+        is_compute ? (kepler_compute->launch_description.linked_tsc != 0)
+                   : (maxwell3d->regs.sampler_binding ==
+                      Tegra::Engines::Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding);
     if (!memo.valid || memo.memory != gpu_memory || memo.image_table != &image_table ||
         memo.image_changes != image_table.changes ||
         memo.sampler_changes != sampler_table.changes ||
@@ -731,9 +735,9 @@ template <class P>
 bool TextureCache<P>::ResolveMemoizedTextures(SampledTextureMemo& memo,
                                               std::span<const GPUVAddr> handle_addresses,
                                               std::span<ImageViewInOut> views,
-                                              std::span<SamplerId> samplers) {
+                                              std::span<SamplerId> samplers, bool is_compute) {
     if (views.size() != handle_addresses.size() || samplers.size() != handle_addresses.size() ||
-        !TextureMemoStillHolds(memo, handle_addresses)) {
+        !TextureMemoStillHolds(memo, handle_addresses, is_compute)) {
         return false;
     }
     has_deleted_images = false;
@@ -773,17 +777,20 @@ template <class P>
 void TextureCache<P>::MemoizeTextures(SampledTextureMemo& memo,
                                       std::span<const TextureHandleRead> reads,
                                       std::span<const ImageViewInOut> views,
-                                      std::span<const SamplerId> samplers) {
+                                      std::span<const SamplerId> samplers, bool is_compute) {
     memo.valid = false;
     memo.entries.clear();
-    auto& image_table = channel_state->graphics_image_table;
-    auto& sampler_table = channel_state->graphics_sampler_table;
+    auto& image_table =
+        is_compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
+    auto& sampler_table =
+        is_compute ? channel_state->compute_sampler_table : channel_state->graphics_sampler_table;
     if (reads.size() != views.size() || reads.size() != samplers.size()) {
         return;
     }
     const bool via_header_index =
-        maxwell3d->regs.sampler_binding ==
-        Tegra::Engines::Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding;
+        is_compute ? (kepler_compute->launch_description.linked_tsc != 0)
+                   : (maxwell3d->regs.sampler_binding ==
+                      Tegra::Engines::Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding);
     const auto host_of = [&](GPUVAddr address, size_t size) -> const u8* {
         if ((address & (Core::DEVICE_PAGESIZE - 1)) + size > Core::DEVICE_PAGESIZE) {
             return nullptr;
@@ -3055,6 +3062,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         }
         if (True(overlap.flags & ImageFlagBits::GpuModified)) {
             new_image.flags |= ImageFlagBits::GpuModified;
+            ArmImageReadTraps(new_image);
             const auto& resolution = Settings::values.resolution_info;
             const SubresourceBase base = new_image.TryFindBase(overlap.gpu_addr).value();
             const u32 up_scale = can_rescale ? resolution.up_scale : 1;
@@ -3289,12 +3297,6 @@ bool TextureCache<P>::Nx2FitForcesLookup(bool control_dirty) {
 template <class P>
 ImageId TextureCache<P>::Nx2FindFitTarget(const ImageInfo& info, GPUVAddr gpu_addr) {
     if (info.type != ImageType::e2D) {
-        return ImageId{};
-    }
-    if (Nx2Reactive::FitOrdersFeedback(rt_fit) &&
-        !Settings::values.barrier_feedback_loops.GetValue()) {
-        // Modes 1 and 3 order the draws with CheckFeedbackLoop's barriers, which this setting
-        // turns off.
         return ImageId{};
     }
     const size_t size = CalculateGuestSizeInBytes(info);
@@ -3732,6 +3734,9 @@ void TextureCache<P>::TrackImage(ImageBase& image, ImageId image_id) {
         if (image.cpu_addr < ~(1ULL << 40)) {
             page_filter.Mark(image.cpu_addr, image.guest_size_bytes);
             device_memory.UpdatePagesCachedCount(image.cpu_addr, image.guest_size_bytes, 1);
+            if (True(image.flags & ImageFlagBits::GpuModified)) {
+                ArmReadTraps(image.cpu_addr, image.guest_size_bytes);
+            }
         }
         return;
     }
@@ -3745,13 +3750,20 @@ void TextureCache<P>::TrackImage(ImageBase& image, ImageId image_id) {
             const std::size_t size = map.size;
             page_filter.Mark(cpu_addr, size);
             device_memory.UpdatePagesCachedCount(cpu_addr, size, 1);
+            if (True(image.flags & ImageFlagBits::GpuModified)) {
+                ArmReadTraps(cpu_addr, size);
+            }
         }
         return;
     }
     ForEachSparseSegment(image,
-                         [this]([[maybe_unused]] GPUVAddr gpu_addr, DAddr cpu_addr, size_t size) {
+                         [this, gpu_mod = True(image.flags & ImageFlagBits::GpuModified)](
+                             [[maybe_unused]] GPUVAddr gpu_addr, DAddr cpu_addr, size_t size) {
                              page_filter.Mark(cpu_addr, size);
                              device_memory.UpdatePagesCachedCount(cpu_addr, size, 1);
+                             if (gpu_mod) {
+                                 ArmReadTraps(cpu_addr, size);
+                             }
                          });
 }
 
@@ -4140,7 +4152,11 @@ void TextureCache<P>::FlushDeferredViewRemovals() {
 
 template <class P>
 void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
+    const bool was_modified = True(image.flags & ImageFlagBits::GpuModified);
     image.flags |= ImageFlagBits::GpuModified;
+    if (!was_modified || image.info.forced_flushed) {
+        ArmImageReadTraps(image);
+    }
     if (image.first_gpu_write_frame == 0) {
         image.first_gpu_write_frame = frame_tick + 1;
     }
@@ -4224,6 +4240,7 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     }
     if (any_modified) {
         image.flags |= ImageFlagBits::GpuModified;
+        ArmImageReadTraps(image);
         if (Nx2Stages::GpuPages().Live() && !image.nx2_pages_set) [[unlikely]] {
             Nx2MarkImagePages(image, [&](auto&& func) { ForEachSparseSegment(image, func); });
         }

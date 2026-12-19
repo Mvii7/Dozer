@@ -25,14 +25,19 @@
 #include <boost/container/static_vector.hpp>
 #include <queue>
 
+#include "common/alignment.h"
 #include "common/common_types.h"
 #include "common/spin_recursive_mutex.h"
 #include "common/hash.h"
 #include "common/literals.h"
 #include "common/lru_cache.h"
+#include "common/range_sets.h"
+#include "common/range_sets.inc"
+#include "common/settings.h"
 #include <ranges>
 #include "common/scratch_buffer.h"
 #include "common/slot_vector.h"
+#include "core/device_memory_manager.h"
 #include "video_core/texture_cache/pending_download.h"
 #include "common/thread_worker.h"
 #include "video_core/compatible_formats.h"
@@ -285,16 +290,18 @@ public:
     void FillImageViews(std::span<ImageViewInOut> views, bool compute, bool blacklist = true);
 
     [[nodiscard]] bool TextureMemoStillHolds(const SampledTextureMemo& memo,
-                                             std::span<const GPUVAddr> handle_addresses) const;
+                                             std::span<const GPUVAddr> handle_addresses,
+                                             bool is_compute = false) const;
 
     [[nodiscard]] bool ResolveMemoizedTextures(SampledTextureMemo& memo,
                                                std::span<const GPUVAddr> handle_addresses,
                                                std::span<ImageViewInOut> views,
-                                               std::span<SamplerId> samplers);
+                                               std::span<SamplerId> samplers,
+                                               bool is_compute = false);
 
     void MemoizeTextures(SampledTextureMemo& memo, std::span<const TextureHandleRead> reads,
                          std::span<const ImageViewInOut> views,
-                         std::span<const SamplerId> samplers);
+                         std::span<const SamplerId> samplers, bool is_compute = false);
 
     /// Handle feedback loops during draws. `first_fragment_view`: the index of the fragment
     /// stage's first view (views are in stage order; EDEN_NX2_RX_RT_FIT=3 orders those alone
@@ -736,6 +743,34 @@ private:
     Common::ScratchBuffer<u8> swizzle_data_buffer;
     Common::ScratchBuffer<u8> unswizzle_data_buffer;
 
+    /// Lock-free software read traps when reactive flushing is enabled.
+    [[nodiscard]] static bool SoftwareReadTrapsActive() noexcept {
+        return ::Common::Nx2Reactive::SoftwareReadTrapsEnabled(
+            Settings::values.use_reactive_flushing.GetValue(),
+            Settings::values.cpu_backend.GetValue() == Settings::CpuBackend::Nce);
+    }
+
+    void ArmReadTraps(DAddr cpu_addr, u64 size) {
+        if (!SoftwareReadTrapsActive() || size == 0 || cpu_addr >= ~(1ULL << 40)) {
+            return;
+        }
+        const DAddr begin = Common::AlignDown(cpu_addr, Core::DEVICE_PAGESIZE);
+        const DAddr end = Common::AlignUp(cpu_addr + size, Core::DEVICE_PAGESIZE);
+        device_memory.ArmSoftwareReadTraps(begin, end - begin);
+    }
+
+    void ArmImageReadTraps(ImageBase& image) {
+        if (!SoftwareReadTrapsActive() || False(image.flags & ImageFlagBits::Tracked)) {
+            return;
+        }
+        if (False(image.flags & ImageFlagBits::Sparse)) {
+            ArmReadTraps(image.cpu_addr, image.guest_size_bytes);
+            return;
+        }
+        ForEachSparseSegment(image,
+                             [this]([[maybe_unused]] GPUVAddr gpu_addr, DAddr cpu_addr,
+                                    size_t size) { ArmReadTraps(cpu_addr, size); });
+    }
     u64 modification_tick = 0;
     u64 frame_tick = 0;
     /// EDEN_NX2_READ_LATCH_AGE (0: off; nx2_reactive_flush.h)
@@ -745,8 +780,11 @@ private:
     /// EDEN_NX2_RX_MASKED_TARGETS: a draw marks only the render targets it can write
     const bool masked_targets = Nx2Reactive::MaskedTargets();
     /// EDEN_NX2_RX_RT_FIT (0: off; 1: with color feedback loop barriers; 2: without; 3: with
-    /// them inside the render pass)
-    const u32 rt_fit = Nx2Reactive::RtFit();
+    /// them inside the render pass). Modes 1 and 3 need barrier_feedback_loops: off, they are 0.
+    const u32 rt_fit = Nx2Reactive::FitOrdersFeedback(Nx2Reactive::RtFit()) &&
+                               !Settings::values.barrier_feedback_loops.GetValue()
+                           ? 0U
+                           : Nx2Reactive::RtFit();
     /// EDEN_NX2_RX_RT_FIT: the surface clip and engine RescaleRenderTargets last saw
     /// (Nx2FitForcesLookup)
     Nx2Reactive::FitClipMemo nx2_fit_clip{};
