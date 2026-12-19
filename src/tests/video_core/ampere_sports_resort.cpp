@@ -198,10 +198,11 @@ TEST_CASE("TXQ queries the mip count alone", "[ampere][sports_resort]") {
 }
 
 TEST_CASE("TLD.SCR.LL fetches at a given level", "[ampere][sports_resort]") {
-    // 2D: TLDS.LL. 2D array: TLD with the level, TLDS having no array form with one.
+    // 2D: TLDS.LL. 2D array: TLD with the level and the handle from the constant buffer, TLDS
+    // having no array form with one.
     REQUIRE(Emits(Lower({{0x02207b66, 0x30001c0b, 0x019e01ff, 0x00114200}}), "TLDS"));
     const auto array = Lower({{0x08087b66, 0xb0000802, 0x059e0f0a, 0x000f4400}});
-    REQUIRE(Emits(array, "TLD"));
+    REQUIRE(Emits(array, "TLD_b"));
 }
 
 TEST_CASE("TLD4.AOFFI gathers with a texel offset", "[ampere][sports_resort]") {
@@ -273,11 +274,12 @@ TEST_CASE("LDC.64.IS loads from a segmented constant buffer address", "[ampere][
 TEST_CASE("STL.128 through a register address lowers to Maxwell STL", "[ampere][sports_resort]") {
     // STL.128 [R50], R56 (Switch Sports Resort skateboarding vertex shader)
     const auto words = Lower({{0x32007387, 0x00000038, 0x00100c00, 0x0087e400}});
-    bool found = false;
+    // As four 32-bit stores of R56-R59.
+    u32 stores = 0;
     for (const u64 word : words)
-        found |= MaxwellOpcode(word) == "STL" && Field(word, 0, 8) == 56 && Field(word, 8, 8) == 50 &&
-                 Field(word, 48, 3) == 6 && Field(word, 20, 24) == 0;
-    REQUIRE(found);
+        stores += MaxwellOpcode(word) == "STL" && Field(word, 0, 8) == 56 + stores &&
+                  Field(word, 8, 8) == 50 && Field(word, 48, 3) == 4 && Field(word, 20, 24) == 4 * stores;
+    REQUIRE(stores == 4);
     // A 128-bit store from a register that is not a multiple of four stays refused.
     const std::array misaligned{Instruction{0x32007387, 0x00000039, 0x00100c00, 0x0087e400}, EXIT};
     REQUIRE(!LowerToMaxwell(misaligned));
