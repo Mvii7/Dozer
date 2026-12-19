@@ -67,17 +67,10 @@ namespace VideoCommon {
 
 // SynchronizeAliases walks an image's aliases only when one of them may have a newer tick
 // (ImageBase::alias_check). EDEN_NX2_ALIAS_LAZY=0 walks them on every use (for comparisons),
-// EDEN_NX2_ALIAS_LAZY=2 also checks every skip against the full walk. Unset, Yoshi and the
-// Mysterious Book walks them on every use: its book flashed white with the lazy walk and not
-// without it (with reactive flushing; with read traps it still flashes). The cause is a timing
-// race not found yet (=2 logged no miss and hid it too; see dist/nx2_switches.txt for what was
-// ruled out). Add a title here if it shows the same.
+// EDEN_NX2_ALIAS_LAZY=2 also checks every skip against the full walk.
 inline bool Nx2AliasLazy() {
     const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
-    if (value != nullptr) {
-        return value[0] != '0';
-    }
-    return Settings::GetCurrentProgramID() != Settings::YoshiMysteriousBookProgramID;
+    return value == nullptr || value[0] != '0';
 }
 
 using Tegra::Texture::TICEntry;
