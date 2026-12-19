@@ -1096,21 +1096,6 @@ private:
     /// Storage buffer sizing rules made for The Duskbloods (StorageBufferBindingAt); -1 until read.
     mutable s8 ssbo_cbuf0_size = -1;
     mutable s8 ssbo_native_bare = -1;
-    /// EDEN_NX2_SSBO_SIZE_DIAG: how native storage bindings size under each rule (NoteNativeSizing).
-    mutable s8 ssbo_size_diag = -1;
-    struct NativeSizingStats {
-        std::atomic<u64> sized{};
-        std::atomic<u64> main_smaller{};
-        std::atomic<u64> main_smaller_written{};
-        std::atomic<u64> main_smaller_compute{};
-        std::atomic<u64> main_larger{};
-        std::atomic<s64> last_log_ns{};
-        std::mutex examples_mutex;
-        std::vector<GPUVAddr> examples;
-    };
-    mutable NativeSizingStats native_sizing;
-    void NoteNativeSizing(GPUVAddr gpu_addr, u64 next_qword, u32 cbuf_index, u32 sizing,
-                          bool is_written, u32 bare_rule_size, u32 main_rule_size) const;
 
     MemoryTracker memory_tracker;
     SummarizedRangeSet<false> uncommitted_gpu_modified_ranges;

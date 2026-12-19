@@ -2162,21 +2162,6 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
     if (ClearVolumeSlices(framebuffer, base_array_layer, layer_count)) {
         return;
     }
-    if (base_array_layer + layer_count > framebuffer->Layers()) {
-        // Layers past the framebuffer's are left as they were: their old contents stay
-        static u32 reported{};
-        if (reported++ < 32) {
-            const u32 rt = (std::min)(regs.clear_surface.RT.Value(), u32{Maxwell::NumRenderTargets - 1});
-            LOG_WARNING(Render_Vulkan,
-                        "Clear of layers {}-{} reaches past the framebuffer's {}: rt{} {:#x} "
-                        "{}x{} depth {} format {:#x}, surface {:#x}, colour {} {} {} {}",
-                        base_array_layer, base_array_layer + layer_count - 1,
-                        framebuffer->Layers(), rt, regs.rt[rt].Address(), regs.rt[rt].width,
-                        regs.rt[rt].height, regs.rt[rt].depth, static_cast<u32>(regs.rt[rt].format),
-                        regs.clear_surface.raw, regs.clear_color[0], regs.clear_color[1],
-                        regs.clear_color[2], regs.clear_color[3]);
-        }
-    }
     if (base_array_layer >= framebuffer->Layers() || layer_count == 0) {
         return;
     }
@@ -4346,8 +4331,8 @@ void RasterizerVulkan::UpdateCullMode(Tegra::Engines::Maxwell3D::Regs& regs) {
     if (!state_tracker.TouchCullMode()) {
         return;
     }
-    scheduler.Record([enabled = EffectiveCullEnabled(regs),
-                      cull_face = EffectiveCullFace(regs)](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([enabled = regs.gl_cull_test_enabled,
+                      cull_face = regs.gl_cull_face](vk::CommandBuffer cmdbuf) {
         cmdbuf.SetCullModeEXT(enabled ? MaxwellToVK::CullFace(cull_face) : VK_CULL_MODE_NONE);
     });
 }

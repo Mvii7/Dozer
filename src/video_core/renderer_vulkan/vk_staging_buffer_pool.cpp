@@ -211,14 +211,6 @@ std::optional<StagingBufferRef> StagingBufferPool::TryGetReservedBuffer(size_t s
 
 StagingBufferRef StagingBufferPool::CreateStagingBuffer(size_t size, MemoryUsage usage, bool deferred) {
     auto const log2_size = Common::Log2Ceil<u32>(u32(size));
-    if (size >= 64_MiB) {
-        LOG_INFO(Render_Vulkan, "Staging pool: creating a {} MiB {} buffer for {} MiB",
-                 (1ULL << log2_size) >> 20,
-                 usage == MemoryUsage::Upload     ? "upload"
-                 : usage == MemoryUsage::Download ? "download"
-                                                  : "device",
-                 size >> 20);
-    }
     VkBufferCreateInfo buffer_ci = {
         .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
         .pNext = nullptr,
