@@ -227,6 +227,10 @@ struct MultiRangeSegment {
     BufferId buffer_id;
     DAddr device_addr{};
     u32 size{};
+    /// The binding's own bytes in the segment: the ends widened to sparse blocks are only
+    /// mapped, never uploaded or marked written (they may be another allocation's or unmapped).
+    DAddr data_addr{};
+    u32 data_size{};
 };
 
 struct TextureBufferBinding : Binding {

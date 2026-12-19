@@ -2616,6 +2616,8 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
             return;
         }
         VirtualSegments segments = *found;
+        const DAddr data_begin = segments.front().device_addr;
+        const DAddr data_end = segments.back().device_addr + segments.back().size;
         const u32 first = static_cast<u32>(pool.size());
         const bool prefer_sparse = runtime.PrefersSparseSources();
         // Sparse binding maps whole blocks (64 KiB): the ends are widened to blocks, the binding
@@ -2638,17 +2640,25 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
                 binding.segment_offset = head_offset;
             }
         }
-        for (const VirtualSegment& segment : segments) {
+        for (size_t index = 0; index < segments.size(); ++index) {
+            const VirtualSegment& segment = segments[index];
             const BufferId buffer_id =
                 FindBuffer(segment.device_addr, segment.size, prefer_sparse);
             if (!buffer_id) {
                 pool.resize(first);
                 return;
             }
+            // The widened head and tail keep only the binding's own bytes as data.
+            const DAddr data_addr = index == 0 ? data_begin : segment.device_addr;
+            const DAddr data_end_here = index + 1 == segments.size()
+                                            ? data_end
+                                            : segment.device_addr + segment.size;
             pool.push_back(MultiRangeSegment{
                 .buffer_id = buffer_id,
                 .device_addr = segment.device_addr,
                 .size = segment.size,
+                .data_addr = data_addr,
+                .data_size = static_cast<u32>(data_end_here - data_addr),
             });
         }
         binding.segment_first = first;
@@ -2673,15 +2683,14 @@ bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_writt
             const MultiRangeSegment& segment = pool[binding.segment_first + index];
             Buffer& buffer = slot_buffers[segment.buffer_id];
             TouchBuffer(buffer, segment.buffer_id);
-            if (SynchronizeBuffer(buffer, segment.device_addr, segment.size)) {
+            if (SynchronizeBuffer(buffer, segment.data_addr, segment.data_size)) {
                 runtime.InvalidateMultiRange(key);
             }
-            const u32 offset = buffer.Offset(segment.device_addr);
-            buffer.MarkUsage(offset, segment.size);
+            buffer.MarkUsage(buffer.Offset(segment.data_addr), segment.data_size);
             if (is_written) {
-                MarkWrittenBuffer(segment.buffer_id, segment.device_addr, segment.size);
+                MarkWrittenBuffer(segment.buffer_id, segment.data_addr, segment.data_size);
             }
-            runtime.PushMultiRangeSource(buffer, offset, segment.size);
+            runtime.PushMultiRangeSource(buffer, buffer.Offset(segment.device_addr), segment.size);
         }
         return runtime.BindMultiRangeStorageBuffer(key, is_written, binding.segment_offset,
                                                    binding.size);
