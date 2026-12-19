@@ -40,5 +40,6 @@ void VertexATransformPass(IR::Program& program);
 void VertexBTransformPass(IR::Program& program);
 void JoinTextureInfo(Info& base, Info& source);
 void JoinStorageInfo(Info& base, Info& source);
+void WarpSharedOrderPass(IR::Program& program);
 
 } // namespace Shader::Optimization

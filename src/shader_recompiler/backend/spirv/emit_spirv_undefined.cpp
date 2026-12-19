@@ -8,9 +8,9 @@
 
 namespace Shader::Backend::SPIRV {
 namespace {
-// Registers read before any write are zero rather than OpUndef, as NVIDIA gives them; AMD's
-// OpUndef is whatever the register held (green patches near glowing objects). On by default for
-// AMD drivers only; EDEN_NX2_UNDEF_ZERO=1 forces it on everywhere, =0 off.
+// Registers read before any write are zero rather than OpUndef, as the Switch's GPU gives them.
+// A driver may fold OpUndef into anything: AMD showed green patches near glowing objects, and
+// NVIDIA's compiler is free to do the same. EDEN_NX2_UNDEF_ZERO=0 emits OpUndef again.
 bool UndefIsZero(const EmitContext& ctx) {
     static const char* const value = std::getenv("EDEN_NX2_UNDEF_ZERO");
     if (value != nullptr && (value[0] == '0' || value[0] == '1')) {

@@ -32,6 +32,9 @@ public:
     }
     // Optional diagnostics: called with "load"/"count"/"defer"/"run" events.
     std::function<void(std::string_view, Address, std::int32_t)> trace;
+    // The QMD being dispatched, and whether its words were read at that point (not at scheduling).
+    Address running{};
+    bool running_reread{};
     template <typename Read, typename Release>
     std::string_view Signal(Address address, Word argument, Read read, Release release) {
         return Signal(address, argument, read, release, RejectShaderDispatch{});
@@ -119,6 +122,8 @@ public:
                     return "unsupported QMD version or queue";
             }
             const auto qmd = state.descriptor;
+            running = request.address;
+            running_reread = !just_read;
             // A program Eden can't run is skipped, but the QMD still completes: its releases
             // are what other queues and the CPU wait on (the console never fails a launch).
             const bool dispatched = !(qmd[12] && (qmd[13] & 0xffff) && (qmd[14] & 0xffff)) || dispatch(qmd);

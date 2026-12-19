@@ -87,6 +87,7 @@ add_library(
     nx2_rtss_osd.h
     nx2_slow_frame.h
     nx2_switch.h
+    nx2_sync_audit.h
     nx2_sync_diag.h
     nx2_sync_serial.h
     nx2_vdec_recorder.h

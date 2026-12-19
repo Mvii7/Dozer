@@ -6,6 +6,8 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -177,6 +179,41 @@ VkBufferView Buffer::View(u32 offset, u32 size, VideoCore::Surface::PixelFormat 
     if (it != views.end()) {
         return *it->handle;
     }
+    // A view must lie inside the buffer, start on the device's alignment and hold whole texels;
+    // drivers do not check, and an invalid view can stall the GPU (Orbitals). Clamp it, and log
+    // the bindings that needed it.
+    VkDeviceSize view_offset = offset;
+    VkDeviceSize view_range = size;
+    if (!is_null) {
+        const VkDeviceSize block = (std::max)(VideoCore::Surface::BytesPerBlock(format), 1U);
+        // Three-component formats align to one component.
+        const VkDeviceSize texel = block % 3 == 0 ? block / 3 : block;
+        const VkDeviceSize alignment =
+            (std::max)(device->GetTexelBufferOffsetAlignment(texel), VkDeviceSize{1});
+        const VkDeviceSize buffer_size = SizeBytes();
+        view_offset -= view_offset % alignment;
+        if (view_offset >= buffer_size) {
+            view_offset = 0;
+        }
+        const VkDeviceSize max_range = VkDeviceSize{device->GetMaxTexelBufferElements()} * block;
+        view_range = (std::min)({view_range, buffer_size - view_offset, max_range});
+        view_range -= view_range % block;
+        if (view_range == 0) {
+            view_offset = 0;
+            view_range = (std::min)(block, buffer_size - buffer_size % block);
+        }
+        if (view_offset != offset || view_range != size) {
+            static std::atomic<u32> clamped{};
+            const u32 count = clamped.fetch_add(1, std::memory_order_relaxed) + 1;
+            if (count <= 32 || std::has_single_bit(count)) {
+                LOG_WARNING(Render_Vulkan,
+                            "Texel buffer view clamped ({} so far): buffer {:#x} size {} format {} "
+                            "offset {} range {} -> offset {} range {}",
+                            count, CpuAddr(), buffer_size, static_cast<u32>(format), offset,
+                            size, view_offset, view_range);
+            }
+        }
+    }
     views.push_back({
         .offset = offset,
         .size = size,
@@ -187,8 +224,8 @@ VkBufferView Buffer::View(u32 offset, u32 size, VideoCore::Surface::PixelFormat 
             .flags = 0,
             .buffer = *buffer,
             .format = MaxwellToVK::SurfaceFormat(*device, FormatType::Buffer, false, format).format,
-            .offset = offset,
-            .range = size,
+            .offset = view_offset,
+            .range = view_range,
         }),
     });
     return *views.back().handle;

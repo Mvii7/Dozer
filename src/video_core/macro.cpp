@@ -38,6 +38,7 @@
 #include "common/logging.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/query_dma.h"
 
 namespace Tegra {
 
@@ -1432,6 +1433,8 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
                             }
                         }
                     }
+                    VideoCommon::QueryDma::FlushPending(memory, maxwell3d.Rasterizer(), source,
+                                                        read_bytes);
                     if (memory.IsMemoryDirty(source, read_bytes, VideoCommon::CacheType::BufferCache)) {
                         memory.FlushRegion(source, read_bytes, VideoCommon::CacheType::BufferCache);
                         static u64 flushes{};

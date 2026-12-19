@@ -36,6 +36,7 @@
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/nx2_uniform_census.h"
+#include "video_core/query_dma.h"
 #include "video_core/rasterizer_interface.h"
 #include "shader_recompiler/ir_opt/nx2_root.h"
 #include "video_core/textures/texture.h"
@@ -2637,6 +2638,11 @@ void Maxwell3D::FrontDmaRead(VideoCommon::GpuSplit& split, FrontState& fs, u32 m
     }
     if (gpu_dirty) {
         memory_manager.FlushRegion(source, read_bytes, VideoCommon::CacheType::BufferCache);
+    }
+    // Write out the reports held in the query cache (the back's, parked by the drain), or the
+    // read returns occlusion counts the host has not written yet.
+    if (!go_on || peek_mode != 1) {
+        VideoCommon::QueryDma::FlushPending(memory_manager, *rasterizer, source, read_bytes);
     }
     for (u32 i = 0; i < words; ++i) {
         const u32 word = memory_manager.Read<u32>(source + u64{i} * sizeof(u32));

@@ -65,14 +65,21 @@ public:
     }
 
     void FlushRegion(VAddr addr, std::size_t size) {
+        if (SemiFlushRegion(addr, size)) {
+            RequestGuestHostSync();
+            // The read that got here disarmed the page: its next read must flush again.
+            ArmReadTrap(addr, size);
+        }
+    }
+
+    /// Writes out the finalized reports in the region. True when some still wait for host results.
+    bool SemiFlushRegion(VAddr addr, std::size_t size) {
         bool result = false;
         // Visits every query in the range: each final value not written yet is written here.
         IterateCache<false>(addr, size, [this, &result](QueryLocation location) {
             result |= SemiFlushQueryDirty(location);
         });
-        if (result) {
-            RequestGuestHostSync();
-        }
+        return result;
     }
 
     static u64 BuildMask(std::span<const QueryType> types) {
@@ -201,6 +208,7 @@ protected:
     bool IsQueryDirty(QueryLocation location);
     bool SemiFlushQueryDirty(QueryLocation location);
     void RequestGuestHostSync();
+    void ArmReadTrap(VAddr addr, std::size_t size);
     void UnregisterPending();
 
     ::Common::unordered_map<u64, ::Common::unordered_map<u32, QueryLocation>> cached_queries;

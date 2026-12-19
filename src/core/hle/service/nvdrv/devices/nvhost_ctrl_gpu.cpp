@@ -23,6 +23,7 @@ namespace Service::Nvidia::Devices {
 
 namespace {
 void ApplyNx2CharacteristicsTail(std::span<u8> block);
+bool ReportSmInfo();
 } // namespace
 
 nvhost_ctrl_gpu::nvhost_ctrl_gpu(Core::System& system_, EventInterface& events_interface_)
@@ -115,6 +116,9 @@ NvResult nvhost_ctrl_gpu::Ioctl3(DeviceFD fd, Ioctl command, std::span<const u8>
             return WrapFixedInlOut(this, &nvhost_ctrl_gpu::GetTPCMasks3, input, output,
                                    inline_output);
         case 0x13: {
+            if (!ReportSmInfo()) {
+                return NvResult::NotImplemented;
+            }
             // NVGPU_GPU_IOCTL_VSMS_MAPPING: an 8-byte argument struct plus a buffer of
             // {gpc_index, tpc_index} byte pairs, one per virtual SM. The SDK treats a pair left at
             // its 0xc0c0 sentinel as failure, so fill every pair: one GPC, two SMs per TPC.
@@ -199,6 +203,21 @@ namespace {
 // Switch 2 Ampere chip. Fields past the Switch 1 layout are left zero. Values are best guesses.
 constexpr u64 Nx2CharacteristicsSize = 0xD0;
 
+// The SM mapping (ioctl 0x13) and the engine support bits: the Duskbloods network test and Yoshi
+// and the Mysterious Book need them, Orbitals' gameplay hangs the GPU with them. Every title but
+// Orbitals; EDEN_NX2_GPU_SM_INFO=1 reports them to it too, =0 to none.
+bool ReportSmInfo() {
+    static const int mode = [] {
+        const char* value = std::getenv("EDEN_NX2_GPU_SM_INFO");
+        return value == nullptr ? -1 : value[0] == '0' ? 0 : 1;
+    }();
+    if (mode >= 0) {
+        return mode == 1;
+    }
+    const u64 program_id = Tegra::g_nx2_program_id.load(std::memory_order_relaxed);
+    return program_id != 0x040032B023CA4000ULL && program_id != 0x040004F027560000ULL;
+}
+
 template <typename GC>
 void ApplyNx2Characteristics(GC& gc) {
     gc.arch = 0x170;               // Ampere
@@ -234,7 +253,9 @@ void ApplyNx2Characteristics(GC& gc) {
     // Engine support bits 40-44 (2D, 3D, compute, inline-to-memory, ZBC). NvRm's newer device path
     // lists a class family in the device info only when its bit is set; without them a device has
     // no compute class and a CUDA driver reports no device.
-    gc.flags |= 0x1FULL << 40;
+    if (ReportSmInfo()) {
+        gc.flags |= 0x1FULL << 40;
+    }
 
     // The Switch 2 layout keeps nine s16 interface versions at 0x70..0x80 (like nvgpu's
     // *_ioctl_nr_last); its NvRm requires e.g. [0x78] >= 6 and enables features above 0xa, 0x1f

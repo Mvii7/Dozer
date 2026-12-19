@@ -285,8 +285,14 @@ void Nx2StageProxy::SignalFence(std::function<void()>&& func) {
         return real.SignalFence(std::move(func));
     }
     auto* const heap = new std::function<void()>(std::move(func));
-    Post(Ring::ToB, [heap] {
-        JoinFromB([heap] { OnBc("Nx2StageProxy::SignalFence").SignalFence(std::move(*heap)); });
+    // A query report's fence flag is per thread: carry it to the thread that signals.
+    const bool report_fence = VideoCore::g_signaling_query_report_fence;
+    Post(Ring::ToB, [heap, report_fence] {
+        JoinFromB([heap, report_fence] {
+            VideoCore::g_signaling_query_report_fence = report_fence;
+            OnBc("Nx2StageProxy::SignalFence").SignalFence(std::move(*heap));
+            VideoCore::g_signaling_query_report_fence = false;
+        });
         delete heap;
     });
 }
@@ -338,6 +344,14 @@ void Nx2StageProxy::FlushAll() {
         return real.FlushAll();
     }
     JoinFromA(JoinReason::Flush, [this] { real.FlushAll(); });
+}
+
+void Nx2StageProxy::FlushQueryResults(DAddr addr, u64 size) {
+    if (!Forwarding()) {
+        return real.FlushQueryResults(addr, size);
+    }
+    // As FlushRegion: the caller reads the words right after.
+    JoinFromA(JoinReason::Flush, [&] { real.FlushQueryResults(addr, size); });
 }
 
 void Nx2StageProxy::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType which) {

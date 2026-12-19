@@ -5,7 +5,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstdlib>
+#include <cstring>
+#include <vector>
 #include "common/assert.h"
+#include "common/div_ceil.h"
 #include "common/logging.h"
 #include "video_core/engines/fermi_2d.h"
 #include "video_core/engines/sw_blitter/blitter.h"
@@ -86,7 +89,6 @@ void Fermi2D::Blit() {
     UNIMPLEMENTED_IF_MSG(regs.operation != Operation::SrcCopy, "Operation is not copy");
     UNIMPLEMENTED_IF_MSG(regs.src.layer != 0, "Source layer is not zero");
     UNIMPLEMENTED_IF_MSG(regs.dst.layer != 0, "Destination layer is not zero");
-    UNIMPLEMENTED_IF_MSG(regs.src.depth != 1, "Source depth is not one");
     UNIMPLEMENTED_IF_MSG(regs.clip_enable != 0, "Clipped blit enabled");
 
     const auto& args = regs.pixels_from_memory;
@@ -133,8 +135,45 @@ void Fermi2D::Blit() {
 
     memory_manager.FlushCaching();
     if (!rasterizer->AccelerateSurfaceCopy(src, regs.dst, config)) {
-        sw_blitter->Blit(src, regs.dst, config);
+        if (!CopyVolumeSliceInMemory(src, regs.dst, config)) {
+            sw_blitter->Blit(src, regs.dst, config);
+        }
     }
+}
+
+// A whole-slice copy between two 3D surfaces of one format, size and block shape the texture
+// cache holds no volumes for. The surface addresses point at the slices, so slice 0 of each
+// view is the slice copied: its GOBs sit at the same offsets in both, and are moved as they are.
+bool Fermi2D::CopyVolumeSliceInMemory(const Surface& src, const Surface& dst, const Config& config) {
+    if (src.linear != MemoryLayout::BlockLinear || dst.linear != MemoryLayout::BlockLinear ||
+        src.depth <= 1 || dst.depth <= 1 || src.layer != 0 || dst.layer != 0 ||
+        src.format != dst.format || src.width != dst.width || src.height != dst.height ||
+        src.block_height != dst.block_height || src.block_depth != dst.block_depth ||
+        config.src_x0 != 0 || config.src_y0 != 0 || config.dst_x0 != 0 || config.dst_y0 != 0 ||
+        config.src_x1 != static_cast<s32>(src.width) ||
+        config.src_y1 != static_cast<s32>(src.height) ||
+        config.dst_x1 != static_cast<s32>(dst.width) ||
+        config.dst_y1 != static_cast<s32>(dst.height)) {
+        return false;
+    }
+    constexpr u64 gob_size = 512;
+    const u32 bytes_per_pixel = BytesPerBlock(PixelFormatFromRenderTargetFormat(src.format));
+    const u64 gobs_x = Common::DivCeil(u64{src.width} * bytes_per_pixel, u64{64});
+    const u64 gobs_per_block_y = u64{1} << src.block_height;
+    const u64 blocks_y = Common::DivCeil(Common::DivCeil(u64{src.height}, u64{8}), gobs_per_block_y);
+    const u64 block_size = gob_size << (src.block_height + src.block_depth);
+    const u64 span = (blocks_y * gobs_x - 1) * block_size + gobs_per_block_y * gob_size;
+    std::vector<u8> source(span);
+    std::vector<u8> destination(span);
+    memory_manager.ReadBlock(src.Address(), source.data(), span);
+    memory_manager.ReadBlock(dst.Address(), destination.data(), span);
+    for (u64 block = 0; block < blocks_y * gobs_x; ++block) {
+        const u64 offset = block * block_size;
+        std::memcpy(destination.data() + offset, source.data() + offset,
+                    gobs_per_block_y * gob_size);
+    }
+    memory_manager.WriteBlock(dst.Address(), destination.data(), span);
+    return true;
 }
 
 } // namespace Tegra::Engines
