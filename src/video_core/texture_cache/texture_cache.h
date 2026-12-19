@@ -320,7 +320,9 @@ void TextureCache<P>::RunGarbageCollector() {
     size_t examined = 0;
     // GPU-written bad overlaps aren't downloaded as other GPU-written images are: an image made
     // over them later loads guest memory without their data. Their copies are recorded as they
-    // go and written back after one wait, oldest first.
+    // go and written back after one wait, oldest first, with the pass's downloads: a download
+    // swizzled at once could be overwritten by an older write-back, and its wait would free the
+    // staging buffers the queued ones still hold.
     struct OverlapWriteBack {
         GPUVAddr gpu_addr;
         ImageInfo info;
@@ -377,23 +379,20 @@ void TextureCache<P>::RunGarbageCollector() {
             return false;
         }
         --num_iterations;
-        if (must_download) {
-            --downloads_left;
-            auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes);
-            const auto copies = FullDownloadCopies(image.info);
-            image.DownloadMemory(map, copies);
-            runtime.Finish();
-            SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, map.mapped_span, swizzle_data_buffer);
-            ++gc_download_deletes;
-        } else if (write_back) {
+        if (must_download || write_back) {
             auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes);
             auto copies = FullDownloadCopies(image.info);
             image.DownloadMemory(map, copies);
             overlap_write_backs.push_back(OverlapWriteBack{
                 image.gpu_addr, image.info, image.modification_tick, std::move(copies), map});
-            overlap_write_back_bytes += image.unswizzled_size_bytes;
-            gc_writeback_bytes += image.guest_size_bytes;
-            ++gc_writebacks;
+            if (must_download) {
+                --downloads_left;
+                ++gc_download_deletes;
+            } else {
+                overlap_write_back_bytes += image.unswizzled_size_bytes;
+                gc_writeback_bytes += image.guest_size_bytes;
+                ++gc_writebacks;
+            }
         } else if (lost_data) {
             gc_lost_bytes += image.guest_size_bytes;
             ++gc_lost;
@@ -404,7 +403,7 @@ void TextureCache<P>::RunGarbageCollector() {
         ++(True(image.flags & ImageFlagBits::CostlyLoad) ? gc_costly_deletes : gc_deletes);
         UnregisterImage(image_id);
         // A queued write-back still copies from it on the GPU.
-        DeleteImage(image_id, !write_back && image.scale_tick > frame_tick + 5);
+        DeleteImage(image_id, !write_back && !must_download && image.scale_tick > frame_tick + 5);
         gc_deleted_any = true;
         if (aggressive_mode && total_used_memory < critical_memory) {
             num_iterations >>= 2;
@@ -1602,27 +1601,27 @@ bool TextureCache<P>::CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& ds
     auto dst_slice = find_slice(dst, &dst_covered);
     // A volume the cache doesn't hold (not sampled yet, or collected) is made here: falling back
     // to the generic path turns each slice into a 2D image of its own, and the table sampled next
-    // misses what the copy wrote. Its base is the slice's address less the offset of the other
-    // volume's slice (slice 0 when neither is cached: the game copies slices in order).
+    // misses what the copy wrote. Only at slice 0, where the slice's address is the volume's base
+    // (the game copies slices in order, each to the same slice): a later slice's base would be
+    // guessed from the other side's slice, and a copy between different slices would put the
+    // volume over unrelated memory.
     if (!src_slice || !dst_slice) {
         const s32 depth = src_slice ? src_slice->depth : dst_slice ? dst_slice->depth : 0;
         const auto make_volume = [&](const Fermi2D::Surface& surface) {
+            if (depth != 0) {
+                return;
+            }
             ImageInfo info{surface};
             info.type = ImageType::e3D;
             info.size.depth = surface.depth;
             info.rescaleable = false;
             info.downscaleable = false;
-            const auto offsets = CalculateSliceOffsets(info);
-            if (static_cast<size_t>(depth) >= offsets.size() ||
-                surface.Address() < offsets[depth]) {
-                return;
-            }
-            const GPUVAddr base = surface.Address() - offsets[depth];
+            const GPUVAddr base = surface.Address();
             if (FindOrInsertImage(info, base)) {
                 static u32 made{};
                 if (made++ < 16) {
-                    LOG_INFO(HW_GPU, "2D copy between 3D surfaces: made volume {:#x} {}x{}x{} for slice {}",
-                             base, surface.width, surface.height, surface.depth, depth);
+                    LOG_INFO(HW_GPU, "2D copy between 3D surfaces: made volume {:#x} {}x{}x{}",
+                             base, surface.width, surface.height, surface.depth);
                 }
             }
         };
