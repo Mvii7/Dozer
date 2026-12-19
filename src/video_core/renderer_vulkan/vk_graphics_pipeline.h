@@ -26,6 +26,7 @@
 #include "video_core/nx2_stage_draw.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
+#include "video_core/renderer_vulkan/stage_image_layout.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_descriptor_buffer.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
@@ -426,6 +427,8 @@ private:
     /// ConfigureUniforms: records the descriptors of the payload just built, nothing else.
     bool RecordDescriptors();
 
+    void ReplayStageImages(size_t stage);
+
     void PushStageImageDescriptors(size_t stage, RescalingPushConstant& rescaling,
                                    const VideoCommon::SamplerId*& samplers,
                                    const VideoCommon::ImageViewInOut*& views);
@@ -461,6 +464,8 @@ private:
     std::shared_ptr<const GraphicsShaderModules> spv_modules;
 
     std::array<Shader::Info, NUM_STAGES> stage_infos;
+    std::array<StageImageLayout, NUM_STAGES> image_layouts;
+    bool writes_storage_images{};
     std::array<u32, 5> enabled_uniform_buffer_masks{};
     VideoCommon::UniformBufferSizes uniform_buffer_sizes{};
     u32 num_descriptor_entries{};

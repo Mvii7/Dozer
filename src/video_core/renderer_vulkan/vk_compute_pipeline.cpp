@@ -52,6 +52,8 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
     std::copy_n(info.constant_buffer_used_sizes.begin(), uniform_buffer_sizes.size(),
                 uniform_buffer_sizes.begin());
     num_descriptor_entries = NumDescriptorEntries(info);
+    num_texel_buffers = Shader::NumDescriptors(info.texture_buffer_descriptors) +
+                        Shader::NumDescriptors(info.image_buffer_descriptors);
 
     DescriptorLayoutBuilder builder{device};
     builder.Add(info, VK_SHADER_STAGE_COMPUTE_BIT);
@@ -355,7 +357,7 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
     RescalingPushConstant rescaling;
     if (uses_textures) {
         const VideoCommon::SamplerId* samplers_it{samplers.data()};
-        const VideoCommon::ImageViewInOut* views_it{views.data()};
+        const VideoCommon::ImageViewInOut* views_it{views.data() + num_texel_buffers};
         PushImageDescriptors(texture_cache, guest_descriptor_queue, info, rescaling, samplers_it,
                              views_it);
     }

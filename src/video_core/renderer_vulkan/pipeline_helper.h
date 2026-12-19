@@ -330,15 +330,12 @@ public:
     std::array<f32, 4> words{};
 };
 
+/// Views begin after the texel buffer entries.
 inline void PushImageDescriptors(TextureCache& texture_cache,
                                  GuestDescriptorQueue& guest_descriptor_queue,
                                  const Shader::Info& info, RescalingPushConstant& rescaling,
                                  const VideoCommon::SamplerId*& samplers,
                                  const VideoCommon::ImageViewInOut*& views) {
-    const u32 num_texture_buffers = Shader::NumDescriptors(info.texture_buffer_descriptors);
-    const u32 num_image_buffers = Shader::NumDescriptors(info.image_buffer_descriptors);
-    views += num_texture_buffers;
-    views += num_image_buffers;
     for (const auto& desc : info.texture_descriptors) {
         bool is_rescaled{};
         for (u32 index = 0; index < desc.count; ++index) {

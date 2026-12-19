@@ -380,20 +380,23 @@ GraphicsPipeline::GraphicsPipeline(
         stage_infos[stage] = *info;
         enabled_uniform_buffer_masks[stage] = info->constant_buffer_mask;
         std::ranges::copy(info->constant_buffer_used_sizes, uniform_buffer_sizes[stage].begin());
-        num_image_elements += Shader::NumDescriptors(info->texture_buffer_descriptors);
-        num_image_elements += Shader::NumDescriptors(info->image_buffer_descriptors);
-        num_textures += Shader::NumDescriptors(info->texture_descriptors);
-        num_image_elements += Shader::NumDescriptors(info->texture_descriptors);
-        num_image_elements += Shader::NumDescriptors(info->image_descriptors);
+        auto& layout = image_layouts[stage];
+        layout = StageImageLayout{Shader::NumDescriptors(info->texture_buffer_descriptors) +
+                                      Shader::NumDescriptors(info->image_buffer_descriptors),
+                                  Shader::NumDescriptors(info->texture_descriptors),
+                                  info->image_descriptors};
+        num_textures += layout.textures;
+        num_image_elements += layout.buffers + layout.views;
         num_descriptor_entries += NumDescriptorEntries(*info);
         const auto any_written = [](const auto& descriptors) {
             return std::any_of(descriptors.begin(), descriptors.end(),
                                [](const auto& desc) { return desc.is_written; });
         };
+        writes_storage_images |= any_written(info->image_descriptors);
         writes_memory |= info->stores_global_memory ||
                          any_written(info->storage_buffers_descriptors) ||
                          any_written(info->image_buffer_descriptors) ||
-                         any_written(info->image_descriptors);
+                         writes_storage_images;
         // The words config_stage reads from constant buffers (ConfigureImpl), in its order.
         const auto add_word = [&](u32 slot, u32 offset, u32 kind) {
             descriptor_words.push_back({static_cast<u8>(stage), static_cast<u8>(slot),
@@ -820,10 +823,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                 add_buffer(desc);
             }
         }
-        texture_buffer_it += Shader::NumDescriptors(info.texture_descriptors);
-        if constexpr (Spec::has_images) {
-            texture_buffer_it += Shader::NumDescriptors(info.image_descriptors);
-        }
+        texture_buffer_it += image_layouts[stage].views;
     }};
     {
         Profile::Scope scope{Profile::Zone::TextureBuffers};
@@ -937,10 +937,7 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
     const u64 texture_epoch = texture_cache.ImageViewEpoch();
     const u64 sampler_generation = Sampler::VariantGeneration();
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-        const Shader::Info& info{stage_infos[stage]};
-        if (!Spec::enabled_stages[stage] || Shader::NumDescriptors(info.texture_descriptors) +
-                                                    Shader::NumDescriptors(info.image_descriptors) ==
-                                                0) {
+        if (!Spec::enabled_stages[stage] || image_layouts[stage].views == 0) {
             continue;
         }
         const ImageDescriptorMemo& memo{image_descriptor_memos[stage]};
@@ -1011,22 +1008,8 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
     const auto prepare_stage{[&](size_t stage) LAMBDA_FORCEINLINE {
         Profile::FineScope binds_scope{Profile::Zone::UniformBinds};
         buffer_cache.BindHostStageBuffers(stage);
-        const Shader::Info& info{stage_infos[stage]};
-        const u32 stage_textures = Shader::NumDescriptors(info.texture_descriptors);
-        if (stage_textures + Shader::NumDescriptors(info.image_descriptors) == 0) {
-            return;
-        }
-        const ImageDescriptorMemo& memo{image_descriptor_memos[stage]};
-        guest_descriptor_queue.AddEntries(memo.entries.data(), memo.entries.size());
-        // Written storage images are marked modified, as PushStageImageDescriptors does.
-        const u32* image_id = memo.ids.data() + stage_textures;
-        for (const auto& desc : info.image_descriptors) {
-            for (u32 index = 0; index < desc.count; ++index, ++image_id) {
-                if (desc.is_written) {
-                    texture_cache.MarkModification(
-                        texture_cache.GetImageView(VideoCommon::ImageViewId{*image_id}).image_id);
-                }
-            }
+        if (image_layouts[stage].views != 0) {
+            ReplayStageImages(stage);
         }
     }};
     if constexpr (Spec::enabled_stages[0]) {
@@ -1543,10 +1526,7 @@ bool GraphicsPipeline::RecordUniformsFromImpl(const StageDrawReader& in) {
     const u64 texture_epoch = texture_cache.ImageViewEpoch();
     const u64 sampler_generation = Sampler::VariantGeneration();
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-        const Shader::Info& info{stage_infos[stage]};
-        if (!Spec::enabled_stages[stage] || Shader::NumDescriptors(info.texture_descriptors) +
-                                                    Shader::NumDescriptors(info.image_descriptors) ==
-                                                0) {
+        if (!Spec::enabled_stages[stage] || image_layouts[stage].views == 0) {
             continue;
         }
         const ImageDescriptorMemo& memo{image_descriptor_memos[stage]};
@@ -1564,22 +1544,8 @@ bool GraphicsPipeline::RecordUniformsFromImpl(const StageDrawReader& in) {
         guest_descriptor_queue.AddEntries(
             reinterpret_cast<const DescriptorUpdateEntry*>(in.StageEntries(stage_index)),
             in.StageEntryCount(stage_index));
-        const Shader::Info& info{stage_infos[stage]};
-        const u32 stage_textures = Shader::NumDescriptors(info.texture_descriptors);
-        if (stage_textures + Shader::NumDescriptors(info.image_descriptors) == 0) {
-            return;
-        }
-        const ImageDescriptorMemo& memo{image_descriptor_memos[stage]};
-        guest_descriptor_queue.AddEntries(memo.entries.data(), memo.entries.size());
-        // Written storage images are marked modified, as PushStageImageDescriptors does.
-        const u32* image_id = memo.ids.data() + stage_textures;
-        for (const auto& desc : info.image_descriptors) {
-            for (u32 index = 0; index < desc.count; ++index, ++image_id) {
-                if (desc.is_written) {
-                    texture_cache.MarkModification(
-                        texture_cache.GetImageView(VideoCommon::ImageViewId{*image_id}).image_id);
-                }
-            }
+        if (image_layouts[stage].views != 0) {
+            ReplayStageImages(stage);
         }
     }};
     if constexpr (Spec::enabled_stages[0]) {
@@ -1894,6 +1860,15 @@ std::string GraphicsPipeline::CompareSetups(const SetupSnapshot& split, const Se
     return mismatch;
 }
 
+void GraphicsPipeline::ReplayStageImages(size_t stage) {
+    const auto& memo = image_descriptor_memos[stage];
+    guest_descriptor_queue.AddEntries(memo.entries.data(), memo.entries.size());
+    for (const u32 slot : image_layouts[stage].written_views) {
+        const VideoCommon::ImageViewId view{memo.ids[slot]};
+        texture_cache.MarkModification(texture_cache.GetImageView(view).image_id);
+    }
+}
+
 void GraphicsPipeline::PushStageImageDescriptors(size_t stage, RescalingPushConstant& rescaling,
                                                  const VideoCommon::SamplerId*& samplers,
                                                  const VideoCommon::ImageViewInOut*& views) {
@@ -1906,18 +1881,17 @@ void GraphicsPipeline::PushStageImageDescriptors(size_t stage, RescalingPushCons
     // EDEN_NX2_DESC_REUSE=0 turns it off.
     const bool reuse = DescriptorReuseEnabled();
     const Shader::Info& info{stage_infos[stage]};
-    const u32 stage_textures = Shader::NumDescriptors(info.texture_descriptors);
-    const u32 stage_images = Shader::NumDescriptors(info.image_descriptors);
-    if (!reuse || stage_textures + stage_images == 0) {
+    const auto& layout = image_layouts[stage];
+    const u32 stage_textures = layout.textures;
+    const u32 stage_views = layout.views;
+    views += layout.buffers;
+    if (!reuse || stage_views == 0) {
         PushImageDescriptors(texture_cache, guest_descriptor_queue, info, rescaling, samplers,
                              views);
         return;
     }
     namespace Profile = VideoCommon::Nx2Profile;
-    const u32 stage_views = stage_textures + stage_images;
-    const VideoCommon::ImageViewInOut* const first_view =
-        views + Shader::NumDescriptors(info.texture_buffer_descriptors) +
-        Shader::NumDescriptors(info.image_buffer_descriptors);
+    const VideoCommon::ImageViewInOut* const first_view = views;
     const VideoCommon::SamplerId* const first_sampler = samplers;
     const u64 texture_epoch = texture_cache.ImageViewEpoch();
     const u64 sampler_generation = Sampler::VariantGeneration();
@@ -1936,18 +1910,8 @@ void GraphicsPipeline::PushStageImageDescriptors(size_t stage, RescalingPushCons
     Profile::Add(Profile::Counter::DescriptorStages, 1);
     if (same) {
         Profile::Add(Profile::Counter::DescriptorStagesReused, 1);
-        guest_descriptor_queue.AddEntries(memo.entries.data(), memo.entries.size());
+        ReplayStageImages(stage);
         rescaling.ApplyStage(memo.rescaling);
-        const VideoCommon::ImageViewInOut* image_it = first_view + stage_textures;
-        for (const auto& desc : info.image_descriptors) {
-            for (u32 index = 0; index < desc.count; ++index) {
-                if (desc.is_written) {
-                    texture_cache.MarkModification(
-                        texture_cache.GetImageView(image_it->id).image_id);
-                }
-                ++image_it;
-            }
-        }
         views = first_view + stage_views;
         samplers = first_sampler + stage_textures;
         return;
@@ -1972,17 +1936,11 @@ void GraphicsPipeline::PushStageImageDescriptors(size_t stage, RescalingPushCons
 
 void GraphicsPipeline::CheckColorFeedbackLoop(std::span<const VideoCommon::ImageViewInOut> views,
                                               size_t first_fragment_view, size_t fragment_entry) {
-    for (const Shader::Info& stage_info : stage_infos) {
-        for (const auto& desc : stage_info.image_descriptors) {
-            if (desc.is_written) {
-                return;
-            }
-        }
+    if (writes_storage_images) {
+        return;
     }
     const Shader::Info& info{stage_infos[4]};
-    size_t view_index = first_fragment_view +
-                        Shader::NumDescriptors(info.texture_buffer_descriptors) +
-                        Shader::NumDescriptors(info.image_buffer_descriptors);
+    size_t view_index = first_fragment_view + image_layouts[4].buffers;
     bool snapshot_used{};
     for (const auto& desc : info.texture_descriptors) {
         for (u32 element = 0; element < desc.count; ++element, ++view_index, ++fragment_entry) {

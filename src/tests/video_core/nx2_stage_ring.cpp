@@ -24,6 +24,7 @@
 #include "video_core/query_cache/fence_operations.h"
 #include "video_core/renderer_vulkan/nx2_submission_queue.h"
 #include "video_core/renderer_vulkan/rescaling_mask.h"
+#include "video_core/renderer_vulkan/stage_image_layout.h"
 #include "video_core/renderer_vulkan/vertex_input_key.h"
 
 namespace {
@@ -243,6 +244,24 @@ void Drain(TestPipeline& pipe) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("Stage image replay tracks writable array slots after sampled views", "[video_core]") {
+    struct Image {
+        u32 count;
+        bool is_written;
+    };
+    const std::array<Image, 4> images{{{2, false}, {3, true}, {1, false}, {1, true}}};
+    const Vulkan::StageImageLayout layout{4, 5, images};
+    REQUIRE(layout.buffers == 4);
+    REQUIRE(layout.textures == 5);
+    REQUIRE(layout.views == 12);
+    const std::vector<u32> expected{7, 8, 9, 11};
+    REQUIRE(layout.written_views == expected);
+
+    const Vulkan::StageImageLayout buffers_only{2, 0, std::array<Image, 0>{}};
+    REQUIRE(buffers_only.views == 0);
+    REQUIRE(buffers_only.written_views.empty());
+}
 
 TEST_CASE("Rescaling masks preserve new prefix bits and advance both cursors", "[video_core]") {
     Vulkan::RescalingMask<4, 2> original;

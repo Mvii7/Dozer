@@ -231,6 +231,7 @@ add_library(video_core STATIC
     renderer_vulkan/vk_rasterizer.cpp
     renderer_vulkan/vk_rasterizer.h
     renderer_vulkan/rescaling_mask.h
+    renderer_vulkan/stage_image_layout.h
     renderer_vulkan/vertex_input_key.h
     renderer_vulkan/vk_render_pass_cache.cpp
     renderer_vulkan/vk_render_pass_cache.h

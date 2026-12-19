@@ -119,6 +119,7 @@ private:
     Shader::Info info;
     u64 shader_hash{};
     u32 num_descriptor_entries{};
+    u32 num_texel_buffers{};
 
     VideoCommon::ComputeUniformBufferSizes uniform_buffer_sizes{};
 
