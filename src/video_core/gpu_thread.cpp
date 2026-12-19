@@ -318,19 +318,31 @@ u64 ThreadManager::PushCommand(CommandData&& command_data, bool block, bool is_a
     }
 
     u64 fence;
+    std::stop_token stop;
     {
         std::scoped_lock lock{state.write_lock};
+        if (state.closed) {
+            return 0;
+        }
+        if (block) {
+            stop = thread.get_stop_token();
+        }
         fence = ++state.last_fence;
         state.queue.EmplaceWait(std::move(command_data), fence, block);
         Tegra::Nx2PendingWake::Get().Notify();
     }
     if (block) {
-        state.completion.Wait(fence, thread.get_stop_token());
+        state.completion.Wait(fence, stop);
     }
     return fence;
 }
 
 void ThreadManager::NotifyShutdown() {
+    // Finish any bounded enqueue while its consumer can still make space.
+    {
+        std::scoped_lock lock{state.write_lock};
+        state.closed = true;
+    }
     if (thread.joinable()) {
         thread.request_stop();
         thread.join();

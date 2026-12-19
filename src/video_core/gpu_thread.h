@@ -102,6 +102,7 @@ struct CommandDataContainer {
 struct SynchState final {
     using CommandQueue = Common::SPSCQueue<CommandDataContainer>;
     std::mutex write_lock;
+    bool closed{};
     CommandQueue queue;
     u64 last_fence{};
     CommandCompletion completion;

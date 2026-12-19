@@ -216,6 +216,9 @@ struct GPU::Impl {
     template <typename Func>
     [[nodiscard]] u64 RequestSyncOperation(Func&& action) {
         std::unique_lock lck{sync_request_mutex};
+        if (sync_closed) {
+            return 0;
+        }
         const u64 fence = ++last_sync_fence;
         sync_requests.emplace_back(std::forward<Func>(action));
         requested_sync_fence.store(fence, std::memory_order_release);
@@ -229,7 +232,9 @@ struct GPU::Impl {
 
     void WaitForSyncOperation(const u64 fence) {
         std::unique_lock lck{sync_request_mutex};
-        const auto complete = [this, fence] { return CurrentSyncRequestFence() >= fence; };
+        const auto complete = [this, fence] {
+            return sync_closed || CurrentSyncRequestFence() >= fence;
+        };
         if (Common::Nx2SlowFrame::Enabled()) {
             if (sync_request_cv.wait_for(lck, std::chrono::seconds{2}, complete)) {
                 return;
@@ -360,9 +365,14 @@ struct GPU::Impl {
 
     void NotifyShutdown() {
         gpu_thread.NotifyShutdown();
-        std::unique_lock lk{sync_mutex};
-        shutting_down.store(true, std::memory_order::relaxed);
-        sync_cv.notify_all();
+        // Requests can borrow the waiter's stack. Only cancel after both consumers joined.
+        decltype(sync_requests) cancelled;
+        {
+            std::scoped_lock lock{sync_request_mutex};
+            sync_closed = true;
+            cancelled.swap(sync_requests);
+        }
+        sync_request_cv.notify_all();
     }
 
     /// Obtain the CPU Context
@@ -555,9 +565,6 @@ struct GPU::Impl {
             return;
         }
         pending_composite_fence = 0;
-        if (shutting_down.load(std::memory_order_relaxed)) {
-            return;
-        }
         WaitForSyncOperation(fence);
     }
 
@@ -584,17 +591,12 @@ struct GPU::Impl {
     s32 new_channel_id{1};
     /// Shader build notifier
     VideoCore::ShaderNotify shader_notify;
-    /// When true, we are about to shut down emulation session, so terminate outstanding tasks
-    std::atomic_bool shutting_down{};
 
     std::array<std::atomic<u32>, Service::Nvidia::MaxSyncPoints> syncpoints{};
 
     std::array<std::list<u32>, Service::Nvidia::MaxSyncPoints> syncpt_interrupts;
 
-    std::mutex sync_mutex;
     std::mutex device_mutex;
-
-    std::condition_variable sync_cv;
 
     std::list<std::function<void()>> sync_requests;
     std::atomic<u64> current_sync_fence{};
@@ -607,6 +609,7 @@ struct GPU::Impl {
         return value == nullptr || value[0] != '0';
     }();
     std::mutex sync_request_mutex;
+    bool sync_closed{};
     std::condition_variable sync_request_cv;
 
     const bool is_async;
