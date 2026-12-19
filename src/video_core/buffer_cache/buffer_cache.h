@@ -1151,14 +1151,7 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     runtime.CopyBuffer(dest_buffer, src_buffer, copies, true);
     if (has_new_downloads) {
         memory_tracker.MarkRegionAsGpuModified(*cpu_dest_address, amount);
-        // EDEN_NX2_DMA_COPY_FINISH=1 (test): wait here at Default fence behaviour too, the one
-        // thing Balanced does that Default at High GPU accuracy does not.
-        static const bool finish_always = [] {
-            const char* value = std::getenv("EDEN_NX2_DMA_COPY_FINISH");
-            return value != nullptr && value[0] == '1';
-        }();
-        const bool should_sync = finish_always || Settings::IsGPUFenceBehaviorBalanced() ||
-                                 Settings::IsGPUFenceBehaviorAccurate();
+        const bool should_sync = Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate();
         if (should_sync) {
             runtime.Finish();
         }
