@@ -799,7 +799,10 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
     const u64 records_before_dynamic = scheduler.RecordCount();
     {
         Profile::Scope scope{Profile::Zone::DynamicState};
+        // Vertex input and alpha state belong to the pipeline configured above.
+        stage_dynamic = {.active = true, .pipeline = pipeline};
         UpdateDynamicStates();
+        stage_dynamic = {};
     }
     if (light_verify.active) {
         CheckLightVerify(*pipeline, scheduler.RenderPassBegins() - render_pass_begins,
@@ -4817,46 +4820,6 @@ void RasterizerVulkan::UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs) 
     }
     dirty[Dirty::VertexInput] = false;
 
-    boost::container::static_vector<VkVertexInputBindingDescription2EXT, 32> bindings;
-    boost::container::static_vector<VkVertexInputAttributeDescription2EXT, 32> attributes;
-
-    const u32 max_attributes =
-        static_cast<u32>(std::min<size_t>(Maxwell::NumVertexAttributes,
-                                          device.GetMaxVertexInputAttributes()));
-    const u32 max_bindings =
-        static_cast<u32>(std::min<size_t>(Maxwell::NumVertexArrays,
-                                          device.GetMaxVertexInputBindings()));
-
-
-    for (u32 index = 0; index < max_attributes; ++index) {
-        const Maxwell::VertexAttribute attribute{regs.vertex_attrib_format[index]};
-        const u32 binding{attribute.buffer};
-        if (attribute.constant || binding >= max_bindings) {
-            continue;
-        }
-        attributes.push_back({
-            .sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT,
-            .pNext = nullptr,
-            .location = index,
-            .binding = binding,
-            .format = MaxwellToVK::VertexFormat(device, attribute.type, attribute.size),
-            .offset = attribute.offset,
-        });
-    }
-
-    for (u32 binding = 0; binding < max_bindings; ++binding) {
-        const auto& input_binding{regs.vertex_streams[binding]};
-        const bool is_instanced{regs.vertex_stream_instances.IsInstancingEnabled(binding)};
-        bindings.push_back({
-            .sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT,
-            .pNext = nullptr,
-            .binding = binding,
-            .stride = input_binding.stride,
-            .inputRate = is_instanced ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX,
-            .divisor = is_instanced ? input_binding.frequency : 1,
-        });
-    }
-
     for (size_t index = 0; index < Maxwell::NumVertexAttributes; ++index) {
         dirty[Dirty::VertexAttribute0 + index] = false;
     }
@@ -4864,7 +4827,49 @@ void RasterizerVulkan::UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs) 
         dirty[Dirty::VertexBinding0 + index] = false;
     }
 
-    scheduler.Record([bindings, attributes](vk::CommandBuffer cmdbuf) {
+    // Capture guest state by value. Only the immutable device format table is shared.
+    scheduler.Record([dev = &device, formats = regs.vertex_attrib_format,
+                      streams = regs.vertex_streams,
+                      instances = regs.vertex_stream_instances](vk::CommandBuffer cmdbuf) {
+        boost::container::static_vector<VkVertexInputBindingDescription2EXT, 32> bindings;
+        boost::container::static_vector<VkVertexInputAttributeDescription2EXT, 32> attributes;
+
+        const u32 max_attributes =
+            static_cast<u32>(std::min<size_t>(Maxwell::NumVertexAttributes,
+                                              dev->GetMaxVertexInputAttributes()));
+        const u32 max_bindings =
+            static_cast<u32>(std::min<size_t>(Maxwell::NumVertexArrays,
+                                              dev->GetMaxVertexInputBindings()));
+
+        for (u32 index = 0; index < max_attributes; ++index) {
+            const Maxwell::VertexAttribute attribute{formats[index]};
+            const u32 binding{attribute.buffer};
+            if (attribute.constant || binding >= max_bindings) {
+                continue;
+            }
+            attributes.push_back({
+                .sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT,
+                .pNext = nullptr,
+                .location = index,
+                .binding = binding,
+                .format = MaxwellToVK::VertexFormat(*dev, attribute.type, attribute.size),
+                .offset = attribute.offset,
+            });
+        }
+
+        for (u32 binding = 0; binding < max_bindings; ++binding) {
+            const auto& input_binding{streams[binding]};
+            const bool is_instanced{instances.IsInstancingEnabled(binding)};
+            bindings.push_back({
+                .sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT,
+                .pNext = nullptr,
+                .binding = binding,
+                .stride = input_binding.stride,
+                .inputRate = is_instanced ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX,
+                .divisor = is_instanced ? input_binding.frequency : 1,
+            });
+        }
+
         cmdbuf.SetVertexInputEXT(bindings, attributes);
     });
 }

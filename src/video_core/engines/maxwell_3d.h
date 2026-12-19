@@ -3210,6 +3210,13 @@ public:
     /// Write the value to the register identified by method.
     void CallMethod(Core::System& system, u32 method, u32 method_argument, bool is_last_call) override;
 
+    /// The ring already checked execution_mask for this DMA method.
+    void CallExecutable(Core::System& system, u32 method, u32 argument, bool is_last);
+
+    bool CanBatchDmaWords() const {
+        return !stage_capture && !record_write_history && executing_macro == 0;
+    }
+
     /// Write multiple values to the register identified by method.
     void CallMultiMethod(Core::System& system, u32 method, const u32* base_start, u32 amount, u32 methods_pending) override;
 
@@ -3432,6 +3439,7 @@ private:
     void ProcessMethodCall(u32 method, u32 argument, u32 nonshadow_argument, bool is_last_call);
 
     /// What CallMethod does (inlined into CallMethodBatch).
+    template <bool Executable = false>
     void CallMethodImpl(Core::System& system, u32 method, u32 method_argument, bool is_last_call);
 
     /// Retrieves information about a specific TIC entry from the TIC buffer.

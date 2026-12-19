@@ -17,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "video_core/buffer_cache/nx2_list_predictions.h"
+#include "video_core/engines/engine_interface.h"
 #include "video_core/nx2_resident_grid.h"
 #include "video_core/nx2_stage_ring.h"
 #include "video_core/query_cache/fence_operations.h"
@@ -239,6 +240,43 @@ void Drain(TestPipeline& pipe) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("GpuSplit: CB batches preserve order at the run limit and across other methods",
+          "[video_core]") {
+    struct Engine final : Tegra::Engines::EngineInterface {
+        using EngineInterface::ForEachBatchWrite;
+        void CallMethod(Core::System&, u32, u32, bool) override {}
+        void CallMultiMethod(Core::System&, u32, const u32*, u32, u32) override {}
+    } engine;
+    engine.method_run_begin = 100;
+    engine.method_run_count = 16;
+    std::array<u64, 69> words{};
+    for (u32 i = 0; i < words.size(); ++i) {
+        words[i] = (u64{i} << 32) | (i == 66 ? 116 : 100 + i % 16);
+    }
+    std::vector<u32> lengths;
+    u32 seen = 0;
+    const auto check = [&](u32 method, u32 value) {
+        REQUIRE(value == seen);
+        REQUIRE(method == (words[seen] & 0xffff));
+        ++seen;
+    };
+    engine.ForEachBatchWrite(
+        words.data(), static_cast<u32>(words.size()),
+        [&](u32 method, u32 value) {
+            lengths.push_back(1);
+            check(method, value);
+        },
+        [&](const u32* methods, const u32* values, u32 count) {
+            lengths.push_back(count);
+            for (u32 i = 0; i < count; ++i) {
+                check(methods[i], values[i]);
+            }
+        });
+    REQUIRE(seen == words.size());
+    const std::vector<u32> expected{64, 2, 1, 2};
+    REQUIRE(lengths == expected);
+}
 
 TEST_CASE("Nx2StageRing: a record header keeps its fields apart", "[video_core]") {
     const u64 header = MakeHeader(RecordKind::Forward, 0xabcd, 0xd5b, 0xfedc, 0x5);

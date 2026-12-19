@@ -356,7 +356,7 @@ Maxwell3D::Maxwell3D(MemoryManager& memory_manager_)
         method_run_count = 16;
     }
     // Back stages: A runs the executable methods and sends what they do (nx2_stage_api.h).
-    stage_methods_on_a = true;
+    stage_maxwell = this;
 }
 
 Maxwell3D::~Maxwell3D() = default;
@@ -861,6 +861,7 @@ void Maxwell3D::TraceFirstMethodWrite(u32 method, u32 argument) {
     }
 }
 
+template <bool Executable>
 MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 method,
                                                       u32 method_argument, bool is_last_call) {
     // It is an error to write to a register other than the current macro's ARG register before
@@ -900,7 +901,7 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 
     // million 3D register writes a second, ~60% of them same-value, most from macro replays.
     // Methods with side effects (execution_mask: draws, clears, constant buffer data and
     // binds, semaphores, ...) always run. EDEN_NX2_SKIP_SAME=0 turns it off.
-    if (!execution_mask[method]) {
+    if (!Executable && !execution_mask[method]) {
         // ProcessMethodCall (and the draw manager behind it) acts only on executable methods.
         if (!SkipSameValueWrites() || regs.reg_array[method] != argument) {
             ProcessDirtyRegisters(method, argument);
@@ -913,6 +914,10 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 
 
 void Maxwell3D::CallMethod(Core::System& system, u32 method, u32 method_argument, bool is_last_call) {
     CallMethodImpl(system, method, method_argument, is_last_call);
+}
+
+void Maxwell3D::CallExecutable(Core::System& system, u32 method, u32 argument, bool is_last) {
+    CallMethodImpl<true>(system, method, argument, is_last);
 }
 
 void Maxwell3D::CallMethodBatch(Core::System& system, const u64* writes, u32 count) {
