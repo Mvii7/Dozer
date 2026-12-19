@@ -123,8 +123,11 @@ public:
             front_entries[static_cast<size_t>((gpu_addr >> 8) ^ (gpu_addr >> 20)) &
                           (FRONT_SIZE - 1)];
         CountQuery();
+        // A run's answer holds only while the page table does: no entry stands for it, so an
+        // unmap over it doesn't move the change count.
         if (front.changes == changes && front.gpu_addr == gpu_addr && front.as_id == as_id &&
-            front.size == size) {
+            front.size == size &&
+            (front.run_epoch == NO_RUN || front.run_epoch == memory.MappingEpoch())) {
             ++stats.front_hits;
             return front.multi;
         }
@@ -138,6 +141,15 @@ public:
         const u64 epoch = memory.MappingEpoch();
         if (use_runs && InRun(as_id, epoch, gpu_addr, size)) {
             ++stats.run_hits;
+            // Remembered too: a range bound every draw would otherwise search the runs each time.
+            front = FrontEntry{
+                .gpu_addr = gpu_addr,
+                .changes = changes,
+                .as_id = as_id,
+                .multi = nullptr,
+                .size = size,
+                .run_epoch = epoch,
+            };
             return nullptr;
         }
         const u64 changes_before = changes;
@@ -333,7 +345,10 @@ private:
         size_t as_id{};
         const VirtualSegments* multi{};
         u32 size{};
+        /// The mapping epoch of a run's answer, NO_RUN for Query's.
+        u64 run_epoch = NO_RUN;
     };
+    static constexpr u64 NO_RUN = ~u64{0};
     static constexpr size_t FRONT_SIZE = 128;
 
     ::Common::unordered_map<u64, Entry> entries;
