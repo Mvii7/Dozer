@@ -23,7 +23,7 @@ namespace Service::Nvidia::Devices {
 
 namespace {
 void ApplyNx2CharacteristicsTail(std::span<u8> block);
-bool DuskbloodsDeviceInfo();
+bool ReportSmInfo();
 } // namespace
 
 nvhost_ctrl_gpu::nvhost_ctrl_gpu(Core::System& system_, EventInterface& events_interface_)
@@ -116,7 +116,7 @@ NvResult nvhost_ctrl_gpu::Ioctl3(DeviceFD fd, Ioctl command, std::span<const u8>
             return WrapFixedInlOut(this, &nvhost_ctrl_gpu::GetTPCMasks3, input, output,
                                    inline_output);
         case 0x13: {
-            if (!DuskbloodsDeviceInfo()) {
+            if (!ReportSmInfo()) {
                 return NvResult::NotImplemented;
             }
             // NVGPU_GPU_IOCTL_VSMS_MAPPING: an 8-byte argument struct plus a buffer of
@@ -203,17 +203,19 @@ namespace {
 // Switch 2 Ampere chip. Fields past the Switch 1 layout are left zero. Values are best guesses.
 constexpr u64 Nx2CharacteristicsSize = 0xD0;
 
-// The SM mapping (ioctl 0x13) and the engine support bits the Duskbloods network test needs.
-// Orbitals' gameplay hangs the GPU with them, so they are for that title only, or with
-// EDEN_NX2_DUSKBLOODS_GPU_INFO=1.
-bool DuskbloodsDeviceInfo() {
-    static const bool everywhere = [] {
-        const char* value = std::getenv("EDEN_NX2_DUSKBLOODS_GPU_INFO");
-        return value != nullptr && value[0] == '1';
+// The SM mapping (ioctl 0x13) and the engine support bits: the Duskbloods network test and Yoshi
+// and the Mysterious Book need them, Orbitals' gameplay hangs the GPU with them. Every title but
+// Orbitals; EDEN_NX2_GPU_SM_INFO=1 reports them to it too, =0 to none.
+bool ReportSmInfo() {
+    static const int mode = [] {
+        const char* value = std::getenv("EDEN_NX2_GPU_SM_INFO");
+        return value == nullptr ? -1 : value[0] == '0' ? 0 : 1;
     }();
-    constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
-    return everywhere ||
-           Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == DuskbloodsNetworkTestProgramId;
+    if (mode >= 0) {
+        return mode == 1;
+    }
+    const u64 program_id = Tegra::g_nx2_program_id.load(std::memory_order_relaxed);
+    return program_id != 0x040032B023CA4000ULL && program_id != 0x040004F027560000ULL;
 }
 
 template <typename GC>
@@ -251,7 +253,7 @@ void ApplyNx2Characteristics(GC& gc) {
     // Engine support bits 40-44 (2D, 3D, compute, inline-to-memory, ZBC). NvRm's newer device path
     // lists a class family in the device info only when its bit is set; without them a device has
     // no compute class and a CUDA driver reports no device.
-    if (DuskbloodsDeviceInfo()) {
+    if (ReportSmInfo()) {
         gc.flags |= 0x1FULL << 40;
     }
 

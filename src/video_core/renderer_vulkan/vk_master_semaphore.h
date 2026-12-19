@@ -21,9 +21,6 @@ namespace Vulkan {
 
 class Device;
 
-/// Remembers the native programs recorded for a tick, so a stalled wait can name them.
-void NoteTickWork(u64 tick, u64 compute, u64 vertex, u64 pixel);
-
 class MasterSemaphore {
     using Waitable = std::pair<u64, vk::Fence>;
 
@@ -82,9 +79,13 @@ private:
 private:
     const Device& device;             ///< Device.
     vk::Semaphore semaphore;          ///< Timeline semaphore.
-    std::atomic<u64> gpu_tick{0};       ///< Current known GPU tick.
-    std::atomic<u64> submitted_tick{0}; ///< Last tick submitted to the Vulkan queue.
-    std::atomic<u64> current_tick{1};   ///< Current logical tick.
+    std::atomic<u64> gpu_tick{0};     ///< Current known GPU tick.
+    std::atomic<u64> current_tick{1}; ///< Current logical tick.
+public:
+    std::atomic<u64> submitting_tick{0}; ///< Tick of the submission in progress (diagnostics).
+    std::atomic<u64> submitted_tick{0};  ///< Tick of the last returned submission (diagnostics).
+    std::atomic<u64> last_good_counter{0};           ///< Last GPU counter read before a stall (diagnostics).
+private:
     std::atomic<u64> latency_present_id{0}; ///< SetLatencyPresentId
     std::mutex wait_mutex;
     std::mutex free_mutex;

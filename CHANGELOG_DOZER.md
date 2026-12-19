@@ -82,6 +82,11 @@ and `=0` brings back the 2.0.0 code path.
   skipped if it is still that large, instead of keeping the host GPU busy for good: Orbitals'
   freeze was a copy shader launched with an 8717x3411x3412 grid.
 
+- The GPU SM mapping (`VSMS_MAPPING`) and engine support bits are reported to every Switch 2 title
+  but Orbitals, whose gameplay hangs the GPU with them (Yoshi and the Mysterious Book and the
+  Duskbloods network test need them). `EDEN_NX2_GPU_SM_INFO=1` reports them to Orbitals too, `=0`
+  to no title.
+
 - Texel buffer views are aligned as Vulkan 1.3 allows (one texel where the driver supports it)
   instead of to the legacy 16-byte limit, which shifted Orbitals' R32_FLOAT views by two texels.
 

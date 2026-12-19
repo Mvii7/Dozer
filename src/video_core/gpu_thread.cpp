@@ -160,10 +160,14 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                     if (std::chrono::steady_clock::now() - last_progress <
                         std::chrono::microseconds{500}) {
                         std::this_thread::yield();
-                    } else {
-                        std::this_thread::sleep_for(std::chrono::milliseconds{1});
+                        continue;
                     }
-                    continue;
+                    // Then sleep until the CPU submits more work, polling the semaphores every
+                    // quarter millisecond (a release is a plain guest memory write that wakes
+                    // nothing). A fixed 1 ms sleep let new submissions wait out the rest of it.
+                    if (!state.queue.PopWaitFor(next, std::chrono::microseconds{250})) {
+                        continue;
+                    }
                 }
             } else {
                 Profile::Scope scope{Profile::Zone::Idle};
@@ -314,7 +318,8 @@ void ThreadManager::FlushAndInvalidateRegion(DAddr addr, u64 size, bool is_async
     rasterizer->OnCacheInvalidation(addr, size);
 }
 
-u64 ThreadManager::PushCommand(CommandData&& command_data, bool block, bool is_async) {
+u64 ThreadManager::PushCommand(CommandData&& command_data, bool block, bool is_async,
+                                bool is_work) {
     if (!is_async) {
         // In synchronous GPU mode, block the caller until the command has executed
         block = true;
@@ -322,6 +327,9 @@ u64 ThreadManager::PushCommand(CommandData&& command_data, bool block, bool is_a
 
     std::unique_lock lk(state.write_lock);
     const u64 fence{++state.last_fence};
+    if (is_work && !std::holds_alternative<GPUTickCommand>(command_data)) {
+        state.work_pushed.fetch_add(1, std::memory_order_acq_rel);
+    }
     state.queue.EmplaceWait(std::move(command_data), fence, block);
     Tegra::Nx2PendingWake::Get().Notify();
 
