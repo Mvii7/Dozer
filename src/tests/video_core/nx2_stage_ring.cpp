@@ -23,6 +23,7 @@
 #include "video_core/nx2_stage_ring.h"
 #include "video_core/query_cache/fence_operations.h"
 #include "video_core/renderer_vulkan/nx2_submission_queue.h"
+#include "video_core/renderer_vulkan/rescaling_mask.h"
 #include "video_core/renderer_vulkan/vertex_input_key.h"
 
 namespace {
@@ -242,6 +243,29 @@ void Drain(TestPipeline& pipe) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("Rescaling masks preserve new prefix bits and advance both cursors", "[video_core]") {
+    Vulkan::RescalingMask<4, 2> original;
+    Vulkan::RescalingMask<4, 2> replay;
+    for (u32 i = 0; i < 31; ++i) {
+        original.PushTexture(i == 0);
+        original.PushImage(i == 1);
+        replay.PushTexture(i == 2);
+        replay.PushImage(i == 3);
+    }
+    const auto prefix = original;
+    original.PushTexture(true);
+    original.PushTexture(false);
+    original.PushTexture(true);
+    original.PushImage(false);
+    original.PushImage(true);
+    replay.ApplyStage(original.StageSince(prefix));
+    replay.PushTexture(true);
+    replay.PushImage(true);
+
+    const std::array<u32, 6> expected{0x80000004u, 6u, 0u, 0u, 8u, 3u};
+    REQUIRE(replay.Data() == expected);
+}
 
 TEST_CASE("GPU command completion handles early signals and cancellation", "[video_core]") {
     VideoCommon::GPUThread::CommandCompletion completion;

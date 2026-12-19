@@ -80,7 +80,6 @@ using GraphicsShaderModules =
 class Device;
 class PipelineStatistics;
 class RenderPassCache;
-class RescalingPushConstant;
 class RenderAreaPushConstant;
 class Scheduler;
 
@@ -513,7 +512,7 @@ private:
     struct ImageDescriptorMemo {
         std::vector<u32> ids; ///< Texture and image view ids, then sampler ids
         std::vector<DescriptorUpdateEntry> entries; ///< What PushImageDescriptors wrote
-        std::vector<u8> rescaled; ///< Rescale bit of each texture, then image descriptor
+        RescalingPushConstant rescaling;
         u64 texture_epoch{};
         u64 sampler_generation{};
         bool valid{};
