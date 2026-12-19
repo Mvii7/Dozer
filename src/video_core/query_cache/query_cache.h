@@ -19,6 +19,7 @@
 #include "common/logging.h"
 #include "common/nx2_sync_audit.h"
 #include "common/scope_exit.h"
+#include "common/nx2_reactive.h"
 #include "common/settings.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
@@ -339,7 +340,17 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             }
         };
     }
+    // A result written later is only flushed by a read that reaches the rasterizer: under
+    // software read traps (reactive flushing) that needs the page armed.
+    const auto arm_read_trap = [&] {
+        if (Common::Nx2Reactive::SoftwareReadTrapsEnabled(
+                Settings::values.use_reactive_flushing.GetValue(),
+                Settings::values.cpu_backend.GetValue() == Settings::CpuBackend::Nce)) {
+            impl->device_memory.ArmSoftwareReadTraps(cpu_addr, 2 * sizeof(u64));
+        }
+    };
     if (is_fence) {
+        arm_read_trap();
         VideoCore::g_signaling_query_report_fence = true;
         impl->rasterizer.SignalFence(std::move(operation));
         VideoCore::g_signaling_query_report_fence = false;
@@ -366,6 +377,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             streamer->Free(new_query_id);
             return;
         }
+        arm_read_trap();
         impl->rasterizer.SyncOperation(std::move(operation));
     }
     auto [cont_addr, base] = gen_caching_indexing(cpu_addr);
