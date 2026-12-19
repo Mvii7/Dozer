@@ -59,6 +59,8 @@ TEST_CASE("Ampere BRA.DIV (offset flag 2) lowers to nothing", "[video_core][ampe
     without[1] = {{0x00007802, 0, 0x00000f00, 0}}; // the branch replaced by a MOV
     const auto lowered_without = LowerToMaxwell(without);
     REQUIRE(lowered.instructions.size() + 1 == lowered_without.instructions.size());
+    ProgramCaptureState capture;
+    REQUIRE(capture.Observe(Branch(0x32), 1) == ProgramCaptureState::Result::Continue);
 }
 
 TEST_CASE("Ampere BRA with other offset flags is still rejected", "[video_core][ampere]") {

@@ -37,7 +37,9 @@ public:
                 last_forward_target = std::max(last_forward_target, target / 16);
             }
         }
-        if (opcode == 0x944 || opcode == 0x947 || opcode == 0x945) {
+        // BRA.DIV (offset flag 2) is dropped by the lowering, so its target does not bound the program.
+        const bool divergence_branch = opcode == 0x947 && instruction.Bits(32, 4) == 2;
+        if (opcode == 0x944 || (opcode == 0x947 && !divergence_branch) || opcode == 0x945) {
             const u64 raw = opcode == 0x947
                                 ? BranchOffsetField(instruction)
                                 : instruction.words[1] | (u64{instruction.words[2] & 0x3ffff} << 32);
