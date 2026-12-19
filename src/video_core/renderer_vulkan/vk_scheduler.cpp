@@ -73,7 +73,7 @@ Scheduler::Scheduler(const Device& device_, StateTracker& state_tracker_)
       master_semaphore{std::make_unique<MasterSemaphore>(device)},
       command_pool{std::make_unique<CommandPool>(*master_semaphore, device)} {
 
-    AcquireNewChunk();
+    chunk = std::make_unique<CommandChunk>();
     AllocateWorkerCommandBuffer();
     if (VideoCommon::Nx2Stages::Get().Unified()) {
         submission_queue = std::make_unique<SubmissionQueue>([] {
@@ -154,23 +154,20 @@ void Scheduler::Finish(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore)
 }
 
 void Scheduler::WaitWorker() {
+    DrainWorker(true);
+}
+
+void Scheduler::WaitForRecording() {
+    DrainWorker(false);
+}
+
+void Scheduler::DrainWorker(bool wait_for_submission) {
     namespace Slow = Common::Nx2SlowFrame;
     const s64 slow_start = Slow::Enabled() ? Slow::NowNs() : 0;
     DispatchWork();
 
-    // Ensure the queue is drained.
-    {
-        std::unique_lock ql{queue_mutex};
-        // DispatchWork may have left chunks queued for the sleeping worker (EDEN_NX2_NOTIFY_LAZY).
-        if (worker_waiting && !work_queue.empty()) {
-            event_cv.notify_all();
-        }
-        event_cv.wait(ql, [this] { return work_queue.empty(); });
-    }
-
-    // Now wait for execution to finish.
-    std::scoped_lock el{execution_mutex};
-    if (submission_queue) {
+    recording_queue.Drain();
+    if (wait_for_submission && submission_queue) {
         submission_queue->Drain();
     }
     Slow::AddWait(Slow::Counter::WorkerWaits, Slow::Counter::WorkerWaitNs,
@@ -183,23 +180,15 @@ void Scheduler::DispatchWork() {
     }
     if (chunk && !chunk->Empty()) {
         // Waking the worker is a system call (~2.7% of the GPU thread): skip it while the worker
-        // is still busy, it pops the queue before waiting. EDEN_NX2_NOTIFY_LAZY: while it sleeps,
+        // is still busy, it checks for more work before waiting. EDEN_NX2_NOTIFY_LAZY: while it sleeps,
         // also let a few chunks queue up and wake it once for all of them (it is idle ~75% of
-        // the time). A submission, the chunk after one (the present hand-off) and WaitWorker
+        // the time). A submission, the chunk after one (the present hand-off) and drains
         // always wake it, so a GPU tick or a presented frame never waits on a sleeping worker.
         static const size_t lazy_depth = NotifyLazyDepth();
         const bool has_submit = chunk->HasSubmit();
         const bool urgent = has_submit || wake_next_dispatch;
         wake_next_dispatch = has_submit;
-        bool wake;
-        {
-            std::scoped_lock ql{queue_mutex};
-            work_queue.push(std::move(chunk));
-            wake = worker_waiting && (urgent || work_queue.size() >= lazy_depth);
-        }
-        if (wake) {
-            event_cv.notify_all();
-        }
+        const bool wake = recording_queue.Dispatch(chunk, urgent, lazy_depth);
         ++dispatch_count;
         wake_count += wake ? 1 : 0;
         if ((dispatch_count & 0xffff) == 0) {
@@ -207,7 +196,6 @@ void Scheduler::DispatchWork() {
                      wake_count, lazy_depth);
             wake_count = 0;
         }
-        AcquireNewChunk();
     }
 }
 
@@ -409,78 +397,36 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
     u64 start = profile ? Profile::Now() : 0;
     u64 active_ns{}, chunks{}, submits{};
     size_t max_depth{};
-    const auto TryPopQueue{[this, profile, &max_depth](auto& work) -> bool {
-        if (work_queue.empty()) {
-            return false;
-        }
-
+    size_t depth{};
+    while (auto* work = recording_queue.Next(stop_token, depth)) {
         if (profile) {
-            max_depth = (std::max)(max_depth, work_queue.size());
+            max_depth = (std::max)(max_depth, depth);
         }
-        work = std::move(work_queue.front());
-        work_queue.pop();
-        event_cv.notify_all();
-        return true;
-    }};
+        const u64 begin = profile ? Profile::Now() : 0;
+        const bool has_submit = work->HasSubmit();
+        work->ExecuteAll(current_cmdbuf, current_upload_cmdbuf);
 
-    while (!stop_token.stop_requested()) {
-        std::unique_ptr<CommandChunk> work;
-
-        {
-            std::unique_lock lk{queue_mutex};
-
-            // Wait for work.
-            event_cv.wait(lk, stop_token, [&] {
-                worker_waiting = !TryPopQueue(work);
-                return !worker_waiting;
-            });
-            worker_waiting = false;
-
-            // If we've been asked to stop, we're done.
-            if (stop_token.stop_requested()) {
-                return;
-            }
-
-            // Exchange lock ownership so that we take the execution lock before
-            // the queue lock goes out of scope. This allows us to force execution
-            // to complete in the next step.
-            void(std::exchange(lk, std::unique_lock{execution_mutex}));
-
-            // Perform the work, tracking whether the chunk was a submission
-            // before executing.
-            const u64 begin = profile ? Profile::Now() : 0;
-            const bool has_submit = work->HasSubmit();
-            work->ExecuteAll(current_cmdbuf, current_upload_cmdbuf);
-
-            // If the chunk was a submission, reallocate the command buffer.
-            if (has_submit) {
-                AllocateWorkerCommandBuffer();
-            }
-            if (profile) {
-                ++chunks;
-                submits += has_submit;
-                const u64 now = Profile::Now();
-                active_ns += now - begin;
-                if (now - start >= 10'000'000'000ULL) {
-                    const double seconds = static_cast<double>(now - start) / 1e9;
-                    LOG_INFO(Render_Vulkan,
-                             "GPURender: {:.1f} ms/s recording including handoff, {:.0f} chunks/s, "
-                             "{:.0f} submits/s, peak queue {} chunks, submit depth {}, "
-                             "submit enqueue {:.2f} ms/s",
-                             active_ns / 1e6 / seconds, chunks / seconds, submits / seconds,
-                             max_depth, peak_submit_depth, submit_enqueue_ns / 1e6 / seconds);
-                    start = now;
-                    active_ns = chunks = submits = submit_enqueue_ns = 0;
-                    max_depth = peak_submit_depth = 0;
-                }
-            }
+        // If the chunk was a submission, reallocate the command buffer.
+        if (has_submit) {
+            AllocateWorkerCommandBuffer();
         }
-
-        {
-            std::scoped_lock rl{reserve_mutex};
-
-            // Recycle the chunk back to the reserve.
-            chunk_reserve.emplace_back(std::move(work));
+        if (profile) {
+            ++chunks;
+            submits += has_submit;
+            const u64 now = Profile::Now();
+            active_ns += now - begin;
+            if (now - start >= 10'000'000'000ULL) {
+                const double seconds = static_cast<double>(now - start) / 1e9;
+                LOG_INFO(Render_Vulkan,
+                         "GPURender: {:.1f} ms/s recording including handoff, {:.0f} chunks/s, "
+                         "{:.0f} submits/s, peak queue {} chunks, submit depth {}, "
+                         "submit enqueue {:.2f} ms/s",
+                         active_ns / 1e6 / seconds, chunks / seconds, submits / seconds,
+                         max_depth, peak_submit_depth, submit_enqueue_ns / 1e6 / seconds);
+                start = now;
+                active_ns = chunks = submits = submit_enqueue_ns = 0;
+                max_depth = peak_submit_depth = 0;
+            }
         }
     }
 }
@@ -721,19 +667,6 @@ void Scheduler::Replay(RecordList& list, u64 seq) {
 
 void Scheduler::NoteSeqTick(u64 seq) {
     seq_ticks.Note(seq, CurrentTick());
-}
-
-void Scheduler::AcquireNewChunk() {
-    std::scoped_lock rl{reserve_mutex};
-
-    if (chunk_reserve.empty()) {
-        // If we don't have anything reserved, we need to make a new chunk.
-        chunk = std::make_unique<CommandChunk>();
-    } else {
-        // Otherwise, we can just take from the reserve.
-        chunk = std::move(chunk_reserve.back());
-        chunk_reserve.pop_back();
-    }
 }
 
 } // namespace Vulkan

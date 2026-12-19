@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
 #include <random>
 #include <thread>
@@ -24,6 +25,7 @@
 #include "video_core/nx2_stage_ring.h"
 #include "video_core/query_cache/fence_operations.h"
 #include "video_core/renderer_vulkan/nx2_submission_queue.h"
+#include "video_core/renderer_vulkan/recording_queue.h"
 #include "video_core/renderer_vulkan/rescaling_mask.h"
 #include "video_core/renderer_vulkan/stage_image_layout.h"
 #include "video_core/renderer_vulkan/vertex_input_key.h"
@@ -3099,6 +3101,90 @@ TEST_CASE("Only sample state can defer buffer copies at a query fence") {
             REQUIRE_FALSE(mixed.StateOnly());
             REQUIRE_FALSE(mixed.CanReleaseState());
         }
+    }
+}
+
+TEST_CASE("Recording drains include an executing chunk and wake a partial batch",
+          "[video_core][fused]") {
+    Watchdog watchdog{"recording drain"};
+    Vulkan::RecordingQueue<u32> queue;
+    std::atomic<bool> entered{};
+    std::atomic<bool> release{};
+    std::atomic<bool> drained{};
+    std::vector<u32> recorded;
+    std::jthread recorder{[&](std::stop_token stop) {
+        size_t depth{};
+        while (auto* value = queue.Next(stop, depth)) {
+            entered.store(true);
+            entered.notify_one();
+            release.wait(false);
+            recorded.push_back(*value);
+        }
+    }};
+    auto chunk = std::make_unique<u32>(17);
+    const auto* first = chunk.get();
+    queue.Dispatch(chunk, true, 4);
+    entered.wait(false);
+    std::jthread waiter{[&] {
+        queue.Drain();
+        drained.store(true);
+    }};
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    const bool returned_early = drained.load();
+    release.store(true);
+    release.notify_one();
+    waiter.join();
+    REQUIRE_FALSE(returned_early);
+    REQUIRE(recorded.size() == 1);
+    REQUIRE(recorded.front() == 17);
+
+    *chunk = 23;
+    REQUIRE_FALSE(queue.Dispatch(chunk, false, 4));
+    REQUIRE(chunk.get() == first);
+    queue.Drain();
+    REQUIRE(recorded.size() == 2);
+    REQUIRE(recorded.back() == 23);
+}
+
+TEST_CASE("Recording reuses chunks in order without waiting on a busy submission queue",
+          "[video_core][fused]") {
+    Watchdog watchdog{"recording and submission"};
+    Vulkan::SubmissionQueue submissions;
+    Vulkan::RecordingQueue<u32> queue;
+    std::atomic<bool> entered{};
+    std::atomic<bool> release{};
+    std::vector<u32> recorded;
+    std::jthread recorder{[&](std::stop_token stop) {
+        size_t depth{};
+        while (auto* value = queue.Next(stop, depth)) {
+            if (*value == 0) {
+                submissions.Push([&] {
+                    entered.store(true);
+                    entered.notify_one();
+                    release.wait(false);
+                });
+            }
+            recorded.push_back(*value);
+        }
+    }};
+    auto chunk = std::make_unique<u32>();
+    for (u32 i = 0; i < 4096; ++i) {
+        *chunk = i;
+        queue.Dispatch(chunk, i % 17 == 0, 4);
+        if (i == 0) {
+            entered.wait(false);
+        }
+        if (i % 53 == 0) {
+            queue.Drain();
+        }
+    }
+    queue.Drain();
+    release.store(true);
+    release.notify_one();
+    submissions.Drain();
+    REQUIRE(recorded.size() == 4096);
+    for (u32 i = 0; i < recorded.size(); ++i) {
+        REQUIRE(recorded[i] == i);
     }
 }
 
