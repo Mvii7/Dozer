@@ -9,6 +9,7 @@
 #include <span>
 #include <bit>
 #include <climits>
+#include <vector>
 
 #include <boost/container/static_vector.hpp>
 
@@ -179,7 +180,12 @@ void DefineGenericOutput(EmitContext& ctx, size_t index, std::optional<u32> invo
         if (xfb_varying) {
             ctx.Decorate(id, spv::Decoration::XfbBuffer, xfb_varying->buffer);
             ctx.Decorate(id, spv::Decoration::XfbStride, xfb_varying->stride);
-            ctx.Decorate(id, spv::Decoration::Offset, xfb_varying->offset);
+            // A varying that starts inside a vector is emitted as its own variable with a Component
+            // decoration, so its byte offset is the vector's offset plus the components it skips.
+            // Without this the split piece writes over the first component of the vector and the
+            // guest reads values it never wrote (Ocarina of Time stalls waiting on the fence).
+            ctx.Decorate(id, spv::Decoration::Offset,
+                         xfb_varying->offset + static_cast<u32>(element) * 4U);
             if (ctx.stage == Stage::Geometry && xfb_varying->stream != 0) {
                 ctx.Decorate(id, spv::Decoration::Stream, xfb_varying->stream);
             }
@@ -902,10 +908,13 @@ void EmitContext::DefineAttributeMemAccess(const Info& info) {
 }
 
 void EmitContext::DefineWriteStorageCasLoopFunction(const Info& info) {
-    if (profile.support_int8 && profile.support_int16) {
-        return;
-    }
-    if (!info.uses_int8 && !info.uses_int16) {
+    // Same conditions as EmitWriteStorage{U,S}{8,16}: they also take the CAS loop when 8/16-bit
+    // storage buffer access or descriptor aliasing is missing.
+    const bool direct_int8{profile.support_int8 && profile.support_storage_buffer_8bit &&
+                           profile.support_descriptor_aliasing};
+    const bool direct_int16{profile.support_int16 && profile.support_storage_buffer_16bit &&
+                            profile.support_descriptor_aliasing};
+    if ((direct_int8 || !info.uses_int8) && (direct_int16 || !info.uses_int16)) {
         return;
     }
 
@@ -1037,18 +1046,19 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                 ConstantNull(type), [&](Id, Id ssbo_id, Id word_index) {
                     std::array<Id, 4> words;
                     for (u32 i = 0; i < count; ++i) {
-                        const Id index{i == 0 ? word_index : OpIAdd(U32[1], word_index, Const(i))};
-                        words[i] = OpLoad(U32[1], OpAccessChain(storage_types.U32.element, ssbo_id,
-                                                                zero, index));
+                        const Id index{i == 0 ? word_index
+                                              : OpIAdd(U32[1], word_index, Const(i))};
+                        words[i] = OpLoad(U32[1], OpAccessChain(storage_types.U32.element,
+                                                                 ssbo_id, zero, index));
                     }
                     return OpCompositeConstruct(type, std::span{words}.first(count));
                 }));
             OpFunctionEnd();
             return func_id;
         }
-        OpReturnValue(define_body(ssbo_member, addr, element_pointer, shift, type,
-                                  ConstantNull(type),
-                                  [&](Id ssbo_pointer, Id, Id) { return OpLoad(type, ssbo_pointer); }));
+        OpReturnValue(define_body(
+            ssbo_member, addr, element_pointer, shift, type, ConstantNull(type),
+            [&](Id ssbo_pointer, Id, Id) { return OpLoad(type, ssbo_pointer); }));
         OpFunctionEnd();
         return func_id;
     }};
@@ -1510,7 +1520,7 @@ void EmitContext::DefineImages(const Info& info, u32& binding, u32& scaling_inde
 
 void EmitContext::DefineInputs(const IR::Program& program) {
     const Info& info{program.info};
-    const VaryingState loads{info.loads.mask | info.passthrough.mask};
+    const VaryingState& loads{info.loads};
 
     if (info.uses_workgroup_id) {
         workgroup_id = DefineInput(*this, U32[3], false, spv::BuiltIn::WorkgroupId);
@@ -1570,6 +1580,8 @@ void EmitContext::DefineInputs(const IR::Program& program) {
     if (loads[IR::Attribute::PrimitiveId]) {
         primitive_id = DefineInput(*this, U32[1], false, spv::BuiltIn::PrimitiveId);
         if (stage == Stage::Fragment) {
+            // A fragment PrimitiveId input needs the Geometry capability (as Layer below).
+            AddCapability(spv::Capability::Geometry);
             Decorate(primitive_id, spv::Decoration::Flat);
         }
     }
@@ -1578,7 +1590,8 @@ void EmitContext::DefineInputs(const IR::Program& program) {
         layer = DefineInput(*this, U32[1], false, spv::BuiltIn::Layer);
         Decorate(layer, spv::Decoration::Flat);
     }
-    if (loads.AnyComponent(IR::Attribute::PositionX)) {
+    if (loads.AnyComponent(IR::Attribute::PositionX) ||
+        info.passthrough.AnyComponent(IR::Attribute::PositionX)) {
         const bool is_fragment{stage == Stage::Fragment};
         if (!is_fragment && profile.has_broken_spirv_position_input) {
             need_input_position_indirect = true;
@@ -1645,7 +1658,7 @@ void EmitContext::DefineInputs(const IR::Program& program) {
         if (!runtime_info.previous_stage_stores.Generic(index)) {
             continue;
         }
-        if (!loads.Generic(index)) {
+        if (!loads.Generic(index) && !info.passthrough.Generic(index)) {
             continue;
         }
         if (input_type == AttributeType::Disabled) {
