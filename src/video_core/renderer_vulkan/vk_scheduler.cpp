@@ -378,7 +378,7 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
     u64 start = profile ? Profile::Now() : 0;
     u64 active_ns{}, chunks{}, submits{};
     size_t max_depth{};
-    const auto TryPopQueue{[this](auto& work) -> bool {
+    const auto TryPopQueue{[this, profile, &max_depth](auto& work) -> bool {
         if (work_queue.empty()) {
             return false;
         }
