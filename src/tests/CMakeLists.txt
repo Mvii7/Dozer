@@ -58,6 +58,7 @@ add_executable(tests
     video_core/ampere_bindless_texture.cpp
     video_core/ampere_hmma.cpp
     video_core/ampere_sports_resort.cpp
+    video_core/warp_shared_order.cpp
     video_core/texture_header_index.cpp
     video_core/handle_program.cpp
     video_core/nx2_mode_gov.cpp

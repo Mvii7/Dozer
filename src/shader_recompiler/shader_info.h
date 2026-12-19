@@ -315,6 +315,9 @@ struct Info {
     bool uses_sparse_residency{};
     bool uses_demote_to_helper_invocation{};
     bool uses_subgroup_vote{};
+    /// Set when WarpSharedOrderPass ordered a shared load after stores with no barrier between: the
+    /// program relies on its guest warp running in step.
+    bool orders_warp_shared_memory{};
     bool uses_subgroup_mask{};
     bool uses_fswzadd{};
     bool uses_derivatives{};
