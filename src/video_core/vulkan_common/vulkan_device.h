@@ -1141,6 +1141,10 @@ FN_MAX_LIMIT_LIST
         return nx2_reflex;
     }
 
+    /// NVIDIA, AMD proprietary, RADV (with Mesa's shader cache), and MoltenVK already maintain
+    /// their own persistent disk shader cache, so a VkPipelineCache only duplicates binaries in RAM.
+    bool DriverCachesPipelines() const noexcept;
+
     bool IsMoltenVK() const noexcept {
         return properties.driver.driverID == VK_DRIVER_ID_MOLTENVK;
     }

@@ -27,6 +27,9 @@ and `=0` brings back the 2.0.0 code path.
   boot commit from 20 GiB to 16 GiB) and ported Lichii #645's `VirtualAlloc` probe and retry on
   `CreateFileMapping2` so Windows expands a system-managed pagefile instead of failing boot or
   dropping fastmem.
+- Vulkan: skip `VkPipelineCache` (`vulkan_pipelines.bin`) on NVIDIA, AMD proprietary, RADV (with
+  Mesa's shader cache enabled), and MoltenVK, where the driver already caches compiled pipelines on
+  disk (avoids duplicating compiled pipeline blobs in RAM and mid-session save stalls).
 
 ## Dozer 0.2.9 (`v0.2.9`)
 
