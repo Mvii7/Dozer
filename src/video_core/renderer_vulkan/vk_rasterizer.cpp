@@ -446,6 +446,11 @@ RasterizerVulkan::~RasterizerVulkan() {
     }
     scheduler.WaitWorker();
     scheduler.Finish();
+    for (auto& slot : list_slots) {
+        if (slot) {
+            buffer_cache_runtime.FreeDeferredStagingBuffer(slot->staging);
+        }
+    }
 }
 
 template <typename Func>
@@ -2037,7 +2042,7 @@ void RasterizerVulkan::DispatchCompute() {
     }
     // EDEN_NX2_EARLY_DOWNLOADS: downloads of the pages it writes go right behind it.
     SCOPE_EXIT {
-        if (VideoCommon::Nx2AsyncReadback::EarlyDownloads()) {
+        if (VideoCommon::Nx2AsyncReadback::EarlyDownloads() || buffer_cache.ListDownloadDue()) {
             buffer_cache.NoteReadBackPoint(true);
         }
         if (sync_dispatch) {
@@ -2273,7 +2278,7 @@ void RasterizerVulkan::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType 
         }
         which = VideoCommon::Nx2Stages::WithoutBufferCache(which);
     }
-    if (True(which & VideoCommon::CacheType::TextureCache) && MayHoldImages(addr, size)) {
+    if (True(which & VideoCommon::CacheType::TextureCache) && MayHoldGpuModifiedImages(addr, size)) {
         std::scoped_lock lock{texture_cache.mutex};
         texture_cache.DownloadMemory(addr, size);
     }
@@ -2309,7 +2314,7 @@ std::optional<VideoCore::ReadPoint> RasterizerVulkan::FlushRegionForRead(DAddr a
         return std::nullopt;
     }
     NoteLightWork();
-    if (MayHoldImages(addr, size)) {
+    if (MayHoldGpuModifiedImages(addr, size)) {
         std::scoped_lock lock{texture_cache.mutex};
         texture_cache.DownloadMemory(addr, size);
     }
@@ -2321,6 +2326,57 @@ std::optional<VideoCore::ReadPoint> RasterizerVulkan::FlushRegionForRead(DAddr a
     }
     query_cache.FlushRegion(addr, size);
     return point;
+}
+
+VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(DAddr addr, u32 size) {
+    constexpr u32 capacity = 256;
+    if (split_draws || !buffer_cache_runtime.CanSubmitForRead() || !addr || !size ||
+        size > capacity || ((addr | size) & 3) != 0) {
+        return {};
+    }
+    std::scoped_lock lock{buffer_cache.mutex};
+    if (VideoCommon::Nx2AsyncReadback::ListPrefetch() &&
+        buffer_cache.IsRegionGpuModified(addr, size)) {
+        buffer_cache.NoteListRead(Common::AlignDown(addr, Core::DEVICE_PAGESIZE));
+    }
+    if (!buffer_cache.IsRegionFullyGpuModified(addr, size) ||
+        buffer_cache.IsRegionCpuModified(addr, size)) {
+        return {};
+    }
+    for (auto& slot : list_slots) {
+        if (slot && (slot.use_count() != 1 || !scheduler.IsFree(slot->tick))) {
+            continue;
+        }
+        if (!slot) {
+            slot = std::make_shared<ListSlot>();
+            slot->staging = buffer_cache_runtime.DownloadStagingBuffer(capacity, true);
+        }
+        // Keep the source GPU-modified. Neither a later CPU read nor a second command
+        // list may assume that this private copy updated guest memory.
+        const auto [source, offset] = buffer_cache.ObtainCPUBuffer(
+            addr, size, VideoCommon::ObtainBufferSynchronize::FullSynchronize,
+            VideoCommon::ObtainBufferOperation::DoNothing);
+        if (!source->Handle()) {
+            return {};
+        }
+        const auto& dst = slot->staging;
+        const std::array copies{VideoCommon::BufferCopy{offset, dst.offset, size}};
+        source->MarkUsage(offset, size);
+        buffer_cache_runtime.CopyBuffer(dst.buffer, source->Handle(), copies, true);
+        slot->tick = scheduler.CurrentTick();
+        buffer_cache_runtime.SubmitForRead();
+        return [this, held = slot, size](void* out) {
+            if (!scheduler.IsFree(held->tick)) {
+                scheduler.GetMasterSemaphore().Refresh();
+                if (!scheduler.IsFree(held->tick)) {
+                    return false;
+                }
+            }
+            std::memcpy(out, held->staging.mapped_span.data(), size);
+            return true;
+        };
+    }
+    return {};
 }
 
 void RasterizerVulkan::WaitForRead(u64 tick) {
@@ -2380,7 +2436,7 @@ bool RasterizerVulkan::MustFlushRegion(DAddr addr, u64 size, VideoCommon::CacheT
     if (!Settings::IsGPULevelHigh()) {
         return false;
     }
-    if (True(which & VideoCommon::CacheType::TextureCache)) {
+    if (True(which & VideoCommon::CacheType::TextureCache) && MayHoldGpuModifiedImages(addr, size)) {
         std::scoped_lock lock{texture_cache.mutex};
         return texture_cache.IsRegionGpuModified(addr, size);
     }
@@ -2418,10 +2474,12 @@ bool RasterizerVulkan::HoldsGpuWrittenData(DAddr addr, u64 size) {
             return true;
         }
     }
-    std::scoped_lock lock{texture_cache.mutex};
-    if (texture_cache.IsRegionGpuModified(begin, span)) {
-        Profile::Add(Profile::Counter::HoldsGpuWrittenTexture, 1);
-        return true;
+    if (MayHoldGpuModifiedImages(begin, span)) {
+        std::scoped_lock lock{texture_cache.mutex};
+        if (texture_cache.IsRegionGpuModified(begin, span)) {
+            Profile::Add(Profile::Counter::HoldsGpuWrittenTexture, 1);
+            return true;
+        }
     }
     return false;
 }
@@ -2433,6 +2491,14 @@ bool RasterizerVulkan::MayHoldImages(DAddr addr, u64 size) const {
         return value == nullptr || value[0] != '0';
     }();
     return !enabled || texture_cache.page_filter.Any(addr, size);
+}
+
+bool RasterizerVulkan::MayHoldGpuModifiedImages(DAddr addr, u64 size) const {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_TEX_PAGE_FILTER");
+        return value == nullptr || value[0] != '0';
+    }();
+    return !enabled || texture_cache.gpu_modified_page_filter.Any(addr, size);
 }
 
 VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64 size) {
@@ -2532,8 +2598,11 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
             flush_buffer = true;
         }
     }
-    if (!MayHoldImages(addr, size)) {
-        // No image was ever registered here: the texture cache has no area to give.
+    const bool check_textures = texture_cache.HasReadLatchAge()
+                                    ? MayHoldImages(addr, size)
+                                    : MayHoldGpuModifiedImages(addr, size);
+    if (!check_textures) {
+        // No GPU-modified image was ever registered here: the texture cache has no area to give.
         auto area = VideoCommon::Nx2Reactive::CombineFlushArea(std::nullopt, page_start,
                                                                page_end, flush_buffer);
         area.read_trap = read_trap;

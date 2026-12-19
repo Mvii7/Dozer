@@ -81,6 +81,15 @@ namespace VideoCommon::Nx2AsyncReadback {
     return enabled;
 }
 
+/// Learn pages from ordered GPFIFO reads independently of guest CPU read prediction.
+[[nodiscard]] inline bool ListPrefetch() noexcept {
+    static const bool enabled = [] {
+        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_LIST_PREFETCH");
+        return Enabled() && (!value || !*value || value[0] == '1');
+    }();
+    return enabled;
+}
+
 [[nodiscard]] inline bool RxReadback() noexcept {
     static const bool enabled = Enabled() && EnvOn("EDEN_NX2_RX_READBACK");
     return enabled;

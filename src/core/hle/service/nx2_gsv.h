@@ -1982,6 +1982,16 @@ private:
         const auto ms = [&](Slow::Counter counter) {
             return static_cast<double>(get(counter)) / 1e6;
         };
+        if (get(Slow::Counter::GpfifoComputeTripleNs) || get(Slow::Counter::GpfifoComputeMacroNs) ||
+            get(Slow::Counter::GpfifoOtherListNs) || get(Slow::Counter::GpfifoMaxwellNs) ||
+            get(Slow::Counter::GpfifoInlineNs)) {
+            LOG_INFO(Service,
+                     "GPFIFO costs for frame #{} (ms): 0xe74 triple {:.3f}, other compute macro "
+                     "{:.3f}, other list {:.3f}, Maxwell parameters {:.3f}, inline parameters {:.3f}",
+                     m_presents, ms(Slow::Counter::GpfifoComputeTripleNs),
+                     ms(Slow::Counter::GpfifoComputeMacroNs), ms(Slow::Counter::GpfifoOtherListNs),
+                     ms(Slow::Counter::GpfifoMaxwellNs), ms(Slow::Counter::GpfifoInlineNs));
+        }
         LOG_INFO(Service,
                  "nx2 slow frame: {:.1f} ms (present #{}) | present wait {:.1f} ms composite {:.1f} "
                  "ms | images +{} ({:.1f} ms) -{} upload {:.1f} MB ({:.1f} ms, {:.1f} MB unswizzled on "

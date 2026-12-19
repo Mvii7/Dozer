@@ -452,6 +452,12 @@ public:
     /// EDEN_NX2_EARLY_DOWNLOADS: records the early downloads due and lands those the host GPU
     /// ran (after a dispatch, at fences and frames). dispatch: EDEN_NX2_EARLY_SUBMIT may submit.
     void NoteReadBackPoint(bool dispatch = false);
+    void NoteListRead(DAddr page) {
+        NoteReadBack(page, page + Core::DEVICE_PAGESIZE, true, true);
+    }
+    [[nodiscard]] bool ListDownloadDue() const {
+        return list_download_due;
+    }
 
     /// Lands read downloads the host GPU has already finished (non-blocking).
     void WriteRunReadDownloads(
@@ -561,6 +567,13 @@ public:
 
     /// Pop asynchronous downloads
     void PopAsyncFlushes();
+    /// Pops up to `count` committed async buffer flushes in one pass under buffer_cache.mutex,
+    /// coalescing sync-serial/epoch bumps and returning whether copy-back waiters should be
+    /// notified after the caller releases buffer_cache.mutex.
+    [[nodiscard]] bool PopAsyncFlushesBatch(size_t count);
+    void NotifyCopyBackWaiters() {
+        copy_back_cv.notify_all();
+    }
     void PopAsyncBuffers();
 
     bool DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount);
@@ -1376,6 +1389,7 @@ private:
         u16 unread_writes{};    ///< Frames with GPU writes since its last read
         bool written{};         ///< A GPU write since its last read
         bool queued{};          ///< In early_pages
+        bool command_list{};
     };
     static constexpr u16 EarlyAfterReads = 2;
     /// Writes in a row without a read that stop early downloads (matches Lichii).
@@ -1384,12 +1398,13 @@ private:
     static constexpr u64 EarlyBytesPerFrame = 2ULL << 20;
     static constexpr u32 MaxPendingEarlyDownloads = 64;
     std::vector<ReadBackPage> read_back_pages; ///< Sorted by page
+    bool list_download_due{};
     std::vector<DAddr> early_pages;            ///< Written since their last early download
     u64 read_back_reads{};
     u64 early_bytes_this_frame{};
     u32 pending_early_downloads{};
     /// A read (GetFlushArea) of [begin, end): learns the pages it finds GPU writes in.
-    void NoteReadBack(DAddr begin, DAddr end, bool gpu_modified);
+    void NoteReadBack(DAddr begin, DAddr end, bool gpu_modified, bool command_list = false);
     /// A GPU write: the learned pages under it get an early download.
     void NoteReadBackWrite(DAddr device_addr, u64 size);
     [[nodiscard]] bool IsEarlyPage(DAddr page) const;
