@@ -22,6 +22,7 @@
 #include "video_core/nx2_stage_ring.h"
 #include "video_core/query_cache/fence_operations.h"
 #include "video_core/renderer_vulkan/nx2_submission_queue.h"
+#include "video_core/renderer_vulkan/vertex_input_key.h"
 
 namespace {
 using namespace VideoCommon::Nx2Stages;
@@ -240,6 +241,46 @@ void Drain(TestPipeline& pipe) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("Vertex input keys separate layout changes from buffer moves", "[video_core]") {
+    struct Registers {
+        enum : u32 { NumVertexArrays = 32, NumVertexAttributes = 32 };
+        struct Format {
+            u32 hex{};
+        };
+        struct Stream {
+            u32 stride{};
+            u32 frequency{};
+            u64 address{};
+        };
+        struct Instances {
+            u32 mask{};
+            bool IsInstancingEnabled(u32 i) const {
+                return (mask & (1U << i)) != 0;
+            }
+        } vertex_stream_instances;
+        std::array<Stream, 32> vertex_streams{};
+        std::array<Format, 32> vertex_attrib_format{};
+    } regs{};
+    const auto capture = [&] { return Vulkan::VertexInputKey::Capture(regs); };
+    auto& stream = regs.vertex_streams[31];
+    const auto initial = capture();
+    stream.address = 4096;
+    stream.frequency = 1;
+    REQUIRE(capture() == initial);
+    regs.vertex_stream_instances.mask = 1U << 31;
+    const auto instanced = capture();
+    REQUIRE(instanced != initial);
+    REQUIRE(instanced.instanced == 0x80000000U);
+    stream.frequency = 0;
+    REQUIRE(capture() != instanced);
+    stream.frequency = 1;
+    stream.stride = 4095;
+    REQUIRE(capture() != instanced);
+    stream.stride = 0;
+    regs.vertex_attrib_format[0].hex = 1;
+    REQUIRE(capture() != instanced);
+}
 
 TEST_CASE("GpuSplit: CB batches preserve order at the run limit and across other methods",
           "[video_core]") {

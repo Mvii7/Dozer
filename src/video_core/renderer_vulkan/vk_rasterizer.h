@@ -523,6 +523,8 @@ private:
     Tegra::GPU& gpu;
     Tegra::MaxwellDeviceMemoryManager& device_memory;
 
+    struct VertexInputCache;
+    std::unique_ptr<VertexInputCache> vertex_input_cache;
     const Device& device;
     MemoryAllocator& memory_allocator;
     StateTracker& state_tracker;

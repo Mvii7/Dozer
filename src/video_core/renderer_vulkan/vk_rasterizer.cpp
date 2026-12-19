@@ -26,6 +26,8 @@
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
 #include "common/assert.h"
+#include "common/cityhash.h"
+#include "video_core/renderer_vulkan/vertex_input_key.h"
 #include "shader_recompiler/exception.h"
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
@@ -411,6 +413,18 @@ void NoteDmaWrite(GPUVAddr address, u64 size) {
 }
 } // namespace Diagnostics
 } // Anonymous namespace
+
+// Owned by one device and accessed only on the scheduler worker.
+struct RasterizerVulkan::VertexInputCache {
+    struct Entry {
+        std::optional<VertexInputKey> key;
+        boost::container::static_vector<VkVertexInputBindingDescription2EXT, 32> bindings;
+        boost::container::static_vector<VkVertexInputAttributeDescription2EXT, 32> attributes;
+    };
+    std::array<Entry, 64> entries;
+    u64 lookups{};
+    u64 hits{};
+};
 
 RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra::GPU& gpu_,
                                    Tegra::MaxwellDeviceMemoryManager& device_memory_,
@@ -4827,50 +4841,66 @@ void RasterizerVulkan::UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs) 
         dirty[Dirty::VertexBinding0 + index] = false;
     }
 
-    // Capture guest state by value. Only the immutable device format table is shared.
-    scheduler.Record([dev = &device, formats = regs.vertex_attrib_format,
-                      streams = regs.vertex_streams,
-                      instances = regs.vertex_stream_instances](vk::CommandBuffer cmdbuf) {
-        boost::container::static_vector<VkVertexInputBindingDescription2EXT, 32> bindings;
-        boost::container::static_vector<VkVertexInputAttributeDescription2EXT, 32> attributes;
-
+    scheduler.Record([this, key = VertexInputKey::Capture(regs)](vk::CommandBuffer cmdbuf) {
+        if (!vertex_input_cache) {
+            vertex_input_cache = std::make_unique<VertexInputCache>();
+        }
+        auto& entries = vertex_input_cache->entries;
+        const auto hash = Common::CityHash64(reinterpret_cast<const char*>(&key), sizeof(key));
+        auto& entry = entries[hash % entries.size()];
+        const bool hit = entry.key && *entry.key == key;
+        if (VideoCommon::Nx2Profile::Enabled()) {
+            ++vertex_input_cache->lookups;
+            vertex_input_cache->hits += hit;
+            if ((vertex_input_cache->lookups & 0xffff) == 0) {
+                LOG_INFO(Render_Vulkan, "GPURender vertex input: {} hits in {} layouts",
+                         vertex_input_cache->hits, vertex_input_cache->lookups);
+            }
+        }
+        if (hit) {
+            cmdbuf.SetVertexInputEXT(entry.bindings, entry.attributes);
+            return;
+        }
+        entry.bindings.clear();
+        entry.attributes.clear();
         const u32 max_attributes =
             static_cast<u32>(std::min<size_t>(Maxwell::NumVertexAttributes,
-                                              dev->GetMaxVertexInputAttributes()));
+                                              device.GetMaxVertexInputAttributes()));
         const u32 max_bindings =
             static_cast<u32>(std::min<size_t>(Maxwell::NumVertexArrays,
-                                              dev->GetMaxVertexInputBindings()));
+                                              device.GetMaxVertexInputBindings()));
 
         for (u32 index = 0; index < max_attributes; ++index) {
-            const Maxwell::VertexAttribute attribute{formats[index]};
+            Maxwell::VertexAttribute attribute{};
+            attribute.hex = key.formats[index];
             const u32 binding{attribute.buffer};
             if (attribute.constant || binding >= max_bindings) {
                 continue;
             }
-            attributes.push_back({
+            entry.attributes.push_back({
                 .sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_ATTRIBUTE_DESCRIPTION_2_EXT,
                 .pNext = nullptr,
                 .location = index,
                 .binding = binding,
-                .format = MaxwellToVK::VertexFormat(*dev, attribute.type, attribute.size),
+                .format = MaxwellToVK::VertexFormat(device, attribute.type, attribute.size),
                 .offset = attribute.offset,
             });
         }
 
         for (u32 binding = 0; binding < max_bindings; ++binding) {
-            const auto& input_binding{streams[binding]};
-            const bool is_instanced{instances.IsInstancingEnabled(binding)};
-            bindings.push_back({
+            const bool is_instanced{(key.instanced & (1U << binding)) != 0};
+            entry.bindings.push_back({
                 .sType = VK_STRUCTURE_TYPE_VERTEX_INPUT_BINDING_DESCRIPTION_2_EXT,
                 .pNext = nullptr,
                 .binding = binding,
-                .stride = input_binding.stride,
+                .stride = key.strides[binding],
                 .inputRate = is_instanced ? VK_VERTEX_INPUT_RATE_INSTANCE : VK_VERTEX_INPUT_RATE_VERTEX,
-                .divisor = is_instanced ? input_binding.frequency : 1,
+                .divisor = key.divisors[binding],
             });
         }
 
-        cmdbuf.SetVertexInputEXT(bindings, attributes);
+        entry.key = key;
+        cmdbuf.SetVertexInputEXT(entry.bindings, entry.attributes);
     });
 }
 
