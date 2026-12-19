@@ -30,21 +30,6 @@
 
 namespace VideoCommon::GPUThread {
 
-namespace {
-
-// Tells a CPU thread waiting in PushCommand that its command ran.
-void SignalCommand(SynchState& state, u64 fence, bool block) {
-    state.signaled_fence.store(fence);
-    if (block) {
-        // We have to lock the write_lock to ensure that the condition_variable wait not get a
-        // race between the check and the lock itself.
-        std::scoped_lock lk{state.write_lock};
-        state.cv.notify_all();
-    }
-}
-
-} // Anonymous namespace
-
 ThreadManager::ThreadManager(Core::System& system_)
     : system{system_}
 {}
@@ -190,7 +175,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
             last_progress = std::chrono::steady_clock::now();
             if (split.Active()) {
                 // Only command lists are parsed here; everything else runs on the back thread
-                // in order, and so does the signal that the command ran.
+                // in order, including completion signals for blocking commands.
                 auto* const rasterizer_ptr = renderer.ReadRasterizer();
                 namespace Diag = VideoCommon::Nx2FrontDiag;
                 const bool diag = Diag::Tracking();
@@ -234,9 +219,11 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                 } else {
                     ASSERT(false);
                 }
-                split.Defer([state_ptr = &state, fence = next.fence, block = next.block] {
-                    SignalCommand(*state_ptr, fence, block);
-                });
+                if (next.block) {
+                    split.Defer([completion = &state.completion, fence = next.fence] {
+                        completion->Signal(fence);
+                    });
+                }
                 split.Publish();
                 continue;
             }
@@ -264,7 +251,9 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
             } else {
                 ASSERT(false);
             }
-            SignalCommand(state, next.fence, next.block);
+            if (next.block) {
+                state.completion.Signal(next.fence);
+            }
         }
     });
 }
@@ -328,17 +317,16 @@ u64 ThreadManager::PushCommand(CommandData&& command_data, bool block, bool is_a
         block = true;
     }
 
-    std::unique_lock lk(state.write_lock);
-    const u64 fence{++state.last_fence};
-    state.queue.EmplaceWait(std::move(command_data), fence, block);
-    Tegra::Nx2PendingWake::Get().Notify();
-
-    if (block) {
-        state.cv.wait(lk, thread.get_stop_token(), [this, fence] {
-            return fence <= state.signaled_fence.load(std::memory_order_relaxed);
-        });
+    u64 fence;
+    {
+        std::scoped_lock lock{state.write_lock};
+        fence = ++state.last_fence;
+        state.queue.EmplaceWait(std::move(command_data), fence, block);
+        Tegra::Nx2PendingWake::Get().Notify();
     }
-
+    if (block) {
+        state.completion.Wait(fence, thread.get_stop_token());
+    }
     return fence;
 }
 

@@ -6,6 +6,9 @@
 
 #include "common/display_hdr.h"
 #include "common/settings.h"
+#include "common/nx2_slow_frame.h"
+#include "common/logging.h"
+#include "common/scope_exit.h"
 #include "common/thread.h"
 #include "core/frontend/emu_window.h"
 #include "core/perf_stats.h"
@@ -187,6 +190,9 @@ Frame* PresentManager::GetRenderFrame() {
     // Take the frame from the queue
     Frame* frame = free_queue.front();
     free_queue.pop_front();
+    // This frame is exclusively ours until ReturnFrame. Other frames can retire
+    // while we wait for this fence.
+    lock.unlock();
 
     // Wait for the presentation to be finished so all frame resources are free
     frame->present_done.Wait();
@@ -427,9 +433,18 @@ void PresentManager::UpdateHdrMetadata() {
 }
 
 // Returns false after discarding a deferred or incompatible frame; creation exceptions propagate.
-bool PresentManager::RecreateSwapchain(Frame* frame) {
-    if (swapchain.Create(*surface, frame->width, frame->height, frame->format,
-                         frame->color_space)) {
+bool PresentManager::RecreateSwapchain(Frame* frame, const char* reason) {
+    namespace Slow = Common::Nx2SlowFrame;
+    const auto width = frame->width;
+    const auto height = frame->height;
+    const s64 start = Slow::Enabled() ? Slow::NowNs() : 0;
+    SCOPE_EXIT {
+        if (start != 0) {
+            LOG_INFO(Render_Vulkan, "Swapchain recreation ({}) {}x{} took {:.2f} ms",
+                     reason, width, height, (Slow::NowNs() - start) / 1e6);
+        }
+    };
+    if (swapchain.Create(*surface, width, height, frame->format, frame->color_space)) {
         SetImageCount();
         if (frame->color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT) {
             UpdateHdrMetadata();
@@ -512,7 +527,7 @@ void PresentManager::CopyToSwapchain(Frame* frame) {
 #ifdef __ANDROID__
                 surface = CreateSurface(instance, render_window.GetWindowInfo());
 #endif
-                if (!RecreateSwapchain(frame)) {
+                if (!RecreateSwapchain(frame, "surface lost")) {
                     return;
                 }
             }
@@ -540,12 +555,16 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
     const bool format_changed = swapchain.GetRequestedFormat() != frame->format;
     const bool color_space_changed = swapchain.GetRequestedColorSpace() != frame->color_space;
     if (is_suboptimal || size_changed || format_changed || color_space_changed) {
-        if (!RecreateSwapchain(frame)) {
+        const char* reason = size_changed ? "resize" : format_changed ? "format" :
+                             color_space_changed ? "color space" : "suboptimal/outdated";
+        if (!RecreateSwapchain(frame, reason)) {
             return;
         }
     } else if (frame->color_space == VK_COLOR_SPACE_HDR10_ST2084_EXT &&
                Common::DisplayHdrMonitor::Instance().Generation() != hdr_metadata_generation) {
-        // A new calibration or peak while HDR stays on: the game tone maps to the new peak.
+        if (Common::Nx2SlowFrame::Enabled()) {
+            LOG_INFO(Render_Vulkan, "HDR monitor generation changed without swapchain recreation");
+        }
         UpdateHdrMetadata();
     }
 
@@ -559,7 +578,7 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
     }
 
     while (swapchain.AcquireNextImage(!use_present_thread)) {
-        if (!RecreateSwapchain(frame)) {
+        if (!RecreateSwapchain(frame, "acquire")) {
             return;
         }
     }

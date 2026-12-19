@@ -18,6 +18,7 @@
 
 #include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/engines/engine_interface.h"
+#include "video_core/gpu_command_completion.h"
 #include "video_core/nx2_resident_grid.h"
 #include "video_core/nx2_stage_ring.h"
 #include "video_core/query_cache/fence_operations.h"
@@ -241,6 +242,24 @@ void Drain(TestPipeline& pipe) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("GPU command completion handles early signals and cancellation", "[video_core]") {
+    VideoCommon::GPUThread::CommandCompletion completion;
+    std::stop_source cancelled;
+    cancelled.request_stop();
+    completion.Signal(3);
+    REQUIRE(completion.Wait(3, cancelled.get_token()));
+    REQUIRE_FALSE(completion.Wait(4, cancelled.get_token()));
+
+    Watchdog watchdog{"GPU command completion"};
+    std::atomic<bool> first{};
+    std::jthread waiter{[&](std::stop_token token) { first = completion.Wait(5, token); }};
+    completion.Signal(5);
+    completion.Signal(9);
+    waiter.join();
+    REQUIRE(first.load());
+    REQUIRE(completion.Wait(9, cancelled.get_token()));
+}
 
 TEST_CASE("Vertex input keys separate layout changes from buffer moves", "[video_core]") {
     struct Registers {

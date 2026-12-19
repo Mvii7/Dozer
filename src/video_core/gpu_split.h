@@ -186,6 +186,10 @@ public:
     [[nodiscard]] u32 DiagHeldWrites() const {
         return pending_count;
     }
+    /// Published and consumed positions are safe to sample from a diagnostic thread.
+    [[nodiscard]] u64 DiagPublished() const {
+        return published.load(std::memory_order_acquire);
+    }
     [[nodiscard]] u64 DiagConsumed() const {
         return consumed.load(std::memory_order_acquire);
     }

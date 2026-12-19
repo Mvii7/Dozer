@@ -229,7 +229,20 @@ struct GPU::Impl {
 
     void WaitForSyncOperation(const u64 fence) {
         std::unique_lock lck{sync_request_mutex};
-        sync_request_cv.wait(lck, [this, fence] { return CurrentSyncRequestFence() >= fence; });
+        const auto complete = [this, fence] { return CurrentSyncRequestFence() >= fence; };
+        if (Common::Nx2SlowFrame::Enabled()) {
+            if (sync_request_cv.wait_for(lck, std::chrono::seconds{2}, complete)) {
+                return;
+            }
+            const u64 completed = CurrentSyncRequestFence();
+            const u64 requested = last_sync_fence;
+            const auto queued = sync_requests.size();
+            lck.unlock();
+            LOG_WARNING(HW_GPU, "GPU sync fence {} pending for 2 s: completed {} requested {} "
+                                "still queued {}", fence, completed, requested, queued);
+            lck.lock();
+        }
+        sync_request_cv.wait(lck, complete);
     }
 
     void WaitForIdle() {

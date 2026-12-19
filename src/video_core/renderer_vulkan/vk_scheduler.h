@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <cstddef>
@@ -399,6 +400,7 @@ private:
     void RealizeDeferredClear();
 
     void WorkerThread(std::stop_token stop_token);
+    void MonitorProgress(std::stop_token stop_token);
     void SubmitRecorded(vk::CommandBuffer cmdbuf, vk::CommandBuffer upload_cmdbuf,
                         VkSemaphore signal, VkSemaphore wait, u64 tick);
 
@@ -460,6 +462,9 @@ private:
     size_t peak_submit_depth{};
     std::unique_ptr<SubmissionQueue> submission_queue;
     std::jthread worker_thread;
+    std::atomic<u64> recorded_tick{};
+    std::atomic<u64> submitted_tick{};
+    std::jthread progress_monitor;
 
     std::chrono::steady_clock::duration frame_interval{};
     std::chrono::steady_clock::time_point start_time{};

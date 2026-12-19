@@ -83,12 +83,43 @@ Scheduler::Scheduler(const Device& device_, StateTracker& state_tracker_)
         });
     }
     worker_thread = std::jthread([this](std::stop_token token) { WorkerThread(token); });
+    if (Common::Nx2SlowFrame::Enabled()) {
+        progress_monitor = std::jthread([this](std::stop_token token) { MonitorProgress(token); });
+    }
 }
 
 Scheduler::~Scheduler() {
     worker_thread.request_stop();
     worker_thread.join();
     submission_queue.reset();
+}
+
+// A blocked thread cannot report its own wait. Sample only atomics, without taking
+// queue locks or calling into Vulkan. The cached GPU tick can lag actual completion.
+void Scheduler::MonitorProgress(std::stop_token token) {
+    Common::SetCurrentThreadName("GPUProgress");
+    const auto& split = VideoCommon::GpuSplit::Get();
+    u64 last_consumed = 0;
+    u64 last_tick = 0;
+    u32 unchanged = 0;
+    while (Common::StoppableTimedWait(token, std::chrono::seconds{1})) {
+        const u64 consumed = split.DiagConsumed();
+        const u64 issued = CurrentTick() - 1;
+        if (!split.Active() || consumed != last_consumed || issued != last_tick) {
+            last_consumed = consumed;
+            last_tick = issued;
+            unchanged = 0;
+            continue;
+        }
+        const u64 published = split.DiagPublished();
+        if (++unchanged == 2 && (issued != 0 || published != consumed)) {
+            LOG_INFO(Render_Vulkan,
+                     "GPU progress unchanged for two samples: ring consumed {}/{} words, "
+                     "ticks issued {} recorded {} submitted {} last known GPU {}",
+                     consumed, published, issued, recorded_tick.load(std::memory_order_relaxed),
+                     submitted_tick.load(std::memory_order_relaxed), master_semaphore->KnownGpuTick());
+        }
+    }
 }
 
 void Scheduler::RecordSubmissionEvent(std::function<void()> event) {
@@ -491,6 +522,9 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
         upload_cmdbuf.End();
         cmdbuf.End();
 
+        if (Common::Nx2SlowFrame::Enabled()) {
+            recorded_tick.store(signal_value, std::memory_order_relaxed);
+        }
         // These are non-owning handles. The pool recycles them only after the
         // corresponding GPU tick, which cannot complete before this submission.
         const auto submit = [this, cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
@@ -530,6 +564,9 @@ void Scheduler::SubmitRecorded(vk::CommandBuffer cmdbuf, vk::CommandBuffer uploa
     switch (const VkResult result = master_semaphore->SubmitQueue(
                 cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore, signal_value)) {
     case VK_SUCCESS:
+        if (Common::Nx2SlowFrame::Enabled()) {
+            submitted_tick.store(signal_value, std::memory_order_relaxed);
+        }
         // Log successful queue submission
         if (GPU::Logging::IsActive() &&
             Settings::values.gpu_log_vulkan_calls.GetValue()) {
