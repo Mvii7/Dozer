@@ -342,13 +342,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     }
     // A result written later is only flushed by a read that reaches the rasterizer: under
     // software read traps (reactive flushing) that needs the page armed.
-    const auto arm_read_trap = [&] {
-        if (Common::Nx2Reactive::SoftwareReadTrapsEnabled(
-                Settings::values.use_reactive_flushing.GetValue(),
-                Settings::values.cpu_backend.GetValue() == Settings::CpuBackend::Nce)) {
-            impl->device_memory.ArmSoftwareReadTraps(cpu_addr, 2 * sizeof(u64));
-        }
-    };
+    const auto arm_read_trap = [&] { ArmReadTrap(cpu_addr, 2 * sizeof(u64)); };
     if (is_fence) {
         arm_read_trap();
         VideoCore::g_signaling_query_report_fence = true;
@@ -681,6 +675,15 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
 template <typename Traits>
 void QueryCacheBase<Traits>::RequestGuestHostSync() {
     impl->rasterizer.ReleaseFences();
+}
+
+template <typename Traits>
+void QueryCacheBase<Traits>::ArmReadTrap(VAddr addr, std::size_t size) {
+    if (Common::Nx2Reactive::SoftwareReadTrapsEnabled(
+            Settings::values.use_reactive_flushing.GetValue(),
+            Settings::values.cpu_backend.GetValue() == Settings::CpuBackend::Nce)) {
+        impl->device_memory.ArmSoftwareReadTraps(addr, size);
+    }
 }
 
 } // namespace VideoCommon
