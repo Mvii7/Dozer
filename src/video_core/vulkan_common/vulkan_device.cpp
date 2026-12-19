@@ -1157,9 +1157,13 @@ bool Device::GetSuitability(bool requires_swapchain) {
     RemoveExtensionIfUnsuitable(extensions.depth_stencil_resolve,
                                 VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME);
 
+    // EDEN_NX2_NO_MESH_SHADER=1: act as if the device had no mesh shaders, so task and mesh
+    // programs take the compute fallback.
+    const char* const no_mesh_shader{std::getenv("EDEN_NX2_NO_MESH_SHADER")};
     extensions.mesh_shader =
         extensions.mesh_shader &&
-        (instance_version >= VK_API_VERSION_1_2 || extensions.spirv_1_4);
+        (instance_version >= VK_API_VERSION_1_2 || extensions.spirv_1_4) &&
+        (no_mesh_shader == nullptr || std::strtol(no_mesh_shader, nullptr, 10) == 0);
     RemoveExtensionIfUnsuitable(extensions.mesh_shader, VK_EXT_MESH_SHADER_EXTENSION_NAME);
 
     if (supported_extensions.contains(VK_KHR_ROBUSTNESS_2_EXTENSION_NAME)) {
