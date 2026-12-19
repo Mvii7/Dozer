@@ -81,6 +81,7 @@ add_library(video_core STATIC
     host1x/control.h
     host1x/gpu_device_memory_manager.cpp
     host1x/gpu_device_memory_manager.h
+    host1x/h264_packet.h
     host1x/host1x.cpp
     host1x/host1x.h
     host1x/nvdec.cpp
@@ -294,6 +295,7 @@ add_library(video_core STATIC
     texture_cache/image_info.h
     texture_cache/image_view_base.cpp
     texture_cache/image_view_base.h
+    texture_cache/physical_alias.h
     texture_cache/image_view_info.cpp
     texture_cache/image_view_info.h
     texture_cache/render_targets.h
