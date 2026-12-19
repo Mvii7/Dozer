@@ -290,6 +290,9 @@
 # waits for its fence, which is never skipped, as at fence behaviour Balanced. Off elsewhere: it
 # turns off the empty-fence skip and RX_COALESCE for every such report.
 #EDEN_NX2_QUERY_FENCE_HOLD=1
+# DMA_COPY_FINISH (test, off): a DMA copy from GPU-written memory waits for the host GPU at
+# fence behaviour Default too, as Balanced and Accurate do.
+#EDEN_NX2_DMA_COPY_FINISH=1
 #EDEN_NX2_SYNC_SETS=0
 # SYNC_REGIONS: a synchronization the sync memo cannot skip walks only the 4 MiB regions that may
 # hold CPU-written pages. =0 walks them all.
