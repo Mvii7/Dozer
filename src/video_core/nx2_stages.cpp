@@ -570,12 +570,25 @@ void PostMark(Ring ring, u64 ring1_position) {
     EndRecord(ring);
 }
 
-bool FusedRetired() {
+static bool FusedRetireEnabled() {
     static const bool enabled = [] {
         return PipelineOption(Get().fused, std::getenv("EDEN_NX2_FUSED_RETIRE"));
     }();
-    return enabled && Active() && (Forwarding() || OnStage(Stage::B)) &&
+    return enabled;
+}
+
+bool FusedRetired() {
+    return FusedRetireEnabled() && Active() && (Forwarding() || OnStage(Stage::B)) &&
            g_pipeline.FusedRetired();
+}
+
+bool TryRetiredUpload(FunctionRef op) {
+    CheckRecord(0);
+    if (!FusedRetireEnabled() || !g_pipeline.TryRetiredUpload(op)) {
+        return false;
+    }
+    Nx2Profile::Add(Counter::RetiredUploads, 1);
+    return true;
 }
 
 bool BcCaughtUp() {
@@ -802,6 +815,7 @@ void Start(Core::System& system) {
         .direct_cb = PipelineOption(config.fused, std::getenv("EDEN_NX2_FUSED_CB_DIRECT")),
         .direct_calls = PipelineOption(config.fused, std::getenv("EDEN_NX2_FUSED_CALLS")),
         .join_deltas = PipelineOption(config.fused, std::getenv("EDEN_NX2_JOIN_DELTAS")),
+        .ab_handoff = PipelineOption(config.fused, std::getenv("EDEN_NX2_AB_HANDOFF")),
     };
     g_default_owner = options.cut_c ? StageIdC : StageIdB;
     g_owner.store(g_default_owner, std::memory_order_relaxed);
@@ -849,8 +863,9 @@ void Start(Core::System& system) {
              options.fused ? (options.direct_cb ? ", FUSED_CB_DIRECT=1" : ", FUSED_CB_DIRECT=0")
                            : "");
     if (options.fused) {
-        LOG_INFO(HW_GPU, "GPU fused stages: FUSED_CALLS={}, JOIN_DELTAS={}",
-                 options.direct_calls ? 1 : 0, options.join_deltas ? 1 : 0);
+        LOG_INFO(HW_GPU, "GPU fused stages: FUSED_CALLS={}, JOIN_DELTAS={}, AB_HANDOFF={}",
+                 options.direct_calls ? 1 : 0, options.join_deltas ? 1 : 0,
+                 options.ab_handoff ? 1 : 0);
     }
     // K2 (cut c) runs B | C before T9 classifies the events that need both: a trial of the
     // plumbing, not for play or measuring. Once per process (Start runs again after a Stop).

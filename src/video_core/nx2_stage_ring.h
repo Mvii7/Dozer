@@ -547,6 +547,7 @@ struct StageOptions {
     bool direct_cb{true};
     bool direct_calls{true};
     bool join_deltas{true};
+    bool ab_handoff{true};
 };
 
 /// The switches' values (null: unset). Anything but 1, 2 or 3 leaves the stages off.
@@ -872,6 +873,12 @@ public:
                !boundary_work.load(std::memory_order_acquire) && !ParkRequested();
     }
 
+    // Between this check and the callback only B's private register state changes.
+    template <typename Op>
+    bool TryRetiredUpload(Op&& op) {
+        return options.ab_handoff && FusedRetired() && TryRunB(op);
+    }
+
     /// A cannot infer C's progress from ring 2 when the stages are split.
     [[nodiscard]] bool BcCaughtUp() const {
         return to_b && !to_c && options.mode == 1 && to_b->ring.CaughtUp();
@@ -886,15 +893,20 @@ public:
         }
         LinkB& link = *to_b;
         if (options.fused) {
-            if (handler.PendingDeltas()) {
+            // Apply the capture on B before C borrows the final batch. Overflow still
+            // uses EndB, which flushes older deltas before appending the new ones.
+            const bool borrow = options.ab_handoff && options.join_deltas;
+            if (handler.PendingDeltas() && !(borrow && TryRunB([] {}))) {
                 BeginB(RecordKind::Call, 1)[0] = reinterpret_cast<u64>(&NopThunk);
                 EndB();
             }
-            if (passed_count) {
+            if (!borrow && passed_count) {
                 FlushPassed();
             }
             a_in_join = true;
-            return AskJoin();
+            const u32 id = AskJoin(passed_count);
+            passed_count = 0;
+            return id;
         }
         const u32 id = ++link.joins;
         static_cast<void>(BeginB(RecordKind::Join, 0));

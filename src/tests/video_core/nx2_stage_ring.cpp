@@ -994,6 +994,56 @@ TEST_CASE("Fused retirement includes unpublished C records", "[video_core][fused
     REQUIRE_FALSE(pipe.FusedRetired());
 }
 
+TEST_CASE("Fused uploads respect queued readers and A joins preserve C state",
+          "[video_core][fused]") {
+    Watchdog watchdog{"AB handoff"};
+    for (const bool enabled : {false, true}) {
+        FakeHandler handler;
+        TestPipeline pipe{handler};
+        ResetGlobals(handler, pipe);
+        static u8 role;
+        role = StageIdA;
+        REQUIRE(pipe.Start(StageOptions{.mode = 1,
+                                        .cut_c = true,
+                                        .check = true,
+                                        .fused = true,
+                                        .set_role = [](u8 stage) { role = stage; },
+                                        .wake_producer = [] {},
+                                        .ab_handoff = enabled}));
+        bool uploaded = false;
+        const auto upload = [&] { uploaded = role == StageIdB; };
+        PostCallB(pipe, &SendToC, 99);
+        handler.capture.push_back(7);
+        REQUIRE_FALSE(pipe.TryRetiredUpload(upload));
+        REQUIRE_FALSE(uploaded);
+        REQUIRE(handler.capture.size() == 1);
+        pipe.PublishC();
+        while (!pipe.FusedRetired()) {
+            std::this_thread::yield();
+        }
+        REQUIRE(pipe.TryRetiredUpload(upload) == enabled);
+        REQUIRE(uploaded == enabled);
+        REQUIRE(role == StageIdA);
+        handler.capture.push_back(8);
+        const auto before = handler.wrote[StageIdC];
+        const u32 join = pipe.JoinABegin();
+        const bool ordered = handler.logs[StageIdC].deltas == std::vector<u64>{7, 8};
+        const u32 nested = pipe.JoinABegin();
+        pipe.JoinAEnd(nested);
+        pipe.JoinAEnd(join);
+        REQUIRE(ordered);
+        REQUIRE(nested == 0);
+        REQUIRE((handler.wrote[StageIdC] == before) == enabled);
+        REQUIRE(role == StageIdA);
+        PostMarkB(pipe, 42, true);
+        Drain(pipe);
+        pipe.Stop();
+        REQUIRE(handler.logs[StageIdC].deltas == handler.logs[StageIdB].deltas);
+        REQUIRE(handler.bad_sequences == 0);
+        REQUIRE(g_failures == 0);
+    }
+}
+
 TEST_CASE("Nx2StagePipeline: fused calls and join deltas respect C order and locked joins",
           "[video_core][fused]") {
     Watchdog watchdog{"fused join deltas"};

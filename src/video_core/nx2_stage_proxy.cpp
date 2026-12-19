@@ -621,6 +621,14 @@ void Nx2StageProxy::AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
                   [&] { real.AccelerateInlineToMemory(address, copy_size, memory); });
         return;
     }
+    // With no earlier C readers, B can write guest memory and queue the renderer
+    // invalidations. InlineToMemoryB still checks descriptor pools and query overlap.
+    if (copy_size != 0 && copy_size == memory.size() && TryRetiredUpload([&] {
+            OnBc("Nx2StageProxy::AccelerateInlineToMemory")
+                .AccelerateInlineToMemory(address, copy_size, memory);
+        })) {
+        return;
+    }
     PostInline(address, copy_size, memory);
 }
 

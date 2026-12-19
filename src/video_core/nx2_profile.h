@@ -529,6 +529,7 @@ enum class Counter : u32 {
     JoinsAOther,
     JoinCandidates,        ///< Ring 1 entries with an executable method of an engine but Maxwell3D
     JoinCandidatesCompute, ///< Of JoinCandidates: KeplerCompute's
+    RetiredUploads,        ///< Inline writes routed to B after C caught up
     JoinsB,                ///< Joins from B (cut c)
     Parks,                 ///< B parked for C (ParkB, cut c)
     RingBytesB,            ///< Bytes written to ring 2 (A to B)
@@ -1008,7 +1009,8 @@ inline void Report(const char* thread_name = "GPU thread") {
             "{:.0f}, condition {:.0f}, upload {:.0f}, tagged {:.0f}, other {:.0f}; candidates "
             "{:.0f}, compute {:.0f}), joins from B {:.0f}, parks {:.0f}, ring KiB B {:.0f} C "
             "{:.0f}, delta words {:.0f}, side states {:.0f}, pass-through words {:.0f}, compute "
-            "words {:.0f}, light repairs state {:.0f} textures {:.0f}, geometry replays {:.0f}",
+            "words {:.0f}, light repairs state {:.0f} textures {:.0f}, geometry replays {:.0f}, "
+            "retired uploads {:.0f}",
             counter(Counter::JoinsA), counter(Counter::JoinsAEngine),
             counter(Counter::JoinsAChannel), counter(Counter::JoinsAValue),
             counter(Counter::JoinsAFlush), counter(Counter::JoinsACondition),
@@ -1020,7 +1022,7 @@ inline void Report(const char* thread_name = "GPU thread") {
             counter(Counter::SideStates), counter(Counter::PassThrough),
             counter(Counter::StageComputeWords),
             counter(Counter::LightRepairsState), counter(Counter::LightRepairsTexture),
-            counter(Counter::GeometryReplays));
+            counter(Counter::GeometryReplays), counter(Counter::RetiredUploads));
     }
     if (any(Counter::HazardPages, Counter::VerifyMismatches)) {
         line += fmt::format(" | stage check: violations {:.0f}, unproxied {:.0f}, hazards pages "
