@@ -479,11 +479,13 @@ const Config& Get() {
             std::getenv("EDEN_NX2_STAGE_CHECK"), std::getenv("EDEN_NX2_BACK_STAGES_EVERY"));
         const char* buffers = std::getenv("EDEN_NX2_STAGE_A_BUFFERS");
         const bool fused = UseFusedBuffers(options.mode, buffers);
+        const bool cut_c = UseCacheRing(fused, options.cut_c, std::getenv("EDEN_NX2_AB_CACHES"));
         return Config{
             .mode = options.mode,
             .cut_a = options.mode != 0 && !fused,
-            .cut_c = UseCacheRing(fused, options.cut_c, std::getenv("EDEN_NX2_AB_CACHES")),
+            .cut_c = cut_c,
             .fused = fused,
+            .direct_ab = UseDirectAB(fused, cut_c, std::getenv("EDEN_NX2_AB_DIRECT")),
             .check = options.check,
             .verify_every = options.verify_every,
         };
@@ -579,7 +581,7 @@ static bool FusedRetireEnabled() {
 
 bool FusedRetired() {
     return FusedRetireEnabled() && Active() && (Forwarding() || OnStage(Stage::B)) &&
-           g_pipeline.FusedRetired();
+           (Get().direct_ab || g_pipeline.FusedRetired());
 }
 
 bool TryRetiredUpload(FunctionRef op) {
@@ -853,6 +855,14 @@ void Start(Core::System& system) {
     if ((options.cut_c || config.Unified()) && g_hook_begin != nullptr) {
         g_hook_begin(g_hook_context);
     }
+    if (config.direct_ab) {
+        // Keep owner checks, CPU placement and grid reset above. A primary channel
+        // stays bound to the real rasterizer throughout its lifetime.
+        Detail::g_active.store(true, std::memory_order_seq_cst);
+        LOG_INFO(HW_GPU, "GPU back stages: direct AB (primary engines, all caches) | GPURender | "
+                         "VulkanSubmit (AB_DIRECT=1, STAGE_CHECK={})", config.check);
+        return;
+    }
     g_pipeline.Start(options);
     // =1 and =2 only (K1): =3 runs the primaries on BC as the unstaged back did, with no proxy
     // and no staged channel (a staged channel's hooks would send records from BC to its own ring).
@@ -902,13 +912,14 @@ void Stop() {
     }
     // A stopped (GpuSplit::Stop joined it): B and C stop at their next record boundary, with
     // nothing left after a drain, and at shutdown without running what they hold.
-    g_pipeline.Stop();
-    if (g_pipeline.Options().cut_c && g_hook_end != nullptr) {
-        g_hook_end(g_hook_context);
-    }
-    if (Get().mode != 3) {
-        // As Start: only what it installed (K1).
-        UninstallProxy(*g_system);
+    if (!Get().direct_ab) {
+        g_pipeline.Stop();
+        if (g_pipeline.Options().cut_c && g_hook_end != nullptr) {
+            g_hook_end(g_hook_context);
+        }
+        if (Get().mode != 3) {
+            UninstallProxy(*g_system);
+        }
     }
     Capture().Reset();
     g_handler.targets = {};

@@ -356,7 +356,7 @@ Maxwell3D::Maxwell3D(MemoryManager& memory_manager_)
         method_run_count = 16;
     }
     // Back stages: A runs the executable methods and sends what they do (nx2_stage_api.h).
-    stage_methods_on_a = true;
+    stage_maxwell = this;
 }
 
 Maxwell3D::~Maxwell3D() = default;
@@ -861,6 +861,7 @@ void Maxwell3D::TraceFirstMethodWrite(u32 method, u32 argument) {
     }
 }
 
+template <bool Executable>
 MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 method,
                                                       u32 method_argument, bool is_last_call) {
     // It is an error to write to a register other than the current macro's ARG register before
@@ -900,7 +901,7 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 
     // million 3D register writes a second, ~60% of them same-value, most from macro replays.
     // Methods with side effects (execution_mask: draws, clears, constant buffer data and
     // binds, semaphores, ...) always run. EDEN_NX2_SKIP_SAME=0 turns it off.
-    if (!execution_mask[method]) {
+    if (!Executable && !execution_mask[method]) {
         // ProcessMethodCall (and the draw manager behind it) acts only on executable methods.
         if (!SkipSameValueWrites() || regs.reg_array[method] != argument) {
             ProcessDirtyRegisters(method, argument);
@@ -913,6 +914,10 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 
 
 void Maxwell3D::CallMethod(Core::System& system, u32 method, u32 method_argument, bool is_last_call) {
     CallMethodImpl(system, method, method_argument, is_last_call);
+}
+
+void Maxwell3D::CallExecutable(Core::System& system, u32 method, u32 argument, bool is_last) {
+    CallMethodImpl<true>(system, method, argument, is_last);
 }
 
 void Maxwell3D::CallMethodBatch(Core::System& system, const u64* writes, u32 count) {
@@ -1132,7 +1137,8 @@ bool CondPostEnabled() {
 } // namespace
 
 void Maxwell3D::ProcessQueryCondition() {
-    if (stage_capture && VideoCommon::Nx2Stages::Forwarding()) {
+    const bool forwarding = stage_capture && VideoCommon::Nx2Stages::Forwarding();
+    if (forwarding || VideoCommon::Nx2Stages::OnDirectAB()) {
         if (CondPostEnabled()) {
             using Override = Regs::RenderEnable::Override;
             using Mode = Regs::RenderEnable::Mode;
@@ -1152,7 +1158,9 @@ void Maxwell3D::ProcessQueryCondition() {
                 return;
             }
         }
-        return StageQueryCondition();
+        if (forwarding) {
+            return StageQueryCondition();
+        }
     }
     if (rasterizer->AccelerateConditionalRendering()) {
         execute_on = true;
@@ -2907,7 +2915,8 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
         }
         load_words();
     };
-    if (stage_capture && Stages::Forwarding()) {
+    const bool direct_ab = Stages::OnDirectAB();
+    if (direct_ab || (stage_capture && Stages::Forwarding())) {
         static const int stage_read = [] {
             const char* value = std::getenv("EDEN_NX2_STAGE_A_READ");
             if (!value && Stages::Get().fused) {
@@ -2926,7 +2935,8 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
                 const auto device = memory_manager.GpuToCpuAddress(address);
                 const bool mapped =
                     device && memory_manager.MaxContinuousRange(address, bytes) == bytes;
-                const bool held = mapped && fused && Stages::GpuPages().Holds(*device, bytes);
+                const bool held = mapped && fused && !direct_ab &&
+                                  Stages::GpuPages().Holds(*device, bytes);
                 const bool retired = held && Stages::FusedRetired();
                 clean = mapped && (!held || retired) &&
                         rasterizer->BufferDefinitelyClean(*device, bytes);
@@ -2951,7 +2961,11 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
             constexpr auto reason = Stages::JoinReason::Condition;
             const auto& wait = Profile::t_data.join_wait_ns[static_cast<size_t>(reason)];
             const u64 before = profile ? wait : 0;
-            Stages::JoinFromA(reason, read);
+            if (direct_ab) {
+                read();
+            } else {
+                Stages::JoinFromA(reason, read);
+            }
             if (profile) {
                 stats.dirty += gpu_dirty;
                 (gpu_dirty ? stats.dirty_wait_ns : stats.clean_wait_ns) += wait - before;

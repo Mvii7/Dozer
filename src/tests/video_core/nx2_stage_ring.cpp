@@ -17,10 +17,12 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "video_core/buffer_cache/nx2_list_predictions.h"
+#include "video_core/engines/engine_interface.h"
 #include "video_core/nx2_resident_grid.h"
 #include "video_core/nx2_stage_ring.h"
 #include "video_core/query_cache/fence_operations.h"
 #include "video_core/renderer_vulkan/nx2_submission_queue.h"
+#include "video_core/renderer_vulkan/vertex_input_key.h"
 
 namespace {
 using namespace VideoCommon::Nx2Stages;
@@ -239,6 +241,83 @@ void Drain(TestPipeline& pipe) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("Vertex input keys separate layout changes from buffer moves", "[video_core]") {
+    struct Registers {
+        enum : u32 { NumVertexArrays = 32, NumVertexAttributes = 32 };
+        struct Format {
+            u32 hex{};
+        };
+        struct Stream {
+            u32 stride{};
+            u32 frequency{};
+            u64 address{};
+        };
+        struct Instances {
+            u32 mask{};
+            bool IsInstancingEnabled(u32 i) const {
+                return (mask & (1U << i)) != 0;
+            }
+        } vertex_stream_instances;
+        std::array<Stream, 32> vertex_streams{};
+        std::array<Format, 32> vertex_attrib_format{};
+    } regs{};
+    const auto capture = [&] { return Vulkan::VertexInputKey::Capture(regs); };
+    auto& stream = regs.vertex_streams[31];
+    const auto initial = capture();
+    stream.address = 4096;
+    stream.frequency = 1;
+    REQUIRE(capture() == initial);
+    regs.vertex_stream_instances.mask = 1U << 31;
+    const auto instanced = capture();
+    REQUIRE(instanced != initial);
+    REQUIRE(instanced.instanced == 0x80000000U);
+    stream.frequency = 0;
+    REQUIRE(capture() != instanced);
+    stream.frequency = 1;
+    stream.stride = 4095;
+    REQUIRE(capture() != instanced);
+    stream.stride = 0;
+    regs.vertex_attrib_format[0].hex = 1;
+    REQUIRE(capture() != instanced);
+}
+
+TEST_CASE("GpuSplit: CB batches preserve order at the run limit and across other methods",
+          "[video_core]") {
+    struct Engine final : Tegra::Engines::EngineInterface {
+        using EngineInterface::ForEachBatchWrite;
+        void CallMethod(Core::System&, u32, u32, bool) override {}
+        void CallMultiMethod(Core::System&, u32, const u32*, u32, u32) override {}
+    } engine;
+    engine.method_run_begin = 100;
+    engine.method_run_count = 16;
+    std::array<u64, 69> words{};
+    for (u32 i = 0; i < words.size(); ++i) {
+        words[i] = (u64{i} << 32) | (i == 66 ? 116 : 100 + i % 16);
+    }
+    std::vector<u32> lengths;
+    u32 seen = 0;
+    const auto check = [&](u32 method, u32 value) {
+        REQUIRE(value == seen);
+        REQUIRE(method == (words[seen] & 0xffff));
+        ++seen;
+    };
+    engine.ForEachBatchWrite(
+        words.data(), static_cast<u32>(words.size()),
+        [&](u32 method, u32 value) {
+            lengths.push_back(1);
+            check(method, value);
+        },
+        [&](const u32* methods, const u32* values, u32 count) {
+            lengths.push_back(count);
+            for (u32 i = 0; i < count; ++i) {
+                check(methods[i], values[i]);
+            }
+        });
+    REQUIRE(seen == words.size());
+    const std::vector<u32> expected{64, 2, 1, 2};
+    REQUIRE(lengths == expected);
+}
 
 TEST_CASE("Nx2StageRing: a record header keeps its fields apart", "[video_core]") {
     const u64 header = MakeHeader(RecordKind::Forward, 0xabcd, 0xd5b, 0xfedc, 0x5);
@@ -673,6 +752,29 @@ TEST_CASE("Fused pipeline defaults respect stage modes and environment overrides
     REQUIRE_FALSE(PipelineOption(true, "0"));
     REQUIRE_FALSE(PipelineOption(false, nullptr));
     REQUIRE(PipelineOption(false, "1"));
+}
+
+TEST_CASE("Direct AB requires a single cache owner and retains dispatch prefetch",
+          "[video_core][fused]") {
+    using namespace VideoCommon::Nx2Stages;
+    const auto direct = [](u8 mode, const char* buffers, const char* caches, const char* executor) {
+        const bool fused = UseFusedBuffers(mode, buffers);
+        return UseDirectAB(fused, UseCacheRing(fused, false, caches), executor);
+    };
+    REQUIRE(direct(1, nullptr, nullptr, nullptr));
+    REQUIRE_FALSE(direct(1, nullptr, nullptr, "0"));
+    REQUIRE_FALSE(direct(1, nullptr, "0", "1"));
+    REQUIRE_FALSE(direct(1, "0", "1", "1"));
+    for (const auto mode : {0, 2, 3}) {
+        REQUIRE_FALSE(direct(static_cast<u8>(mode), "1", "1", "1"));
+    }
+
+    REQUIRE(CanPrefetchDispatch(true, false, true, false));
+    REQUIRE(CanPrefetchDispatch(true, true, false, false));
+    REQUIRE_FALSE(CanPrefetchDispatch(true, false, false, false));
+    REQUIRE_FALSE(CanPrefetchDispatch(true, false, true, true));
+    REQUIRE_FALSE(CanPrefetchDispatch(true, true, false, true));
+    REQUIRE_FALSE(CanPrefetchDispatch(false, true, false, false));
 }
 
 TEST_CASE("Only independent no-op macro paths can leave unused grid arguments",

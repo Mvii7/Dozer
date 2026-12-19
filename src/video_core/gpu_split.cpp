@@ -23,6 +23,7 @@
 #include "core/core.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/engines/kepler_compute.h"
+#include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu_split.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_back_cpu.h"
@@ -465,48 +466,52 @@ size_t GpuSplit::ExecuteIn(const u64* entry, u64 published_left) {
         const u32 method = static_cast<u32>((head >> 8) & 0xffff);
         const u32 argument = static_cast<u32>(head >> 32);
         auto* const engine = engine_slot;
-        if ((head & Direct) != 0) {
-            Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
-            engine->ConsumeSink(*system);
-            // Macro writes to the engine's run methods (Maxwell3D: constant buffer data) that
-            // follow each other go to it together: published, before the ring's end, one word
-            // each (no segment).
-            using Tegra::Engines::EngineInterface;
-            if (method - engine->method_run_begin < engine->method_run_count && published_left > 1) {
-                const size_t to_end = RingWords - static_cast<size_t>(entry - ring.get());
-                const size_t limit = static_cast<size_t>(std::min<u64>(
-                    std::min<u64>(published_left, to_end), EngineInterface::MaxMethodRun));
-                u32 methods[EngineInterface::MaxMethodRun];
-                u32 arguments[EngineInterface::MaxMethodRun];
-                methods[0] = method;
-                arguments[0] = argument;
-                size_t count = 1;
-                for (; count < limit; ++count) {
-                    const u64 next = entry[count];
-                    const u32 next_method = static_cast<u32>((next >> 8) & 0xffff);
-                    if (static_cast<Kind>(next & 0xf) != Kind::Method ||
-                        (next & (Direct | HasSegment)) != Direct ||
-                        next_method - engine->method_run_begin >= engine->method_run_count) {
-                        break;
-                    }
-                    methods[count] = next_method;
-                    arguments[count] = static_cast<u32>(next >> 32);
-                }
-                if (count > 1) {
-                    engine->CallMethodRun(*system, methods, arguments, static_cast<u32>(count));
-                    return count;
-                }
-            }
-            engine->CallMethod(*system, method, argument, true);
-        } else if (!engine->execution_mask[method]) {
+        const bool direct = (head & Direct) != 0;
+        if (!direct && !engine->execution_mask[method]) {
             engine->method_sink.emplace_back(method, argument);
-        } else {
-            Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
-            engine->ConsumeSink(*system);
-            if ((head & HasSegment) != 0) {
-                engine->current_dma_segment = entry[1];
+            return (head & HasSegment) != 0 ? 2 : 1;
+        }
+        Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
+        engine->ConsumeSink(*system);
+        auto* const maxwell = engine->stage_maxwell;
+        using Tegra::Engines::EngineInterface;
+        if ((head & HasSegment) != 0) {
+            engine->current_dma_segment = entry[1];
+        } else if (method - engine->method_run_begin < engine->method_run_count &&
+                   published_left > 1 && (direct || (maxwell && maxwell->CanBatchDmaWords()))) {
+            const size_t to_end = RingWords - static_cast<size_t>(entry - ring.get());
+            const size_t limit = static_cast<size_t>(std::min<u64>(
+                std::min<u64>(published_left, to_end), EngineInterface::MaxMethodRun));
+            u32 methods[EngineInterface::MaxMethodRun];
+            u32 arguments[EngineInterface::MaxMethodRun];
+            methods[0] = method;
+            arguments[0] = argument;
+            // CB data ignores IsLast. Keep individual pending counts for write history.
+            const bool allow_dma = maxwell && maxwell->CanBatchDmaWords();
+            size_t count = 1;
+            for (; count < limit; ++count) {
+                const u64 next = entry[count];
+                const u32 next_method = static_cast<u32>((next >> 8) & 0xffff);
+                if (static_cast<Kind>(next & 0xf) != Kind::Method ||
+                    (next & HasSegment) != 0 || (!allow_dma && !(next & Direct)) ||
+                    next_method - engine->method_run_begin >= engine->method_run_count) {
+                    break;
+                }
+                methods[count] = next_method;
+                arguments[count] = static_cast<u32>(next >> 32);
             }
-            engine->CallMethod(*system, method, argument, (head & IsLast) != 0);
+            if (count > 1) {
+                engine->CallMethodRun(*system, methods, arguments, static_cast<u32>(count));
+                return count;
+            }
+        }
+        const bool last = direct || (head & IsLast) != 0;
+        if (maxwell && !direct) {
+            maxwell->CallExecutable(*system, method, argument, last);
+        } else if (maxwell) {
+            maxwell->CallMethod(*system, method, argument, last);
+        } else {
+            engine->CallMethod(*system, method, argument, last);
         }
         return (head & HasSegment) != 0 ? 2 : 1;
     }
@@ -577,9 +582,14 @@ size_t GpuSplit::ExecuteIn(const u64* entry, u64 published_left) {
 }
 
 void GpuSplit::BackLoop(std::stop_token stop_token) {
-    if (Nx2Stages::Active()) {
+    const bool direct_ab = Nx2Stages::Active() && Nx2Stages::Get().direct_ab;
+    if (Nx2Stages::Active() && !direct_ab) {
         RunStagedBack(stop_token);
         return;
+    }
+    if (direct_ab) {
+        // All ring-1 targets now execute in stream order on the cache owner.
+        Nx2Stages::Detail::t_stage = static_cast<u8>(Nx2Stages::Stage::B);
     }
     Common::SetCurrentThreadName("GPUBack");
     Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
@@ -618,7 +628,11 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
             }
         }
         u64 last_store = read_position;
-        g_back_busy.store(true, std::memory_order_relaxed);
+        if (direct_ab) {
+            Nx2Stages::Detail::SetUnifiedBusy(true);
+        } else {
+            g_back_busy.store(true, std::memory_order_relaxed);
+        }
         Nx2BackCpu::NoteBack();
         while (read_position != available) {
             const size_t index = read_position & RingMask;
@@ -631,7 +645,11 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 Nx2BackCpu::NoteBack();
             }
         }
-        g_back_busy.store(false, std::memory_order_release);
+        if (direct_ab) {
+            Nx2Stages::Detail::SetUnifiedBusy(false);
+        } else {
+            g_back_busy.store(false, std::memory_order_release);
+        }
         consumed.store(read_position, std::memory_order_release);
         if (busy_clock) {
             // EDEN_NX2_GPU_BUSY_CLOCK: caught up while the front waits for a command?
@@ -712,7 +730,7 @@ bool GpuSplit::StagedJoinStarts(const u64* entry, Nx2Stages::JoinReason& reason)
         return false;
     }
     const auto& engine = *back_engine;
-    if (engine.stage_methods_on_a || !EntryExecutes(engine, head, entry, kind == Kind::Batch)) {
+    if (engine.stage_maxwell || !EntryExecutes(engine, head, entry, kind == Kind::Batch)) {
         // Maxwell3D's methods run on A (they send what they do); state writes of the other
         // engines too (method sink, registers).
         return false;
@@ -744,7 +762,7 @@ bool GpuSplit::StagedJoinContinues(const u64* entry) const {
         return true;
     case Kind::Engine:
         return !reinterpret_cast<const Tegra::Engines::EngineInterface*>(entry[1])
-                    ->stage_methods_on_a;
+                    ->stage_maxwell;
     case Kind::Call:
         return CallTarget(head) == DeferTarget::Join ||
                (CallTarget(head) == DeferTarget::ReleaseTiming && Nx2Stages::Get().fused);
@@ -752,7 +770,7 @@ bool GpuSplit::StagedJoinContinues(const u64* entry) const {
     case Kind::Multi:
     case Kind::Batch: {
         const auto& engine = *back_engine;
-        if (engine.stage_methods_on_a) {
+        if (engine.stage_maxwell) {
             return false;
         }
         if (EntryExecutes(engine, head, entry, static_cast<Kind>(head & 0xf) == Kind::Batch)) {
@@ -766,130 +784,22 @@ bool GpuSplit::StagedJoinContinues(const u64* entry) const {
 
 size_t GpuSplit::ExecuteStagedA(const u64* entry, u64 published_left) {
     const u64 head = entry[0];
-    switch (static_cast<Kind>(head & 0xf)) {
-    case Kind::Wrap:
-        return 0;
-    case Kind::Engine:
-        back_engine = reinterpret_cast<Tegra::Engines::EngineInterface*>(entry[1]);
-        return 2;
-    case Kind::Method: {
-        const u32 method = static_cast<u32>((head >> 8) & 0xffff);
-        const u32 argument = static_cast<u32>(head >> 32);
-        auto* const engine = back_engine;
-        if ((head & Direct) != 0) {
-            Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
-            engine->ConsumeSink(*system);
-            // Macro writes to the engine's run methods (Maxwell3D: constant buffer data) that
-            // follow each other go to it together: published, before the ring's end, one word
-            // each (no segment).
-            using Tegra::Engines::EngineInterface;
-            if (method - engine->method_run_begin < engine->method_run_count && published_left > 1) {
-                const size_t to_end = RingWords - static_cast<size_t>(entry - ring.get());
-                const size_t limit = static_cast<size_t>(std::min<u64>(
-                    std::min<u64>(published_left, to_end), EngineInterface::MaxMethodRun));
-                u32 methods[EngineInterface::MaxMethodRun];
-                u32 arguments[EngineInterface::MaxMethodRun];
-                methods[0] = method;
-                arguments[0] = argument;
-                size_t count = 1;
-                for (; count < limit; ++count) {
-                    const u64 next = entry[count];
-                    const u32 next_method = static_cast<u32>((next >> 8) & 0xffff);
-                    if (static_cast<Kind>(next & 0xf) != Kind::Method ||
-                        (next & (Direct | HasSegment)) != Direct ||
-                        next_method - engine->method_run_begin >= engine->method_run_count) {
-                        break;
-                    }
-                    methods[count] = next_method;
-                    arguments[count] = static_cast<u32>(next >> 32);
-                }
-                if (count > 1) {
-                    engine->CallMethodRun(*system, methods, arguments, static_cast<u32>(count));
-                    return count;
-                }
-            }
-            engine->CallMethod(*system, method, argument, true);
-        } else if (!engine->execution_mask[method]) {
-            engine->method_sink.emplace_back(method, argument);
-        } else {
-            Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
-            engine->ConsumeSink(*system);
-            if ((head & HasSegment) != 0) {
-                engine->current_dma_segment = entry[1];
-            }
-            engine->CallMethod(*system, method, argument, (head & IsLast) != 0);
-        }
-        return (head & HasSegment) != 0 ? 2 : 1;
+    if (static_cast<Kind>(head & 0xf) != Kind::Call) {
+        return Execute(entry, published_left);
     }
-    case Kind::Multi: {
-        const u32 method = static_cast<u32>((head >> 8) & 0xffff);
-        const u32 amount = static_cast<u32>(head >> 32);
-        const size_t data = (head & HasSegment) != 0 ? 3 : 2;
-        auto* const engine = back_engine;
-        Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
-        engine->ConsumeSink(*system);
-        if ((head & HasSegment) != 0) {
-            engine->current_dma_segment = entry[2];
-        }
-        engine->CallMultiMethod(*system, method, reinterpret_cast<const u32*>(entry + data),
-                                amount, static_cast<u32>(entry[1]));
-        return data + (amount + 1) / 2;
+    const size_t payload = static_cast<size_t>((head >> 8) & 0xffffff);
+    const auto thunk = reinterpret_cast<void (*)(const u64*)>(entry[1]);
+    const DeferTarget target = CallTarget(head);
+    if (target == DeferTarget::OnA || Nx2Stages::InJoin()) {
+        // Register and draw manager work (or anything while the stages are parked).
+        thunk(entry + 2);
+    } else if (target == DeferTarget::Join) {
+        Nx2Stages::JoinFromA(Nx2Stages::JoinReason::Tagged, [&] { thunk(entry + 2); });
+    } else {
+        // Owner: the stage owning the caches runs it, in the stream's order (D2).
+        Nx2Stages::Forward(Nx2Stages::Ring::ToB, thunk, entry + 2, static_cast<u32>(payload));
     }
-    case Kind::Batch: {
-        // EDEN_NX2_WRITE_BATCH: as Execute.
-        const u32 count = static_cast<u32>(head >> 32);
-        const u64* const writes = entry + 1;
-        auto* const engine = back_engine;
-        Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
-        engine->ConsumeSink(*system);
-        if (batch_direct) {
-            engine->CallMethodBatch(*system, writes, count);
-            return 1 + size_t{count};
-        }
-        using Tegra::Engines::EngineInterface;
-        for (u32 i = 0; i < count;) {
-            const u32 method = static_cast<u32>(writes[i] & 0xffff);
-            const u32 argument = static_cast<u32>(writes[i] >> 32);
-            if (method - engine->method_run_begin < engine->method_run_count) {
-                u32 methods[EngineInterface::MaxMethodRun];
-                u32 arguments[EngineInterface::MaxMethodRun];
-                u32 run = 0;
-                for (; run < EngineInterface::MaxMethodRun && i + run < count; ++run) {
-                    const u32 next = static_cast<u32>(writes[i + run] & 0xffff);
-                    if (next - engine->method_run_begin >= engine->method_run_count) {
-                        break;
-                    }
-                    methods[run] = next;
-                    arguments[run] = static_cast<u32>(writes[i + run] >> 32);
-                }
-                if (run > 1) {
-                    engine->CallMethodRun(*system, methods, arguments, run);
-                    i += run;
-                    continue;
-                }
-            }
-            engine->CallMethod(*system, method, argument, true);
-            ++i;
-        }
-        return 1 + size_t{count};
-    }
-    case Kind::Call: {
-        const size_t payload = static_cast<size_t>((head >> 8) & 0xffffff);
-        const auto thunk = reinterpret_cast<void (*)(const u64*)>(entry[1]);
-        const DeferTarget target = CallTarget(head);
-        if (target == DeferTarget::OnA || Nx2Stages::InJoin()) {
-            // Register and draw manager work (or anything while the stages are parked).
-            thunk(entry + 2);
-        } else if (target == DeferTarget::Join) {
-            Nx2Stages::JoinFromA(Nx2Stages::JoinReason::Tagged, [&] { thunk(entry + 2); });
-        } else {
-            // Owner: the stage owning the caches runs it, in the stream's order (D2).
-            Nx2Stages::Forward(Nx2Stages::Ring::ToB, thunk, entry + 2, static_cast<u32>(payload));
-        }
-        return 2 + payload;
-    }
-    }
-    return 1;
+    return 2 + payload;
 }
 
 void GpuSplit::RunStagedBack(std::stop_token stop_token) {

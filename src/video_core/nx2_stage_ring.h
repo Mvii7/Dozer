@@ -534,6 +534,17 @@ inline bool UseCacheRing(bool fused, bool cut_c, const char* unified) {
     return !PipelineOption(fused, unified);
 }
 
+// Only the normal fused path owns every cache. Verification and split cache
+// modes need their replica consumers even if the override is present.
+inline bool UseDirectAB(bool fused, bool cut_c, const char* value) {
+    return fused && !cut_c && PipelineOption(true, value);
+}
+
+// A joined compute call borrows recording ownership. Direct AB owns it already.
+constexpr bool CanPrefetchDispatch(bool fused, bool joined, bool direct_owner, bool in_packet) {
+    return fused && !in_packet && (joined || direct_owner);
+}
+
 /// A demand read may use the scheduler only at an owned boundary. Packet copies
 /// are still waiting for replay and cannot be assigned the current Vulkan tick.
 [[nodiscard]] constexpr bool CanSubmitStageRead(bool enabled, bool owns_recording,

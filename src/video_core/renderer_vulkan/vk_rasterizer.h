@@ -477,7 +477,7 @@ private:
                               std::span<const u8> data);
 
     void UpdateDynamicStates();
-    /// UpdateDynamicStates' pipeline: the pipeline cache's current one, with cut c stage_dynamic's.
+    /// Use the configured draw pipeline. Unstaged blits fall back to the cache.
     [[nodiscard]] GraphicsPipeline* DynamicStatePipeline() {
         if (stage_dynamic.active) [[unlikely]] {
             return stage_dynamic.pipeline;
@@ -523,6 +523,8 @@ private:
     Tegra::GPU& gpu;
     Tegra::MaxwellDeviceMemoryManager& device_memory;
 
+    struct VertexInputCache;
+    std::unique_ptr<VertexInputCache> vertex_input_cache;
     const Device& device;
     MemoryAllocator& memory_allocator;
     StateTracker& state_tracker;
@@ -633,14 +635,14 @@ private:
     /// B: C's half of B's invalidations not sent yet, two words each: the device address, the
     /// size with what in the top bits (vk_rasterizer.cpp: StageRangeTexture, StageRangeQuery).
     std::vector<u64> stage_c_ranges;
-    /// Cut c: the pipeline UpdateDynamicStates sets its pipeline-dependent state for (vertex input,
+    /// The pipeline UpdateDynamicStates sets its pipeline-dependent state for (vertex input,
     /// alpha to coverage / one) while `active`: the draw's (C's packet, B's join), or none (C's
     /// DrawTexture: those steps wait, their dirty flags kept). The pipeline cache is B's.
     struct StageDynamicPipeline {
         bool active{};
         GraphicsPipeline* pipeline{};
     };
-    alignas(64) StageDynamicPipeline stage_dynamic; ///< C (B in its joins)
+    alignas(64) StageDynamicPipeline stage_dynamic; ///< Draw owner
     /// B: the device ranges of the bound render targets and depth (T8's PreSet for each packet),
     /// found again when the registers, the memory manager (GetID) or its page table
     /// (MappingEpoch) change; TickFrame and Start drop them too.

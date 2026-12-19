@@ -382,7 +382,7 @@ private:
     /// forwarded to B); the rest as Execute.
     size_t ExecuteStagedA(const u64* entry, u64 published_left);
     /// Whether A runs the entry in a join, and why: an executable method of an engine whose
-    /// methods do not run on A (stage_methods_on_a false), or a Call entry tagged Join.
+    /// methods do not run on A (stage_maxwell null), or a Call entry tagged Join.
     bool StagedJoinStarts(const u64* entry, Nx2Stages::JoinReason& reason);
     /// In such a join, whether the next entry joins it too: an entry of an engine whose methods do
     /// not run on A (or a switch to one), a Call entry tagged Join (S9/2).
