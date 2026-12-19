@@ -427,6 +427,8 @@ private:
     /// ConfigureUniforms: records the descriptors of the payload just built, nothing else.
     bool RecordDescriptors();
 
+    void BindStageStorageBuffers(size_t stage, u32* capture);
+
     void ReplayStageImages(size_t stage);
 
     void PushStageImageDescriptors(size_t stage, RescalingPushConstant& rescaling,

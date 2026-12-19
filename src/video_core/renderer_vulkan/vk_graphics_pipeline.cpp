@@ -518,6 +518,18 @@ void GraphicsPipeline::AddTransition(GraphicsPipeline* transition) {
     transitions.push_back(transition);
 }
 
+void GraphicsPipeline::BindStageStorageBuffers(size_t stage, u32* capture) {
+    size_t index = 0;
+    for (const auto& desc : stage_infos[stage].storage_buffers_descriptors) {
+        ASSERT(desc.count == 1);
+        buffer_cache.BindGraphicsStorageBuffer(stage, index++, desc.cbuf_index, desc.cbuf_offset,
+                                               desc.is_written, capture);
+        if (capture) {
+            capture += 4;
+        }
+    }
+}
+
 template <typename Spec>
 bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     boost::container::small_vector<VideoCommon::ImageViewInOut, 160> views;
@@ -626,20 +638,17 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         buffer_cache.UnbindGraphicsStorageBuffers(stage);
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
         if constexpr (Spec::has_storage_buffers) {
-            size_t ssbo_index{};
-            for (const auto& desc : info.storage_buffers_descriptors) {
-                ASSERT(desc.count == 1);
-                if (capture) {
-                    // What BufferCache::StorageBufferBinding reads: address, then size.
-                    const GPUVAddr ssbo_addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset};
-                    for (u32 word = 0; word < 4; ++word) {
-                        capture_value(gpu_memory->Read<u32>(ssbo_addr + word * 4));
-                    }
+            u32* storage = nullptr;
+            if (capture) {
+                const size_t words = 4 * info.storage_buffers_descriptors.size();
+                if (words <= static_cast<size_t>(value_end - value_it)) {
+                    storage = value_it;
+                    value_it += words;
+                } else {
+                    values_fit = false;
                 }
-                buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                       desc.cbuf_offset, desc.is_written);
-                ++ssbo_index;
             }
+            BindStageStorageBuffers(stage, storage);
         }
         if (memo_hit) {
             if (capture) {
@@ -963,18 +972,7 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
             Profile::FineScope storage_scope{Profile::Zone::UniformStorage};
             const auto bind_stage{[&](size_t stage) LAMBDA_FORCEINLINE {
                 buffer_cache.UnbindGraphicsStorageBuffers(stage);
-                const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
-                u32* value_it = descriptor_values.data() + storage_word_begin[stage];
-                size_t ssbo_index{};
-                for (const auto& desc : stage_infos[stage].storage_buffers_descriptors) {
-                    const GPUVAddr ssbo_addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset};
-                    for (u32 word = 0; word < 4; ++word) {
-                        *value_it++ = gpu_memory->Read<u32>(ssbo_addr + word * 4);
-                    }
-                    buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                           desc.cbuf_offset, desc.is_written);
-                    ++ssbo_index;
-                }
+                BindStageStorageBuffers(stage, descriptor_values.data() + storage_word_begin[stage]);
             }};
             if constexpr (Spec::enabled_stages[0]) {
                 bind_stage(0);
@@ -1127,20 +1125,17 @@ GraphicsPipeline::BufferHalf GraphicsPipeline::ConfigureBuffersImpl(bool is_inde
         buffer_cache.UnbindGraphicsStorageBuffers(stage);
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
         if constexpr (Spec::has_storage_buffers) {
-            size_t ssbo_index{};
-            for (const auto& desc : info.storage_buffers_descriptors) {
-                ASSERT(desc.count == 1);
-                if (capture) {
-                    // What BufferCache::StorageBufferBinding reads: address, then size.
-                    const GPUVAddr ssbo_addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset};
-                    for (u32 word = 0; word < 4; ++word) {
-                        capture_value(gpu_memory->Read<u32>(ssbo_addr + word * 4));
-                    }
+            u32* storage = nullptr;
+            if (capture) {
+                const size_t words = 4 * info.storage_buffers_descriptors.size();
+                if (words <= static_cast<size_t>(value_end - value_it)) {
+                    storage = value_it;
+                    value_it += words;
+                } else {
+                    values_fit = false;
                 }
-                buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                       desc.cbuf_offset, desc.is_written);
-                ++ssbo_index;
             }
+            BindStageStorageBuffers(stage, storage);
         }
         const auto read_handle{[&](const auto& desc, u32 index) {
             ASSERT(cbufs[desc.cbuf_index].enabled);
@@ -1448,18 +1443,7 @@ bool GraphicsPipeline::ConfigureUniformsBuffersImpl(bool is_indexed, bool rebind
         if (rebind_storage) {
             const auto bind_stage{[&](size_t stage) LAMBDA_FORCEINLINE {
                 buffer_cache.UnbindGraphicsStorageBuffers(stage);
-                const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
-                u32* value_it = descriptor_values.data() + storage_word_begin[stage];
-                size_t ssbo_index{};
-                for (const auto& desc : stage_infos[stage].storage_buffers_descriptors) {
-                    const GPUVAddr ssbo_addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset};
-                    for (u32 word = 0; word < 4; ++word) {
-                        *value_it++ = gpu_memory->Read<u32>(ssbo_addr + word * 4);
-                    }
-                    buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                           desc.cbuf_offset, desc.is_written);
-                    ++ssbo_index;
-                }
+                BindStageStorageBuffers(stage, descriptor_values.data() + storage_word_begin[stage]);
             }};
             if constexpr (Spec::enabled_stages[0]) {
                 bind_stage(0);

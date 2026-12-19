@@ -709,7 +709,7 @@ void MemoryManager::ReadBlock(GPUVAddr gpu_src_addr, void* dest_buffer, std::siz
     ReadBlockImpl(gpu_src_addr, dest_buffer, size, which, false);
 }
 
-void MemoryManager::ReadWordsUnsafe(GPUVAddr gpu_src_addr, u32* dest, std::size_t count) const {
+bool MemoryManager::ReadWordsUnsafe(GPUVAddr gpu_src_addr, u32* dest, std::size_t count) const {
     const std::size_t size = count * sizeof(u32);
     const auto shim = native_syncpoint_shim.load(std::memory_order_acquire);
     const GPUVAddr shim_end = shim + GPUVAddr{NumShimSyncpoints} * sizeof(u32);
@@ -721,9 +721,10 @@ void MemoryManager::ReadWordsUnsafe(GPUVAddr gpu_src_addr, u32* dest, std::size_
         for (std::size_t i = 0; i < count; ++i) {
             dest[i] = Read<u32>(gpu_src_addr + i * sizeof(u32));
         }
-        return;
+        return false;
     }
     ReadBlockUnsafe(gpu_src_addr, dest, size);
+    return true;
 }
 
 void MemoryManager::ReadBlockUnsafe(GPUVAddr gpu_src_addr, void* dest_buffer, const std::size_t size) const {

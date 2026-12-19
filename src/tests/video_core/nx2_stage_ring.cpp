@@ -17,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "video_core/buffer_cache/nx2_list_predictions.h"
+#include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/gpu_command_completion.h"
 #include "video_core/nx2_resident_grid.h"
@@ -29,6 +30,34 @@
 
 namespace {
 using namespace VideoCommon::Nx2Stages;
+
+struct StorageTestMemory {
+    std::array<u32, 4> words{0x12345678, 0x34, 0x1000, 0x42};
+    u32 blocks{};
+    u32 scalars{};
+
+    bool shim{};
+
+    bool ReadWordsUnsafe(GPUVAddr address, u32* dest, size_t count) {
+        REQUIRE(address == 0x2000);
+        REQUIRE(count == words.size());
+        ++blocks;
+        std::memcpy(dest, words.data(), sizeof(words));
+        if (shim) {
+            dest[0] = 99;
+        }
+        return !shim;
+    }
+
+    template <typename T>
+    T Read(GPUVAddr address) {
+        REQUIRE((address == 0x2000 || address == 0x2008));
+        ++scalars;
+        T result;
+        std::memcpy(&result, words.data() + (address - 0x2000) / sizeof(u32), sizeof(T));
+        return result;
+    }
+};
 
 /// Ends the test run when a test hangs (a deadlock), instead of waiting forever: after
 /// NX2_TEST_WATCHDOG seconds (default 120).
@@ -244,6 +273,37 @@ void Drain(TestPipeline& pipe) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("Storage binding shares its descriptor read with light draw tracking", "[video_core]") {
+    StorageTestMemory memory;
+    std::array<u32, 4> captured{};
+    const auto tracked = VideoCommon::ReadStorageDescriptor(memory, 0x2000, captured.data());
+    REQUIRE(captured == memory.words);
+    REQUIRE(memory.blocks == 1);
+    REQUIRE(memory.scalars == 0);
+    REQUIRE(tracked.address == 0x3412345678ULL);
+    REQUIRE(tracked.next_qword == 0x4200001000ULL);
+
+    const auto plain = VideoCommon::ReadStorageDescriptor(memory, 0x2000, nullptr);
+    REQUIRE(plain.address == tracked.address);
+    REQUIRE(plain.next_qword == tracked.next_qword);
+    REQUIRE(memory.scalars == 2);
+
+    memory.words = {0, 0, 0x800, 0};
+    const auto empty = VideoCommon::ReadStorageDescriptor(memory, 0x2000, captured.data());
+    REQUIRE(empty.address == 0);
+    REQUIRE(captured == memory.words);
+    REQUIRE(memory.blocks == 2);
+    REQUIRE(memory.scalars == 2);
+    REQUIRE(VideoCommon::ReadStorageDescriptor(memory, 0x2000, nullptr).address == 0);
+    REQUIRE(memory.scalars == 3);
+
+    memory.shim = true;
+    const auto shim = VideoCommon::ReadStorageDescriptor(memory, 0x2000, captured.data());
+    REQUIRE(shim.address == 0);
+    REQUIRE(captured[0] == 99);
+    REQUIRE(memory.scalars == 4);
+}
 
 TEST_CASE("Stage image replay tracks writable array slots after sampled views", "[video_core]") {
     struct Image {
