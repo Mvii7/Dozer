@@ -203,7 +203,7 @@ void PresentManager::BeginLatencyFrame() {
         return;
     }
     // The submissions of the frame's commands follow this in the worker's order.
-    scheduler.Record([this, id](vk::CommandBuffer) {
+    scheduler.RecordSubmissionEvent([this, id] {
         scheduler.GetMasterSemaphore().SetLatencyPresentId(id);
     });
 }
@@ -211,7 +211,7 @@ void PresentManager::BeginLatencyFrame() {
 void PresentManager::Present(Frame* frame) {
     swapchain.MarkLatency(frame->latency_id, VK_LATENCY_MARKER_RENDERSUBMIT_END_NV);
     if (use_present_thread) {
-        scheduler.Record([this, frame](vk::CommandBuffer) {
+        scheduler.RecordSubmissionEvent([this, frame] {
             std::unique_lock lock{queue_mutex};
             present_queue.push_back(frame);
             frame_cv.notify_one();

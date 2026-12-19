@@ -37,6 +37,7 @@ class Device;
 class Framebuffer;
 class GraphicsPipeline;
 class StateTracker;
+class SubmissionQueue;
 
 struct QueryCacheParams;
 
@@ -129,8 +130,16 @@ public:
 
     // Registers a callback to perform on queue submission.
     void RegisterOnSubmit(std::function<void()>&& func) {
+        std::scoped_lock lock{callback_mutex};
         on_submit = std::move(func);
     }
+
+    [[nodiscard]] bool SeparateSubmission() const noexcept {
+        return submission_queue != nullptr;
+    }
+
+    // Presentation and latency markers must stay ordered with queue submissions.
+    void RecordSubmissionEvent(std::function<void()> event);
 
     /// Send work to a separate thread.
     template <typename T>
@@ -390,6 +399,8 @@ private:
     void RealizeDeferredClear();
 
     void WorkerThread(std::stop_token stop_token);
+    void SubmitRecorded(vk::CommandBuffer cmdbuf, vk::CommandBuffer upload_cmdbuf,
+                        VkSemaphore signal, VkSemaphore wait, u64 tick);
 
     void AllocateWorkerCommandBuffer();
 
@@ -424,6 +435,7 @@ private:
     u64 render_pass_begins{}; ///< See RenderPassBegins
     std::chrono::steady_clock::time_point last_flush{std::chrono::steady_clock::now()};
     std::chrono::steady_clock::time_point next_idle_gpu_check{};
+    std::mutex callback_mutex;
     std::function<void()> on_submit;
 
     State state;
@@ -443,6 +455,10 @@ private:
     bool wake_next_dispatch{}; ///< The last dispatched chunk was a submission (recording thread)
     u32 dispatch_count{};      ///< Dispatched chunks (recording thread, for the wake log)
     u32 wake_count{};          ///< Worker wakes since the last wake log (recording thread)
+    // GPURender only. Includes backpressure when the submit queue is full.
+    u64 submit_enqueue_ns{};
+    size_t peak_submit_depth{};
+    std::unique_ptr<SubmissionQueue> submission_queue;
     std::jthread worker_thread;
 
     std::chrono::steady_clock::duration frame_interval{};

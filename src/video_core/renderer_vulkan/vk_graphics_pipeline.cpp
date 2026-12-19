@@ -2151,7 +2151,15 @@ bool GraphicsPipeline::PrepareDescriptorBuffer(const DescriptorUpdateEntry* entr
         LOG_DEBUG(Render_Vulkan, "Failed to reserve descriptor memory, skipping draw");
         return false;
     }
-    WriteDescriptorBuffer(device, descriptor_buffer_layout, entries, alloc.host);
+    if (scheduler.SeparateSubmission()) {
+        // The guest queue retains the payload as for push descriptors. The destination
+        // belongs to this tick until the ring waits for it before reuse.
+        scheduler.Record([this, entries, host = alloc.host](vk::CommandBuffer) {
+            WriteDescriptorBuffer(device, descriptor_buffer_layout, entries, host);
+        });
+    } else {
+        WriteDescriptorBuffer(device, descriptor_buffer_layout, entries, alloc.host);
+    }
     offset = alloc.offset;
     chunk = alloc.chunk;
     last_descriptor_buffer_offset = alloc.offset;
