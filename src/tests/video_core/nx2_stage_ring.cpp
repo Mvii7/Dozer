@@ -675,6 +675,29 @@ TEST_CASE("Fused pipeline defaults respect stage modes and environment overrides
     REQUIRE(PipelineOption(false, "1"));
 }
 
+TEST_CASE("Direct AB requires a single cache owner and retains dispatch prefetch",
+          "[video_core][fused]") {
+    using namespace VideoCommon::Nx2Stages;
+    const auto direct = [](u8 mode, const char* buffers, const char* caches, const char* executor) {
+        const bool fused = UseFusedBuffers(mode, buffers);
+        return UseDirectAB(fused, UseCacheRing(fused, false, caches), executor);
+    };
+    REQUIRE(direct(1, nullptr, nullptr, nullptr));
+    REQUIRE_FALSE(direct(1, nullptr, nullptr, "0"));
+    REQUIRE_FALSE(direct(1, nullptr, "0", "1"));
+    REQUIRE_FALSE(direct(1, "0", "1", "1"));
+    for (const auto mode : {0, 2, 3}) {
+        REQUIRE_FALSE(direct(static_cast<u8>(mode), "1", "1", "1"));
+    }
+
+    REQUIRE(CanPrefetchDispatch(true, false, true, false));
+    REQUIRE(CanPrefetchDispatch(true, true, false, false));
+    REQUIRE_FALSE(CanPrefetchDispatch(true, false, false, false));
+    REQUIRE_FALSE(CanPrefetchDispatch(true, false, true, true));
+    REQUIRE_FALSE(CanPrefetchDispatch(true, true, false, true));
+    REQUIRE_FALSE(CanPrefetchDispatch(false, true, false, false));
+}
+
 TEST_CASE("Only independent no-op macro paths can leave unused grid arguments",
           "[video_core][grid]") {
     using namespace Tegra::ResidentGrid;

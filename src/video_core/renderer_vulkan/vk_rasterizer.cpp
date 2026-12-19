@@ -2177,8 +2177,8 @@ void RasterizerVulkan::DispatchCompute() {
     SCOPE_EXIT {
         namespace Stages = VideoCommon::Nx2Stages;
         namespace Rx = VideoCommon::Nx2AsyncReadback;
-        if (Stages::Get().fused && Stages::InJoin() &&
-            buffer_cache_runtime.Target().list == nullptr) {
+        if (Stages::CanPrefetchDispatch(Stages::Get().fused, Stages::InJoin(), Stages::OnDirectAB(),
+                                        buffer_cache_runtime.Target().list != nullptr)) {
             const bool grid_due = Rx::FusedPrefetch() && RecordGridPrefetch();
             const bool shared = Rx::ShareStagePrefetch();
             const auto record = [&] {

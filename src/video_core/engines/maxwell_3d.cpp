@@ -1132,7 +1132,8 @@ bool CondPostEnabled() {
 } // namespace
 
 void Maxwell3D::ProcessQueryCondition() {
-    if (stage_capture && VideoCommon::Nx2Stages::Forwarding()) {
+    const bool forwarding = stage_capture && VideoCommon::Nx2Stages::Forwarding();
+    if (forwarding || VideoCommon::Nx2Stages::OnDirectAB()) {
         if (CondPostEnabled()) {
             using Override = Regs::RenderEnable::Override;
             using Mode = Regs::RenderEnable::Mode;
@@ -1152,7 +1153,9 @@ void Maxwell3D::ProcessQueryCondition() {
                 return;
             }
         }
-        return StageQueryCondition();
+        if (forwarding) {
+            return StageQueryCondition();
+        }
     }
     if (rasterizer->AccelerateConditionalRendering()) {
         execute_on = true;
@@ -2907,7 +2910,8 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
         }
         load_words();
     };
-    if (stage_capture && Stages::Forwarding()) {
+    const bool direct_ab = Stages::OnDirectAB();
+    if (direct_ab || (stage_capture && Stages::Forwarding())) {
         static const int stage_read = [] {
             const char* value = std::getenv("EDEN_NX2_STAGE_A_READ");
             if (!value && Stages::Get().fused) {
@@ -2926,7 +2930,8 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
                 const auto device = memory_manager.GpuToCpuAddress(address);
                 const bool mapped =
                     device && memory_manager.MaxContinuousRange(address, bytes) == bytes;
-                const bool held = mapped && fused && Stages::GpuPages().Holds(*device, bytes);
+                const bool held = mapped && fused && !direct_ab &&
+                                  Stages::GpuPages().Holds(*device, bytes);
                 const bool retired = held && Stages::FusedRetired();
                 clean = mapped && (!held || retired) &&
                         rasterizer->BufferDefinitelyClean(*device, bytes);
@@ -2951,7 +2956,11 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
             constexpr auto reason = Stages::JoinReason::Condition;
             const auto& wait = Profile::t_data.join_wait_ns[static_cast<size_t>(reason)];
             const u64 before = profile ? wait : 0;
-            Stages::JoinFromA(reason, read);
+            if (direct_ab) {
+                read();
+            } else {
+                Stages::JoinFromA(reason, read);
+            }
             if (profile) {
                 stats.dirty += gpu_dirty;
                 (gpu_dirty ? stats.dirty_wait_ns : stats.clean_wait_ns) += wait - before;

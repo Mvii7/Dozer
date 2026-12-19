@@ -21,13 +21,10 @@ class Maxwell3D;
 }
 
 // EDEN_NX2_BACK_STAGES: the split GPU thread's back (gpu_split.h) as a pipeline of stages.
-// A ("GPUBack") runs the engines against their primary registers; their rasterizer is a proxy
-// (nx2_stage_proxy.h) that sends what the caches and Vulkan do to B ("GPUMem": memory, buffer
-// cache) and C ("GPURec": textures, the Vulkan scheduler) through rings of records, or runs it on
-// A while the stages below are parked (a join). B and C read per-channel replicas of Maxwell3D,
-// brought up to date with register deltas (nx2_reg_replica.h). Cut a (Kesim-1): A | BC, B does
-// everything C would; cut c (Kesim-2): A | B | C. Off (=0): no thread, ring or replica; nothing
-// behaves differently. Contract of the parallel tasks (PLAN.md §2.4); owner of the bodies: T1.
+// Direct AB consumes ring 1 on the primary engines and owns the caches. Vulkan
+// recording receives prepared commands through the scheduler. Replica paths
+// instead install the rasterizer proxy and forward register deltas to B and,
+// with cut c, C. Active() covers both paths. Only Forwarding() can post from A.
 namespace VideoCommon::Nx2Stages {
 
 /// The stages. With cut a alone, B is "BC" (memory and record).
@@ -45,6 +42,7 @@ struct Config {
     bool cut_a{};        ///< EDEN_NX2_BACK_CUTS holds 'a' (default with mode != 0: "a" in K1)
     bool cut_c{};        ///< ... holds 'c' (K2)
     bool fused{};        ///< A runs B inline. With no cut c, B owns all caches.
+    bool direct_ab{};    ///< The back runs primary engines without the stage proxy or replicas.
     bool check{};        ///< EDEN_NX2_STAGE_CHECK=1: owner checks and hazard counters at full speed
     u32 verify_every{1}; ///< EDEN_NX2_BACK_STAGES_EVERY: =2 compares every n-th record
 
@@ -87,6 +85,10 @@ inline bool Active() {
 }
 inline bool OnStage(Stage stage) {
     return Detail::t_stage == static_cast<u8>(stage);
+}
+/// The primary executor owns the caches for the whole batch, including dispatches.
+inline bool OnDirectAB() {
+    return OnStage(Stage::B) && Get().direct_ab;
 }
 /// On A, inside JoinFromA (or a join A makes at ring level, T1).
 inline bool InJoin() {
@@ -348,18 +350,10 @@ using CbWriteCheck = bool (*)(void* context, Tegra::Engines::Maxwell3D& replica,
 /// start, outliving them. Null: no CbData write joins.
 void SetCbWriteCheck(CbWriteCheck check, void* context);
 
-/// GpuSplit::MaybeStart, before the back thread starts (nothing runs behind the front): when
-/// Get().mode != 0, makes the rings and starts B (and C); at =1 and =2 it also installs the proxy
-/// and stages every channel (InstallProxy, S3), at =3 neither (K1: BC runs the primaries with
-/// GpuSplit::Execute, a staged channel's hooks would send records from BC to its own ring and its
-/// caches would read replicas no delta reaches). Active() is true from here on and the back
-/// thread runs A (RunStagedBack). The real rasterizer's NoteEngineWork: no light draw follows one
-/// from before (S18).
+/// Before the back starts, initialize ownership and reset cache predictions.
+/// Direct AB needs neither the stage rings nor channel replicas.
 void Start(Core::System& system);
-/// GpuSplit::Stop, after the back thread (A) stopped: B and C run what they hold and stop (at
-/// shutdown, with the stop request alone, they stop without it: NotifyShutdown, gpu_thread.cpp),
-/// the channels are unstaged (UninstallProxy, =1 and =2), the rings freed, NoteEngineWork as at
-/// Start; Active() false.
+/// After the back stops, release only the resources installed by Start.
 void Stop();
 
 } // namespace VideoCommon::Nx2Stages

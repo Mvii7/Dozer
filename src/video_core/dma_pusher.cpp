@@ -340,7 +340,7 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
     };
     split.DeferFunction([capture, memory = &memory_manager, address, size] {
         namespace Stages = VideoCommon::Nx2Stages;
-        if (Stages::OnStage(Stages::Stage::B) && Stages::Get().fused) {
+        if (Stages::OnStage(Stages::Stage::B) && Stages::Get().fused && Stages::Get().cut_c) {
             // A clean buffer can still overlap a queued query or texture write on C.
             const auto device = memory->GpuToCpuAddress(address);
             if (!device || (Stages::GpuPages().Holds(*device, size) && !Stages::FusedRetired())) {

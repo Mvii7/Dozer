@@ -577,9 +577,14 @@ size_t GpuSplit::ExecuteIn(const u64* entry, u64 published_left) {
 }
 
 void GpuSplit::BackLoop(std::stop_token stop_token) {
-    if (Nx2Stages::Active()) {
+    const bool direct_ab = Nx2Stages::Active() && Nx2Stages::Get().direct_ab;
+    if (Nx2Stages::Active() && !direct_ab) {
         RunStagedBack(stop_token);
         return;
+    }
+    if (direct_ab) {
+        // All ring-1 targets now execute in stream order on the cache owner.
+        Nx2Stages::Detail::t_stage = static_cast<u8>(Nx2Stages::Stage::B);
     }
     Common::SetCurrentThreadName("GPUBack");
     Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
@@ -618,7 +623,11 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
             }
         }
         u64 last_store = read_position;
-        g_back_busy.store(true, std::memory_order_relaxed);
+        if (direct_ab) {
+            Nx2Stages::Detail::SetUnifiedBusy(true);
+        } else {
+            g_back_busy.store(true, std::memory_order_relaxed);
+        }
         Nx2BackCpu::NoteBack();
         while (read_position != available) {
             const size_t index = read_position & RingMask;
@@ -631,7 +640,11 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 Nx2BackCpu::NoteBack();
             }
         }
-        g_back_busy.store(false, std::memory_order_release);
+        if (direct_ab) {
+            Nx2Stages::Detail::SetUnifiedBusy(false);
+        } else {
+            g_back_busy.store(false, std::memory_order_release);
+        }
         consumed.store(read_position, std::memory_order_release);
         if (busy_clock) {
             // EDEN_NX2_GPU_BUSY_CLOCK: caught up while the front waits for a command?
