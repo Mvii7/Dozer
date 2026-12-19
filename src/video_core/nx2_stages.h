@@ -189,6 +189,8 @@ void PostMark(Ring ring, u64 ring1_position);
 
 /// A only, at a record boundary. The answer holds until A sends more work.
 [[nodiscard]] bool FusedRetired();
+/// A only. Borrows the upload bytes synchronously when no earlier C packet can read them.
+[[nodiscard]] bool TryRetiredUpload(FunctionRef op);
 [[nodiscard]] bool BcCaughtUp();
 
 /// Why A joins (counted: Counter::JoinsAEngine + reason).
