@@ -8,6 +8,8 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
+- **Reactive flushing**: a query result written at a later fence arms a software read trap, so the
+  game's read of it waits for the result instead of reading the old value (Orbitals see-through scenes).
 - **Switch 2 controllers**: Pro Controller 2 and Joy-Con 2 (left, right and as a pair).
   - USB: SDL's Switch 2 HIDAPI driver is enabled explicitly, and Switch 2 Joy-Cons are recognised
     by vendor and product ID, so they pair as dual Joy-Cons and get the SL/SR defaults.
