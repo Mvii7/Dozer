@@ -175,6 +175,9 @@ struct StorageBufferDescriptor {
     u32 cbuf_offset;
     u32 count;
     bool is_written;
+    /// When not ~0, the buffer's address is the 64-bit word at this byte offset of the memory
+    /// the constant buffer word points to (a table of buffer addresses), not that word itself.
+    u32 indirect_offset{~0U};
 
     auto operator<=>(const StorageBufferDescriptor&) const = default;
 };

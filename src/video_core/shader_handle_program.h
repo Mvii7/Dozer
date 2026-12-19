@@ -31,7 +31,11 @@ u32 EvaluateTextureHandle(const Shader::Info& info, u32 program, Tegra::MemoryMa
                        return 0U;
                    }
                    // Storage offsets count from the buffer's address aligned down, as bound.
-                   const GPUVAddr base{gpu_memory.Read<u64>(cbuf + descriptor.cbuf_offset) &
+                   GPUVAddr address{gpu_memory.Read<u64>(cbuf + descriptor.cbuf_offset)};
+                   if (address != 0 && descriptor.indirect_offset != ~0U) {
+                       address = gpu_memory.Read<u64>(address + descriptor.indirect_offset);
+                   }
+                   const GPUVAddr base{address &
                                        ~GPUVAddr{info.handle_program_ssbo_alignment - 1}};
                    return base != 0 ? gpu_memory.Read<u32>(base + offset) : 0U;
                })

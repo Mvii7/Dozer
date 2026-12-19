@@ -509,7 +509,7 @@ public:
     void UnbindGraphicsStorageBuffers(size_t stage);
 
     bool BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                   bool is_written);
+                                   bool is_written, u32 indirect_offset = ~0U);
 
     void UnbindGraphicsTextureBuffers(size_t stage);
 
@@ -519,7 +519,7 @@ public:
     void UnbindComputeStorageBuffers();
 
     void BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                  bool is_written);
+                                  bool is_written, u32 indirect_offset = ~0U);
 
     void UnbindComputeTextureBuffers();
 
@@ -880,6 +880,11 @@ private:
     void DownloadBuffersMemory(std::span<const BufferId> buffer_ids);
 
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
+
+    /// The binding of a storage buffer whose address is in a table at indirect_offset, the
+    /// table's address being at ssbo_addr (Shader::StorageBufferDescriptor::indirect_offset).
+    [[nodiscard]] Binding IndirectStorageBufferBinding(GPUVAddr ssbo_addr, u32 indirect_offset,
+                                                       u32 cbuf_index, bool is_written) const;
 
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
                                                bool is_written) const;

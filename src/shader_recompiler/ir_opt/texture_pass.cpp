@@ -371,10 +371,22 @@ std::optional<u32> EvaluateHandleAtTranslation(Environment& env, u32 program) {
                     return 0U;
                 }
                 const auto& descriptor{info.storage_buffers_descriptors[binding]};
-                const u64 address{static_cast<u64>(env.ReadCbufValue(descriptor.cbuf_index,
-                                                                     descriptor.cbuf_offset + 4))
-                                      << 32 |
-                                  env.ReadCbufValue(descriptor.cbuf_index, descriptor.cbuf_offset)};
+                u64 address{static_cast<u64>(env.ReadCbufValue(descriptor.cbuf_index,
+                                                               descriptor.cbuf_offset + 4))
+                                << 32 |
+                            env.ReadCbufValue(descriptor.cbuf_index, descriptor.cbuf_offset)};
+                if (descriptor.indirect_offset != ~0U) {
+                    const u64 entry{address + descriptor.indirect_offset};
+                    const std::optional<u32> lo{address != 0 ? env.ReadGpuWord(entry)
+                                                             : std::nullopt};
+                    const std::optional<u32> hi{address != 0 ? env.ReadGpuWord(entry + 4)
+                                                             : std::nullopt};
+                    if (!lo || !hi) {
+                        known = false;
+                        return 0U;
+                    }
+                    address = static_cast<u64>(*hi) << 32 | *lo;
+                }
                 const u64 base{address & ~u64{info.handle_program_ssbo_alignment - 1}};
                 const std::optional<u32> word{base != 0 ? env.ReadGpuWord(base + offset)
                                                         : std::nullopt};
