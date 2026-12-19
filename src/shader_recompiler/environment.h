@@ -66,6 +66,7 @@ struct ConstBufferAddr {
     IR::U32 dynamic_offset;
     u32 count;
     bool has_secondary;
+    u32 handle_program{~0U}; ///< index in Info::handle_programs for a handle computed per draw
 };
 
 class Environment {
@@ -100,6 +101,13 @@ public:
                                                                                u32 offset) = 0;
 
     virtual void Dump(u64 pipeline_hash, u64 shader_hash) = 0;
+
+    /// The guest address of the program, for diagnostics; 0 when unknown.
+    [[nodiscard]] virtual u64 ProgramAddress() const { return 0; }
+
+    /// A word of guest memory, nothing when unknown or unmapped. For texture handles read out of
+    /// storage buffers; recorded with the constant buffer words.
+    [[nodiscard]] virtual std::optional<u32> ReadGpuWord(u64 gpu_addr) { return std::nullopt; }
 
     [[nodiscard]] const ProgramHeader& SPH() const noexcept {
         return sph;

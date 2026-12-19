@@ -30,6 +30,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
+#include "video_core/shader_handle_program.h"
 #include "video_core/shader_notify.h"
 #include "video_core/texture_cache/texture_cache.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -426,13 +427,16 @@ GraphicsPipeline::GraphicsPipeline(
             !info.image_descriptors.empty()) {
             any_non_sampled = true;
         }
+        has_handle_programs |= !info.handle_programs.empty();
         for (const auto& desc : info.texture_descriptors) {
             if (desc.has_secondary) {
                 any_secondary_tex = true;
             }
         }
     }
-    can_memo_textures = num_textures > 0 && !any_non_sampled && !any_secondary_tex;
+    // The memo keys handles by their constant buffer words, which a computed handle is not.
+    can_memo_textures = num_textures > 0 && !any_non_sampled && !any_secondary_tex &&
+                        !has_handle_programs;
     descriptor_values.resize(descriptor_words.size());
     fragment_has_color0_output = stage_infos[NUM_STAGES - 1].stores_frag_color[0];
 
@@ -651,6 +655,21 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             return true;
         }
         const auto read_handle{[&](const auto& desc, u32 index) {
+            if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&>) {
+                if (desc.handle_program != ~0U) {
+                    // Read by the shader from a storage buffer: computed for this draw.
+                    const u32 raw{VideoCommon::EvaluateTextureHandle(
+                        info, desc.handle_program + index, *gpu_memory, [&](u32 cbuf) -> GPUVAddr {
+                            return cbuf < cbufs.size() && cbufs[cbuf].enabled
+                                       ? cbufs[cbuf].address
+                                       : GPUVAddr{};
+                        })};
+                    if (capture) {
+                        capture_value(raw);
+                    }
+                    return TexturePair(raw, via_header_index);
+                }
+            }
             ASSERT(cbufs[desc.cbuf_index].enabled);
             const u32 index_offset{index << desc.size_shift};
             const u32 offset{desc.cbuf_offset + index_offset};
@@ -1160,6 +1179,21 @@ GraphicsPipeline::BufferHalf GraphicsPipeline::ConfigureBuffersImpl(bool is_inde
             }
         }
         const auto read_handle{[&](const auto& desc, u32 index) {
+            if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&>) {
+                if (desc.handle_program != ~0U) {
+                    // Read by the shader from a storage buffer: computed for this draw.
+                    const u32 raw{VideoCommon::EvaluateTextureHandle(
+                        info, desc.handle_program + index, *gpu_memory, [&](u32 cbuf) -> GPUVAddr {
+                            return cbuf < cbufs.size() && cbufs[cbuf].enabled
+                                       ? cbufs[cbuf].address
+                                       : GPUVAddr{};
+                        })};
+                    if (capture) {
+                        capture_value(raw);
+                    }
+                    return TexturePair(raw, via_header_index);
+                }
+            }
             ASSERT(cbufs[desc.cbuf_index].enabled);
             const u32 index_offset{index << desc.size_shift};
             const u32 offset{desc.cbuf_offset + index_offset};
