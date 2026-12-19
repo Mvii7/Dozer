@@ -33,11 +33,4 @@ void EmitDeviceMemoryBarrier(EmitContext& ctx) {
     MemoryBarrier(ctx, spv::Scope::Device);
 }
 
-void EmitWarpSharedMemoryBarrier(EmitContext& ctx) {
-    const auto semantics{spv::MemorySemanticsMask::AcquireRelease |
-                         spv::MemorySemanticsMask::WorkgroupMemory};
-    ctx.OpMemoryBarrier(ctx.Const(static_cast<u32>(spv::Scope::Subgroup)),
-                        ctx.Const(static_cast<u32>(semantics)));
-}
-
 } // namespace Shader::Backend::SPIRV
