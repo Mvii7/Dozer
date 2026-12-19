@@ -13,6 +13,7 @@
 #include <unordered_set>
 #include <vector>
 #include <bit>
+#include <cstdlib>
 #include <optional>
 #include "common/container/unordered_map.h"
 #include <tuple>
@@ -602,6 +603,52 @@ std::string DescribeHandleInst(const IR::Inst* inst) {
     return text + ')';
 }
 
+// A boolean the handle depends on, two operands deep: what decides the per-pixel choice.
+std::string DescribeHandleLeaf(const IR::Value& value, int depth = 0) {
+    if (value.IsImmediate()) {
+        switch (value.Type()) {
+        case IR::Type::Attribute:
+            return fmt::format("{}", value.Attribute());
+        case IR::Type::U1:
+            return value.U1() ? "true" : "false";
+        case IR::Type::F32:
+            return fmt::format("{}", value.F32());
+        default:
+            return fmt::format("{:#x}", value.U32());
+        }
+    }
+    const IR::Inst* const inst{value.InstRecursive()};
+    std::string text{fmt::format("{}", inst->GetOpcode())};
+    if (depth >= 2 || inst->NumArgs() == 0) {
+        return text;
+    }
+    text += '(';
+    for (size_t arg = 0; arg < inst->NumArgs(); ++arg) {
+        text += arg > 0 ? ", " : "";
+        text += DescribeHandleLeaf(inst->Arg(arg), depth + 1);
+    }
+    return text + ')';
+}
+
+// EDEN_NX2_HANDLE_LEAVES=0: no per-pixel choice between handles; such a handle is read from the
+// constant buffer as before the handle programs.
+bool HandleLeavesAllowed() {
+    static const bool allowed = [] {
+        const char* const value = std::getenv("EDEN_NX2_HANDLE_LEAVES");
+        return value == nullptr || value[0] != '0';
+    }();
+    return allowed;
+}
+
+// EDEN_NX2_HANDLE_LEAVES_FLIP=1: take each per-pixel choice the other way (a diagnostic).
+bool HandleLeavesFlipped() {
+    static const bool flipped = [] {
+        const char* const value = std::getenv("EDEN_NX2_HANDLE_LEAVES_FLIP");
+        return value != nullptr && value[0] == '1';
+    }();
+    return flipped;
+}
+
 bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget,
                      const IR::Block* block);
 
@@ -1185,7 +1232,7 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
             g_handle_cycle.clear();
             g_handle_leaf_refusal = {};
             std::vector<const IR::Inst*> leaves;
-            g_handle_leaves = &leaves;
+            g_handle_leaves = HandleLeavesAllowed() ? &leaves : nullptr;
             g_handle_use = &inst;
             SCOPE_EXIT {
                 g_handle_leaves = nullptr;
@@ -1268,17 +1315,24 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                 for (u32 values = 0; values < count; ++values) {
                     programs.push_back(FixHandleLeaves(code, values));
                 }
-                ReportHandle(program_reports,
+                std::string described;
+                for (const IR::Inst* const leaf : leaves) {
+                    described += described.empty() ? "" : "; ";
+                    described += DescribeHandleLeaf(IR::Value{const_cast<IR::Inst*>(leaf)});
+                }
+                static std::atomic<u32> leaf_program_reports{};
+                ReportHandle(leaf_program_reports,
                              "shader {:#x} {} computes {} bindless texture handles per draw, "
-                             "picked by {} booleans in the shader ({} words)",
+                             "picked by {} booleans in the shader ({} words): {}",
                              env.ProgramAddress(), inst.GetOpcode(), count, leaves.size(),
-                             code.size());
+                             code.size(), described);
                 IR::IREmitter ir{*block, IR::Block::InstructionList::s_iterator_to(inst)};
                 IR::U32 index{ir.Imm32(0)};
                 for (size_t leaf = 0; leaf < leaves.size(); ++leaf) {
                     const IR::U1 value{IR::Value{const_cast<IR::Inst*>(leaves[leaf])}};
-                    index = ir.BitwiseOr(index, IR::U32{ir.Select(value, ir.Imm32(1U << leaf),
-                                                                  ir.Imm32(0))});
+                    const bool flip{HandleLeavesFlipped()};
+                    index = ir.BitwiseOr(index, IR::U32{ir.Select(value, ir.Imm32(flip ? 0U : 1U << leaf),
+                                                                  ir.Imm32(flip ? 1U << leaf : 0U))});
                 }
                 addr = ConstBufferAddr{
                     .index = 0,
