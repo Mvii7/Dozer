@@ -15,6 +15,7 @@
 #ifdef HAS_LSFG
 #include "video_core/renderer_vulkan/present/lsfg_common.h"
 #endif
+#include "video_core/nx2_profile.h"
 #include "video_core/renderer_vulkan/nx2_reflex.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -182,7 +183,7 @@ PresentManager::PresentManager(const vk::Instance& instance_,
 PresentManager::~PresentManager() = default;
 
 Frame* PresentManager::GetRenderFrame() {
-
+    VideoCommon::Nx2Profile::Scope acquire{VideoCommon::Nx2Profile::Zone::PresentFrame};
     // Wait for free presentation frames
     std::unique_lock lock{free_mutex};
     free_cv.wait(lock, [this] { return !free_queue.empty(); });
@@ -195,7 +196,10 @@ Frame* PresentManager::GetRenderFrame() {
     lock.unlock();
 
     // Wait for the presentation to be finished so all frame resources are free
-    frame->present_done.Wait();
+    {
+        VideoCommon::Nx2Profile::Scope wait{VideoCommon::Nx2Profile::Zone::PresentFence};
+        frame->present_done.Wait();
+    }
     frame->present_done.Reset();
     frame->color_space = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     frame->latency_id = swapchain.TakeLatencyId();

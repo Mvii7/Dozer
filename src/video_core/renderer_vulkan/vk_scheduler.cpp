@@ -142,14 +142,15 @@ u64 Scheduler::Flush(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore) {
     return signal_value;
 }
 
-void Scheduler::Finish(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore) {
+void Scheduler::Finish(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
+                       GpuWaitSource source) {
     if (VideoCommon::GpuSplit::check_owner) [[unlikely]] {
         VideoCommon::GpuSplit::CheckOwner("Scheduler::Finish");
     }
     // When finishing, we need to wait for the submission to have executed on the device.
     const u64 presubmit_tick = CurrentTick();
     SubmitExecution(signal_semaphore, wait_semaphore);
-    Wait(presubmit_tick);
+    Wait(presubmit_tick, source);
     AllocateNewContext();
 }
 
@@ -162,6 +163,7 @@ void Scheduler::WaitForRecording() {
 }
 
 void Scheduler::DrainWorker(bool wait_for_submission) {
+    VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::WorkerDrain};
     namespace Slow = Common::Nx2SlowFrame;
     const s64 slow_start = Slow::Enabled() ? Slow::NowNs() : 0;
     DispatchWork();

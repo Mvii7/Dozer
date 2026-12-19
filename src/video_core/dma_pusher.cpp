@@ -373,6 +373,7 @@ void DmaPusher::DispatchCalls() {
     }
     if (auto& split = VideoCommon::GpuSplit::Get(); split.Active()) {
         split.Defer([gpu = &system.GPU()] {
+            VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::ListEnd};
             gpu->FlushCommands();
             gpu->OnCommandListEnd();
         });

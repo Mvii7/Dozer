@@ -278,6 +278,7 @@ struct GPU::Impl {
 
     // Direct AB owns the caches. Split caches run these at a record boundary with B parked.
     void RunSyncRequests() {
+        VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::SyncRequests};
         std::unique_lock lck{sync_request_mutex};
         while (!sync_requests.empty()) {
             auto request = std::move(sync_requests.front());

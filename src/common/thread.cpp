@@ -38,6 +38,7 @@
 #endif
 
 #ifndef _WIN32
+#include <time.h>
 #include <unistd.h>
 #endif
 
@@ -448,6 +449,24 @@ void RememberCurrentThreadNice(pid_t tid, s32 nice_value) {
 #endif
 
 namespace Common {
+
+u64 GetCurrentThreadCpuTimeNs() {
+#ifdef _WIN32
+    FILETIME creation, exit_time, kernel, user;
+    if (GetThreadTimes(GetCurrentThread(), &creation, &exit_time, &kernel, &user)) {
+        const auto ticks = [](FILETIME t) {
+            return (static_cast<u64>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+        };
+        return (ticks(kernel) + ticks(user)) * 100;
+    }
+#elif defined(CLOCK_THREAD_CPUTIME_ID)
+    timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) == 0) {
+        return static_cast<u64>(ts.tv_sec) * 1'000'000'000 + static_cast<u64>(ts.tv_nsec);
+    }
+#endif
+    return 0;
+}
 
 void SetCurrentThreadPriority(ThreadPriority new_priority) {
 #ifdef _WIN32

@@ -575,6 +575,21 @@ size_t GpuSplit::ExecuteIn(const u64* entry, u64 published_left) {
     }
     case Kind::Call: {
         const size_t payload = static_cast<size_t>((head >> 8) & 0xffffff);
+        using Zone = Nx2Profile::Zone;
+        const auto zone = [](DeferTarget target) {
+            switch (target) {
+            case DeferTarget::Owner:
+                return Zone::OwnerCall;
+            case DeferTarget::OnA:
+                return Zone::EngineCall;
+            case DeferTarget::Join:
+                return Zone::OrderedCall;
+            case DeferTarget::ReleaseTiming:
+                return Zone::ReleaseCall;
+            }
+            return Zone::OwnerCall;
+        };
+        Nx2Profile::Scope callback{zone(CallTarget(head))};
         reinterpret_cast<void (*)(const u64*)>(entry[1])(entry + 2);
         return 2 + payload;
     }
@@ -638,6 +653,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 continue;
             }
         }
+        Nx2Profile::Scope dispatch{Nx2Profile::Zone::Dispatch};
         u64 last_store = read_position;
         mark_busy(true);
         Nx2BackCpu::NoteBack();

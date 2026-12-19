@@ -33,6 +33,8 @@ class QueryCacheBase;
 
 namespace Vulkan {
 
+using Common::Nx2SlowFrame::GpuWaitSource;
+
 class CommandPool;
 class Device;
 class Framebuffer;
@@ -66,7 +68,8 @@ public:
     u64 Flush(VkSemaphore signal_semaphore = {}, VkSemaphore wait_semaphore = {});
 
     /// Sends the current execution context to the GPU and waits for it to complete.
-    void Finish(VkSemaphore signal_semaphore = {}, VkSemaphore wait_semaphore = {});
+    void Finish(VkSemaphore signal_semaphore = {}, VkSemaphore wait_semaphore = {},
+                GpuWaitSource source = GpuWaitSource::Finish);
 
     /// Waits for the worker thread to finish executing everything. After this function returns it's
     /// safe to touch worker resources.
@@ -214,7 +217,7 @@ public:
     /// into the current chunk while that thread does (corrupt command buffers, crashes). They
     /// wait for the recording thread to submit the tick instead, and give up after 20 ms (it may
     /// be waiting for them).
-    void Wait(u64 tick, double target_fps = 0.0, bool may_flush = true) {
+    void Wait(u64 tick, GpuWaitSource source, double target_fps = 0.0, bool may_flush = true) {
         if (tick > 0 && (may_flush || WaitForSubmission(tick))) {
             namespace Slow = Common::Nx2SlowFrame;
             const s64 slow_start =
@@ -223,8 +226,7 @@ public:
                 Flush();
             }
             master_semaphore->Wait(tick);
-            Slow::AddWait(Slow::Counter::GpuWaits, Slow::Counter::GpuWaitNs,
-                          Slow::Counter::GpuWaitMaxNs, slow_start);
+            Slow::AddGpuWait(source, slow_start);
         }
         if (Settings::values.use_speed_limit.GetValue() && target_fps > 0.0) {
             auto now = std::chrono::steady_clock::now();

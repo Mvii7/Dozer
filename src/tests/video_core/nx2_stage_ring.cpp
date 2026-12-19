@@ -17,6 +17,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/nx2_slow_frame.h"
 #include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/engines/engine_interface.h"
@@ -275,6 +276,36 @@ void Drain(TestPipeline& pipe) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("GPU wait sources partition scheduler time and reset each frame", "[video_core]") {
+    namespace Slow = Common::Nx2SlowFrame;
+    using Slow::Counter;
+    using Slow::GpuWaitSource;
+
+    (void)Slow::Take();
+    Slow::AddGpuWait(GpuWaitSource::Descriptor, 0);
+    Slow::AddGpuWait(GpuWaitSource::Fence, Slow::NowNs() - 1'000'000);
+    Slow::AddGpuWait(GpuWaitSource::Fence, Slow::NowNs() - 2'000'000);
+    Slow::AddGpuWait(GpuWaitSource::BufferReuse, Slow::NowNs() - 3'000'000);
+    Slow::AddWait(Counter::WorkerWaits, Counter::WorkerWaitNs, Counter::WorkerWaitMaxNs,
+                  Slow::NowNs() - 4'000'000);
+
+    const auto [values, waits] = Slow::Take();
+    const auto fence = waits[static_cast<size_t>(GpuWaitSource::Fence)];
+    const auto buffer = waits[static_cast<size_t>(GpuWaitSource::BufferReuse)];
+    CHECK(fence >= 3'000'000);
+    CHECK(buffer >= 3'000'000);
+    CHECK(waits[static_cast<size_t>(GpuWaitSource::Descriptor)] == 0);
+    CHECK(values[static_cast<size_t>(Counter::GpuWaits)] == 3);
+    CHECK(values[static_cast<size_t>(Counter::GpuWaitNs)] == fence + buffer);
+    CHECK(values[static_cast<size_t>(Counter::GpuWaitMaxNs)] >= buffer);
+    CHECK(values[static_cast<size_t>(Counter::WorkerWaitNs)] >= 4'000'000);
+
+    const auto next = Slow::Take();
+    CHECK(next.values[static_cast<size_t>(Counter::GpuWaitNs)] == 0);
+    CHECK(next.values[static_cast<size_t>(Counter::GpuWaits)] == 0);
+    CHECK(next.values[static_cast<size_t>(Counter::GpuWaitMaxNs)] == 0);
+}
 
 TEST_CASE("Storage binding shares its descriptor read with light draw tracking", "[video_core]") {
     StorageTestMemory memory;

@@ -24,6 +24,7 @@
 #include "core/perf_stats.h"
 #include "video_core/capture.h"
 #include "video_core/gpu.h"
+#include "video_core/nx2_profile.h"
 #include "video_core/present.h"
 #include "video_core/renderer_vulkan/present/util.h"
 #ifdef HAS_RESHADE
@@ -235,6 +236,7 @@ RendererVulkan::~RendererVulkan() {
 }
 
 void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {
+    VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::Composite};
     // NVIDIA Reflex (nx2_reflex.h): the next guest frame begins here; this may sleep. Declared
     // first so it runs after OnFrameDisplayed.
     bool begin_latency_frame = false;

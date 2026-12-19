@@ -17,6 +17,7 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/cpu_features.h"
+#include "common/thread.h"
 
 #ifdef ARCHITECTURE_x86_64
 #ifdef _MSC_VER
@@ -92,6 +93,18 @@ enum class Zone : u32 {
     UniformUpdate,  ///< A uniform light draw's UpdateGraphicsBuffers
     UniformBinds,   ///< A uniform light draw's stage buffers bound and image entries added
     UniformRecord,  ///< A uniform light draw's descriptor queue acquired and recorded
+    Dispatch,       ///< Ring traversal and writes outside timed methods and callbacks
+    OwnerCall,
+    EngineCall,
+    OrderedCall,
+    ReleaseCall,
+    ListEnd,
+    SyncRequests,
+    Composite,
+    GpuTickWait,
+    WorkerDrain,
+    PresentFrame,
+    PresentFence,
     Count,
 };
 
@@ -107,7 +120,9 @@ inline constexpr std::array<const char*, static_cast<size_t>(Zone::Count)> zone_
     "packet build", "list replay", "light repair", "light geometry", "light uniform",
     "mark streams", "light decide", "stage presets", "packet send", "join op", "cb data",
     "index bind", "vertex bind", "light queries", "uniform storage", "uniform update",
-    "uniform binds", "uniform record",
+    "uniform binds", "uniform record", "ring dispatch", "cache callback", "engine callback",
+    "ordered callback", "release callback", "list end", "sync requests", "composite",
+    "GPU tick wait", "worker drain", "frame acquire", "present fence",
 };
 
 /// Report's thread names for the back stages (nx2_stages.h): A, B (BC with cut a alone), C.
@@ -357,6 +372,7 @@ struct ThreadData {
     u64 child_ticks{}; ///< Time of the zones nested in the current one
     u64 window_start{};       ///< Now() when the window began
     u64 window_start_ticks{}; ///< Ticks() then
+    u64 window_start_cpu_ns{};
 };
 
 inline thread_local ThreadData t_data;
@@ -715,6 +731,7 @@ inline void Report(const char* thread_name = "GPU thread") {
     if (data.window_start == 0) {
         data.window_start = now;
         data.window_start_ticks = now_ticks;
+        data.window_start_cpu_ns = Common::GetCurrentThreadCpuTimeNs();
         data.child_ticks = 0;
         return;
     }
@@ -722,6 +739,7 @@ inline void Report(const char* thread_name = "GPU thread") {
     if (window < 10'000'000'000ULL) {
         return;
     }
+    const u64 cpu_ns = Common::GetCurrentThreadCpuTimeNs();
     // The zones' ticks in nanoseconds, by the window measured both ways.
     const u64 window_ticks = now_ticks - data.window_start_ticks;
     const double ns_per_tick =
@@ -1212,10 +1230,16 @@ inline void Report(const char* thread_name = "GPU thread") {
                  read.remaining, read.words, read.resume, read.consumed_before, read.consumed_after,
                  read.queued);
     }
+    // Unlike busy wall time this includes spinning and excludes time descheduled or asleep.
+    if (data.window_start_cpu_ns != 0 && cpu_ns >= data.window_start_cpu_ns) {
+        const double ms = static_cast<double>(cpu_ns - data.window_start_cpu_ns) * 1000.0 / window;
+        line += fmt::format(" | thread CPU {:.1f} ms/s", ms);
+    }
     LOG_INFO(HW_GPU, "{} per second:{}", thread_name, line);
     data = {};
     data.window_start = now;
     data.window_start_ticks = now_ticks;
+    data.window_start_cpu_ns = cpu_ns;
 }
 
 } // namespace VideoCommon::Nx2Profile

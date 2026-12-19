@@ -106,6 +106,9 @@ enum class ThreadPlacement : u32 {
     Efficiency = 2,
 };
 
+/// User and kernel time charged to the calling thread, or zero if unavailable.
+[[nodiscard]] u64 GetCurrentThreadCpuTimeNs();
+
 void SetCurrentThreadPriority(ThreadPriority new_priority);
 void SetCurrentThreadName(const char* name);
 void SetCurrentThreadToPerformanceCores();

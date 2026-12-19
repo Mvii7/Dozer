@@ -1197,7 +1197,7 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
 }
 
 void TextureCacheRuntime::Finish() {
-    scheduler.Finish();
+    scheduler.Finish({}, {}, GpuWaitSource::TextureFinish);
 }
 
 StagingBufferRef TextureCacheRuntime::UploadStagingBuffer(size_t size, bool deferred) {

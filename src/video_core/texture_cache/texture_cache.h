@@ -2246,6 +2246,15 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging) 
     const std::span<u8> mapped_span = staging.mapped_span;
     const GPUVAddr gpu_addr = image.gpu_addr;
 
+    namespace Slow = Common::Nx2SlowFrame;
+    s64 slow_start = Slow::Enabled() ? Slow::NowNs() : 0;
+    const auto slow_phase = [&slow_start](Slow::Counter counter) {
+        if (slow_start != 0) {
+            const s64 now = Slow::NowNs();
+            Slow::Add(counter, static_cast<u64>(now - slow_start));
+            slow_start = now;
+        }
+    };
     if (True(image.flags & ImageFlagBits::AcceleratedUpload) && image.host_level_offset != 0) {
         // Only levels >= host_level_offset exist on the host: read each layer's tail of the mip
         // chain into a compact buffer (layer stride = that tail's size) and decode those levels.
@@ -2257,30 +2266,30 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging) 
                                   mapped_span.data() + layer * tail, tail,
                                   VideoCommon::CacheType::NoTextureCache);
         }
+        slow_phase(Slow::Counter::UploadReadNs);
         uploads.erase(uploads.begin(), uploads.begin() + image.host_level_offset);
         for (auto& upload : uploads) {
             upload.buffer_offset -= level_offset;
         }
         runtime.AccelerateImageUpload(image, staging, uploads, 0, 0);
+        slow_phase(Slow::Counter::UploadRecordNs);
         return;
     }
     if (True(image.flags & ImageFlagBits::AcceleratedUpload)) {
         gpu_memory->ReadBlock(gpu_addr, mapped_span.data(), mapped_span.size_bytes(),
                               VideoCommon::CacheType::NoTextureCache);
+        const s64 read_start = slow_start;
+        slow_phase(Slow::Counter::UploadReadNs);
+        if (read_start != 0 && mapped_span.size_bytes() >= 1_MiB) {
+            Slow::Add(Slow::Counter::LargeReadBytes, mapped_span.size_bytes());
+            Slow::Add(Slow::Counter::LargeReadNs, static_cast<u64>(slow_start - read_start));
+        }
         const auto uploads = FullUploadSwizzles(image.info);
         runtime.AccelerateImageUpload(image, staging, uploads, 0, 0);
+        slow_phase(Slow::Counter::UploadRecordNs);
         return;
     }
 
-    namespace Slow = Common::Nx2SlowFrame;
-    s64 slow_start = Slow::Enabled() ? Slow::NowNs() : 0;
-    const auto slow_phase = [&slow_start](Slow::Counter counter) {
-        if (slow_start != 0) {
-            const s64 now = Slow::NowNs();
-            Slow::Add(counter, static_cast<u64>(now - slow_start));
-            slow_start = now;
-        }
-    };
     if (False(image.flags & ImageFlagBits::Converted) && ZeroUploadEnabled()) {
         const bool zero = gpu_memory->IsZeroUnsafe(gpu_addr, image.guest_size_bytes);
         slow_phase(Slow::Counter::UploadZeroScanNs);

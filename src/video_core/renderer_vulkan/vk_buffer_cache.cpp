@@ -210,7 +210,7 @@ public:
             return;
         }
 
-        scheduler.Finish();
+        scheduler.Finish({}, {}, GpuWaitSource::BufferFinish);
 
         num_indices = num_indices_;
         index_type = IndexTypeFromNumElements(device, num_indices);
@@ -751,7 +751,7 @@ void BufferCacheRuntime::Wait(u64 tick) {
         WaitStaged(tick);
         return;
     }
-    scheduler.Wait(tick);
+    scheduler.Wait(tick, GpuWaitSource::BufferReuse);
 }
 
 void BufferCacheRuntime::Finish() {
@@ -760,10 +760,12 @@ void BufferCacheRuntime::Finish() {
         // the GPU meanwhile (K3 (a)): a download belongs outside the packet (T9a, STAGE_CHECK).
         VideoCommon::Nx2Stages::ReportStageHazard("download inside B's packet (buffer runtime "
                                                   "Finish)");
-        JoinRecordOwner(StageJoin::Finish, [this] { scheduler.Finish(); });
+        JoinRecordOwner(StageJoin::Finish, [this] {
+            scheduler.Finish({}, {}, GpuWaitSource::BufferFinish);
+        });
         return;
     }
-    scheduler.Finish();
+    scheduler.Finish({}, {}, GpuWaitSource::BufferFinish);
 }
 
 u64 BufferCacheRuntime::ReadTick() const {
@@ -779,6 +781,7 @@ bool BufferCacheRuntime::IsSubmittedForRead(u64 tick) const {
 }
 
 void BufferCacheRuntime::WaitForRead(u64 tick) {
+    Common::Nx2SlowFrame::Timer timer{Common::Nx2SlowFrame::Counter::ReadTickNs};
     scheduler.GetMasterSemaphore().Wait(tick);
 }
 
@@ -804,15 +807,16 @@ void BufferCacheRuntime::WaitStaged(u64 tick) {
     };
     if (const std::optional<u64> known = recorded(); known && *known < scheduler.CurrentTick()) {
         // Submitted, or being submitted by the worker: a wait records nothing.
+        Common::Nx2SlowFrame::Timer timer{Common::Nx2SlowFrame::Counter::ReadTickNs};
         scheduler.GetMasterSemaphore().Wait(*known);
         return;
     }
     const auto wait = [&] {
         if (const std::optional<u64> known = recorded()) {
-            scheduler.Wait(*known);
+            scheduler.Wait(*known, GpuWaitSource::BufferReuse);
         } else {
             // B's own packet: replayed by now, in the current tick or before it.
-            scheduler.Finish();
+            scheduler.Finish({}, {}, GpuWaitSource::BufferFinish);
         }
     };
     if (target.list != nullptr) {

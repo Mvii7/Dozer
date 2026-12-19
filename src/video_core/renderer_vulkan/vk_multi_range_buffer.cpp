@@ -182,7 +182,7 @@ void MultiRangeBufferCache::RetireEntry(Scheduler& scheduler, Entry& entry) {
                 oldest = item.tick;
             }
         }
-        scheduler.Wait(oldest);
+        scheduler.Wait(oldest, GpuWaitSource::MultiRange);
         DrainRetired(scheduler);
     }
     retired.push_back(Retired{
