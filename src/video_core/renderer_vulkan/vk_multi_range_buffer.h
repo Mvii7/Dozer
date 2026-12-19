@@ -66,6 +66,8 @@ public:
 
     void DropOwner(Scheduler& scheduler, VkBuffer owner);
 
+    void TickFrame(Scheduler& scheduler);
+
     VkDeviceSize block_size{DEFAULT_BLOCK_SIZE};
     bool use_sparse{};
     /// The memory types a sparse buffer can bind; a source in another type is gathered.

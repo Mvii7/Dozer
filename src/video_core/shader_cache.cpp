@@ -5,9 +5,11 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <string_view>
 #include <unordered_set>
 #include <fmt/ranges.h>
 #include <array>
@@ -15,6 +17,7 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/assert.h"
+#include "common/cityhash.h"
 #include "shader_recompiler/frontend/maxwell/control_flow.h"
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/object_pool.h"
@@ -57,6 +60,17 @@ void ShaderCache::InvalidateRegion(VAddr addr, size_t size) {
     RemovePendingShaders();
 }
 
+void ShaderCache::InvalidateRegions(std::span<const std::pair<DAddr, size_t>> sequences) {
+    if (sequences.empty()) {
+        return;
+    }
+    std::scoped_lock lock{invalidation_mutex};
+    for (const auto& [addr, size] : sequences) {
+        InvalidatePagesInRegion(addr, size);
+    }
+    RemovePendingShaders();
+}
+
 void ShaderCache::OnCacheInvalidation(VAddr addr, size_t size) {
     std::scoped_lock lock{invalidation_mutex};
     InvalidatePagesInRegion(addr, size);
@@ -81,6 +95,20 @@ void ShaderCache::SyncGuestHost() {
 ShaderCache::ShaderCache(Tegra::MaxwellDeviceMemoryManager& device_memory_)
     : device_memory{device_memory_} {}
 
+u64 ShaderCache::MeshStateHash() const {
+    using Regs = Tegra::Engines::Maxwell3D::Regs;
+    const auto& regs{maxwell3d->regs};
+    std::array<u32, 3 + 20> state{regs.reg_array[Regs::MeshShaderA], regs.reg_array[Regs::MeshShaderB],
+                                  regs.reg_array[Regs::MeshInitShader]};
+    if (regs.IsShaderConfigEnabled(Regs::ShaderType::Geometry)) {
+        const auto& geometry{regs.pipelines[static_cast<size_t>(Regs::ShaderType::Geometry)]};
+        const GPUVAddr address{(static_cast<u64>(geometry.reserved[0] & 0xff) << 32) |
+                               geometry.reserved[1]};
+        gpu_memory->ReadBlockUnsafe(address, state.data() + 3, 20 * sizeof(u32));
+    }
+    return Common::CityHash64(reinterpret_cast<const char*>(state.data()), sizeof(state)) | 1;
+}
+
 bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
     auto& dirty{maxwell3d->dirty.flags};
     if (!dirty[VideoCommon::Dirty::Shaders]) {
@@ -90,6 +118,8 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
 
     const GPUVAddr base_addr{maxwell3d->regs.program_region.Address()};
     const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
+    const bool mesh{native && maxwell3d->regs.IsMeshEnabled()};
+    const u64 mesh_hash{mesh ? MeshStateHash() : 0};
     for (size_t index = 0; index < Tegra::Engines::Maxwell3D::Regs::MaxShaderProgram; ++index) {
         if (!maxwell3d->regs.IsShaderConfigEnabled(index)) {
             unique_hashes[index] = 0;
@@ -99,6 +129,11 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
         const auto program{static_cast<Tegra::Engines::Maxwell3D::Regs::ShaderType>(index)};
         if (program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Pixel &&
             !maxwell3d->regs.rasterize_enable) {
+            unique_hashes[index] = 0;
+            continue;
+        }
+        if (mesh && program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Geometry) {
+            // A header without code: the mesh program's environment reads its output map.
             unique_hashes[index] = 0;
             continue;
         }
@@ -112,7 +147,8 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
             return false;
         }
         const ShaderInfo* shader_info{TryGet(*cpu_shader_addr)};
-        if (!shader_info && native && IsRejected(*cpu_shader_addr)) {
+        if (!shader_info && native && IsRejected(*cpu_shader_addr) &&
+            !RecheckRejection(*cpu_shader_addr)) {
             // A rejected program fails the same way every time it is bound: skip its draws
             // without rethrowing (two C++ throws each time cost ~1-2% of the GPU thread).
             maxwell3d->GetNativeMacroEngine().native_execution_failed = true;
@@ -128,7 +164,7 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
                 GraphicsEnvironment env{*maxwell3d, *gpu_memory, program, native ? shader_addr : base_addr, start_address};
                 shader_info = MakeShaderInfo(env, *cpu_shader_addr);
             } catch (const Shader::Exception&) {
-                RememberRejection(*cpu_shader_addr);
+                RememberRejection(*cpu_shader_addr, shader_addr);
                 // Once per program: which stage slot it is bound to, its header and the slot's
                 // registers (to tell how a pipeline with task/mesh programs is set up).
                 static std::unordered_set<GPUVAddr> described;
@@ -145,6 +181,13 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
         }
         shader_infos[index] = shader_info;
         unique_hashes[index] = shader_info->unique_hash;
+        if (mesh && (program == Tegra::Engines::Maxwell3D::Regs::ShaderType::VertexB ||
+                     program == Tegra::Engines::Maxwell3D::Regs::ShaderType::Tessellation)) {
+            unique_hashes[index] ^= mesh_hash;
+            if (unique_hashes[index] == 0) {
+                unique_hashes[index] = 1;
+            }
+        }
     }
     last_shaders_valid = true;
     return true;
@@ -190,11 +233,12 @@ const ShaderInfo* ShaderCache::ComputeShader() {
         return shader;
     }
     try {
+        RecheckRejection(*cpu_shader_addr);
         RethrowIfRejected(*cpu_shader_addr);
         ComputeEnvironment env{*kepler_compute, *gpu_memory, program_base, qmd.program_start};
         return MakeShaderInfo(env, *cpu_shader_addr);
     } catch (const Shader::Exception&) {
-        RememberRejection(*cpu_shader_addr);
+        RememberRejection(*cpu_shader_addr, shader_addr);
         throw;
     }
 }
@@ -202,7 +246,7 @@ const ShaderInfo* ShaderCache::ComputeShader() {
 void ShaderCache::RethrowIfRejected(VAddr addr) {
     std::scoped_lock lock{rejected_mutex};
     if (const auto it = rejected_native.find(addr); it != rejected_native.end()) {
-        std::rethrow_exception(it->second);
+        std::rethrow_exception(it->second.error);
     }
 }
 
@@ -211,9 +255,83 @@ bool ShaderCache::IsRejected(VAddr addr) {
     return rejected_native.contains(addr);
 }
 
-void ShaderCache::RememberRejection(VAddr addr) {
+// Programs can be rejected before the guest has finished writing them (Yoshi binds programs
+// that still read as zeros), and their pages are not write tracked, so the rejection would
+// stick for the rest of the run. Keep the bytes a rejection was made from and compare them
+// again at most every 250 ms; a change drops the rejection. EDEN_NX2_REJECT_RECHECK=0 turns
+// this off. Ported from MythosOfs/Orchid ff4fd16d81 (zortos293/Eglantine 46a184c4e).
+static bool RejectRecheckEnabled() {
+    static const bool enabled = [] {
+        const char* const value = std::getenv("EDEN_NX2_REJECT_RECHECK");
+        return !value || std::string_view{value} != "0";
+    }();
+    return enabled;
+}
+
+static std::vector<u8> ReadRejectedWindow(Tegra::MemoryManager& gpu_memory, GPUVAddr addr) {
+    size_t length = 0x2000;
+    while (length > 0x80 && !gpu_memory.IsFullyMappedRange(addr, length)) {
+        length /= 2;
+    }
+    std::vector<u8> bytes(length);
+    gpu_memory.ReadBlockUnsafe(addr, bytes.data(), length);
+    return bytes;
+}
+
+bool ShaderCache::RecheckRejection(VAddr addr) {
+    if (!RejectRecheckEnabled()) {
+        return false;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    GPUVAddr gpu_addr;
+    std::vector<u8> before;
+    std::chrono::steady_clock::time_point made;
+    {
+        std::scoped_lock lock{rejected_mutex};
+        const auto it = rejected_native.find(addr);
+        if (it == rejected_native.end() ||
+            now - it->second.checked < std::chrono::milliseconds{250}) {
+            return false;
+        }
+        it->second.checked = now;
+        gpu_addr = it->second.gpu_addr;
+        before = it->second.bytes;
+        made = it->second.made;
+    }
+    const std::vector<u8> after = ReadRejectedWindow(*gpu_memory, gpu_addr);
+    if (before == after) {
+        return false;
+    }
+    {
+        std::scoped_lock lock{rejected_mutex};
+        rejected_native.erase(addr);
+    }
+    const size_t length = (std::min)(before.size(), after.size());
+    const size_t offset = static_cast<size_t>(
+        std::mismatch(before.begin(), before.begin() + static_cast<std::ptrdiff_t>(length),
+                      after.begin())
+            .first -
+        before.begin());
+    static std::atomic<u32> reports{};
+    if (reports.fetch_add(1, std::memory_order_relaxed) < 256) {
+        LOG_INFO(HW_GPU,
+                 "Rejected program {:#x} changed {} ms after its rejection at +{:#x}, lowering again",
+                 gpu_addr,
+                 std::chrono::duration_cast<std::chrono::milliseconds>(now - made).count(), offset);
+    }
+    return true;
+}
+
+void ShaderCache::RememberRejection(VAddr addr, GPUVAddr gpu_addr) {
+    Rejection rejection{};
+    rejection.error = std::current_exception();
+    rejection.gpu_addr = gpu_addr;
+    if (RejectRecheckEnabled()) {
+        rejection.bytes = ReadRejectedWindow(*gpu_memory, gpu_addr);
+        rejection.made = rejection.checked = std::chrono::steady_clock::now();
+    }
     std::scoped_lock lock{rejected_mutex};
-    rejected_native.emplace(addr, std::current_exception());
+    rejected_native.emplace(addr, std::move(rejection));
     rejected_lowest.store((std::min)(rejected_lowest.load(std::memory_order_relaxed), addr),
                           std::memory_order_relaxed);
     rejected_highest.store((std::max)(rejected_highest.load(std::memory_order_relaxed), addr),

@@ -82,6 +82,9 @@ bool Inst::MayHaveSideEffects() const noexcept {
     case Opcode::SetAttribute:
     case Opcode::SetAttributeIndexed:
     case Opcode::SetPatch:
+    case Opcode::IsbeWriteAttribute:
+    case Opcode::IsbeWriteMapU8:
+    case Opcode::IsbeWriteMapU32:
     case Opcode::SetFragColor:
     case Opcode::SetSampleMask:
     case Opcode::SetFragDepth:
@@ -302,7 +305,7 @@ void Inst::SetArg(size_t index, Value value) {
         Use(value);
     }
     if (op == Opcode::Phi) {
-        phi_args[index].second = value;
+        phi_args[index].second = PhiOperand(value);
     } else {
         args[index] = value;
     }
@@ -318,11 +321,15 @@ Block* Inst::PhiBlock(size_t index) const {
     return phi_args[index].first;
 }
 
+Value Inst::PhiOperand(const Value& value) {
+    return value.IsImmediate() && !value.IsEmpty() ? value.Resolve() : value;
+}
+
 void Inst::AddPhiOperand(Block* predecessor, const Value& value) {
     if (!value.IsImmediate()) {
         Use(value);
     }
-    phi_args.emplace_back(predecessor, value);
+    phi_args.emplace_back(predecessor, PhiOperand(value));
 }
 
 void Inst::OrderPhiArgs() {

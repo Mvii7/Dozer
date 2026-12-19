@@ -271,6 +271,10 @@ void MultiRangeBufferCache::DrainRetired(Scheduler& scheduler) {
     }
 }
 
+void MultiRangeBufferCache::TickFrame(Scheduler& scheduler) {
+    DrainRetired(scheduler);
+}
+
 MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& scheduler,
                                          MemoryAllocator& memory_allocator, u64 key,
                                          std::span<const MultiRangeSource> sources,
