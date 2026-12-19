@@ -431,17 +431,25 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
     // Back stages, cut c (T7): the buffer cache and the pipeline lookup are B's (its replica),
     // the rest C's (Role::Record, the default).
     const VideoCommon::Nx2Stages::Config& stages = VideoCommon::Nx2Stages::Get();
+    unified_caches = stages.Unified();
     split_draws = stages.mode != 0 && stages.mode != 3 && stages.cut_c;
     if (split_draws) {
         buffer_cache.SetStageRole(VideoCommon::Nx2Stages::Role::Memory);
         pipeline_cache.SetStageRole(VideoCommon::Nx2Stages::Role::Memory);
         VideoCommon::Nx2Stages::SetStageHooks(&BeginStagesHook, &EndStagesHook, this);
         VideoCommon::Nx2Stages::SetCbWriteCheck(&CbWriteCheckHook, this);
+    } else if (unified_caches) {
+        // A restart loses the prediction history but keeps the native scheduler's ticks.
+        VideoCommon::Nx2Stages::SetStageHooks([](void* context) {
+            auto& cache = static_cast<RasterizerVulkan*>(context)->buffer_cache;
+            std::scoped_lock lock{cache.mutex};
+            cache.ResetGridPredictions();
+        }, nullptr, this);
     }
 }
 
 RasterizerVulkan::~RasterizerVulkan() {
-    if (split_draws) {
+    if (split_draws || unified_caches) {
         VideoCommon::Nx2Stages::SetStageHooks(nullptr, nullptr, nullptr);
         VideoCommon::Nx2Stages::SetCbWriteCheck(nullptr, nullptr);
     }
@@ -2156,12 +2164,12 @@ void RasterizerVulkan::DispatchCompute() {
     SCOPE_EXIT {
         namespace Stages = VideoCommon::Nx2Stages;
         namespace Rx = VideoCommon::Nx2AsyncReadback;
-        if (split_draws && Stages::Get().fused && Stages::InJoin() &&
+        if (Stages::Get().fused && Stages::InJoin() &&
             buffer_cache_runtime.Target().list == nullptr) {
             const bool grid_due = Rx::FusedPrefetch() && RecordGridPrefetch();
             const bool shared = Rx::ShareStagePrefetch();
             const auto record = [&] {
-                if (!Rx::StagePrefetch() || !buffer_cache_runtime.Staged() ||
+                if (!Rx::StagePrefetch() || (!unified_caches && !buffer_cache_runtime.Staged()) ||
                     !Stages::OnStage(Stages::RecordOwner()) ||
                     !Settings::values.use_reactive_flushing.GetValue()) {
                     return false;
@@ -2553,7 +2561,11 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::PollList(std::shared_
 VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(
     DAddr addr, u32 size, bool& prefetched, u64* grid_ticket) {
     prefetched = false;
-    if (!split_draws || size != VideoCommon::GridPredictions::Bytes ||
+    // A unified owner records against actual scheduler ticks. Keep the staged
+    // grid tickets so deferred dispatch can still consume its original snapshot.
+    const bool unified_owner = unified_caches && VideoCommon::Nx2Stages::Active() &&
+                               VideoCommon::Nx2Stages::OnStage(VideoCommon::Nx2Stages::Stage::B);
+    if ((!split_draws && !unified_owner) || size != VideoCommon::GridPredictions::Bytes ||
         !VideoCommon::Nx2AsyncReadback::ResidentGrid()) {
         grid_ticket = nullptr;
     }
@@ -2561,7 +2573,7 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(
     if (!addr || !size || size > capacity || ((addr | size) & 3) != 0) {
         return {};
     }
-    if (split_draws) {
+    if (split_draws || unified_owner) {
         namespace Stages = VideoCommon::Nx2Stages;
         // Only the fused buffer owner, between packets. Submit under the same
         // recording ownership as a synchronous download, then let the front poll.
@@ -2626,7 +2638,7 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotListOwned(
     constexpr u32 capacity = 256;
     std::scoped_lock lock{buffer_cache.mutex};
     if (VideoCommon::Nx2AsyncReadback::ListPrefetch() &&
-        !(split_draws && VideoCommon::Nx2AsyncReadback::FusedPrefetch()) &&
+        !((split_draws || unified_caches) && VideoCommon::Nx2AsyncReadback::FusedPrefetch()) &&
         buffer_cache.IsRegionGpuModified(addr, size)) {
         buffer_cache.NoteListRead(Common::AlignDown(addr, Core::DEVICE_PAGESIZE));
     }
@@ -2884,7 +2896,9 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                 in_flight_point =
                     buffer_cache.FindSubmittedReadDownload(page_start, page_end - page_start);
             }
-            if (AsyncReadback::StagePrefetch() && buffer_cache_runtime.Staged() &&
+            if (AsyncReadback::StagePrefetch() &&
+                (buffer_cache_runtime.Staged() ||
+                 (unified_caches && VideoCommon::Nx2Stages::Active())) &&
                 page_end - page_start == Core::DEVICE_PAGESIZE) {
                 const bool covered = in_flight_point.has_value() ||
                     (flush_buffer && AsyncReadback::Verify() &&

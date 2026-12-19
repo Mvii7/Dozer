@@ -526,6 +526,14 @@ inline bool PipelineOption(bool fused, const char* value) {
     return value && *value ? *value == '1' : fused;
 }
 
+// Keep an explicit C cut unless the caller selects unified ownership explicitly.
+inline bool UseRecordingStage(bool fused, bool cut_c, const char* unified) {
+    if (!fused || !unified || !*unified) {
+        return cut_c;
+    }
+    return *unified != '1';
+}
+
 /// A demand read may use the scheduler only at an owned boundary. Packet copies
 /// are still waiting for replay and cannot be assigned the current Vulkan tick.
 [[nodiscard]] constexpr bool CanSubmitStageRead(bool enabled, bool owns_recording,
@@ -664,8 +672,8 @@ public:
         if (options_.mode == 0 || running) {
             return false;
         }
-        if (options_.fused && (options_.mode != 1 || !options_.cut_c ||
-                               !options_.set_role || !options_.wake_producer)) {
+        if (options_.fused && (options_.mode != 1 || !options_.set_role ||
+                               (options_.cut_c && !options_.wake_producer))) {
             return false;
         }
         options = options_;
@@ -764,16 +772,16 @@ public:
         options.set_role(StageIdA);
     }
     void PublishB() {
-        if (options.fused) {
-            PublishC();
-        } else {
+        if (!options.fused) {
             to_b->ring.Publish();
+        } else if (to_c) {
+            PublishC();
         }
     }
 
     // C can request a park while the fused producer waits on ring 1.
     bool ServiceFusedPark() {
-        if (!options.fused || park_request.load(std::memory_order_seq_cst) == park_served) {
+        if (!options.fused || !to_c || park_request.load(std::memory_order_seq_cst) == park_served) {
             return false;
         }
         options.set_role(StageIdB);
@@ -868,8 +876,11 @@ public:
     /// Only the fused producer can read ring 3's private write position. C publishes
     /// consumption after executing the records. A sends nothing during the read.
     [[nodiscard]] bool FusedRetired() const {
-        return options.fused && to_c && to_c->ring.CaughtUp() &&
-               !boundary_work.load(std::memory_order_acquire) && !ParkRequested();
+        if (!options.fused || !running) {
+            return false;
+        }
+        return !to_c || (to_c->ring.CaughtUp() && !boundary_work.load(std::memory_order_acquire) &&
+                         !ParkRequested());
     }
 
     /// A cannot infer C's progress from ring 2 when the stages are split.
@@ -886,15 +897,17 @@ public:
         }
         LinkB& link = *to_b;
         if (options.fused) {
-            if (handler.PendingDeltas()) {
+            if (handler.PendingDeltas() && (to_c || !TryRunB([] {}))) {
                 BeginB(RecordKind::Call, 1)[0] = reinterpret_cast<u64>(&NopThunk);
                 EndB();
             }
-            if (passed_count) {
+            if (to_c && passed_count) {
                 FlushPassed();
             }
+            // Without C this is only a local ownership scope. Keep the nesting
+            // token so its caller restores A after the outermost operation.
             a_in_join = true;
-            return AskJoin();
+            return to_c ? AskJoin() : 1;
         }
         const u32 id = ++link.joins;
         static_cast<void>(BeginB(RecordKind::Join, 0));
@@ -910,8 +923,10 @@ public:
         }
         a_in_join = false;
         if (options.fused) {
-            EndJoin(id);
-            ServiceFusedPark();
+            if (to_c) {
+                EndJoin(id);
+                ServiceFusedPark();
+            }
             return;
         }
         Signal(to_b->release, id);
@@ -1248,7 +1263,9 @@ private:
         options.set_role(StageIdB);
         if (words != 0) {
             handler.Apply(StageIdB, pending, words);
-            passed_count += words;
+            if (to_c) {
+                passed_count += words;
+            }
         }
         return true;
     }
