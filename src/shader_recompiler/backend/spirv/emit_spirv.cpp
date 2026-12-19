@@ -266,6 +266,12 @@ void DefineEntryPoint(const IR::Program& program, EmitContext& ctx, Id main) {
         execution_model = spv::ExecutionModel::GLCompute;
         ctx.AddExecutionMode(main, spv::ExecutionMode::LocalSize, workgroup_size[0],
                              workgroup_size[1], workgroup_size[2]);
+        // Warp-synchronous shared memory needs the lanes to rejoin at each If's merge, as the
+        // guest's BSYNC makes them; only maximal reconvergence guarantees that.
+        if (program.info.orders_warp_shared_memory && ctx.profile.support_maximal_reconvergence) {
+            ctx.AddExtension("SPV_KHR_maximal_reconvergence");
+            ctx.AddExecutionMode(main, spv::ExecutionMode::MaximallyReconvergesKHR);
+        }
         break;
     }
     case Stage::VertexB:
