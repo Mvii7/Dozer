@@ -44,9 +44,13 @@ struct Config {
     u8 mode{};
     bool cut_a{};        ///< EDEN_NX2_BACK_CUTS holds 'a' (default with mode != 0: "a" in K1)
     bool cut_c{};        ///< ... holds 'c' (K2)
-    bool fused{};        ///< A runs the buffer stage inline and sends packets to C.
+    bool fused{};        ///< A runs B inline. With no cut c, B owns all caches.
     bool check{};        ///< EDEN_NX2_STAGE_CHECK=1: owner checks and hazard counters at full speed
     u32 verify_every{1}; ///< EDEN_NX2_BACK_STAGES_EVERY: =2 compares every n-th record
+
+    [[nodiscard]] bool Unified() const noexcept {
+        return fused && !cut_c;
+    }
 };
 
 /// Read once, at the first call (GpuSplit::MaybeStart).
@@ -65,6 +69,8 @@ inline thread_local bool t_in_join{};
 void PostExecA(u64 ring1_position, u64 words);
 /// Called on A between batches and after arming the ring 1 sleep.
 bool ServiceFusedPark();
+/// The fused producer owns recording for the batch when C consumes prepared Vulkan commands.
+void SetUnifiedBusy(bool busy);
 /// A, the end of its batch: send a Mark and publish the downstream ring.
 void PostBatchEnd(u64 ring1_position);
 /// GpuSplit::CheckOwner while Active(): reports a thread other than RecordOwner()'s using the
@@ -327,7 +333,8 @@ Stage RecordOwner();
 /// The record side's begin and end of the stages (the Vulkan rasterizer: its buffer runtime's
 /// BeginStages and record owner hook, EndStages; T7): with cut c, Start calls `begin` before B
 /// and C start and Stop calls `end` after they stopped; nothing runs behind either. One pair, set
-/// by its owner before the stages start; it outlives them. Null: none.
+/// by its owner before the stages start. Unified AB uses only the begin hook to reset
+/// prefetch history without switching the scheduler to staged ticks.
 void SetStageHooks(void (*begin)(void* context), void (*end)(void* context), void* context);
 
 /// K2 (cut c), B: whether constant buffer data B writes to guest memory at [address, address +

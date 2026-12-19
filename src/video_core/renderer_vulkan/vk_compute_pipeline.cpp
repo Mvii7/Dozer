@@ -384,7 +384,15 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
             LOG_DEBUG(Render_Vulkan, "Failed to reserve descriptor memory, skipping dispatch");
             return ConfigureResult::Failed;
         }
-        WriteDescriptorBuffer(device, descriptor_buffer_layout, descriptor_data, alloc.host);
+        if (scheduler.SeparateSubmission()) {
+            // The guest queue retains the payload as for push descriptors. The destination
+            // belongs to this tick until the ring waits for it before reuse.
+            scheduler.Record([this, descriptor_data, host = alloc.host](vk::CommandBuffer) {
+                WriteDescriptorBuffer(device, descriptor_buffer_layout, descriptor_data, host);
+            });
+        } else {
+            WriteDescriptorBuffer(device, descriptor_buffer_layout, descriptor_data, alloc.host);
+        }
         descriptor_buffer_offset = alloc.offset;
         descriptor_buffer_chunk = alloc.chunk;
     }

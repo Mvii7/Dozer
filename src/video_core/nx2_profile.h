@@ -518,6 +518,7 @@ enum class Counter : u32 {
     SyncMemoMissStamped,  ///< The slot covered it, but a 4 MiB region of it was stamped since
     SyncMemoMissUploaded, ///< Of the misses: the walk uploaded something
     // Back stages (EDEN_NX2_BACK_STAGES, nx2_stages.h), where they happen:
+    LocalScopes,     ///< A entered the unified cache owner locally, without parking a stage
     JoinsA,          ///< Joins from A (JoinFromA); of them by reason, in JoinReason's order:
     JoinsAEngine,
     JoinsAChannel,
@@ -969,7 +970,7 @@ inline void Report(const char* thread_name = "GPU thread") {
         }
         return false;
     };
-    if (data.counters[static_cast<size_t>(Counter::JoinsA)]) {
+    if (any(Counter::LocalScopes, Counter::JoinsA)) {
         std::string waits;
         for (size_t i = 0; i < join_names.size(); ++i) {
             if (data.join_wait_ns[i]) {
@@ -985,8 +986,13 @@ inline void Report(const char* thread_name = "GPU thread") {
                                     data.join_work_ns[i] * 1000.0 / window);
             }
         }
-        LOG_INFO(HW_GPU, "A work while joined (ms/s){}", work);
-        LOG_INFO(HW_GPU, "A join waits (ms/s, peak us){}", waits);
+        if (counter(Counter::LocalScopes) != 0) {
+            LOG_INFO(HW_GPU, "Unified cache owner: {:.0f} local scopes/s, work (ms/s){}",
+                     counter(Counter::LocalScopes), work);
+        } else {
+            LOG_INFO(HW_GPU, "A work while joined (ms/s){}", work);
+            LOG_INFO(HW_GPU, "A join waits (ms/s, peak us){}", waits);
+        }
     }
     if (data.target_reuses || data.target_walks) {
         LOG_INFO(HW_GPU, "A target translations: {} reused, {} walks",

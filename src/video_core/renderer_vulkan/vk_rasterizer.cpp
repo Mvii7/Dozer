@@ -86,7 +86,20 @@ struct DrawParams {
     bool is_indexed;
 };
 
-VkViewport GetViewportState(const Device& device, const Maxwell& regs, size_t index, float scale) {
+struct ViewportInputs {
+    decltype(Maxwell::viewport_transform) viewport_transform;
+    Maxwell::WindowOrigin window_origin;
+    Maxwell::SurfaceClip surface_clip;
+    Maxwell::DepthMode depth_mode;
+};
+
+struct ScissorInputs {
+    decltype(Maxwell::scissor_test) scissor_test;
+    Maxwell::WindowOrigin window_origin;
+    Maxwell::SurfaceClip surface_clip;
+};
+
+VkViewport GetViewportState(const Device& device, const auto& regs, size_t index, float scale) {
     const auto& src = regs.viewport_transform[index];
     const auto conv = [scale](float value) {
         float new_value = value * scale;
@@ -134,7 +147,7 @@ VkViewport GetViewportState(const Device& device, const Maxwell& regs, size_t in
     return viewport;
 }
 
-VkRect2D GetScissorState(const Maxwell& regs, size_t index, u32 up_scale = 1, u32 down_shift = 0) {
+VkRect2D GetScissorState(const auto& regs, size_t index, u32 up_scale = 1, u32 down_shift = 0) {
     const auto& src = regs.scissor_test[index];
     VkRect2D scissor{};
     const auto scale_up = [&](s32 value) -> s32 {
@@ -431,17 +444,25 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
     // Back stages, cut c (T7): the buffer cache and the pipeline lookup are B's (its replica),
     // the rest C's (Role::Record, the default).
     const VideoCommon::Nx2Stages::Config& stages = VideoCommon::Nx2Stages::Get();
+    unified_caches = stages.Unified();
     split_draws = stages.mode != 0 && stages.mode != 3 && stages.cut_c;
     if (split_draws) {
         buffer_cache.SetStageRole(VideoCommon::Nx2Stages::Role::Memory);
         pipeline_cache.SetStageRole(VideoCommon::Nx2Stages::Role::Memory);
         VideoCommon::Nx2Stages::SetStageHooks(&BeginStagesHook, &EndStagesHook, this);
         VideoCommon::Nx2Stages::SetCbWriteCheck(&CbWriteCheckHook, this);
+    } else if (unified_caches) {
+        // A restart loses the prediction history but keeps the native scheduler's ticks.
+        VideoCommon::Nx2Stages::SetStageHooks([](void* context) {
+            auto& cache = static_cast<RasterizerVulkan*>(context)->buffer_cache;
+            std::scoped_lock lock{cache.mutex};
+            cache.ResetGridPredictions();
+        }, nullptr, this);
     }
 }
 
 RasterizerVulkan::~RasterizerVulkan() {
-    if (split_draws) {
+    if (split_draws || unified_caches) {
         VideoCommon::Nx2Stages::SetStageHooks(nullptr, nullptr, nullptr);
         VideoCommon::Nx2Stages::SetCbWriteCheck(nullptr, nullptr);
     }
@@ -2156,12 +2177,12 @@ void RasterizerVulkan::DispatchCompute() {
     SCOPE_EXIT {
         namespace Stages = VideoCommon::Nx2Stages;
         namespace Rx = VideoCommon::Nx2AsyncReadback;
-        if (split_draws && Stages::Get().fused && Stages::InJoin() &&
+        if (Stages::Get().fused && Stages::InJoin() &&
             buffer_cache_runtime.Target().list == nullptr) {
             const bool grid_due = Rx::FusedPrefetch() && RecordGridPrefetch();
             const bool shared = Rx::ShareStagePrefetch();
             const auto record = [&] {
-                if (!Rx::StagePrefetch() || !buffer_cache_runtime.Staged() ||
+                if (!Rx::StagePrefetch() || (!unified_caches && !buffer_cache_runtime.Staged()) ||
                     !Stages::OnStage(Stages::RecordOwner()) ||
                     !Settings::values.use_reactive_flushing.GetValue()) {
                     return false;
@@ -2553,7 +2574,11 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::PollList(std::shared_
 VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(
     DAddr addr, u32 size, bool& prefetched, u64* grid_ticket) {
     prefetched = false;
-    if (!split_draws || size != VideoCommon::GridPredictions::Bytes ||
+    // A unified owner records against actual scheduler ticks. Keep the staged
+    // grid tickets so deferred dispatch can still consume its original snapshot.
+    const bool unified_owner = unified_caches && VideoCommon::Nx2Stages::Active() &&
+                               VideoCommon::Nx2Stages::OnStage(VideoCommon::Nx2Stages::Stage::B);
+    if ((!split_draws && !unified_owner) || size != VideoCommon::GridPredictions::Bytes ||
         !VideoCommon::Nx2AsyncReadback::ResidentGrid()) {
         grid_ticket = nullptr;
     }
@@ -2561,7 +2586,7 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotList(
     if (!addr || !size || size > capacity || ((addr | size) & 3) != 0) {
         return {};
     }
-    if (split_draws) {
+    if (split_draws || unified_owner) {
         namespace Stages = VideoCommon::Nx2Stages;
         // Only the fused buffer owner, between packets. Submit under the same
         // recording ownership as a synchronous download, then let the front poll.
@@ -2626,7 +2651,7 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotListOwned(
     constexpr u32 capacity = 256;
     std::scoped_lock lock{buffer_cache.mutex};
     if (VideoCommon::Nx2AsyncReadback::ListPrefetch() &&
-        !(split_draws && VideoCommon::Nx2AsyncReadback::FusedPrefetch()) &&
+        !((split_draws || unified_caches) && VideoCommon::Nx2AsyncReadback::FusedPrefetch()) &&
         buffer_cache.IsRegionGpuModified(addr, size)) {
         buffer_cache.NoteListRead(Common::AlignDown(addr, Core::DEVICE_PAGESIZE));
     }
@@ -2884,7 +2909,9 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                 in_flight_point =
                     buffer_cache.FindSubmittedReadDownload(page_start, page_end - page_start);
             }
-            if (AsyncReadback::StagePrefetch() && buffer_cache_runtime.Staged() &&
+            if (AsyncReadback::StagePrefetch() &&
+                (buffer_cache_runtime.Staged() ||
+                 (unified_caches && VideoCommon::Nx2Stages::Active())) &&
                 page_end - page_start == Core::DEVICE_PAGESIZE) {
                 const bool covered = in_flight_point.has_value() ||
                     (flush_buffer && AsyncReadback::Verify() &&
@@ -3380,7 +3407,7 @@ void RasterizerVulkan::TickFrame() {
     NoteLightWork();
     draw_counter = 0;
     pipeline_cache.TickFrame();
-    guest_descriptor_queue.TickFrame();
+    guest_descriptor_queue.TickFrame(unified_caches ? &scheduler : nullptr);
     compute_pass_descriptor_queue.TickFrame();
     descriptor_buffer_ring.TickFrame();
     fence_manager.TickFrame();
@@ -4078,6 +4105,19 @@ void RasterizerVulkan::UpdateViewportsState(Tegra::Engines::Maxwell3D::Regs& reg
     }
     const bool is_rescaling{texture_cache.IsRescaling()};
     const float scale = is_rescaling ? Settings::values.resolution_info.up_factor : 1.0f;
+    if (unified_caches) {
+        const ViewportInputs inputs{regs.viewport_transform, regs.window_origin, regs.surface_clip,
+                                    regs.depth_mode};
+        scheduler.Record([this, inputs, scale](vk::CommandBuffer cmdbuf) {
+            const u32 count = std::min<u32>(device.GetMaxViewports(), Maxwell::NumViewports);
+            std::array<VkViewport, Maxwell::NumViewports> views;
+            for (u32 i = 0; i < count; ++i) {
+                views[i] = GetViewportState(device, inputs, i, scale);
+            }
+            cmdbuf.SetViewport(0, vk::Span<VkViewport>(views.data(), count));
+        });
+        return;
+    }
     const std::array viewport_list{
         GetViewportState(device, regs, 0, scale),  GetViewportState(device, regs, 1, scale),
         GetViewportState(device, regs, 2, scale),  GetViewportState(device, regs, 3, scale),
@@ -4126,6 +4166,18 @@ void RasterizerVulkan::UpdateScissorsState(Tegra::Engines::Maxwell3D::Regs& regs
     if (texture_cache.IsRescaling()) {
         up_scale = Settings::values.resolution_info.up_scale;
         down_shift = Settings::values.resolution_info.down_shift;
+    }
+    if (unified_caches) {
+        const ScissorInputs inputs{regs.scissor_test, regs.window_origin, regs.surface_clip};
+        scheduler.Record([this, inputs, up_scale, down_shift](vk::CommandBuffer cmdbuf) {
+            const u32 count = std::min<u32>(device.GetMaxViewports(), Maxwell::NumViewports);
+            std::array<VkRect2D, Maxwell::NumViewports> scissors;
+            for (u32 i = 0; i < count; ++i) {
+                scissors[i] = GetScissorState(inputs, i, up_scale, down_shift);
+            }
+            cmdbuf.SetScissor(0, vk::Span<VkRect2D>(scissors.data(), count));
+        });
+        return;
     }
     const std::array scissor_list{
         GetScissorState(regs, 0, up_scale, down_shift),

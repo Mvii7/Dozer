@@ -589,6 +589,7 @@ private:
     LightVerify light_verify;
 
     // Back stages, cut c (T7).
+    bool unified_caches{}; ///< Fused AB owns recording and all three caches.
     bool split_draws{}; ///< Set once (constructor): EDEN_NX2_BACK_STAGES with cut c
     bool b_in_join{};   ///< B runs a join of its own (JoinB, the record owner hook)
     /// B: a Query / ResetCounter went to C since the last WaitForIdle made in a join (F3): the

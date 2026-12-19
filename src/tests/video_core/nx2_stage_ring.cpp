@@ -20,6 +20,7 @@
 #include "video_core/nx2_resident_grid.h"
 #include "video_core/nx2_stage_ring.h"
 #include "video_core/query_cache/fence_operations.h"
+#include "video_core/renderer_vulkan/nx2_submission_queue.h"
 
 namespace {
 using namespace VideoCommon::Nx2Stages;
@@ -657,6 +658,12 @@ TEST_CASE("Fused pipeline defaults respect stage modes and environment overrides
           "[video_core][fused]") {
     using namespace VideoCommon::Nx2Stages;
     REQUIRE(UseFusedBuffers(1, nullptr));
+    REQUIRE_FALSE(UseCacheRing(true, false, nullptr));
+    REQUIRE(UseCacheRing(true, false, "0"));
+    REQUIRE_FALSE(UseCacheRing(true, true, nullptr));
+    REQUIRE_FALSE(UseCacheRing(true, true, "1"));
+    REQUIRE_FALSE(UseCacheRing(false, false, "0"));
+    REQUIRE(UseCacheRing(false, true, "1"));
     REQUIRE_FALSE(UseFusedBuffers(1, "0"));
     for (const auto mode : {0, 2, 3}) {
         REQUIRE_FALSE(UseFusedBuffers(static_cast<u8>(mode), nullptr));
@@ -1042,6 +1049,76 @@ TEST_CASE("Fused uploads respect queued readers and A joins preserve C state",
         REQUIRE(handler.bad_sequences == 0);
         REQUIRE(g_failures == 0);
     }
+}
+
+TEST_CASE("Nx2StagePipeline: AB cache scopes retire without renderer register traffic",
+          "[video_core][fused]") {
+    Watchdog watchdog{"unified cache owner"};
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    static u8 role;
+    role = StageIdA;
+    const StageOptions options{.mode = 1,
+                               .check = true,
+                               .fused = true,
+                               .set_role = [](u8 stage) { role = stage; }};
+    REQUIRE(pipe.Start(options));
+    REQUIRE(pipe.FusedRetired());
+    pipe.BeginB(RecordKind::Target, 1)[0] = 77;
+    pipe.EndB();
+    const auto& log = handler.logs[StageIdB];
+    REQUIRE(log.target == 77);
+
+    // More than one C batch. B must never retain the deltas for a later consumer.
+    for (u32 i = 0; i <= MaxDeltaWords; ++i) {
+        handler.capture.push_back(i);
+        pipe.PostCbData(0x1000, &i, 1);
+    }
+    REQUIRE(log.cb.size() == MaxDeltaWords + 1);
+    REQUIRE(log.deltas.back() == MaxDeltaWords);
+    handler.capture.push_back(1234);
+    const u32 outer = pipe.JoinABegin();
+    REQUIRE(outer != 0);
+    REQUIRE(log.deltas.back() == 1234);
+    const u32 nested = pipe.JoinABegin();
+    REQUIRE(nested == 0);
+    pipe.JoinAEnd(nested);
+    REQUIRE(pipe.JoinABegin() == 0);
+    pipe.JoinAEnd(outer);
+
+    u32 callbacks = 0;
+    const bool ran = pipe.TryRunB([&] {
+        REQUIRE(role == StageIdB);
+        pipe.JoinFromB([&] { ++callbacks; });
+        pipe.JoinFromBLocked([&] { ++callbacks; });
+        pipe.ParkB([&] { ++callbacks; });
+    });
+    REQUIRE(ran);
+    REQUIRE(callbacks == 3);
+    REQUIRE(role == StageIdA);
+    pipe.RequestBoundaryWork();
+    REQUIRE_FALSE(pipe.ServiceFusedPark());
+    REQUIRE(log.marks == 0);
+    handler.capture.push_back(4567);
+    PostMarkB(pipe, 400, true);
+    pipe.PublishB();
+    REQUIRE(log.deltas.back() == 4567);
+    REQUIRE(log.last_mark == 400);
+    REQUIRE(log.caught_up_marks == 1);
+    REQUIRE(handler.logs[StageIdC].marks == 0);
+    REQUIRE(handler.logs[StageIdC].deltas.empty());
+    REQUIRE(handler.threads == 0);
+    REQUIRE(handler.parks == 0);
+    REQUIRE(handler.wrote[StageIdB] == 0);
+    REQUIRE(handler.wrote[StageIdC] == 0);
+    pipe.Stop();
+    REQUIRE_FALSE(pipe.FusedRetired());
+    REQUIRE(pipe.Start(options));
+    Drain(pipe);
+    pipe.Stop();
+    REQUIRE(handler.bad_sequences == 0);
+    REQUIRE(g_failures == 0);
 }
 
 TEST_CASE("Nx2StagePipeline: fused calls and join deltas respect C order and locked joins",
@@ -2799,4 +2876,47 @@ TEST_CASE("Only sample state can defer buffer copies at a query fence") {
             REQUIRE_FALSE(mixed.CanReleaseState());
         }
     }
+}
+
+TEST_CASE("Vulkan submissions and presentation events stay ordered across wraps and shutdown",
+          "[video_core][fused]") {
+    Watchdog watchdog{"submission queue"};
+    std::vector<u32> events;
+    std::thread::id consumer;
+    {
+        Vulkan::SubmissionQueue queue;
+        queue.Push([&] { consumer = std::this_thread::get_id(); });
+        for (u32 i = 0; i < 4096; ++i) {
+            queue.Push([&, i] { events.push_back(i); });
+        }
+        queue.Drain();
+        REQUIRE(consumer != std::this_thread::get_id());
+        REQUIRE(events.size() == 4096);
+        queue.Push([&] { events.push_back(4096); });
+    }
+    REQUIRE(events.size() == 4097);
+    for (u32 i = 0; i < events.size(); ++i) {
+        REQUIRE(events[i] == i);
+    }
+}
+
+TEST_CASE("GPURender can record ahead while the submission worker is busy",
+          "[video_core][fused]") {
+    Watchdog watchdog{"record ahead"};
+    std::atomic<bool> entered{};
+    std::atomic<bool> release{};
+    bool presented = false;
+    Vulkan::SubmissionQueue queue;
+    queue.Push([&] {
+        entered.store(true);
+        entered.notify_one();
+        release.wait(false);
+    });
+    entered.wait(false);
+    const auto depth = queue.Push([&] { presented = true; });
+    release.store(true);
+    release.notify_one();
+    queue.Drain();
+    REQUIRE(depth == 2);
+    REQUIRE(presented);
 }

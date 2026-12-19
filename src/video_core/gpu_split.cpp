@@ -895,6 +895,8 @@ size_t GpuSplit::ExecuteStagedA(const u64* entry, u64 published_left) {
 void GpuSplit::RunStagedBack(std::stop_token stop_token) {
     Common::SetCurrentThreadName("GPUBack");
     const bool fused = Nx2Stages::Get().fused;
+    const bool unified = Nx2Stages::Get().Unified();
+    const bool service_c = fused && !unified;
     Common::SetCurrentThreadPriority(fused ? Common::ThreadPriority::Critical
                                            : Common::ThreadPriority::VeryHigh);
     Common::SetCurrentThreadToPerformanceCores();
@@ -907,8 +909,12 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
     {
         const char* value = std::getenv("EDEN_NX2_STAGE_COMPUTE");
         const bool wanted = value == nullptr || value[0] != '0';
-        stage_compute = wanted && Nx2Stages::Get().mode == 1 && !Nx2Stages::Get().cut_c;
-        if (wanted) {
+        // Unified AB executes compute at the original command position with local
+        // ownership. Only a separate BC thread needs forwarded compute ranges.
+        stage_compute = wanted && !fused && Nx2Stages::Get().mode == 1 && !Nx2Stages::Get().cut_c;
+        if (unified) {
+            LOG_INFO(HW_GPU, "GPU back stages: compute on the unified cache owner");
+        } else if (wanted) {
             LOG_INFO(HW_GPU, "GPU back stages: compute engine {} (EDEN_NX2_STAGE_COMPUTE=0: off)",
                      stage_compute ? "on BC, in order, without a join"
                                    : "in joins (needs EDEN_NX2_BACK_STAGES=1 and cut a alone)");
@@ -916,7 +922,7 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
     }
     u64 read_position = 0;
     while (!stop_token.stop_requested()) {
-        if (fused) {
+        if (service_c) {
             Nx2Stages::Detail::ServiceFusedPark();
         }
         Nx2Profile::Report(Nx2Profile::stage_report_names[0]);
@@ -938,7 +944,7 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
                 available = published.load(std::memory_order_seq_cst);
                 // Sample wake before checking for C's request to avoid a lost wakeup.
                 if (available == read_position && !stop_token.stop_requested() &&
-                    !(fused && Nx2Stages::Detail::ServiceFusedPark())) {
+                    !(service_c && Nx2Stages::Detail::ServiceFusedPark())) {
                     wake.wait(seen, std::memory_order_seq_cst);
                 }
                 back_waiting.store(false, std::memory_order_relaxed);
@@ -951,6 +957,9 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
             read_position = available;
             Nx2Stages::Detail::PostBatchEnd(read_position);
             continue;
+        }
+        if (unified) {
+            Nx2Stages::Detail::SetUnifiedBusy(true);
         }
         u64 last_mark = read_position;
         while (read_position != available) {
@@ -1023,6 +1032,9 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
             }
         }
         Nx2Stages::Detail::PostBatchEnd(read_position);
+        if (unified) {
+            Nx2Stages::Detail::SetUnifiedBusy(false);
+        }
     }
 }
 

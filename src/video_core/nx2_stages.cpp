@@ -482,7 +482,7 @@ const Config& Get() {
         return Config{
             .mode = options.mode,
             .cut_a = options.mode != 0 && !fused,
-            .cut_c = fused || options.cut_c,
+            .cut_c = UseCacheRing(fused, options.cut_c, std::getenv("EDEN_NX2_AB_CACHES")),
             .fused = fused,
             .check = options.check,
             .verify_every = options.verify_every,
@@ -601,23 +601,29 @@ void JoinFromA(JoinReason reason, FunctionRef op) {
         op();
         return;
     }
-    Nx2Profile::Add(Counter::JoinsA, 1);
-    Nx2Profile::Add(
-        static_cast<Counter>(static_cast<u32>(Counter::JoinsAEngine) + static_cast<u32>(reason)),
-        1);
+    const auto& options = g_pipeline.Options();
+    const bool local = options.fused && !options.cut_c;
+    if (local) {
+        Nx2Profile::Add(Counter::LocalScopes, 1);
+    } else {
+        Nx2Profile::Add(Counter::JoinsA, 1);
+        Nx2Profile::Add(
+            static_cast<Counter>(static_cast<u32>(Counter::JoinsAEngine) + static_cast<u32>(reason)),
+            1);
+    }
     const auto start =
         g_check ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const bool profile = Nx2Profile::Enabled();
-    const u64 begin = profile ? Nx2Profile::Now() : 0;
+    const u64 begin = profile && !local ? Nx2Profile::Now() : 0;
     const u32 join = g_pipeline.JoinABegin();
-    if (profile) {
+    if (profile && !local) {
         const u64 elapsed = Nx2Profile::Now() - begin;
         const auto index = static_cast<size_t>(reason);
         auto& data = Nx2Profile::t_data;
         data.join_wait_ns[index] += elapsed;
         data.join_max_ns[index] = (std::max)(data.join_max_ns[index], elapsed);
     }
-    if (g_check) {
+    if (g_check && !local) {
         const auto waited = std::chrono::steady_clock::now() - start;
         if (waited > std::chrono::milliseconds{50}) {
             LOG_WARNING(HW_GPU,
@@ -814,8 +820,10 @@ void Start(Core::System& system) {
         .verify_every = config.verify_every,
         .direct_cb = PipelineOption(config.fused, std::getenv("EDEN_NX2_FUSED_CB_DIRECT")),
         .direct_calls = PipelineOption(config.fused, std::getenv("EDEN_NX2_FUSED_CALLS")),
-        .join_deltas = PipelineOption(config.fused, std::getenv("EDEN_NX2_JOIN_DELTAS")),
-        .ab_handoff = PipelineOption(config.fused, std::getenv("EDEN_NX2_AB_HANDOFF")),
+        .join_deltas = config.cut_c &&
+                       PipelineOption(config.fused, std::getenv("EDEN_NX2_JOIN_DELTAS")),
+        .ab_handoff = config.cut_c &&
+                      PipelineOption(config.fused, std::getenv("EDEN_NX2_AB_HANDOFF")),
     };
     g_default_owner = options.cut_c ? StageIdC : StageIdB;
     g_owner.store(g_default_owner, std::memory_order_relaxed);
@@ -826,7 +834,7 @@ void Start(Core::System& system) {
             return text != nullptr && text[0] != '0';
         };
         return on("EDEN_NX2_PRESENT_DIAG") || on("EDEN_NX2_MODE_DIAG") ||
-               (Get().fused && Nx2Profile::Enabled());
+               (Get().fused && Get().cut_c && Nx2Profile::Enabled());
     }();
     g_join_stats.sites = {};
     g_join_stats.direct_batches = 0;
@@ -842,7 +850,7 @@ void Start(Core::System& system) {
     g_real->NoteEngineWork();
     // EDEN_NX2_BACK_CPU: the front on a core of its own too (S19); before B starts and pins.
     Nx2BackCpu::StartFront();
-    if (options.cut_c && g_hook_begin != nullptr) {
+    if ((options.cut_c || config.Unified()) && g_hook_begin != nullptr) {
         g_hook_begin(g_hook_context);
     }
     g_pipeline.Start(options);
@@ -853,7 +861,10 @@ void Start(Core::System& system) {
     }
     Detail::g_active.store(true, std::memory_order_seq_cst);
     LOG_INFO(HW_GPU, "GPU back stages: {}{} (EDEN_NX2_BACK_STAGES={}{}{}{})",
-             options.fused ? "AB | C" : options.cut_c ? "A | B | C" : "A | BC",
+             config.Unified() ? "AB (all caches) | GPURender | VulkanSubmit"
+             : options.fused  ? "AB | C"
+             : options.cut_c  ? "A | B | C"
+                              : "A | BC",
              config.mode == 2   ? ", lockstep with replica checks"
              : config.mode == 3 ? ", pass-through"
                                 : "",
@@ -921,6 +932,10 @@ bool ServiceFusedPark() {
         JoinDiagReport();
     }
     return g_pipeline.ServiceFusedPark();
+}
+
+void SetUnifiedBusy(bool busy) {
+    g_handler.Busy(StageIdB, busy);
 }
 
 void PostBatchEnd(u64 ring1_position) {
