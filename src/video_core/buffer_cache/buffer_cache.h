@@ -2556,16 +2556,12 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                         guest = first;
                     }
                 }
-                bool reused;
-                if (guest != nullptr) {
-                    reused = runtime.BindMappedUniformBufferReuseFrom(stage, index, device_addr,
-                                                                      guest, size);
-                } else {
+                if (!guest) {
                     const std::span<u8> bytes = runtime.UniformReuseScratch(size);
                     device_memory.ReadBlockUnsafe(device_addr, bytes.data(), size);
-                    reused = runtime.BindMappedUniformBufferReuse(stage, index, device_addr, size);
                 }
-                runtime.NoteUniformKeep(stage, index, device_addr, size, sync_serial, writes);
+                const bool reused = runtime.BindMappedUniformBufferReuse(
+                    stage, index, device_addr, size, guest, sync_serial, writes);
                 static u64 binds{};
                 static u64 reuses{};
                 static u64 reused_bytes{};

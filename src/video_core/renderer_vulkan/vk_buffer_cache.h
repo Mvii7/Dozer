@@ -240,10 +240,12 @@ public:
         return {uniform_reuse_scratch.data(), size};
     }
 
-    bool BindMappedUniformBufferReuse(size_t stage, u32 index, DAddr device_addr, u32 size);
+    /// A null guest pointer selects the bytes already copied into UniformReuseScratch.
+    bool BindMappedUniformBufferReuse(size_t stage, u32 index, DAddr device_addr, u32 size,
+                                      const u8* guest, u64 sync_serial, u64 writes);
 
     /// EDEN_NX2_UBO_DIRECT (on unless =0): with EDEN_NX2_UBO_REUSE on, the buffer cache hands
-    /// guest bytes that are contiguous in host memory to BindMappedUniformBufferReuseFrom, which
+    /// guest bytes that are contiguous in host memory to BindMappedUniformBufferReuse, which
     /// compares and copies them in place instead of through UniformReuseScratch.
     [[nodiscard]] static bool UniformDirectEnabled() noexcept {
         // Read at the first call, as a function-local static const is, without that static's
@@ -258,9 +260,6 @@ public:
         }
         return value != 0;
     }
-
-    bool BindMappedUniformBufferReuseFrom(size_t stage, u32 index, DAddr device_addr,
-                                          const u8* guest, u32 size);
 
     /// EDEN_NX2_UBO_STAGE (on unless =0): with EDEN_NX2_UBO_REUSE on, a bind first tries the
     /// slice its stage's slot was bound to last (constants written to a new address with the
@@ -286,10 +285,6 @@ public:
     [[nodiscard]] u64 UniformStageReuses() const noexcept {
         return uniform_stage_reuses;
     }
-
-    /// EDEN_NX2_UBO_KEEP, after a bind that read guest memory: what KeptUniform compares with later.
-    void NoteUniformKeep(size_t stage, u32 index, DAddr device_addr, u32 size, u64 sync_serial,
-                         u64 writes);
 
     [[nodiscard]] VkDeviceSize SparseAlignmentFor(bool sparse_compatible) const noexcept {
         if (!sparse_compatible || !multi_range_buffers.use_sparse) {
@@ -616,10 +611,11 @@ private:
     [[nodiscard]] const UniformSlice* FindUniformSlice(size_t stage, u32 index,
                                                        const UniformSlice& slice,
                                                        DAddr device_addr, const u8* bytes,
-                                                       u32 size);
+                                                       u32 size, u64 tick);
 
     /// Remembers `slice` as the one the stage's slot was bound to (EDEN_NX2_UBO_STAGE).
-    void NoteStageUniform(size_t stage, u32 index, const UniformSlice& slice);
+    void NoteStageUniform(size_t stage, u32 index, const UniformSlice& slice,
+                          DAddr addr = 0, u32 size = 0, u64 sync = 0, u64 writes = 0);
 
     bool limit_dynamic_storage_buffers = false;
     u32 max_dynamic_storage_buffers = (std::numeric_limits<u32>::max)();

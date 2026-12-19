@@ -263,45 +263,30 @@ struct GPU::Impl {
         // far has run when the two counts are equal (one is counted as queued before its lock is
         // released, as run after it ran); then the lock would find nothing. A request queued
         // meanwhile runs at the next tick, as one queued just after the lock was taken does.
-        if (tick_skip && requested_sync_fence.load(std::memory_order_acquire) ==
-                             current_sync_fence.load(std::memory_order_acquire)) {
+        const bool idle = requested_sync_fence.load(std::memory_order_acquire) ==
+                          current_sync_fence.load(std::memory_order_acquire);
+        if (tick_skip && idle) {
             return;
         }
-        if (VideoCommon::Nx2Stages::Active()) [[unlikely]] {
-            // Back stages, cut c: on C at a record boundary in a ParkB, else left for one (R2 F4);
-            // nothing for an empty queue, whatever EDEN_NX2_TICK_SKIP says (no ParkB per draw).
-            const bool idle = requested_sync_fence.load(std::memory_order_acquire) ==
-                              current_sync_fence.load(std::memory_order_acquire);
-            if (VideoCommon::Nx2Stages::StageTickWork(idle, [this] { RunSyncRequests(); })) {
-                return;
-            }
+        namespace Stages = VideoCommon::Nx2Stages;
+        if (Stages::Active() && Stages::Get().cut_c &&
+            Stages::StageTickWork(idle, [this] { RunSyncRequests(); })) {
+            return;
         }
-        std::unique_lock lck{sync_request_mutex};
-        while (!sync_requests.empty()) {
-            auto request = std::move(sync_requests.front());
-            sync_requests.pop_front();
-            sync_request_mutex.unlock();
-            request();
-            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkRequests, 1);
-            current_sync_fence.fetch_add(1, std::memory_order_release);
-            sync_request_mutex.lock();
-            sync_request_cv.notify_all();
-        }
+        RunSyncRequests();
     }
 
-    /// TickWork's requests, for the back stages (StageTickWork: cut c runs them on C at a record
-    /// boundary, B parked and C caught up with it, so they see B's buffer cache and C's caches
-    /// and scheduler at one point of the stream).
+    // Direct AB owns the caches. Split caches run these at a record boundary with B parked.
     void RunSyncRequests() {
         std::unique_lock lck{sync_request_mutex};
         while (!sync_requests.empty()) {
             auto request = std::move(sync_requests.front());
             sync_requests.pop_front();
-            sync_request_mutex.unlock();
+            lck.unlock();
             request();
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkRequests, 1);
             current_sync_fence.fetch_add(1, std::memory_order_release);
-            sync_request_mutex.lock();
+            lck.lock();
             sync_request_cv.notify_all();
         }
     }

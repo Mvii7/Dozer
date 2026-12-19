@@ -487,7 +487,8 @@ size_t GpuSplit::ExecuteIn(const u64* entry, u64 published_left) {
             methods[0] = method;
             arguments[0] = argument;
             // CB data ignores IsLast. Keep individual pending counts for write history.
-            const bool allow_dma = maxwell && maxwell->CanBatchDmaWords();
+            // A non-direct first word already passed the DMA eligibility check above.
+            const bool allow_dma = !direct || (maxwell && maxwell->CanBatchDmaWords());
             size_t count = 1;
             for (; count < limit; ++count) {
                 const u64 next = entry[count];
@@ -600,6 +601,16 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
 #ifdef _WIN32
     g_back_thread_id.store(GetCurrentThreadId(), std::memory_order_relaxed);
 #endif
+    const auto mark_busy = [direct_ab, enabled = check_owner](bool busy) {
+        if (!enabled) {
+            return;
+        }
+        if (direct_ab) {
+            Nx2Stages::Detail::SetUnifiedBusy(busy);
+        } else {
+            g_back_busy.store(busy, busy ? std::memory_order_relaxed : std::memory_order_release);
+        }
+    };
     u64 read_position = 0;
     const bool busy_clock = Nx2BusyClock::Tracked();
     while (!stop_token.stop_requested()) {
@@ -628,11 +639,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
             }
         }
         u64 last_store = read_position;
-        if (direct_ab) {
-            Nx2Stages::Detail::SetUnifiedBusy(true);
-        } else {
-            g_back_busy.store(true, std::memory_order_relaxed);
-        }
+        mark_busy(true);
         Nx2BackCpu::NoteBack();
         while (read_position != available) {
             const size_t index = read_position & RingMask;
@@ -645,11 +652,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 Nx2BackCpu::NoteBack();
             }
         }
-        if (direct_ab) {
-            Nx2Stages::Detail::SetUnifiedBusy(false);
-        } else {
-            g_back_busy.store(false, std::memory_order_release);
-        }
+        mark_busy(false);
         consumed.store(read_position, std::memory_order_release);
         if (busy_clock) {
             // EDEN_NX2_GPU_BUSY_CLOCK: caught up while the front waits for a command?
