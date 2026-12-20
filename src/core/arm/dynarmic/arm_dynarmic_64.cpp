@@ -1262,7 +1262,7 @@ void ArmDynarmic64::PrecompileBlockList(System& system, Kernel::KProcess& proces
         if (shared) {
             // Partition saved blocks across worker threads into the single shared code cache so
             // each block is translated and emitted once instead of once per core.
-            constexpr size_t BatchSize = 64;
+            static constexpr size_t BatchSize = 64;
             std::atomic<size_t> next_idx{0};
             std::atomic<bool> full{false};
             for (ArmDynarmic64* const arm : arms) {
