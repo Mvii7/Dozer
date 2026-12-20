@@ -561,6 +561,13 @@ public:
 
     /// Pop asynchronous downloads
     void PopAsyncFlushes();
+    /// Pops up to `count` committed async buffer flushes in one pass under buffer_cache.mutex,
+    /// coalescing sync-serial/epoch bumps and returning whether copy-back waiters should be
+    /// notified after the caller releases buffer_cache.mutex.
+    [[nodiscard]] bool PopAsyncFlushesBatch(size_t count);
+    void NotifyCopyBackWaiters() {
+        copy_back_cv.notify_all();
+    }
     void PopAsyncBuffers();
 
     bool DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount);
@@ -1298,7 +1305,7 @@ private:
     /// A copy back landed in [addr, addr + size): disarms the read traps of its pages the GPU
     /// has not written since (EDEN_NX2_TRAP_POP_DISARM=1; unset: they stay armed until a read).
     void DisarmCopiedReadTraps(DAddr addr, u64 size);
-    /// Notified after each PopAsyncBuffers (WaitForCopyBack).
+    /// Notified after each PopAsyncFlushesBatch that landed a copy back (WaitForCopyBack).
     std::condition_variable_any copy_back_cv;
     u32 copy_back_waiters{};
 
