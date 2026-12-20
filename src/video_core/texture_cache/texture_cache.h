@@ -29,6 +29,7 @@
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/guest_memory.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
+#include "video_core/memory_manager.h"
 #include "video_core/texture_cache/eviction_age.h"
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/texture_cache/samples_helper.h"
@@ -36,6 +37,7 @@
 #include "video_core/texture_cache/util.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_gpu_pages.h"
+#include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile.h"
 #include "common/nx2_slow_frame.h"
 #include "video_core/nx2_stages.h"
@@ -730,6 +732,8 @@ bool TextureCache<P>::TextureMemoStillHolds(const SampledTextureMemo& memo,
         memo.via_header_index != via_header_index ||
         memo.entries.size() != handle_addresses.size() ||
         memo.mapping_epoch != gpu_memory->MappingEpoch() ||
+        memo.device_generation != device_memory.TranslationGeneration() ||
+        memo.syncpoint_shim != gpu_memory->NativeSyncpointShim() || gpu_memory->HasPendingWrites() ||
         memo.sparse_epoch != Tegra::Nx2SparseBackingEpoch()) {
         return false;
     }
@@ -798,6 +802,10 @@ void TextureCache<P>::MemoizeTextures(SampledTextureMemo& memo,
                                       std::span<const SamplerId> samplers, bool is_compute) {
     memo.valid = false;
     memo.entries.clear();
+    const auto mapping = gpu_memory->MappingEpoch();
+    const auto generation = device_memory.TranslationGeneration();
+    const auto shim = gpu_memory->NativeSyncpointShim();
+    const auto sparse = Tegra::Nx2SparseBackingEpoch();
     auto& image_table =
         is_compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
     auto& sampler_table =
@@ -813,10 +821,18 @@ void TextureCache<P>::MemoizeTextures(SampledTextureMemo& memo,
         if ((address & (Core::DEVICE_PAGESIZE - 1)) + size > Core::DEVICE_PAGESIZE) {
             return nullptr;
         }
+        if (Nx2DrawOptions::Get().read_pages && gpu_memory->UsesNativeTiling()) {
+            return gpu_memory->TryReadPage(address, size);
+        }
         return gpu_memory->GetPointer(address);
     };
     memo.entries.reserve(reads.size());
     for (size_t i = 0; i < reads.size(); ++i) {
+        // Read<u32> synthesizes syncpoint values. Raw host bytes cannot validate them.
+        if (shim && reads[i].address >= shim &&
+            reads[i].address - shim < Tegra::MemoryManager::NumShimSyncpoints * sizeof(u32)) {
+            return;
+        }
         const auto [view_index, sampler_index] =
             Tegra::Texture::TexturePair(reads[i].raw, via_header_index);
         if (!views[i].id || !samplers[i] || !image_table.ContainsIndex(view_index) ||
@@ -855,10 +871,16 @@ void TextureCache<P>::MemoizeTextures(SampledTextureMemo& memo,
         }
         memo.entries.push_back(entry);
     }
+    if (mapping != gpu_memory->MappingEpoch() || generation != device_memory.TranslationGeneration() ||
+        sparse != Tegra::Nx2SparseBackingEpoch()) {
+        return;
+    }
     memo.memory = gpu_memory;
     memo.image_table = &image_table;
-    memo.mapping_epoch = gpu_memory->MappingEpoch();
-    memo.sparse_epoch = Tegra::Nx2SparseBackingEpoch();
+    memo.mapping_epoch = mapping;
+    memo.device_generation = generation;
+    memo.syncpoint_shim = shim;
+    memo.sparse_epoch = sparse;
     memo.image_changes = image_table.changes;
     memo.sampler_changes = sampler_table.changes;
     memo.via_header_index = via_header_index;
@@ -1150,6 +1172,20 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
         return marked;
     };
     if (!flags[Dirty::RenderTargets]) {
+        if (Nx2DrawOptions::Get().active_targets && !is_clear && gpu_memory->UsesNativeTiling()) {
+            // Reuse the mask built when these bindings changed. Active views still
+            // need synchronization and the draw's current color/depth write masks.
+            VisitActiveTargets<NUM_RT>(
+                rt_active_mask,
+                [&](size_t index) {
+                    PrepareImageView(render_targets.color_buffer_ids[index], color_marked(index),
+                                     false);
+                },
+                [&] { PrepareImageView(render_targets.depth_buffer_id, depth_marked(), false); });
+            Nx2Profile::Add(Nx2Profile::Counter::InactiveTargetsSkipped,
+                            NUM_RT + 1 - std::popcount(rt_active_mask));
+            return;
+        }
         for (size_t index = 0; index < NUM_RT; ++index) {
             ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
             PrepareImageView(color_buffer_id, color_marked(index),

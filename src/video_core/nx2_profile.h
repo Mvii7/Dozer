@@ -671,6 +671,11 @@ enum class Counter : u32 {
     DetachedTextures,
     DetachedBuffers,
     DynamicRecordsSaved,
+    InactiveTargetsSkipped,
+    ReadPageBackupHits,
+    CleanBufferLockSkips,
+    UniformPairHits,
+    RasterRecordsSaved,
     Count,
 };
 
@@ -904,6 +909,15 @@ inline void Report(const char* thread_name = "GPU thread") {
                            rate(static_cast<size_t>(Counter::DrawChangeIndirect) + index));
     };
     const auto counter = [&](Counter c) { return rate(static_cast<size_t>(c)); };
+    if (counter(Counter::InactiveTargetsSkipped) || counter(Counter::ReadPageBackupHits) ||
+        counter(Counter::CleanBufferLockSkips) || counter(Counter::UniformPairHits) ||
+        counter(Counter::RasterRecordsSaved)) {
+        line += fmt::format(" | inactive targets skipped {:.0f}/s, backup page hits {:.0f}/s, "
+                            "clean buffer lock skips {:.0f}/s, paired uniform hits {:.0f}/s, "
+                            "raster records saved {:.0f}/s", counter(Counter::InactiveTargetsSkipped),
+                            counter(Counter::ReadPageBackupHits), counter(Counter::CleanBufferLockSkips),
+                            counter(Counter::UniformPairHits), counter(Counter::RasterRecordsSaved));
+    }
     if (counter(Counter::QueryPageSkips) || counter(Counter::TextureWriteSkips) ||
         counter(Counter::DetachedTextures) || counter(Counter::DetachedBuffers) ||
         counter(Counter::DynamicRecordsSaved)) {

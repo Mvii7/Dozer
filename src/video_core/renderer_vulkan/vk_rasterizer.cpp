@@ -67,6 +67,7 @@
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_async_readback.h"
+#include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_read_budget.h"
 #include "video_core/nx2_uniform_census.h"
@@ -465,6 +466,11 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
         const auto requested = [](const char* name) {
             return VideoCommon::AbExperiments::Enabled(VideoCommon::AbExperiments::Frame, name);
         };
+        const auto& draw = VideoCommon::Nx2DrawOptions::Get();
+        LOG_INFO(HW_GPU, "AB draw options: active targets {}, read pages {}, clean lock {}, "
+                         "uniform pair {}, raster batch {}",
+                 draw.active_targets, draw.read_pages, draw.clean_lock, draw.uniform_pair,
+                 draw.raster_batch);
         LOG_INFO(HW_GPU, "AB experiments requested: query pages {}, texture writes {}, "
                          "unlock destroy {}, dynamic batch {}, unified caches {}",
                  requested("EDEN_NX2_AB_QUERY_PAGES"), requested("EDEN_NX2_AB_TEXTURE_WRITES"),
@@ -2841,7 +2847,10 @@ bool RasterizerVulkan::HoldsGpuWrittenData(DAddr addr, u64 size) {
         Profile::Add(Profile::Counter::HoldsGpuWrittenQuery, 1);
         return true;
     }
-    {
+    if (VideoCommon::Nx2DrawOptions::Get().clean_lock && VideoCommon::Nx2Stages::OnDirectAB() &&
+        VideoCommon::Nx2GpuWrittenFilter() == 1 && buffer_cache.DefinitelyClean(begin, span)) {
+        Profile::Add(Profile::Counter::CleanBufferLockSkips, 1);
+    } else {
         CheckBufferLockOffB("RasterizerVulkan::HoldsGpuWrittenData");
         std::scoped_lock lock{buffer_cache.mutex};
         if (buffer_cache.IsRegionGpuModified(begin, span)) {
@@ -3974,6 +3983,15 @@ bool AccelerateDMA::BufferToImage(const Tegra::DMA::ImageCopy& copy_info,
     return DmaBufferImageCopy<true>(copy_info, buffer_operand, image_operand);
 }
 
+static VkFrontFace DrawFrontFace(const Maxwell& regs) {
+    VkFrontFace front_face = MaxwellToVK::FrontFace(regs.gl_front_face);
+    if (regs.window_origin.flip_y != 0) {
+        front_face = front_face == VK_FRONT_FACE_CLOCKWISE ? VK_FRONT_FACE_COUNTER_CLOCKWISE
+                                                           : VK_FRONT_FACE_CLOCKWISE;
+    }
+    return front_face;
+}
+
 void RasterizerVulkan::UpdateDynamicStates() {
     auto& regs = maxwell3d->regs;
     auto& flags = maxwell3d->dirty.flags;
@@ -4045,14 +4063,8 @@ void RasterizerVulkan::UpdateDynamicStates() {
     }
 
     if (device.IsExtExtendedDynamicStateSupported()) {
-        if (flags[Dirty::CullMode]) {
-            UpdateCullMode(regs);
-        }
-        if (flags[Dirty::DepthCompareOp]) {
-            UpdateDepthCompareOp(regs);
-        }
-        if (flags[Dirty::FrontFace]) {
-            UpdateFrontFace(regs);
+        if (flags[Dirty::CullMode] || flags[Dirty::DepthCompareOp] || flags[Dirty::FrontFace]) {
+            UpdateRasterState(regs);
         }
         if (flags[Dirty::StencilOp]) {
             UpdateStencilOp(regs);
@@ -4540,14 +4552,41 @@ void RasterizerVulkan::UpdateLineWidth(Tegra::Engines::Maxwell3D::Regs& regs) {
     scheduler.Record([width](vk::CommandBuffer cmdbuf) { cmdbuf.SetLineWidth(width); });
 }
 
-void RasterizerVulkan::UpdateCullMode(Tegra::Engines::Maxwell3D::Regs& regs) {
-    if (!state_tracker.TouchCullMode()) {
+void RasterizerVulkan::UpdateRasterState(const Maxwell& regs) {
+    const auto& flags = maxwell3d->dirty.flags;
+    const RasterChanges changes{
+        flags[Dirty::CullMode] && state_tracker.TouchCullMode(),
+        flags[Dirty::DepthCompareOp] && state_tracker.TouchDepthCompareOp(),
+        flags[Dirty::FrontFace] && state_tracker.TouchFrontFace(),
+    };
+    const auto cull = [enabled = regs.gl_cull_test_enabled,
+                       mode = regs.gl_cull_face](vk::CommandBuffer cmdbuf) {
+        cmdbuf.SetCullModeEXT(enabled ? MaxwellToVK::CullFace(mode) : VK_CULL_MODE_NONE);
+    };
+    const auto compare = [func = regs.depth_test_func](vk::CommandBuffer cmdbuf) {
+        cmdbuf.SetDepthCompareOpEXT(MaxwellToVK::ComparisonOp(func));
+    };
+    const auto front = [face = changes.front ? DrawFrontFace(regs) : VK_FRONT_FACE_CLOCKWISE](
+                           vk::CommandBuffer cmdbuf) { cmdbuf.SetFrontFaceEXT(face); };
+
+    if (changes.Count() >= 2 && VideoCommon::Nx2DrawOptions::Get().raster_batch &&
+        VideoCommon::Nx2Stages::OnDirectAB()) {
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::RasterRecordsSaved,
+                                     changes.Count() - 1);
+        scheduler.Record([changes, cull, compare, front](vk::CommandBuffer cmdbuf) {
+            changes.Apply(cmdbuf, cull, compare, front);
+        });
         return;
     }
-    scheduler.Record([enabled = regs.gl_cull_test_enabled,
-                      cull_face = regs.gl_cull_face](vk::CommandBuffer cmdbuf) {
-        cmdbuf.SetCullModeEXT(enabled ? MaxwellToVK::CullFace(cull_face) : VK_CULL_MODE_NONE);
-    });
+    if (changes.cull) {
+        scheduler.Record(cull);
+    }
+    if (changes.compare) {
+        scheduler.Record(compare);
+    }
+    if (changes.front) {
+        scheduler.Record(front);
+    }
 }
 
 void RasterizerVulkan::UpdateDepthBoundsTestEnable(Tegra::Engines::Maxwell3D::Regs& regs) {
@@ -4779,29 +4818,6 @@ void RasterizerVulkan::UpdateAlphaToOneEnable(Tegra::Engines::Maxwell3D::Regs& r
     scheduler.Record([enable](vk::CommandBuffer cmdbuf) {
         cmdbuf.SetAlphaToOneEnableEXT(enable ? VK_TRUE : VK_FALSE);
     });
-}
-
-void RasterizerVulkan::UpdateDepthCompareOp(Tegra::Engines::Maxwell3D::Regs& regs) {
-    if (!state_tracker.TouchDepthCompareOp()) {
-        return;
-    }
-    scheduler.Record([func = regs.depth_test_func](vk::CommandBuffer cmdbuf) {
-        cmdbuf.SetDepthCompareOpEXT(MaxwellToVK::ComparisonOp(func));
-    });
-}
-
-void RasterizerVulkan::UpdateFrontFace(Tegra::Engines::Maxwell3D::Regs& regs) {
-    if (!state_tracker.TouchFrontFace()) {
-        return;
-    }
-
-    VkFrontFace front_face = MaxwellToVK::FrontFace(regs.gl_front_face);
-    if (regs.window_origin.flip_y != 0) {
-        front_face = front_face == VK_FRONT_FACE_CLOCKWISE ? VK_FRONT_FACE_COUNTER_CLOCKWISE
-                                                           : VK_FRONT_FACE_CLOCKWISE;
-    }
-    scheduler.Record(
-        [front_face](vk::CommandBuffer cmdbuf) { cmdbuf.SetFrontFaceEXT(front_face); });
 }
 
 void RasterizerVulkan::UpdateStencilOp(Tegra::Engines::Maxwell3D::Regs& regs) {

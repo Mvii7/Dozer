@@ -44,4 +44,27 @@ struct DynamicEnables {
     }
 };
 
+struct RasterChanges {
+    bool cull;
+    bool compare;
+    bool front;
+
+    int Count() const {
+        return cull + compare + front;
+    }
+
+    void Apply(auto& commands, const auto& set_cull, const auto& set_compare,
+               const auto& set_front) const {
+        if (cull) {
+            set_cull(commands);
+        }
+        if (compare) {
+            set_compare(commands);
+        }
+        if (front) {
+            set_front(commands);
+        }
+    }
+};
+
 } // namespace Vulkan

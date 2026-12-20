@@ -27,6 +27,7 @@
 #include "video_core/delayed_destruction_ring.h"
 #include "video_core/gpu_command_completion.h"
 #include "video_core/nx2_ab_experiments.h"
+#include "video_core/nx2_draw_options.h"
 #include "video_core/page_filter.h"
 #include "video_core/renderer_vulkan/dynamic_enables.h"
 #include "video_core/nx2_list_read.h"
@@ -517,6 +518,61 @@ TEST_CASE("Tracked writes stamp both sides of a slice boundary", "[video_core]")
     CHECK_FALSE(writes.Clean(0, region - 1, 5));
     CHECK(writes.Clean(0, region - slice - 1, 5));
     CHECK(writes.Clean(0, region - 1, 6));
+}
+
+TEST_CASE("Active render targets preserve color then depth order", "[video_core]") {
+    for (u32 mask = 0; mask < 512; ++mask) {
+        std::vector<size_t> expected;
+        std::vector<size_t> visited;
+        for (size_t i = 0; i < 9; ++i) {
+            if (mask & (1U << i)) {
+                expected.push_back(i);
+            }
+        }
+        VideoCommon::VisitActiveTargets<8>(
+            mask, [&](size_t index) { visited.push_back(index); }, [&] { visited.push_back(8); });
+        CHECK(visited == expected);
+    }
+}
+
+TEST_CASE("Raster changes replay only touched commands in order", "[video_core]") {
+    for (u32 mask = 0; mask < 8; ++mask) {
+        const Vulkan::RasterChanges changes{bool(mask & 1), bool(mask & 2), bool(mask & 4)};
+        u32 result = 0;
+        changes.Apply(result, [](u32& n) { n = 10 * n + 1; }, [](u32& n) { n = 10 * n + 2; },
+                      [](u32& n) { n = 10 * n + 3; });
+        constexpr std::array<u32, 8> expected{0, 1, 2, 12, 3, 13, 23, 123};
+        CHECK(result == expected[mask]);
+        CHECK(changes.Count() == std::popcount(mask));
+    }
+}
+
+TEST_CASE("Read page backups require the exact page and expire on reset", "[video_core]") {
+    std::array<u8, 4096> bytes{};
+    VideoCommon::ReadPageBackup entry{65, bytes.data()};
+    CHECK(entry.Lookup(65, 4095) == bytes.data() + 4095);
+    CHECK_FALSE(entry.Lookup(1, 0));
+    entry = {};
+    CHECK_FALSE(entry.Lookup(65, 0));
+}
+
+TEST_CASE("Paired uniforms only reuse live byte-identical snapshots", "[video_core]") {
+    struct Slice {
+        u64 tick, serial;
+        DAddr device_addr;
+        u32 size;
+        std::array<u8, 4> bytes;
+    } slice{5, 1, 4096, 4, {1, 2, 3, 4}};
+    auto bytes = slice.bytes;
+    using VideoCommon::MatchesUniformSnapshot;
+    CHECK(MatchesUniformSnapshot(slice, 5, 4096, bytes.data(), 4));
+    CHECK_FALSE(MatchesUniformSnapshot(slice, 6, 4096, bytes.data(), 4));
+    CHECK_FALSE(MatchesUniformSnapshot(slice, 5, 8192, bytes.data(), 4));
+    CHECK_FALSE(MatchesUniformSnapshot(slice, 5, 4096, bytes.data(), 3));
+    bytes[3] = 0;
+    CHECK_FALSE(MatchesUniformSnapshot(slice, 5, 4096, bytes.data(), 4));
+    slice.serial = 0;
+    CHECK_FALSE(MatchesUniformSnapshot(slice, 5, 4096, slice.bytes.data(), 4));
 }
 
 TEST_CASE("AB experiment groups allow individual overrides", "[video_core]") {

@@ -100,6 +100,8 @@ struct SampledTextureMemo {
     const void* memory{};
     const void* image_table{};
     u64 mapping_epoch{};
+    u64 device_generation{};
+    GPUVAddr syncpoint_shim{};
     u64 sparse_epoch{};
     u64 image_changes{};
     u64 sampler_changes{};

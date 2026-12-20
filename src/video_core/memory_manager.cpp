@@ -20,6 +20,7 @@
 #include "memory_manager.h"
 #include "video_core/guest_memory.h"
 #include "video_core/nx2.h"
+#include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/host1x/host1x.h"
@@ -102,6 +103,7 @@ struct SmallReadCache {
     u64 device_generation = 0;
     std::array<u64, NumSlots> pages{};          ///< 4 KiB page number + 1; 0 is an empty slot
     std::array<const u8*, NumSlots> pointers{}; ///< Host pointer of the page's first byte
+    std::array<VideoCommon::ReadPageBackup, NumSlots> backup{};
     std::array<DAddr, NumSlots> dev_pages{};    ///< Device address of the page's first byte
     std::array<u8, NumSlots> write_ok{};        ///< 1 if big page is not EntryType::Reserved
 };
@@ -380,6 +382,9 @@ const u8* MemoryManager::SmallReadPointer(GPUVAddr gpu_addr) const {
         cache.mapping_epoch = epoch;
         cache.device_generation = generation;
         cache.pages.fill(0);
+        if (VideoCommon::Nx2DrawOptions::Get().read_pages) {
+            cache.backup.fill({});
+        }
     }
     const u64 page = (gpu_addr >> cpu_page_bits) + 1;
     const std::size_t slot = static_cast<std::size_t>(page) & (SmallReadCache::NumSlots - 1);
@@ -387,13 +392,24 @@ const u8* MemoryManager::SmallReadPointer(GPUVAddr gpu_addr) const {
     if (cache.pages[slot] == page) {
         return cache.pointers[slot] + offset;
     }
+    const bool second = VideoCommon::Nx2DrawOptions::Get().read_pages && UsesNativeTiling();
+    if (second) {
+        if (const auto* hit = cache.backup[slot].Lookup(page, offset)) {
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ReadPageBackupHits, 1);
+            return hit;
+        }
+    }
     const std::optional<DAddr> dev_addr = GpuToCpuAddress(gpu_addr);
     if (!dev_addr) {
         return nullptr;
     }
     const u8* const pointer = memory.GetPointer<u8>(*dev_addr);
     if (pointer != nullptr) {
-        // Unmapped pages are not remembered: their reads keep taking the full path.
+        // The backup is read-only. Writes and device translations still require
+        // the primary entry and its reserved-page check.
+        if (second && cache.pages[slot]) {
+            cache.backup[slot] = {cache.pages[slot], cache.pointers[slot]};
+        }
         cache.pages[slot] = page;
         cache.pointers[slot] = pointer - offset;
         cache.dev_pages[slot] = *dev_addr - offset;
@@ -419,6 +435,9 @@ u8* MemoryManager::SmallWritePointer(GPUVAddr gpu_addr) const {
         cache.mapping_epoch = epoch;
         cache.device_generation = generation;
         cache.pages.fill(0);
+        if (VideoCommon::Nx2DrawOptions::Get().read_pages) {
+            cache.backup.fill({});
+        }
     }
     const u64 page = (gpu_addr >> cpu_page_bits) + 1;
     const std::size_t slot = static_cast<std::size_t>(page) & (SmallReadCache::NumSlots - 1);
