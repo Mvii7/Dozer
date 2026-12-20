@@ -15,6 +15,28 @@ and `=0` brings back the 2.0.0 code path.
     blocks compiled by one core are immediately runnable by all other cores.
   - `EDEN_NX2_JIT_BLOCK_LIST` precompilation partitions saved blocks across worker threads into
     the shared cache so each block is compiled once instead of once per core.
+- Windows: a low-priority `ZeroTrim` thread in `DeviceMemory` trims all-zero resident guest pages
+  out of the process working set (`HostMemory::TrimZeroPages`, ported from Lichii #961 and #1451),
+  reducing RAM usage in Donkey Kong Bananza and other titles without disk paging.
+- Linux: `HostMemory::ClearBackingRegion` punches holes (`fallocate` `FALLOC_FL_PUNCH_HOLE`) when
+  clearing whole dirty granules to zero (`EDEN_PUNCH_HOLE=0` disables it).
+- Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory
+  and GPU-only/sparse backing are hinted cold (`VirtualUnlock` on Windows, `MADV_COLD` on Linux)
+  only while available host RAM is below 25% and below 4 GiB.
+- Vulkan multi-range buffer cache retires entries unused for more than 60 frames (ported from
+  Lichii #2054).
+- `EDEN_NX2_SPARSE_TILES` (on; `=0` off): `nx2:gpu` sub 216 inside a sparse region maps tiles onto
+  the game's own memory instead of backing separate 4 MiB blocks (saves ~3 GiB in Mario Kart World).
+- `EDEN_NX2_GPU_ONLY_LAZY` (on; `=0` off): non-sparse `nx2:gpu` sub 214 GPU-only regions (such as
+  Donkey Kong Bananza's 1.2 GiB of render-target pools) are backed lazily per 4 MiB block on first
+  GPU write instead of whole at creation (The Duskbloods keeps whole backing).
+- Reduced `Nx2GraphicsServerMemorySize` from 8 GiB to 4 GiB (cutting upfront Switch 2 Windows boot
+  commit from 20 GiB to 16 GiB), and ported Lichii #645's Windows `VirtualAlloc` probe and retry on
+  `CreateFileMapping2` so Windows expands a system-managed pagefile instead of failing boot or
+  dropping fastmem.
+- Vulkan: skip `VkPipelineCache` (`vulkan_pipelines.bin`) on NVIDIA, AMD proprietary, RADV (with
+  Mesa's shader cache enabled), and MoltenVK, where the driver already caches compiled pipelines on
+  disk (avoids duplicating compiled pipeline blobs in RAM and mid-session save stalls).
 - **Switch 2 controllers**: Pro Controller 2 and Joy-Con 2 (left, right and as a pair).
   - USB: SDL's Switch 2 HIDAPI driver is enabled explicitly, and Switch 2 Joy-Cons are recognised
     by vendor and product ID, so they pair as dual Joy-Cons and get the SL/SR defaults.

@@ -887,6 +887,9 @@ RasterizerVulkan::LightLevel RasterizerVulkan::LightFollowable(const GraphicsPip
         refused = Profile::Counter::LightRefusedShape;
     } else if (!LightFeedbackOff()) {
         refused = Profile::Counter::LightRefusedFeedback;
+    } else if (pipeline.HasHandlePrograms()) {
+        // Texture handles read from storage buffers: no constant buffer word shows they changed.
+        refused = Profile::Counter::LightRefusedHandles;
     } else if (texture_cache.RenderTargetsNeedRepeat() || pipeline.ViewsNeedRepeat()) {
         // Also sampled or stored images (an alias written after them is copied in first).
         refused = Profile::Counter::LightRefusedTargets;
@@ -5180,6 +5183,10 @@ RasterizerVulkan::LightLevel RasterizerVulkan::FollowableB(const GraphicsPipelin
     }
     if (mb.regs.transform_feedback_enabled != 0) {
         Profile::Add(Profile::Counter::LightRefusedFeedback, 1);
+        return LightLevel::None;
+    }
+    if (pipeline.HasHandlePrograms()) {
+        Profile::Add(Profile::Counter::LightRefusedHandles, 1);
         return LightLevel::None;
     }
     if (pipeline.WritesMemory()) {

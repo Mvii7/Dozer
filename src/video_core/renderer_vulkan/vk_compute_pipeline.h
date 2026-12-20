@@ -8,6 +8,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <optional>
 #include <condition_variable>
 #include <mutex>
 #include <span>
@@ -98,6 +99,18 @@ public:
         return static_cast<bool>(pipeline);
     }
 
+    [[nodiscard]] u64 ShaderHash() const noexcept {
+        return shader_hash;
+    }
+
+    /// Whether the driver compile has begun on its worker (false while queued).
+    [[nodiscard]] bool BuildStarted() const noexcept {
+        return build_started.load(std::memory_order::relaxed);
+    }
+
+    /// When a dispatch was first skipped for want of the build (GPU thread only).
+    std::optional<std::chrono::steady_clock::time_point> first_skip;
+
     [[nodiscard]] bool UsesDescriptorBuffer() const noexcept {
         return uses_descriptor_buffer;
     }
@@ -138,6 +151,7 @@ private:
     std::condition_variable build_condvar;
     std::mutex build_mutex;
     std::atomic_bool is_built{false};
+    std::atomic_bool build_started{false};
 };
 
 } // namespace Vulkan

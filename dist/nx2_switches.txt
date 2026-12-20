@@ -41,8 +41,6 @@
 #EDEN_NX2_PB_SNAPSHOT=0
 # FLUSH_COALESCE (on; =0 off): adjacent device pages of a GPU range are flushed together.
 #EDEN_NX2_FLUSH_COALESCE=0
-# HOISTED_CALL=1 (off): the shader lowering looks further back for a CALL's return-address move.
-#EDEN_NX2_HOISTED_CALL=1
 # Diagnostics. SYNC_DISPATCH=1: each compute dispatch is submitted on its own GPU tick.
 # WORK_RING=1: the last draws and dispatches are recorded, and a stalled GPU tick or a device
 # loss logs them.
@@ -62,6 +60,17 @@
 # terrain is backed, the writes that keep landing in the span were taking those locks to find
 # nothing to allocate. =0 takes the locks on every write inside the sparse span.
 #EDEN_NX2_SPARSE_FAST=0
+# SPARSE_TILES (on): nx2:gpu 216 inside a sparse region points that tile at the game's own memory
+# and the region stops taking 4 MiB blocks (Mario Kart World maps its terrain this way). =0 leaves
+# those requests as a no-op and keeps backing a block on the first GPU write.
+#EDEN_NX2_SPARSE_TILES=0
+# GPU_ONLY_LAZY (on): non-sparse nx2:gpu 214 GPU-only regions (e.g. Donkey Kong Bananza's 1.2 GiB
+# of render-target pools) are backed lazily per 4 MiB block on first GPU write instead of whole at
+# creation. =0 backs them whole.
+#EDEN_NX2_GPU_ONLY_LAZY=0
+# PUNCH_HOLE (on, Linux only): HostMemory::ClearBackingRegion punches holes in whole zeroed
+# granules so the kernel frees their RAM instead of zero-filling them. =0 uses memset instead.
+#EDEN_PUNCH_HOLE=0
 # JIT_SHARED_CACHE (on on x64, multicore only; =0 off): all 6 cores share a single 1 GiB
 # Dynarmic x64 code cache (committed as used) instead of 6 separate 512 MiB per-core caches,
 # cutting ~72-74% of duplicated JIT code and metadata. =0 restores per-core code caches.

@@ -123,7 +123,7 @@ using VideoCommon::GraphicsEnvironment;
 
 // The disk cache stores lowered native code, so lowering changes need a new version. Ours count
 // from 1000 + upstream's: 2.5.0's 19 is another file layout and must never be read here.
-constexpr u32 CACHE_VERSION = 1019;
+constexpr u32 CACHE_VERSION = 1024;
 constexpr size_t VULKAN_CACHE_FLUSH_PIPELINES = 128;
 constexpr size_t VULKAN_CACHE_FLUSH_MIN_SECONDS = 30;
 constexpr std::array<char, 8> VULKAN_CACHE_MAGIC_NUMBER{'y', 'u', 'z', 'u', 'v', 'k', 'c', 'h'};
@@ -571,7 +571,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
       render_pass_cache{render_pass_cache_}, buffer_cache{buffer_cache_},
       texture_cache{texture_cache_}, shader_notify{shader_notify_},
       use_asynchronous_shaders{Settings::values.use_asynchronous_shaders.GetValue()},
-      use_vulkan_pipeline_cache{Settings::values.use_vulkan_driver_pipeline_cache.GetValue()},
+      use_vulkan_pipeline_cache{Settings::values.use_vulkan_driver_pipeline_cache.GetValue() &&
+                                !device_.DriverCachesPipelines()},
       // Translation threads compile in parallel with the pipeline workers: not on drivers that
       // break with parallel compiles.
       use_async_translation{use_asynchronous_shaders && IsAsyncTranslationAllowed() &&
@@ -588,6 +589,10 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
                            Common::ThreadPlacement::Background),
       translation_workers(num_translation_threads, "VkPipelineTranslator", {},
                           Common::ThreadPlacement::Background) {
+    if (Settings::values.use_vulkan_driver_pipeline_cache.GetValue() &&
+        !use_vulkan_pipeline_cache) {
+        LOG_INFO(Render_Vulkan, "Driver keeps its own pipeline cache, not saving a Vulkan one");
+    }
     if (use_async_translation) {
         LOG_INFO(Render_Vulkan,
                  "Native graphics pipelines are translated on {} worker threads, wait budget "
@@ -729,6 +734,16 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
         .max_user_clip_distances = device.GetMaxUserClipDistances()
     };
+    if (device.IsExtMeshShaderSupported()) {
+        const auto& mesh{device.GetMeshShaderProperties()};
+        profile.max_mesh_output_vertices = mesh.maxMeshOutputVertices;
+        profile.max_mesh_output_primitives = mesh.maxMeshOutputPrimitives;
+        profile.max_mesh_shared_memory_size = mesh.maxMeshSharedMemorySize;
+        profile.max_task_payload_size = mesh.maxTaskPayloadSize;
+        // Mesh tasks are emitted as (count, 1, 1).
+        profile.max_mesh_work_group_count =
+            (std::min)(mesh.maxMeshWorkGroupCount[0], mesh.maxMeshWorkGroupTotalCount);
+    }
 
     host_info = Shader::HostTranslateInfo{
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
@@ -1221,6 +1236,30 @@ bool PipelineCache::WaitForUnbuiltDispatch(ComputePipeline& pipeline) {
         return false;
     case NativeDrawWait::Bounded:
         break;
+    }
+    // A dispatch skipped for long is a pipeline that is not getting built in time (seen in
+    // Nintendo Switch Sports Resort, a black screen with one dispatch skipped every frame for a
+    // minute): stop skipping it, the dispatch waiting for the build.
+    const auto now{std::chrono::steady_clock::now()};
+    if (!pipeline.first_skip) {
+        pipeline.first_skip = now;
+    } else if (now - *pipeline.first_skip > std::chrono::seconds{2}) {
+        LOG_WARNING(Render_Vulkan,
+                    "Compute pipeline {:016x} still building after {} ms of skipped dispatches "
+                    "(driver compile {}); waiting for it",
+                    pipeline.ShaderHash(),
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - *pipeline.first_skip)
+                        .count(),
+                    pipeline.BuildStarted() ? "running" : "not started, still queued");
+        const auto begin{std::chrono::steady_clock::now()};
+        while (!pipeline.WaitBuilt(std::chrono::seconds{5})) {
+            LOG_WARNING(Render_Vulkan, "Compute pipeline {:016x} still building after {} s more",
+                        pipeline.ShaderHash(),
+                        std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::steady_clock::now() - begin)
+                            .count());
+        }
+        return true;
     }
     if (native_draw_wait_left.count() > 0) {
         const auto begin = std::chrono::steady_clock::now();

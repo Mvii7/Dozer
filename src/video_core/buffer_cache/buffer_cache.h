@@ -189,6 +189,18 @@ void BufferCache<P>::TickFrame() {
             read_checks.pop_front();
         }
     }
+    if (frame_tick % 600 == 0 && !uploaded_buffer_ranges.empty()) {
+        if constexpr (requires { device_memory.HintCold(DAddr{}, size_t{}); }) {
+            std::ranges::sort(uploaded_buffer_ranges);
+            uploaded_buffer_ranges.erase(
+                std::unique(uploaded_buffer_ranges.begin(), uploaded_buffer_ranges.end()),
+                uploaded_buffer_ranges.end());
+            for (const auto& [address, size] : uploaded_buffer_ranges) {
+                device_memory.HintCold(address, size);
+            }
+        }
+        uploaded_buffer_ranges.clear();
+    }
     ++frame_tick;
     delayed_destruction_ring.Tick();
 
@@ -1395,7 +1407,8 @@ void BufferCache<P>::UnbindGraphicsStorageBuffers(size_t stage) {
 
 template <class P>
 bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index,
-                                               u32 cbuf_offset, bool is_written) {
+                                               u32 cbuf_offset, bool is_written,
+                                               u32 indirect_offset) {
     const bool already_enabled =
         ((channel_state->enabled_storage_buffers[stage] >> ssbo_index) & 1U) != 0;
     if constexpr (requires { runtime.ShouldLimitDynamicStorageBuffers(); }) {
@@ -1421,8 +1434,10 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
     const auto& cbufs = maxwell3d->state.shader_stages[stage];
     const GPUVAddr ssbo_addr = cbufs.const_buffers[cbuf_index].address + cbuf_offset;
     channel_state->storage_buffers[stage][ssbo_index] =
-        g_nx2_ssbo_memo ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written)
-                        : StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+        indirect_offset != ~0U
+            ? IndirectStorageBufferBinding(ssbo_addr, indirect_offset, cbuf_index, is_written)
+        : g_nx2_ssbo_memo ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written)
+                          : StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
     return (channel_state->storage_buffers[stage][ssbo_index].buffer_id != NULL_BUFFER_ID);
 }
 
@@ -1461,7 +1476,7 @@ void BufferCache<P>::UnbindComputeStorageBuffers() {
 
 template <class P>
 void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                              bool is_written) {
+                                              bool is_written, u32 indirect_offset) {
     if (ssbo_index >= channel_state->compute_storage_buffers.size()) [[unlikely]] {
         LOG_ERROR(HW_GPU, "Storage buffer index {} exceeds maximum storage buffer count",
                   ssbo_index);
@@ -1498,8 +1513,10 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
     const auto& cbufs = launch_desc.const_buffer_config;
     const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
     channel_state->compute_storage_buffers[ssbo_index] =
-        g_nx2_ssbo_memo ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written)
-                        : StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+        indirect_offset != ~0U
+            ? IndirectStorageBufferBinding(ssbo_addr, indirect_offset, cbuf_index, is_written)
+        : g_nx2_ssbo_memo ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written)
+                          : StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
 }
 
 template <class P>
@@ -3898,6 +3915,10 @@ void BufferCache<P>::MappedUploadMemory([[maybe_unused]] Buffer& buffer,
             u8* const src_pointer = staging_pointer.data() + copy.src_offset;
             const DAddr device_addr = buffer.CpuAddr() + copy.dst_offset;
             device_memory.ReadBlockUnsafe(device_addr, src_pointer, copy.size);
+            // Large uploads are mostly geometry the host GPU now has its own copy of.
+            if (copy.size >= (u64{256} << 10)) {
+                uploaded_buffer_ranges.emplace_back(device_addr, copy.size);
+            }
             // Apply the staging offset
             copy.src_offset += upload_staging.offset;
         }
@@ -4280,6 +4301,22 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
 }
 
 template <class P>
+Binding BufferCache<P>::IndirectStorageBufferBinding(GPUVAddr ssbo_addr, u32 indirect_offset,
+                                                     u32 cbuf_index, bool is_written) const {
+    const GPUVAddr table = gpu_memory->Read<u64>(ssbo_addr);
+    if (table == 0) {
+        return NULL_BINDING;
+    }
+    const GPUVAddr gpu_addr = gpu_memory->Read<u64>(table + indirect_offset);
+    if (gpu_addr == 0) {
+        return NULL_BINDING;
+    }
+    // The table holds addresses only: no size follows, the memory layout gives it. Such buffers
+    // are pools indexed far past 8 MiB (Sports Resort's light probes are read ~42 MiB in).
+    return StorageBufferBindingAt(gpu_addr, 0, cbuf_index, is_written, 64U << 20);
+}
+
+template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
                                              bool is_written) const {
     const GPUVAddr gpu_addr = gpu_memory->Read<u64>(ssbo_addr);
@@ -4335,7 +4372,7 @@ Binding BufferCache<P>::MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_in
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword, u32 cbuf_index,
-                                               bool is_written) const {
+                                               bool is_written, u32 max_size) const {
     const int fast = Nx2SsboFast();
     const auto layout_size = [&]() -> u64 {
         if (fast == 0) {
@@ -4374,7 +4411,7 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
         if (next_qword_is_size) {
             return packed_size;
         }
-        return (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
+        return (std::min)(memory_layout_size, max_size);
     }();
 
     // Alignment only applies to the offset of the buffer

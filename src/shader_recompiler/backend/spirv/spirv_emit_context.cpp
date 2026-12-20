@@ -984,6 +984,9 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
                 continue;
             }
             const auto& ssbo{info.storage_buffers_descriptors[index]};
+            if (ssbo.indirect_offset != ~0U) {
+                continue;
+            }
             const Id ssbo_addr_cbuf_offset{Const(ssbo.cbuf_offset / 8)};
             const Id ssbo_size_cbuf_offset{Const(ssbo.cbuf_offset / 4 + 2)};
             const Id ssbo_addr_pointer{OpAccessChain(
@@ -1726,6 +1729,10 @@ void EmitContext::DefineMesh(const IR::Program& program) {
     mesh_threads = program.workgroup_size[0];
     // The task's output region, which its mesh workgroups read as their input region.
     if (stage == Stage::Task || runtime_info.mesh_has_task) {
+        if (mesh_info.payload_words * 4 > profile.max_task_payload_size) {
+            throw NotImplementedException("Task payload of {} bytes exceeds the device's {}",
+                                          mesh_info.payload_words * 4, profile.max_task_payload_size);
+        }
         const spv::StorageClass payload_class{spv::StorageClass::TaskPayloadWorkgroupEXT};
         const Id payload_type{TypeArray(U32[1], Const((std::max)(mesh_info.payload_words, 1U)))};
         mesh_payload = DefineVariable(*this, payload_type, std::nullopt, payload_class);
@@ -1744,6 +1751,22 @@ void EmitContext::DefineMesh(const IR::Program& program) {
         mesh_primitive_base + Common::DivCeil(mesh_info.max_primitives, 32U) * primitive_lines * 32,
         1U);
     mesh_map_bytes = 4 + mesh_info.PrimitiveVertices() * mesh_info.max_primitives;
+    // Over the device's limits the pipeline would fail to build (or worse): refuse the program,
+    // which skips its draws.
+    if (mesh_info.max_vertices > profile.max_mesh_output_vertices ||
+        mesh_info.max_primitives > profile.max_mesh_output_primitives) {
+        throw NotImplementedException("Mesh outputs of {} vertices and {} primitives exceed the "
+                                      "device's {} and {}",
+                                      mesh_info.max_vertices, mesh_info.max_primitives,
+                                      profile.max_mesh_output_vertices,
+                                      profile.max_mesh_output_primitives);
+    }
+    const u32 shared_bytes{(mesh_attribute_words + mesh_map_bytes + 1) * 4 +
+                           Common::DivCeil(program.shared_memory_size, 4U) * 4};
+    if (shared_bytes > profile.max_mesh_shared_memory_size) {
+        throw NotImplementedException("Mesh workgroup memory of {} bytes exceeds the device's {}",
+                                      shared_bytes, profile.max_mesh_shared_memory_size);
+    }
     mesh_shared_u32 = TypePointer(spv::StorageClass::Workgroup, U32[1]);
     mesh_attributes = DefineVariable(*this, TypeArray(U32[1], Const(mesh_attribute_words)),
                                      std::nullopt, spv::StorageClass::Workgroup);
@@ -1790,6 +1813,11 @@ void EmitContext::DefineMesh(const IR::Program& program) {
         const IR::Attribute attribute{static_cast<IR::Attribute>(line)};
         if (IR::IsGeneric(attribute)) {
             const u32 index{IR::GenericAttributeIndex(attribute)};
+            if (Sirit::ValidId(generics[!per_primitive][index])) {
+                // Both would take Location index, and the fragment input can only be one.
+                throw NotImplementedException("Generic {} is both per-vertex and per-primitive",
+                                              index);
+            }
             Id& variable{generics[per_primitive][index]};
             if (!Sirit::ValidId(variable)) {
                 variable = DefineVariable(

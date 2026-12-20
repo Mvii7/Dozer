@@ -122,6 +122,12 @@ public:
     bool WritesMemory() const noexcept {
         return writes_memory;
     }
+
+    /// Whether a shader computes texture handles per draw from storage buffer words, which no
+    /// constant buffer word tracks (light draws may not follow).
+    bool HasHandlePrograms() const noexcept {
+        return has_handle_programs;
+    }
     GraphicsPipeline& operator=(GraphicsPipeline&&) noexcept = delete;
     GraphicsPipeline(GraphicsPipeline&&) noexcept = delete;
 
@@ -529,6 +535,7 @@ private:
 
     VideoCommon::SampledTextureMemo texture_memo;
     bool can_memo_textures{false};
+    bool has_handle_programs{false};
     std::condition_variable build_condvar;
     std::mutex build_mutex;
     std::atomic_bool is_built{false};

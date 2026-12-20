@@ -53,7 +53,13 @@ using VideoCore::Surface::PixelFormat;
 using VideoCore::Surface::SurfaceType;
 using namespace Common::Literals;
 
-// EDEN_NX2_ALIAS_LAZY: see Nx2AliasLazy (texture_cache_base.h).
+// SynchronizeAliases walks an image's aliases only when one of them may have a newer tick
+// (ImageBase::alias_check). EDEN_NX2_ALIAS_LAZY=0 walks them on every use (for comparisons),
+// EDEN_NX2_ALIAS_LAZY=2 also checks every skip against the full walk.
+inline const bool g_nx2_alias_lazy = [] {
+    const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
+    return value == nullptr || value[0] != '0';
+}();
 inline const bool g_nx2_alias_verify = [] {
     const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
     return value != nullptr && value[0] == '2';
@@ -179,7 +185,7 @@ TextureCache<P>::TextureCache(Runtime& runtime_, Tegra::MaxwellDeviceMemoryManag
     void(slot_samplers.insert(runtime, sampler_descriptor));
 
     LOG_INFO(HW_GPU, "Texture cache: alias checks {}",
-             !nx2_alias_lazy ? "full (EDEN_NX2_ALIAS_LAZY=0)"
+             !g_nx2_alias_lazy ? "full (EDEN_NX2_ALIAS_LAZY=0)"
              : g_nx2_alias_verify ? "lazy, verified (EDEN_NX2_ALIAS_LAZY=2)"
                                   : "lazy");
 
@@ -575,6 +581,17 @@ void TextureCache<P>::TickFrame() {
     sentenced_image_view.Tick();
     TickAsyncDecode();
     TickAsyncUnswizzle();
+    if (frame_tick % 600 == 0 && !uploaded_ranges.empty()) {
+        if constexpr (requires { device_memory.HintCold(DAddr{}, size_t{}); }) {
+            std::ranges::sort(uploaded_ranges);
+            uploaded_ranges.erase(std::unique(uploaded_ranges.begin(), uploaded_ranges.end()),
+                                  uploaded_ranges.end());
+            for (const auto& [address, size] : uploaded_ranges) {
+                device_memory.HintCold(address, size);
+            }
+        }
+        uploaded_ranges.clear();
+    }
 
     runtime.TickFrame();
     if (read_latch_age != 0 && frame_tick % Nx2Reactive::AgeStep(read_latch_age) == 0) [[unlikely]] {
@@ -1219,6 +1236,10 @@ typename P::Framebuffer* TextureCache<P>::GetFramebuffer() {
 template <class P>
 ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
     auto& table = compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
+    if (index > table.current_limit) {
+        index = Tegra::Texture::TextureHeaderIndex(index, table.current_limit,
+                                                   Settings::GetCurrentProgramID());
+    }
     if (index > table.current_limit) {
         LOG_TRACE(HW_GPU, "Invalid image view index={}", index);
         return NULL_IMAGE_VIEW_ID;
@@ -2156,6 +2177,17 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
                                        staging_start);
         UploadImageContents(image, staging);
         runtime.InsertUploadMemoryBarrier();
+    }
+    constexpr u64 ColdHintMinBytes = u64{64} << 10;
+    if (image.guest_size_bytes >= ColdHintMinBytes &&
+        False(image.flags & ImageFlagBits::GpuModified)) {
+        if (True(image.flags & ImageFlagBits::Sparse)) {
+            ForEachSparseSegment(image, [&](GPUVAddr, DAddr address, size_t size) {
+                uploaded_ranges.emplace_back(address, size);
+            });
+        } else {
+            uploaded_ranges.emplace_back(image.cpu_addr, image.guest_size_bytes);
+        }
     }
 }
 
@@ -4167,7 +4199,7 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     }
     // The aliases are now older than this image: flag them for SynchronizeAliases, once until one
     // of them walks again (ImageBase::aliases_flagged).
-    if (nx2_alias_lazy && !image.aliases_flagged && !image.aliased_images.empty()) {
+    if (g_nx2_alias_lazy && !image.aliases_flagged && !image.aliased_images.empty()) {
         image.aliases_flagged = true;
         for (const AliasedImage& alias : image.aliased_images) {
             slot_images[alias.id].alias_check = true;
@@ -4179,7 +4211,7 @@ template <class P>
 void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     boost::container::small_vector<const AliasedImage*, 8> aliased_images;
     Image& image = slot_images[image_id];
-    if (nx2_alias_lazy) {
+    if (g_nx2_alias_lazy) {
         // No alias got a newer tick since the last walk (ImageBase::alias_check): the walk would
         // find nothing to copy. EDEN_NX2_ALIAS_LAZY=2 checks that (logs a miss and walks).
         if (!image.alias_check) {
@@ -4205,7 +4237,7 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     u64 most_recent_tick = image.modification_tick;
     for (const AliasedImage& aliased : image.aliased_images) {
         ImageBase& aliased_image = slot_images[aliased.id];
-        if (nx2_alias_lazy) {
+        if (g_nx2_alias_lazy) {
             // This image's check is clear again: the alias flags it on its next modification.
             aliased_image.aliases_flagged = false;
         }
@@ -4236,7 +4268,7 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     }
     image.modification_tick = most_recent_tick;
     ++alias_syncs;
-    if (nx2_alias_lazy) {
+    if (g_nx2_alias_lazy) {
         // This image is now newer than the aliases it did not copy from: they copy from it on
         // their next use, as their full walk would.
         for (const AliasedImage& aliased : image.aliased_images) {
