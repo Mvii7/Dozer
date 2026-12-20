@@ -194,7 +194,6 @@ void MultiRangeBufferCache::DrainRetired(Scheduler& scheduler) {
 }
 
 void MultiRangeBufferCache::TickFrame(Scheduler& scheduler) {
-<<<<<<< HEAD
     ++frame;
     for (auto it = entries.begin(); it != entries.end();) {
         if (frame - it->second.last_used <= MAX_UNUSED_FRAMES) {
@@ -204,8 +203,6 @@ void MultiRangeBufferCache::TickFrame(Scheduler& scheduler) {
         RetireEntry(scheduler, it->second);
         it = entries.erase(it);
     }
-=======
->>>>>>> origin/main
     DrainRetired(scheduler);
 }
 
