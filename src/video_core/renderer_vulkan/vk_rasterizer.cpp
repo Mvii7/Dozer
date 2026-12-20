@@ -3052,18 +3052,8 @@ bool RasterizerVulkan::PrepareMeshEmulation(GraphicsPipeline& pipeline, u32 grou
         mesh_emulation_draw.vertices = static_cast<u32>(vertices);
         return true;
     }
-    // Mesh groups past the arena are dropped, so it is sized for detailed task draws.
-    // EDEN_NX2_MESH_ARENA_MIB overrides the size.
-    static const u64 arena_limit{[] {
-        u64 mib{256};
-        if (const char* value = std::getenv("EDEN_NX2_MESH_ARENA_MIB")) {
-            if (const long parsed = std::strtol(value, nullptr, 10); parsed > 0) {
-                mib = static_cast<u64>(parsed);
-            }
-        }
-        return mib * 1024 * 1024;
-    }()};
-    const u64 arena_bytes{(std::min)(max_storage_range, arena_limit)};
+    const u64 arena_bytes{
+        (std::min)(max_storage_range, static_cast<u64>(32) * 1024 * 1024)};
     if (arena_bytes < pipeline.MeshEmulationBlockBytes()) {
         return false;
     }
