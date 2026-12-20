@@ -111,6 +111,20 @@ enum class Zone : u32 {
     ComputeResolve,
     ComputeUniformBind,
     ComputeStorageBind,
+    FrameBlit,
+    FrameSubmit,
+    FrameCallbacks,
+    FrameDescriptors,
+    FrameFences,
+    FrameStaging,
+    TextureLock,
+    TextureTick,
+    TextureGC,
+    TextureDestroy,
+    TextureDecode,
+    BufferLock,
+    BufferTick,
+    BufferDestroy,
     Count,
 };
 
@@ -127,10 +141,25 @@ inline constexpr std::array<const char*, static_cast<size_t>(Zone::Count)> zone_
     "mark streams", "light decide", "stage presets", "packet send", "join op", "cb data",
     "index bind", "vertex bind", "light queries", "uniform storage", "uniform update",
     "uniform binds", "uniform record", "ring dispatch", "cache callback", "engine callback",
-    "ordered callback", "release callback", "list end", "sync requests", "composite",
+    "ordered callback", "release callback", "list end", "sync requests", "composite other",
     "GPU tick wait", "worker drain", "frame acquire", "present fence",
     "compute storage setup", "compute textures", "compute buffer other",
     "compute resolve", "compute uniform bind", "compute storage bind",
+    "frame blit",
+    "frame flush and handoff",
+    "frame callbacks",
+    "descriptor tick",
+    "fence tick",
+    "staging tick",
+    "texture lock wait",
+    "texture tick other",
+    "texture GC",
+    "texture destruction",
+    "texture decode and unswizzle",
+    "buffer lock wait",
+    "buffer tick other",
+    "buffer destruction",
+
 };
 
 /// Report's thread names for the back stages (nx2_stages.h): A, B (BC with cut a alone), C.
@@ -389,6 +418,8 @@ struct ThreadData {
     u64 window_start{};       ///< Now() when the window began
     u64 window_start_ticks{}; ///< Ticks() then
     u64 window_start_cpu_ns{};
+    u64 composite_ns{};
+    u64 composite_cpu_ns{};
 };
 
 inline thread_local ThreadData t_data;
@@ -1290,6 +1321,11 @@ inline void Report(const char* thread_name = "GPU thread") {
                  read.queued);
     }
     // Unlike busy wall time this includes spinning and excludes time descheduled or asleep.
+    if (data.composite_ns) {
+        line += fmt::format(" | composite inclusive {:.1f} ms/s, CPU {:.1f} ms/s",
+                            data.composite_ns * 1000.0 / window,
+                            data.composite_cpu_ns * 1000.0 / window);
+    }
     if (data.window_start_cpu_ns != 0 && cpu_ns >= data.window_start_cpu_ns) {
         const double ms = static_cast<double>(cpu_ns - data.window_start_cpu_ns) * 1000.0 / window;
         line += fmt::format(" | thread CPU {:.1f} ms/s", ms);

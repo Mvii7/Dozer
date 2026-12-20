@@ -125,7 +125,7 @@ void Scheduler::MonitorProgress(std::stop_token token) {
 void Scheduler::RecordSubmissionEvent(std::function<void()> event) {
     Record([this, event = std::move(event)](vk::CommandBuffer) {
         if (submission_queue) {
-            submission_queue->Push(event);
+            submission_queue->Push(event, VideoCommon::Nx2Profile::Enabled() ? &submit_full : nullptr);
         } else {
             event();
         }
@@ -422,9 +422,11 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
                 LOG_INFO(Render_Vulkan,
                          "GPURender: {:.1f} ms/s recording including handoff, {:.0f} chunks/s, "
                          "{:.0f} submits/s, peak queue {} chunks, submit depth {}, "
-                         "submit enqueue {:.2f} ms/s",
+                         "submit enqueue {:.2f} ms/s, queue full {} waits {:.2f} ms/s",
                          active_ns / 1e6 / seconds, chunks / seconds, submits / seconds,
-                         max_depth, peak_submit_depth, submit_enqueue_ns / 1e6 / seconds);
+                         max_depth, peak_submit_depth, submit_enqueue_ns / 1e6 / seconds,
+                         submit_full.count, submit_full.ns / 1e6 / seconds);
+                submit_full = {};
                 start = now;
                 active_ns = chunks = submits = submit_enqueue_ns = 0;
                 max_depth = peak_submit_depth = 0;
@@ -482,7 +484,7 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
         if (submission_queue) {
             const bool profile = VideoCommon::Nx2Profile::Enabled();
             const u64 begin = profile ? VideoCommon::Nx2Profile::Now() : 0;
-            const size_t depth = submission_queue->Push(submit);
+            const size_t depth = submission_queue->Push(submit, profile ? &submit_full : nullptr);
             if (profile) {
                 peak_submit_depth = (std::max)(peak_submit_depth, depth);
                 submit_enqueue_ns += VideoCommon::Nx2Profile::Now() - begin;

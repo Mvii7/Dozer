@@ -23,6 +23,7 @@
 #include "video_core/gpu_split.h"
 #include "video_core/renderer_vulkan/nx2_record_list.h"
 #include "video_core/renderer_vulkan/recording_queue.h"
+#include "video_core/renderer_vulkan/nx2_submission_queue.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
@@ -40,7 +41,6 @@ class Device;
 class Framebuffer;
 class GraphicsPipeline;
 class StateTracker;
-class SubmissionQueue;
 
 struct QueryCacheParams;
 
@@ -147,6 +147,16 @@ public:
 
     // Presentation and latency markers must stay ordered with queue submissions.
     void RecordSubmissionEvent(std::function<void()> event);
+
+    void WaitSubmittedFence(u64 tick) {
+        namespace Slow = Common::Nx2SlowFrame;
+        if (tick == 0) {
+            return;
+        }
+        const s64 start = Slow::Enabled() && !master_semaphore->IsFree(tick) ? Slow::NowNs() : 0;
+        master_semaphore->Wait(tick);
+        Slow::AddGpuWait(GpuWaitSource::Fence, start);
+    }
 
     /// Send work to a separate thread.
     template <typename T>
@@ -458,6 +468,7 @@ private:
     u32 wake_count{};          ///< Worker wakes since the last wake log (recording thread)
     // GPURender only. Includes backpressure when the submit queue is full.
     u64 submit_enqueue_ns{};
+    SubmissionQueue::FullWaits submit_full{};
     size_t peak_submit_depth{};
     std::unique_ptr<SubmissionQueue> submission_queue;
     std::jthread worker_thread;

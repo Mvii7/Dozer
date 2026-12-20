@@ -74,6 +74,25 @@ private:
 
 using MemoryTracker = VideoCommon::MemoryTrackerBase<RasterizerInterface>;
 
+TEST_CASE("Engine write stamps preserve whole-manager CPU invalidation", "[video_core]") {
+    for (bool fine : {false, true}) {
+        RasterizerInterface rasterizer;
+        auto tracker = std::make_unique<MemoryTracker>(rasterizer, fine);
+        const auto edge = c + HIGH_PAGE_SIZE;
+        tracker->UnmarkRegionAsCpuModified(c, HIGH_PAGE_SIZE * 2);
+        const u64 clean = tracker->CpuSetEpoch();
+        tracker->MarkRegionAsWrittenTracked(edge - 1, 2);
+        CHECK_FALSE(tracker->UnsetSince(edge - PAGE, PAGE, clean));
+        CHECK_FALSE(tracker->UnsetSince(edge, PAGE, clean));
+        CHECK(tracker->UnsetSince(c, PAGE, clean) == fine);
+        CHECK(tracker->UnsetSince(edge + WORD, PAGE, clean) == fine);
+        tracker->MarkRegionAsCpuModified(c + WORD, PAGE);
+        CHECK_FALSE(tracker->UnsetSince(c, PAGE, clean));
+        tracker->CachedCpuWrite(edge + 2 * WORD, PAGE);
+        CHECK_FALSE(tracker->UnsetSince(edge + WORD, PAGE, clean));
+    }
+}
+
 TEST_CASE("MemoryTracker: Small region", "[video_core]") {
     RasterizerInterface rasterizer;
     std::optional<MemoryTracker> memory_track(rasterizer);

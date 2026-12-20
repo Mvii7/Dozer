@@ -2129,9 +2129,10 @@ bool GraphicsPipeline::RecordDescriptors() {
     const auto* const descriptor_data = guest_descriptor_queue.UpdateData();
     VkDeviceSize descriptor_buffer_offset{};
     u32 descriptor_buffer_chunk{};
-    if (uses_descriptor_buffer &&
-        !PrepareDescriptorBuffer(descriptor_data, descriptor_buffer_offset,
-                                 descriptor_buffer_chunk)) {
+    if (uses_descriptor_buffer && !PrepareLightDescriptors(scheduler, [&] {
+            return PrepareDescriptorBuffer(descriptor_data, descriptor_buffer_offset,
+                                           descriptor_buffer_chunk);
+        })) {
         return false;
     }
     const bool bind_descriptor_buffer =

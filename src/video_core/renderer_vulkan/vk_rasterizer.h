@@ -584,6 +584,8 @@ private:
     /// EDEN_NX2_LIGHT_UNIFORM=2: a draw decided light with uniforms, then set up in full.
     struct LightVerify {
         bool active{};
+        bool expect_vertex{};
+        bool recorded_vertex{};
         GraphicsPipeline* pipeline{};
         std::vector<DescriptorUpdateEntry> payload; ///< What ConfigureUniforms built
         std::vector<u32> values; ///< The pipeline's descriptor word values it left

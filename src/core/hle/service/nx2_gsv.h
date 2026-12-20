@@ -1913,7 +1913,7 @@ private:
         const auto get = [&](Slow::Counter counter) { return c[static_cast<size_t>(counter)]; };
         std::string wait_sources;
         for (size_t i = 0; i < gpu_waits.size(); ++i) {
-            if (gpu_waits[i]) {
+            if (i != static_cast<size_t>(Slow::GpuWaitSource::Fence) && gpu_waits[i]) {
                 wait_sources += fmt::format(" {} {:.2f}", Slow::gpu_wait_names[i],
                                             static_cast<double>(gpu_waits[i]) / 1e6);
             }
@@ -1954,7 +1954,7 @@ private:
                  "ms | images +{} ({:.1f} ms) -{} upload {:.1f} MB ({:.1f} ms, {:.1f} MB unswizzled on "
                  "the CPU{}; staging {:.1f} ms, read {:.1f} ms, unswizzle {:.1f} ms, record {:.1f} "
                  "ms; {:.1f} MB as zeros: zero check {:.1f} ms, zero fill {:.1f} ms) | host GPU waits {} {:.1f} ms (max {:.1f}), worker waits {} {:.1f} ms (max "
-                 "{:.1f}) | pipelines {} lower "
+                 "{:.1f}) | background fence {} {:.2f} ms (max {:.2f}) | pipelines {} lower "
                  "{:.1f} ms driver {:.1f} ms | back drains {} {:.1f} ms (max {:.1f}) | read "
                  "flushes {} {:.1f} ms (max {:.1f}) | file reads {} {:.1f} MB {:.1f} ms (throttle "
                  "{:.1f} ms) | jit {} blocks {:.1f} ms ({} compiled before on the same core, {} on "
@@ -1975,6 +1975,9 @@ private:
                  get(Slow::Counter::GpuWaits), ms(Slow::Counter::GpuWaitNs),
                  ms(Slow::Counter::GpuWaitMaxNs), get(Slow::Counter::WorkerWaits),
                  ms(Slow::Counter::WorkerWaitNs), ms(Slow::Counter::WorkerWaitMaxNs),
+                 get(Slow::Counter::FenceWaits),
+                 static_cast<double>(gpu_waits[static_cast<size_t>(Slow::GpuWaitSource::Fence)]) / 1e6,
+                 ms(Slow::Counter::FenceWaitMaxNs),
                  get(Slow::Counter::Pipelines), ms(Slow::Counter::LowerNs),
                  ms(Slow::Counter::DriverNs), get(Slow::Counter::Drains),
                  ms(Slow::Counter::DrainNs), ms(Slow::Counter::DrainMaxNs),

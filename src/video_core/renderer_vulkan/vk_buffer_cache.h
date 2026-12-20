@@ -311,6 +311,7 @@ public:
             .offset = offset,
             .size = size,
             .write_tick = buffer.getWriteTick(),
+            .content_serial = buffer.content_serial,
             .memory_type = location.memory_type,
         });
         multi_range_total += size;

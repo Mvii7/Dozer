@@ -37,7 +37,9 @@ void InnerFence::Wait() {
     if (is_stubbed) {
         return;
     }
-    scheduler.Wait(wait_tick, GpuWaitSource::Fence);
+    // Queue() already flushed this tick. The fence worker must neither record a
+    // flush nor treat a submission timeout as completion.
+    scheduler.WaitSubmittedFence(wait_tick);
 }
 
 FenceManager::FenceManager(VideoCore::RasterizerInterface& rasterizer_, Tegra::GPU& gpu_,

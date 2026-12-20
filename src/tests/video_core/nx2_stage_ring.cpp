@@ -20,6 +20,7 @@
 #include "common/nx2_slow_frame.h"
 #include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
+#include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/gpu_command_completion.h"
@@ -363,8 +364,10 @@ TEST_CASE("GPU wait sources partition scheduler time and reset each frame", "[vi
     CHECK(fence >= 3'000'000);
     CHECK(buffer >= 3'000'000);
     CHECK(waits[static_cast<size_t>(GpuWaitSource::Descriptor)] == 0);
-    CHECK(values[static_cast<size_t>(Counter::GpuWaits)] == 3);
-    CHECK(values[static_cast<size_t>(Counter::GpuWaitNs)] == fence + buffer);
+    CHECK(values[static_cast<size_t>(Counter::FenceWaits)] == 2);
+    CHECK(values[static_cast<size_t>(Counter::FenceWaitMaxNs)] >= 2'000'000);
+    CHECK(values[static_cast<size_t>(Counter::GpuWaits)] == 1);
+    CHECK(values[static_cast<size_t>(Counter::GpuWaitNs)] == buffer);
     CHECK(values[static_cast<size_t>(Counter::GpuWaitMaxNs)] >= buffer);
     CHECK(values[static_cast<size_t>(Counter::WorkerWaitNs)] >= 4'000'000);
 
@@ -372,6 +375,8 @@ TEST_CASE("GPU wait sources partition scheduler time and reset each frame", "[vi
     CHECK(next.values[static_cast<size_t>(Counter::GpuWaitNs)] == 0);
     CHECK(next.values[static_cast<size_t>(Counter::GpuWaits)] == 0);
     CHECK(next.values[static_cast<size_t>(Counter::GpuWaitMaxNs)] == 0);
+    CHECK(next.values[static_cast<size_t>(Counter::FenceWaits)] == 0);
+    CHECK(next.gpu_wait_ns[static_cast<size_t>(GpuWaitSource::Fence)] == 0);
 }
 
 TEST_CASE("Storage binding shares its descriptor read with light draw tracking", "[video_core]") {
@@ -457,6 +462,56 @@ TEST_CASE("Compute storage masks require supported slots and live constant buffe
     CHECK_FALSE(ComputeStorageLayout::Build(too_many).valid);
     const std::array<Descriptor, 0> empty{};
     CHECK(ComputeStorageLayout::Build(empty).CanBind(0, false));
+}
+
+TEST_CASE("A gather sees uploads through other bindings in the same tick", "[video_core]") {
+    struct Source {
+        u64 write_tick;
+        u64 content_serial;
+    };
+    std::array sources{Source{7, 1}, Source{7, 2}};
+    const auto key = [&] { return VideoCommon::GatherContentKey(sources); };
+    const u64 original = key();
+    CHECK(key() == original);
+    sources[0].content_serial = 3;
+    const u64 partial = key();
+    CHECK(partial != original);
+    sources[1].content_serial = 4;
+    CHECK(key() != partial);
+    CHECK(key() != original);
+}
+
+TEST_CASE("A light draw cannot reuse a pass after descriptor exhaustion", "[video_core]") {
+    struct Recorder {
+        u64 generation{};
+        bool active{true};
+        u64 StateInvalidations() const { return generation; }
+        bool IsRenderPassActive() const { return active; }
+    } recorder;
+    CHECK(Vulkan::PrepareLightDescriptors(recorder, [] { return true; }));
+    CHECK_FALSE(Vulkan::PrepareLightDescriptors(recorder, [] { return false; }));
+    CHECK_FALSE(Vulkan::PrepareLightDescriptors(recorder, [&] {
+        ++recorder.generation;
+        return true;
+    }));
+    CHECK_FALSE(Vulkan::PrepareLightDescriptors(recorder, [&] {
+        recorder.active = false;
+        return true;
+    }));
+}
+
+TEST_CASE("Tracked writes stamp both sides of a slice boundary", "[video_core]") {
+    VideoCommon::TrackedWriteStamps writes;
+    constexpr auto slice = VideoCommon::TrackedWriteStamps::Slice;
+    constexpr auto region = VideoCommon::TrackedWriteStamps::Region;
+    writes.Mark(slice - 1, 2, 5);
+    CHECK_FALSE(writes.Clean(0, 0, 4));
+    CHECK_FALSE(writes.Clean(slice, slice, 4));
+    CHECK(writes.Clean(slice * 2, region - 1, 4));
+    writes.Mark(region - 1, 1, 6);
+    CHECK_FALSE(writes.Clean(0, region - 1, 5));
+    CHECK(writes.Clean(0, region - slice - 1, 5));
+    CHECK(writes.Clean(0, region - 1, 6));
 }
 
 TEST_CASE("Compute buffer IDs expire on changes to ranges or mappings", "[video_core]") {
@@ -602,20 +657,22 @@ TEST_CASE("Rescaling masks preserve new prefix bits and advance both cursors", "
 
 TEST_CASE("GPU command completion handles early signals and cancellation", "[video_core]") {
     VideoCommon::GPUThread::CommandCompletion completion;
-    std::stop_source cancelled;
-    cancelled.request_stop();
     completion.Signal(3);
-    REQUIRE(completion.Wait(3, cancelled.get_token()));
-    REQUIRE_FALSE(completion.Wait(4, cancelled.get_token()));
+    REQUIRE(completion.Wait(3));
 
     Watchdog watchdog{"GPU command completion"};
     std::atomic<bool> first{};
-    std::jthread waiter{[&](std::stop_token token) { first = completion.Wait(5, token); }};
+    std::jthread waiter{[&] { first = completion.Wait(5); }};
     completion.Signal(5);
     completion.Signal(9);
     waiter.join();
     REQUIRE(first.load());
-    REQUIRE(completion.Wait(9, cancelled.get_token()));
+    std::jthread dropped{[&] { first = completion.Wait(10); }};
+    completion.Cancel();
+    dropped.join();
+    REQUIRE_FALSE(first.load());
+    REQUIRE(completion.Wait(9));
+    REQUIRE_FALSE(completion.Wait(11));
 }
 
 TEST_CASE("Dynamic vertex layouts preserve shader input classes", "[video_core]") {

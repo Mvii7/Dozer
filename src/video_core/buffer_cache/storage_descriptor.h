@@ -102,6 +102,18 @@ struct ComputeBufferKey {
     bool operator==(const ComputeBufferKey&) const = default;
 };
 
+inline u64 GatherContentKey(const auto& sources) {
+    u64 hash = 0xcbf29ce484222325ULL;
+    for (const auto& source : sources) {
+        hash ^= source.write_tick;
+        hash *= 0x100000001b3ULL;
+        // Another binding can upload the same source before this gather checks it.
+        hash ^= source.content_serial;
+        hash *= 0x100000001b3ULL;
+    }
+    return hash;
+}
+
 struct StorageBindingKey {
     GPUVAddr address;
     u64 next_qword;

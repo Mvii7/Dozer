@@ -9,6 +9,12 @@
 
 namespace Vulkan {
 
+// A successful descriptor reservation may have switched command buffers.
+inline bool PrepareLightDescriptors(auto& scheduler, auto&& prepare) {
+    const u64 before = scheduler.StateInvalidations();
+    return prepare() && scheduler.IsRenderPassActive() && scheduler.StateInvalidations() == before;
+}
+
 struct StageImageLayout {
     u32 buffers{};
     u32 textures{};

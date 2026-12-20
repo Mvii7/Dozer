@@ -3,7 +3,9 @@
 #pragma once
 
 #include <array>
+#include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstddef>
 #include <functional>
 #include <mutex>
@@ -33,9 +35,23 @@ public:
         worker.join();
     }
 
-    std::size_t Push(std::function<void()> task) {
+    struct FullWaits {
+        std::uint64_t count{};
+        std::uint64_t ns{};
+    };
+
+    std::size_t Push(std::function<void()> task, FullWaits* waits = nullptr) {
         std::unique_lock lock{mutex};
-        progress.wait(lock, [this] { return count < tasks.size(); });
+        if (count == tasks.size()) {
+            using Clock = std::chrono::steady_clock;
+            const auto start = waits ? Clock::now() : Clock::time_point{};
+            progress.wait(lock, [this] { return count < tasks.size(); });
+            if (waits) {
+                ++waits->count;
+                waits->ns += std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    Clock::now() - start).count();
+            }
+        }
         tasks[(head + count) % tasks.size()] = std::move(task);
         const auto depth = ++count;
         lock.unlock();

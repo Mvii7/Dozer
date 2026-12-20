@@ -211,9 +211,14 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr de
     };
     for (u64 offset{}; offset < size; offset += page_size) {
         const GPUVAddr current_gpu_addr = gpu_addr + offset;
-        [[maybe_unused]] const auto current_entry_type = GetEntry(current_gpu_addr, false);
+        const auto current_entry_type = GetEntry(current_gpu_addr, false);
+        // A mapped page can change backing without changing its entry type.
+        const bool remapped = current_entry_type == EntryType::Mapped &&
+                              entry_type == EntryType::Mapped &&
+                              page_table[PageEntryIndex(current_gpu_addr, false)] !=
+                                  static_cast<u32>((dev_addr + offset) >> cpu_page_bits);
         SetEntry(current_gpu_addr, entry_type, false);
-        if (current_entry_type != entry_type) {
+        if (current_entry_type != entry_type || remapped) {
             if (modified_size == 0) {
                 modified_start = current_gpu_addr;
             }
@@ -251,9 +256,14 @@ GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr
     };
     for (u64 offset{}; offset < size; offset += big_page_size) {
         const GPUVAddr current_gpu_addr = gpu_addr + offset;
-        [[maybe_unused]] const auto current_entry_type = GetEntry(current_gpu_addr, true);
+        const auto current_entry_type = GetEntry(current_gpu_addr, true);
+        // A mapped page can change backing without changing its entry type.
+        const bool remapped = current_entry_type == EntryType::Mapped &&
+                              entry_type == EntryType::Mapped &&
+                              big_page_table_dev[PageEntryIndex(current_gpu_addr, true)] !=
+                                  static_cast<u32>((dev_addr + offset) >> cpu_page_bits);
         SetEntry(current_gpu_addr, entry_type, true);
-        if (current_entry_type != entry_type) {
+        if (current_entry_type != entry_type || remapped) {
             if (modified_size == 0) {
                 modified_start = current_gpu_addr;
             }

@@ -318,21 +318,17 @@ u64 ThreadManager::PushCommand(CommandData&& command_data, bool block, bool is_a
     }
 
     u64 fence;
-    std::stop_token stop;
     {
         std::scoped_lock lock{state.write_lock};
         if (state.closed) {
             return 0;
         }
-        if (block) {
-            stop = thread.get_stop_token();
-        }
         fence = ++state.last_fence;
         state.queue.EmplaceWait(std::move(command_data), fence, block);
         Tegra::Nx2PendingWake::Get().Notify();
     }
-    if (block) {
-        state.completion.Wait(fence, stop);
+    if (block && !state.completion.Wait(fence)) {
+        return 0;
     }
     return fence;
 }
@@ -345,9 +341,11 @@ void ThreadManager::NotifyShutdown() {
     }
     if (thread.joinable()) {
         thread.request_stop();
+        Tegra::Nx2PendingWake::Get().Notify();
         thread.join();
     }
     VideoCommon::GpuSplit::Get().Stop();
+    state.completion.Cancel();
 }
 
 } // namespace VideoCommon::GPUThread

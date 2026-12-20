@@ -236,16 +236,31 @@ RendererVulkan::~RendererVulkan() {
 }
 
 void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebuffers) {
-    VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::Composite};
+    namespace Profile = VideoCommon::Nx2Profile;
+    Profile::Scope scope{Profile::Zone::Composite};
+    const bool profile = Profile::Enabled();
+    const u64 wall_start = profile ? Profile::Now() : 0;
+    const u64 cpu_start = profile ? Common::GetCurrentThreadCpuTimeNs() : 0;
+    SCOPE_EXIT {
+        if (profile) {
+            const u64 cpu_end = Common::GetCurrentThreadCpuTimeNs();
+            Profile::t_data.composite_ns += Profile::Now() - wall_start;
+            if (cpu_start && cpu_end >= cpu_start) {
+                Profile::t_data.composite_cpu_ns += cpu_end - cpu_start;
+            }
+        }
+    };
     // NVIDIA Reflex (nx2_reflex.h): the next guest frame begins here; this may sleep. Declared
     // first so it runs after OnFrameDisplayed.
     bool begin_latency_frame = false;
     SCOPE_EXIT {
         if (begin_latency_frame) {
+            Profile::Scope callbacks{Profile::Zone::FrameCallbacks};
             present_manager.BeginLatencyFrame();
         }
     };
     SCOPE_EXIT {
+        Profile::Scope callbacks{Profile::Zone::FrameCallbacks};
         render_window.OnFrameDisplayed();
     };
 
@@ -262,9 +277,12 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     frame->color_space = output.color_space;
 
     scheduler.RequestOutsideRenderPassOperationContext();
-    blit_swapchain.DrawToFrame(device, rasterizer, frame, framebuffers,
-                               render_window.GetFramebufferLayout(),
-                               present_manager.SwapchainImageCount(), output_format.format, output);
+    {
+        Profile::Scope timer{Profile::Zone::FrameBlit};
+        blit_swapchain.DrawToFrame(device, rasterizer, frame, framebuffers,
+                                   render_window.GetFramebufferLayout(),
+                                   present_manager.SwapchainImageCount(), output_format.format, output);
+    }
 
 #ifdef HAS_LSFG
     present_manager.UpdateImageCount();
@@ -285,11 +303,15 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     }
 #endif
 
-    scheduler.Flush(*frame->render_ready);
+    {
+        Profile::Scope timer{Profile::Zone::FrameSubmit};
+        scheduler.Flush(*frame->render_ready);
 
-    present_manager.Present(frame);
+        present_manager.Present(frame);
+        // The presentation event was recorded after the frame submission.
+        scheduler.DispatchWork();
+    }
 #ifdef HAS_LSFG
-    scheduler.DispatchWork();
     // Right before the game frame's count below: the OSD's multiplier reads the two together.
     if (generated_frames != 0) {
         Core::g_generated_frames.fetch_add(generated_frames, std::memory_order_relaxed);

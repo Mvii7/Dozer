@@ -5,7 +5,6 @@
 
 #include <condition_variable>
 #include <mutex>
-#include <stop_token>
 
 #include "common/common_types.h"
 
@@ -23,14 +22,25 @@ public:
         cv.notify_all();
     }
 
-    bool Wait(u64 fence, std::stop_token stop) {
+    bool Wait(u64 fence) {
         std::unique_lock lock{mutex};
-        return cv.wait(lock, stop, [this, fence] { return completed >= fence; });
+        cv.wait(lock, [this, fence] { return cancelled || completed >= fence; });
+        return completed >= fence;
+    }
+
+    // A command can borrow stack storage until both consumers have stopped.
+    void Cancel() {
+        {
+            std::scoped_lock lock{mutex};
+            cancelled = true;
+        }
+        cv.notify_all();
     }
 
 private:
     std::mutex mutex;
-    std::condition_variable_any cv;
+    std::condition_variable cv;
+    bool cancelled{};
     u64 completed{};
 };
 

@@ -55,6 +55,8 @@ enum class Counter : size_t {
     GpuWaits,          ///< Scheduler waits whose tick was not known complete on entry
     GpuWaitNs,
     GpuWaitMaxNs,
+    FenceWaits,
+    FenceWaitMaxNs,
     ReadTickNs,  ///< Direct buffer read waits bypass Scheduler::Wait
     WorkerWaits, ///< Vulkan Scheduler::WaitWorker
     WorkerWaitNs,
@@ -151,8 +153,10 @@ inline void AddWait(Counter count, Counter total, Counter longest, s64 start_ns)
 }
 
 inline void AddGpuWait(GpuWaitSource source, s64 start_ns) {
-    AddWait(Counter::GpuWaits, g_gpu_wait_ns[static_cast<size_t>(source)], Counter::GpuWaitMaxNs,
-            start_ns);
+    const bool fence = source == GpuWaitSource::Fence;
+    AddWait(fence ? Counter::FenceWaits : Counter::GpuWaits,
+            g_gpu_wait_ns[static_cast<size_t>(source)],
+            fence ? Counter::FenceWaitMaxNs : Counter::GpuWaitMaxNs, start_ns);
 }
 
 /// Adds the time from its construction to its destruction.
@@ -203,7 +207,9 @@ struct FrameCounters {
     // Derive the total from the same snapshot even if a wait ends during the exchanges.
     for (size_t i = 0; i < frame.gpu_wait_ns.size(); ++i) {
         frame.gpu_wait_ns[i] = g_gpu_wait_ns[i].exchange(0, std::memory_order_relaxed);
-        frame.values[static_cast<size_t>(Counter::GpuWaitNs)] += frame.gpu_wait_ns[i];
+        if (i != static_cast<size_t>(GpuWaitSource::Fence)) {
+            frame.values[static_cast<size_t>(Counter::GpuWaitNs)] += frame.gpu_wait_ns[i];
+        }
     }
     return frame;
 }

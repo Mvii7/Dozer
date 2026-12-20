@@ -1136,6 +1136,7 @@ private:
 
     /// Bumped by every page_table change (ChangeRegister) (EDEN_NX2_VERTEX_FAST).
     u64 buffer_layout_epoch = 0;
+    u64 next_content_serial{};
     /// The memo entry each vertex stream resolved through last (EDEN_NX2_VERTEX_FAST). Valid on
     /// the same terms as vertex_memo's; a stream marked dirty with the range it had (its stride,
     /// enable or frequency changed, or the state was invalidated) finds it here without hashing

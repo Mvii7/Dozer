@@ -1140,9 +1140,11 @@ void RasterizerVulkan::CheckLightVerify(GraphicsPipeline& pipeline, u64 render_p
         mismatch += fmt::format("{}{} render passes begun", mismatch.empty() ? "" : "; ",
                                 render_pass_begins);
     }
-    if (dynamic_records != 0) {
-        mismatch += fmt::format("{}{} dynamic state records", mismatch.empty() ? "" : "; ",
-                                dynamic_records);
+    if (light_verify.expect_vertex != light_verify.recorded_vertex ||
+        dynamic_records != static_cast<u64>(light_verify.expect_vertex)) {
+        mismatch += fmt::format("{}{} dynamic records, vertex expected {} recorded {}",
+                                mismatch.empty() ? "" : "; ", dynamic_records,
+                                light_verify.expect_vertex, light_verify.recorded_vertex);
     }
     if (mismatch.empty()) {
         return;
@@ -1354,6 +1356,8 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
             const std::span<const u32> left_values = pipeline.DescriptorValues();
             light_verify.values.assign(left_values.begin(), left_values.end());
             light_verify.pipeline = &pipeline;
+            light_verify.expect_vertex = vertex;
+            light_verify.recorded_vertex = false;
             light_verify.active = true;
             return false;
         }
@@ -1455,6 +1459,9 @@ namespace {
 void TraceWindowTarget(const Tegra::Engines::Maxwell3D& maxwell3d, Tegra::MemoryManager& memory,
                        const char* kind, u32 count) {
     static const bool trace = std::getenv("EDEN_NX2_WINDOW_TRACE") != nullptr;
+    if (!trace) {
+        return;
+    }
     thread_local u32 traced{};
     const auto& regs = maxwell3d.regs;
     static const u64 skip = [] {
@@ -1468,7 +1475,7 @@ void TraceWindowTarget(const Tegra::Engines::Maxwell3D& maxwell3d, Tegra::Memory
     }();
     const u64 pixel_shader =
         (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
-    if (!trace || regs.rt[0].width != 3840 || traced >= 400 || seen_events++ < skip ||
+    if (regs.rt[0].width != 3840 || traced >= 400 || seen_events++ < skip ||
         (only_ps != 0 && pixel_shader != only_ps)) {
         return;
     }
@@ -2212,13 +2219,18 @@ void RasterizerVulkan::DispatchCompute() {
     SCOPE_EXIT {
         namespace Stages = VideoCommon::Nx2Stages;
         namespace Rx = VideoCommon::Nx2AsyncReadback;
-        if (Stages::CanPrefetchDispatch(Stages::Get().fused, Stages::InJoin(), Stages::OnDirectAB(),
-                                        buffer_cache_runtime.Target().list != nullptr)) {
+        const bool direct = Stages::OnDirectAB();
+        const bool packet = buffer_cache_runtime.Target().list != nullptr;
+        // Direct AB owns recording for the entire batch. Only the staged path
+        // needs to check for a borrowed recording context.
+        if (direct ? !packet : Stages::CanPrefetchDispatch(Stages::Get().fused,
+                                                           Stages::InJoin(), false, packet)) {
             const bool grid_due = Rx::FusedPrefetch() && RecordGridPrefetch();
             const bool shared = Rx::ShareStagePrefetch();
             const auto record = [&] {
-                if (!Rx::StagePrefetch() || (!unified_caches && !buffer_cache_runtime.Staged()) ||
-                    !Stages::OnStage(Stages::RecordOwner()) ||
+                if (!Rx::StagePrefetch() ||
+                    (!direct && ((!unified_caches && !buffer_cache_runtime.Staged()) ||
+                                 !Stages::OnStage(Stages::RecordOwner()))) ||
                     !Settings::values.use_reactive_flushing.GetValue()) {
                     return false;
                 }
@@ -3441,19 +3453,41 @@ void RasterizerVulkan::TickFrame() {
     }
     NoteLightWork();
     draw_counter = 0;
-    pipeline_cache.TickFrame();
-    guest_descriptor_queue.TickFrame(unified_caches ? &scheduler : nullptr);
-    compute_pass_descriptor_queue.TickFrame();
-    descriptor_buffer_ring.TickFrame();
-    fence_manager.TickFrame();
-    staging_pool.TickFrame();
+    namespace Profile = VideoCommon::Nx2Profile;
     {
-        std::scoped_lock lock{texture_cache.mutex};
+        Profile::Scope timer{Profile::Zone::FrameDescriptors};
+        pipeline_cache.TickFrame();
+        // Both eight-slot queues advance together. The guest retirement marker
+        // follows the last read of either payload on the same recording FIFO.
+        guest_descriptor_queue.TickFrame(unified_caches ? &scheduler : nullptr);
+        compute_pass_descriptor_queue.TickFrame();
+        descriptor_buffer_ring.TickFrame();
+    }
+    {
+        Profile::Scope timer{Profile::Zone::FrameFences};
+        fence_manager.TickFrame();
+    }
+    {
+        Profile::Scope timer{Profile::Zone::FrameStaging};
+        staging_pool.TickFrame();
+    }
+    {
+        std::unique_lock lock{texture_cache.mutex, std::defer_lock};
+        {
+            Profile::Scope timer{Profile::Zone::TextureLock};
+            lock.lock();
+        }
+        Profile::Scope timer{Profile::Zone::TextureTick};
         texture_cache.TickFrame();
     }
     {
         CheckBufferLockOffB("RasterizerVulkan::TickFrame");
-        std::scoped_lock lock{buffer_cache.mutex};
+        std::unique_lock lock{buffer_cache.mutex, std::defer_lock};
+        {
+            Profile::Scope timer{Profile::Zone::BufferLock};
+            lock.lock();
+        }
+        Profile::Scope timer{Profile::Zone::BufferTick};
         buffer_cache.TickFrame();
     }
     if (Common::Nx2Reactive::StatsEnabled()) [[unlikely]] {
@@ -4859,6 +4893,9 @@ void RasterizerVulkan::UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs) 
         dirty[Dirty::VertexBinding0 + index] = false;
     }
 
+    if (light_verify.active) {
+        light_verify.recorded_vertex = true;
+    }
     scheduler.Record([this, key = VertexInputKey::Capture(regs)](vk::CommandBuffer cmdbuf) {
         if (!vertex_input_cache) {
             vertex_input_cache = std::make_unique<VertexInputCache>();

@@ -573,13 +573,20 @@ void TextureCache<P>::TickFrame() {
         alias_checks_walked = alias_checks_skipped = alias_syncs = 0;
     }
     if (total_used_memory > minimum_memory) {
+        Nx2Profile::Scope timer{Nx2Profile::Zone::TextureGC};
         RunGarbageCollector();
     }
-    sentenced_images.Tick();
-    sentenced_framebuffers.Tick();
-    sentenced_image_view.Tick();
-    TickAsyncDecode();
-    TickAsyncUnswizzle();
+    {
+        Nx2Profile::Scope timer{Nx2Profile::Zone::TextureDestroy};
+        sentenced_images.Tick();
+        sentenced_framebuffers.Tick();
+        sentenced_image_view.Tick();
+    }
+    {
+        Nx2Profile::Scope timer{Nx2Profile::Zone::TextureDecode};
+        TickAsyncDecode();
+        TickAsyncUnswizzle();
+    }
 
     runtime.TickFrame();
     if (read_latch_age != 0 && frame_tick % Nx2Reactive::AgeStep(read_latch_age) == 0) [[unlikely]] {
