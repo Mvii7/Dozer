@@ -26,6 +26,7 @@
 #include "common/heap_tracker.h"
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_switch.h"
 #include "common/page_table.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -641,10 +642,16 @@ struct Memory::Impl {
     /// first read, which flushes it (EDEN_NX2_READ_TRAPS=0 turns them off). Under NCE every fault
     /// is taken as a write, so they are not used there.
     bool ReadTrapsEnabled() const {
-        static const bool disabled = [] {
+        static std::atomic<u32> cached_gen{0};
+        static std::atomic<bool> cached_disabled{false};
+        const u32 gen = Common::Nx2Switch::Generation();
+        bool disabled = cached_disabled.load(std::memory_order_relaxed);
+        if (cached_gen.load(std::memory_order_acquire) != gen) {
             const char* value = std::getenv("EDEN_NX2_READ_TRAPS");
-            return value != nullptr && value[0] == '0';
-        }();
+            disabled = value != nullptr && value[0] == '0';
+            cached_disabled.store(disabled, std::memory_order_relaxed);
+            cached_gen.store(gen, std::memory_order_release);
+        }
         return !disabled && current_page_table->fastmem_arena &&
                !Settings::values.use_reactive_flushing.GetValue() &&
                Settings::values.cpu_backend.GetValue() != Settings::CpuBackend::Nce;

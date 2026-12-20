@@ -16,6 +16,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_sync_serial.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -74,8 +75,16 @@ namespace Peek = VideoCommon::Nx2AcquirePeek;
 // EDEN_NX2_ACQUIRE_PEEK (nx2_acquire_peek.h): =1 an acquire guest memory meets goes on without a
 // drain where Decide allows it; =2 drains as before and logs where =1 would have gone on early.
 Peek::Mode PeekMode() {
-    static const Peek::Mode mode = Peek::ParseMode(std::getenv("EDEN_NX2_ACQUIRE_PEEK"));
-    return mode;
+    static std::atomic<u32> cached_gen{0};
+    static std::atomic<u8> cached_mode{0};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        const Peek::Mode mode = Peek::ParseMode(std::getenv("EDEN_NX2_ACQUIRE_PEEK"));
+        cached_mode.store(static_cast<u8>(mode), std::memory_order_relaxed);
+        cached_gen.store(gen, std::memory_order_release);
+        return mode;
+    }
+    return static_cast<Peek::Mode>(cached_mode.load(std::memory_order_relaxed));
 }
 
 // EDEN_NX2_SEMEXEC_DEFER=1 (ProcessSemaphoreExecute): read once.

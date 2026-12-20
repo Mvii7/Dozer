@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <optional>
 #include <unordered_map>
@@ -12,6 +13,7 @@
 
 #include "common/common_types.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_switch.h"
 #include "video_core/rasterizer_download_area.h"
 
 /// Experimental reactive flushing switches (off by default; they matter with use_reactive_flushing
@@ -362,8 +364,16 @@ template <typename Stubbed>
 
 /// EDEN_NX2_RX_RT_FIT's mode (RtFitMode).
 [[nodiscard]] inline u32 RtFit() noexcept {
-    static const u32 mode = RtFitMode(ReadCount("EDEN_NX2_RX_RT_FIT"));
-    return mode;
+    static std::atomic<u32> cached_gen{0};
+    static std::atomic<u32> cached_mode{0};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        const u32 mode = RtFitMode(ReadCount("EDEN_NX2_RX_RT_FIT"));
+        cached_mode.store(mode, std::memory_order_relaxed);
+        cached_gen.store(gen, std::memory_order_release);
+        return mode;
+    }
+    return cached_mode.load(std::memory_order_relaxed);
 }
 
 /// Whether an image of width x height may stand for a render target of target_width x

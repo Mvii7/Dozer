@@ -487,6 +487,13 @@ inline void Nx2SparseRegionDestroyed(u64 gpu_address) {
 
 /// A new emulation session: the previous game's regions are gone (nvdrv's Module clears them).
 inline void Nx2ClearSparseRegions() {
+    {
+        std::scoped_lock lk{g_nx2_sparse_backing_mutex};
+        g_nx2_sparse_backing = {};
+        g_nx2_sparse_low.store(~u64{0}, std::memory_order_relaxed);
+        g_nx2_sparse_high.store(0, std::memory_order_relaxed);
+        g_nx2_sparse_backing_epoch.fetch_add(1, std::memory_order_release);
+    }
     std::scoped_lock lk{g_nx2_sparse_state_mutex};
     g_nx2_sparse_state.clear();
     // Called between sessions (nvdrv's Module), with no GPU thread reading a table.
@@ -732,6 +739,13 @@ public:
         std::scoped_lock lk{mutex};
         EraseOwner(owner);
         count.store(waiters.size(), std::memory_order_release);
+    }
+
+    void Clear() {
+        std::scoped_lock lk{mutex};
+        waiters.clear();
+        count.store(0, std::memory_order_release);
+        latched_count.store(0, std::memory_order_release);
     }
 
     /// The source of owner's latch (Other when it has none).

@@ -1021,6 +1021,13 @@ bool KeplerCompute::UpscaleBySizes(const NativeQmdScheduler::Descriptor& qmd) {
     };
     static std::unordered_map<u64, Memo> memos;
     static std::optional<Up::Location> learned_input;
+    static u32 last_session = ~u32{0};
+    if (const u32 session = Core::g_nx2_session.load(std::memory_order_relaxed);
+        session != last_session) {
+        memos.clear();
+        learned_input.reset();
+        last_session = session;
+    }
     const u64 program = regs.code_loc.Address();
     Memo& memo = memos[program];
     // The 10 s summary (written at the first dispatch after it is due, over the time up to the

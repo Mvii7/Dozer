@@ -3,13 +3,29 @@
 
 #pragma once
 
+#include <atomic>
 #include <cctype>
 #include <cstdlib>
 #include <string>
 
+#include "common/common_types.h"
 #include "common/logging.h"
 
 namespace Common {
+
+namespace Nx2Switch {
+
+inline std::atomic<u32> g_generation{1};
+
+[[nodiscard]] inline u32 Generation() noexcept {
+    return g_generation.load(std::memory_order_acquire);
+}
+
+inline void BumpGeneration() noexcept {
+    g_generation.fetch_add(1, std::memory_order_release);
+}
+
+} // namespace Nx2Switch
 
 /// Reads an EDEN_NX2_* mode switch: 0/off/false/no, 1/on/true/yes, or 2. Unset gives
 /// default_mode, and so does anything else, with a warning.

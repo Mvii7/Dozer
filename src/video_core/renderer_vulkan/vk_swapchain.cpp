@@ -182,6 +182,7 @@ Swapchain::Swapchain(
 }
 
 Swapchain::~Swapchain() {
+    Destroy();
     Common::DisplayHdrMonitor::Instance().SetPresentingHdr(false);
 }
 
@@ -213,7 +214,7 @@ bool Swapchain::Create(
         std::scoped_lock lock{scheduler.submit_mutex};
         const VkResult result = device.GetLogical().WaitIdle();
         if (result == VK_ERROR_DEVICE_LOST) {
-            device.ReportLoss();
+            device.ReportLoss("Swapchain::Create/WaitIdle");
         }
         vk::Check(result);
     }

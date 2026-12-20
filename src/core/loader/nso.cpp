@@ -184,9 +184,9 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 
     // EDEN_NX2_DK_DYN=1 (off by default): Donkey Kong Bananza's dynamic frame rate
     // (nx2_dk_dynamic_fps.h). Off, no module is touched.
-    static const char* const dk_dyn_switch = std::getenv("EDEN_NX2_DK_DYN");
+    const char* const dk_dyn_switch = std::getenv("EDEN_NX2_DK_DYN");
     // EDEN_NX2_DK_DYN_MIN_FPS=<1-60> (unset: the game's 40): below it the whole interval.
-    static const Nx2DkDynamicFps::MinFps dk_dyn_min_fps = [] {
+    const Nx2DkDynamicFps::MinFps dk_dyn_min_fps = [] {
         const char* value = std::getenv("EDEN_NX2_DK_DYN_MIN_FPS");
         const auto parsed = Nx2DkDynamicFps::ParseMinFps(value);
         if (parsed.refused) {
@@ -256,7 +256,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 
     // EDEN_NX2_DK_SHADOW_CASCADES=<1-3> (unset by default): Bananza's shadow quality
     // (nx2_dk_shadow.h).
-    static const int dk_shadow_cascades =
+    const int dk_shadow_cascades =
         Nx2DkShadow::CascadesFrom(std::getenv(Nx2DkShadow::Switch));
     if (dk_shadow_cascades == 0 && Nx2DkShadow::IsTarget(process.GetProgramId(), name)) {
         LOG_INFO(Loader, "Donkey Kong Bananza: sun shadow cascades the game's own ({} unset or 0)",
@@ -305,7 +305,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 
     // EDEN_NX2_DK_CUBEMAP_INTERVAL=<1-240> (unset by default): how often Bananza's reflection
     // cube map is captured (nx2_dk_reflections.h).
-    static const int dk_cubemap_interval =
+    const int dk_cubemap_interval =
         Nx2DkReflections::IntervalFrom(std::getenv(Nx2DkReflections::IntervalSwitch));
     if (Nx2DkReflections::IsTarget(process.GetProgramId(), name)) {
         if (dk_cubemap_interval == 0 || dk_cubemap_interval == Nx2DkReflections::GameInterval) {
@@ -329,7 +329,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 
     // EDEN_NX2_MKW_DYN=1 (off by default): Mario Kart World's dynamic frame rate
     // (nx2_mkw_dynamic_fps.h). Off, no module is touched.
-    static const char* const mkw_dyn_switch = std::getenv("EDEN_NX2_MKW_DYN");
+    const char* const mkw_dyn_switch = std::getenv("EDEN_NX2_MKW_DYN");
     {
         const auto& text = nso_header.segments[0];
         const size_t text_start = module_start + text.location;

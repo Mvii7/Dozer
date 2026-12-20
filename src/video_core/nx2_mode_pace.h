@@ -19,6 +19,7 @@
 #include "common/common_types.h"
 #include "common/cpu_features.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/settings.h"
 #include "video_core/nx2_busy_clock.h"
 #include "video_core/nx2_mode_pace21_logic.h"
@@ -101,24 +102,30 @@ inline bool Enabled() {
 
 /// EDEN_NX2_PACE_SPIN_US: 0-3000, default 0.
 inline u32 SpinUs() {
-    static const u32 spin = [] {
-        const char* text = std::getenv("EDEN_NX2_PACE_SPIN_US");
-        if (text == nullptr) {
-            return 0U;
-        }
-        const long value = std::strtol(text, nullptr, 10);
-        if (value < 0 || value > 3000) {
-            LOG_WARNING(HW_GPU, "EDEN_NX2_PACE_SPIN_US={} out of 0-3000: 0", text);
-            return 0U;
-        }
-        if (value > 0) {
-            LOG_INFO(HW_GPU, "vblank pacing wakes {} us early and yields to its target "
+    static std::atomic<u32> cached_gen{0};
+    static std::atomic<u32> cached_spin{0};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        u32 spin = 0;
+        if (const char* text = std::getenv("EDEN_NX2_PACE_SPIN_US")) {
+            const long value = std::strtol(text, nullptr, 10);
+            if (value < 0 || value > 3000) {
+                LOG_WARNING(HW_GPU, "EDEN_NX2_PACE_SPIN_US={} out of 0-3000: 0", text);
+            } else {
+                if (value > 0) {
+                    LOG_INFO(HW_GPU,
+                             "vblank pacing wakes {} us early and yields to its target "
                              "(EDEN_NX2_PACE_SPIN_US)",
-                     value);
+                             value);
+                }
+                spin = static_cast<u32>(value);
+            }
         }
-        return static_cast<u32>(value);
-    }();
-    return spin;
+        cached_spin.store(spin, std::memory_order_relaxed);
+        cached_gen.store(gen, std::memory_order_release);
+        return spin;
+    }
+    return cached_spin.load(std::memory_order_relaxed);
 }
 
 // EDEN_NX2_PACE_GUEST_SLEEP (multicore, on unless 0): the vblank pacing and the hold sleep

@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -19,6 +20,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/thread.h"
 #include "core/core.h"
 #include "shader_recompiler/ir_opt/nx2_root.h"
@@ -431,18 +433,26 @@ void EndRecord(Ring ring) {
 } // Anonymous namespace
 
 const Config& Get() {
-    static const Config config = [] {
-        const StageOptions options = ParseStageOptions(
-            std::getenv("EDEN_NX2_BACK_STAGES"), std::getenv("EDEN_NX2_BACK_CUTS"),
-            std::getenv("EDEN_NX2_STAGE_CHECK"), std::getenv("EDEN_NX2_BACK_STAGES_EVERY"));
-        return Config{
-            .mode = options.mode,
-            .cut_a = options.mode != 0,
-            .cut_c = options.cut_c,
-            .check = options.check,
-            .verify_every = options.verify_every,
-        };
-    }();
+    static std::mutex mutex;
+    static std::atomic<u32> cached_gen{0};
+    static Config config{};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        std::scoped_lock lock{mutex};
+        if (cached_gen.load(std::memory_order_relaxed) != gen) {
+            const StageOptions options = ParseStageOptions(
+                std::getenv("EDEN_NX2_BACK_STAGES"), std::getenv("EDEN_NX2_BACK_CUTS"),
+                std::getenv("EDEN_NX2_STAGE_CHECK"), std::getenv("EDEN_NX2_BACK_STAGES_EVERY"));
+            config = Config{
+                .mode = options.mode,
+                .cut_a = options.mode != 0,
+                .cut_c = options.cut_c,
+                .check = options.check,
+                .verify_every = options.verify_every,
+            };
+            cached_gen.store(gen, std::memory_order_release);
+        }
+    }
     return config;
 }
 

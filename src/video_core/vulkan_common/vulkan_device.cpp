@@ -996,8 +996,12 @@ VkFormat Device::GetSupportedFormat(VkFormat wanted_format, VkFormatFeatureFlags
     return wanted_format;
 }
 
-void Device::ReportLoss() const {
-    LOG_CRITICAL(Render_Vulkan, "Device loss occurred!");
+void Device::ReportLoss(const char* caller) const {
+    if (caller != nullptr) {
+        LOG_CRITICAL(Render_Vulkan, "Device loss occurred! ({})", caller);
+    } else {
+        LOG_CRITICAL(Render_Vulkan, "Device loss occurred!");
+    }
     LOG_CRITICAL(Render_Vulkan,
                  "Last recorded GPU work (t=tick D draw vs ps w h fmt, C dispatch key 0 grid):{}",
                  GpuWorkRing::DumpRecentIfEnabled());

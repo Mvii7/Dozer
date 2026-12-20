@@ -8,6 +8,7 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_switch.h"
 #include "common/settings.h"
 
 // EDEN_NX2_ASYNC_READBACK (after Lichii's read-back): a guest CPU read of GPU-written buffer
@@ -66,19 +67,26 @@ namespace VideoCommon::Nx2AsyncReadback {
 }
 
 [[nodiscard]] inline bool EarlyDownloads() noexcept {
-    static const bool enabled = [] {
-        if (!Enabled()) {
-            return false;
+    static std::atomic<u32> cached_gen{0};
+    static std::atomic<bool> cached_enabled{false};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        bool enabled = false;
+        if (Enabled()) {
+            const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_EARLY_DOWNLOADS");
+            if (value == nullptr || value[0] == '\0') {
+                const char* traps = Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_TRAPS");
+                const bool traps_disabled = traps != nullptr && traps[0] == '0';
+                enabled = traps_disabled && Settings::values.use_reactive_flushing.GetValue();
+            } else {
+                enabled = value[0] != '0';
+            }
         }
-        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_EARLY_DOWNLOADS");
-        if (value == nullptr || value[0] == '\0') {
-            const char* traps = Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_TRAPS");
-            const bool traps_disabled = traps != nullptr && traps[0] == '0';
-            return traps_disabled && Settings::values.use_reactive_flushing.GetValue();
-        }
-        return value[0] != '0';
-    }();
-    return enabled;
+        cached_enabled.store(enabled, std::memory_order_relaxed);
+        cached_gen.store(gen, std::memory_order_release);
+        return enabled;
+    }
+    return cached_enabled.load(std::memory_order_relaxed);
 }
 
 [[nodiscard]] inline bool RxReadback() noexcept {
