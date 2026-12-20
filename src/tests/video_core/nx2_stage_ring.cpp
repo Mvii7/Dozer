@@ -28,6 +28,7 @@
 #include "video_core/gpu_command_completion.h"
 #include "video_core/nx2_ab_experiments.h"
 #include "video_core/nx2_draw_options.h"
+#include "video_core/nx2_profile_counters.h"
 #include "video_core/page_filter.h"
 #include "video_core/renderer_vulkan/descriptor_snapshot.h"
 #include "video_core/renderer_vulkan/dynamic_enables.h"
@@ -293,6 +294,24 @@ void Drain(TestPipeline& pipe) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("GPU profile draw categories occupy distinct counter slots", "[video_core]") {
+    namespace Profile = VideoCommon::Nx2Profile;
+    using Counter = Profile::Counter;
+    constexpr size_t width = static_cast<size_t>(Profile::DrawChange::Count);
+    constexpr size_t direct = static_cast<size_t>(Counter::DrawChangeDirect);
+    constexpr size_t indirect = static_cast<size_t>(Counter::DrawChangeIndirect);
+    STATIC_REQUIRE(indirect == direct + width);
+    STATIC_REQUIRE(static_cast<size_t>(Counter::LightDraws) == indirect + width);
+    Profile::CounterValues counters{};
+    STATIC_REQUIRE(std::tuple_size_v<Profile::CounterValues> == static_cast<size_t>(Counter::Count));
+    counters.at(direct + width - 1) = 1;
+    counters.at(indirect + width - 1) = 2;
+    counters.at(static_cast<size_t>(Counter::SetPayloadsRetained)) = 3;
+    CHECK(counters.at(indirect) == 0);
+    CHECK(counters.at(static_cast<size_t>(Counter::LightDraws)) == 0);
+    CHECK(counters.at(static_cast<size_t>(Counter::SetPayloadsRetained)) == 3);
+}
 
 TEST_CASE("List capture keeps Vulkan snapshots within one page and 64 words", "[video_core]") {
     using namespace Tegra::ListRead;

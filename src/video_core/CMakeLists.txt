@@ -136,6 +136,7 @@ add_library(video_core STATIC
     nx2_ab_experiments.h
     nx2_draw_options.h
     nx2_profile.h
+    nx2_profile_counters.h
     nx2_resident_grid.h
     nx2_read_budget.h
     nx2_stage_api.cpp
