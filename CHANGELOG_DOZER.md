@@ -8,6 +8,13 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
+- **Shared x64 Dynarmic code cache** (`EDEN_NX2_JIT_SHARED_CACHE`, on on x64 multicore; `=0` off):
+  all 6 CPU cores share a single 1 GiB x64 code cache (committed as used) instead of 6 separate
+  512 MiB per-core caches, cutting ~72-74% of duplicated JIT code and block metadata.
+  - `EDEN_NX2_JIT_IDLE_COMPILE` is skipped automatically while the shared cache is active, as
+    blocks compiled by one core are immediately runnable by all other cores.
+  - `EDEN_NX2_JIT_BLOCK_LIST` precompilation partitions saved blocks across worker threads into
+    the shared cache so each block is compiled once instead of once per core.
 - Windows: a low-priority `ZeroTrim` thread in `DeviceMemory` trims all-zero resident guest pages
   out of the process working set (`HostMemory::TrimZeroPages`, ported from Lichii #961 and #1451),
   reducing RAM usage in Donkey Kong Bananza and other titles without disk paging.

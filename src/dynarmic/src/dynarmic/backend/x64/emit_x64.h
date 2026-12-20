@@ -95,8 +95,8 @@ public:
     /// Empties the entire cache.
     virtual void ClearCache();
 
-    /// Invalidates a selection of basic blocks.
-    void InvalidateBasicBlocks(const ::Common::unordered_set<IR::LocationDescriptor>& locations);
+    /// Invalidates a selection of basic blocks. Returns the number of invalidated blocks.
+    size_t InvalidateBasicBlocks(const ::Common::unordered_set<IR::LocationDescriptor>& locations);
 
 //protected:
     // Microinstruction emitters
@@ -145,6 +145,8 @@ public:
     ExceptionHandler exception_handler;
     ::Common::unordered_map<IR::LocationDescriptor, BlockDescriptor> block_descriptors;
     ::Common::unordered_map<IR::LocationDescriptor, PatchInformation> patch_information;
+    /// Set by FastmemCallback when a faulting fastmem access invalidated its basic block.
+    std::optional<IR::LocationDescriptor> last_fastmem_invalidated;
 
     // We need materialized protected members
     friend class A64EmitX64;
