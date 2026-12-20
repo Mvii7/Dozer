@@ -35,7 +35,9 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 #include "common/settings.h"
+#include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_stages.h"
 
 #if defined(__clang__) && defined(NDEBUG)
 #define LAMBDA_FORCEINLINE __attribute__((always_inline))
@@ -2002,9 +2004,13 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
 
     // With separate submission, GPURender owns the set memo and reads retained frame data.
     const bool defer_set = scheduler.SeparateSubmission();
+    const u64 set_generation =
+        descriptor_set_layout && defer_set && !uses_descriptor_buffer && !uses_push_descriptor
+            ? RetainedPayloadGeneration()
+            : 0;
     const bool update_descriptors =
         descriptor_set_layout && !uses_push_descriptor && !uses_descriptor_buffer &&
-        (defer_set || UpdateDescriptorPayload(descriptor_data, bind_pipeline));
+        (defer_set || UpdateDescriptorPayload(descriptor_data, bind_pipeline, set_generation));
     if (LightUniformMode() == 2) {
         // What a light draw with uniforms would not do again (RasterizerVulkan::TryLightDraw).
         last_draw_changes = (bind_pipeline ? 1U : 0U) |
@@ -2018,7 +2024,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         last_render_area = render_area.words;
         last_uses_render_area = render_area.uses_render_area;
     }
-    scheduler.Record([this, descriptor_data, bind_pipeline, update_descriptors, defer_set,
+    scheduler.Record([this, descriptor_data, bind_pipeline, update_descriptors, defer_set, set_generation,
                       descriptor_buffer_offset, descriptor_buffer_chunk, bind_descriptor_buffer,
                       rescaling_data = rescaling.Data(), is_rescaling, update_rescaling,
                       uses_render_area = render_area.uses_render_area,
@@ -2060,7 +2066,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
             cmdbuf.PushDescriptorSetWithTemplateKHR(*descriptor_update_template, *pipeline_layout,
                                                     0, descriptor_data);
         } else if (update_descriptors &&
-                   (!defer_set || UpdateDescriptorPayload(descriptor_data, bind_pipeline))) {
+                   (!defer_set || UpdateDescriptorPayload(descriptor_data, bind_pipeline, set_generation))) {
             const VkDescriptorSet descriptor_set{descriptor_allocator.Commit()};
             const vk::Device& dev{device.GetLogical()};
             dev.UpdateDescriptorSet(descriptor_set, *descriptor_update_template, descriptor_data);
@@ -2071,13 +2077,24 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
     return true;
 }
 
+u64 GraphicsPipeline::RetainedPayloadGeneration() const {
+    if (!VideoCommon::Nx2DrawOptions::Get().retain_descriptors ||
+        !VideoCommon::Nx2Stages::OnDirectAB() || !scheduler.SeparateSubmission()) {
+        return 0;
+    }
+    const u64 generation = guest_descriptor_queue.PayloadGeneration(num_descriptor_entries);
+    if (generation && !uses_descriptor_buffer) {
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::SetPayloadsRetained, 1);
+    }
+    return generation;
+}
+
 bool GraphicsPipeline::PrepareDescriptorBuffer(const DescriptorUpdateEntry* entries,
                                                VkDeviceSize& offset, u32& chunk) {
+    const u64 generation = RetainedPayloadGeneration();
     const bool reuse_allocation =
         last_descriptor_buffer_generation == descriptor_buffer_ring.CurrentGeneration() &&
-        last_descriptor_payload.size() == num_descriptor_entries &&
-        std::memcmp(last_descriptor_payload.data(), entries,
-                    num_descriptor_entries * sizeof(DescriptorUpdateEntry)) == 0;
+        last_descriptor_payload.Matches(entries, num_descriptor_entries, generation);
     if (reuse_allocation) {
         offset = last_descriptor_buffer_offset;
         chunk = last_descriptor_buffer_chunk;
@@ -2104,20 +2121,22 @@ bool GraphicsPipeline::PrepareDescriptorBuffer(const DescriptorUpdateEntry* entr
     last_descriptor_buffer_offset = alloc.offset;
     last_descriptor_buffer_chunk = alloc.chunk;
     last_descriptor_buffer_generation = alloc.generation;
-    last_descriptor_payload.assign(entries, entries + num_descriptor_entries);
+    last_descriptor_payload.Remember(entries, num_descriptor_entries, generation);
+    if (generation) {
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::DescriptorBytesRetained,
+                                    num_descriptor_entries * sizeof(DescriptorUpdateEntry));
+    }
     return true;
 }
 
 bool GraphicsPipeline::UpdateDescriptorPayload(const DescriptorUpdateEntry* entries,
-                                               bool bind_pipeline) {
-    const bool update =
-        bind_pipeline || last_descriptor_payload.size() != num_descriptor_entries ||
-        std::memcmp(last_descriptor_payload.data(), entries,
-                    num_descriptor_entries * sizeof(DescriptorUpdateEntry)) != 0;
-    if (update) {
-        last_descriptor_payload.assign(entries, entries + num_descriptor_entries);
+                                               bool bind_pipeline, u64 generation) {
+    if (!bind_pipeline &&
+        last_descriptor_payload.Matches(entries, num_descriptor_entries, generation)) {
+        return false;
     }
-    return update;
+    last_descriptor_payload.Remember(entries, num_descriptor_entries, generation);
+    return true;
 }
 
 bool GraphicsPipeline::RecordDescriptors() {
@@ -2138,11 +2157,15 @@ bool GraphicsPipeline::RecordDescriptors() {
     const bool bind_descriptor_buffer =
         uses_descriptor_buffer && scheduler.UpdateDescriptorBufferChunk(descriptor_buffer_chunk);
     const bool defer_set = scheduler.SeparateSubmission();
+    const u64 set_generation =
+        descriptor_set_layout && defer_set && !uses_descriptor_buffer && !uses_push_descriptor
+            ? RetainedPayloadGeneration()
+            : 0;
     if (!defer_set && !uses_push_descriptor && !uses_descriptor_buffer &&
-        !UpdateDescriptorPayload(descriptor_data, false)) {
+        !UpdateDescriptorPayload(descriptor_data, false, set_generation)) {
         return true; // The set bound last holds these descriptors
     }
-    scheduler.Record([this, descriptor_data, defer_set, descriptor_buffer_offset,
+    scheduler.Record([this, descriptor_data, defer_set, set_generation, descriptor_buffer_offset,
                       descriptor_buffer_chunk, bind_descriptor_buffer](vk::CommandBuffer cmdbuf) {
         if (bind_descriptor_buffer) {
             const VkDescriptorBufferBindingInfoEXT binding_info{
@@ -2156,7 +2179,7 @@ bool GraphicsPipeline::RecordDescriptors() {
         } else if (uses_push_descriptor) {
             cmdbuf.PushDescriptorSetWithTemplateKHR(*descriptor_update_template, *pipeline_layout,
                                                     0, descriptor_data);
-        } else if (!defer_set || UpdateDescriptorPayload(descriptor_data, false)) {
+        } else if (!defer_set || UpdateDescriptorPayload(descriptor_data, false, set_generation)) {
             const VkDescriptorSet descriptor_set{descriptor_allocator.Commit()};
             const vk::Device& dev{device.GetLogical()};
             dev.UpdateDescriptorSet(descriptor_set, *descriptor_update_template, descriptor_data);

@@ -41,4 +41,25 @@ struct TrackedWriteStamps {
     }
 };
 
+struct WrittenMemoEntry {
+    DAddr begin{};
+    DAddr end{};
+    u64 state_epoch{};
+    u64 flush_epoch{};
+    u64 cpu_set_epoch{};
+    u32 recent_set{};
+    bool has_cpu_read{};
+
+    bool Covers(DAddr first, DAddr limit, u64 state, u64 cpu, u32 recent, u64 flush) const {
+        return state_epoch == state && cpu_set_epoch == cpu && recent_set == recent &&
+               begin <= first && limit <= end && (!has_cpu_read || flush_epoch == flush);
+    }
+
+    // Only recover an exact collision within the same flush interval.
+    bool MatchesPrevious(DAddr first, DAddr limit, u64 state, u64 cpu, u32 recent, u64 flush) const {
+        return begin == first && end == limit && flush_epoch == flush &&
+               Covers(first, limit, state, cpu, recent, flush);
+    }
+};
+
 } // namespace VideoCommon

@@ -25,7 +25,9 @@
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_async_readback.h"
+#include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_stages.h"
 #include "video_core/nx2_uniform_census.h"
 #include "video_core/texture_cache/util.h"
 
@@ -3634,10 +3636,19 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
         recent_set = Tegra::g_nx2_recent_set.load(std::memory_order_acquire);
         const size_t slot = ((device_addr >> 6) ^ (device_addr >> 14)) & (WRITTEN_MEMO_SIZE - 1);
         memo_entry = &written_memo[slot];
-        if (memo_entry->state_epoch == written_state_epoch &&
-            memo_entry->cpu_set_epoch == cpu_set_epoch && memo_entry->recent_set == recent_set &&
-            memo_entry->begin <= device_addr && end <= memo_entry->end &&
-            (!memo_entry->has_cpu_read || memo_entry->flush_epoch == written_flush_epoch)) {
+        bool hit = memo_entry->Covers(device_addr, end, written_state_epoch, cpu_set_epoch,
+                                      recent_set, written_flush_epoch);
+        if (!hit && Nx2DrawOptions::Get().written_pair && Nx2Stages::OnDirectAB()) {
+            auto& previous = previous_writes[slot];
+            hit = previous.MatchesPrevious(device_addr, end, written_state_epoch, cpu_set_epoch,
+                                           recent_set, written_flush_epoch);
+            if (hit) {
+                Nx2Profile::Add(Nx2Profile::Counter::WrittenPairHits, 1);
+            } else {
+                previous = *memo_entry;
+            }
+        }
+        if (hit) {
             if (SoftwareReadTrapsActive()) {
                 ArmReadTraps(device_addr, size, "WrittenMemo");
             }

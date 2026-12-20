@@ -38,6 +38,7 @@
 #include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/buffer_cache/nx2_draw_memo.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
+#include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/vertex_stream_mask.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
@@ -1320,17 +1321,9 @@ private:
         return queued;
     }
 
-    struct WrittenMemoEntry {
-        DAddr begin{};
-        DAddr end{};
-        u64 state_epoch{};
-        u64 flush_epoch{};
-        u64 cpu_set_epoch{};
-        u32 recent_set{};
-        bool has_cpu_read{};
-    };
     static constexpr size_t WRITTEN_MEMO_SIZE = 128;
     std::array<WrittenMemoEntry, WRITTEN_MEMO_SIZE> written_memo{};
+    std::array<WrittenMemoEntry, WRITTEN_MEMO_SIZE> previous_writes{};
     u64 written_state_epoch = 1;
     u64 written_flush_epoch = 1;
 

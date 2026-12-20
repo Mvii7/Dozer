@@ -11,6 +11,7 @@ on:
       - 'src/video_core/nx2_ab_experiments.h'
       - 'src/video_core/nx2_draw_options.h'
       - 'src/video_core/page_filter.h'
+      - 'src/video_core/renderer_vulkan/descriptor_snapshot.h'
       - 'src/video_core/renderer_vulkan/dynamic_enables.h'
       - 'src/video_core/gpu_command_completion.h'
       - 'src/video_core/renderer_vulkan/nx2_submission_queue.h'

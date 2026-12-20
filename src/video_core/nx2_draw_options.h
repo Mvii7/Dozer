@@ -18,6 +18,9 @@ struct Nx2DrawOptions {
     bool clean_lock;
     bool uniform_pair;
     bool raster_batch;
+    bool retain_descriptors;
+    bool compute_descriptors;
+    bool written_pair;
 
     static const Nx2DrawOptions& Get() {
         const auto enabled = [](const char* name) {
@@ -30,6 +33,9 @@ struct Nx2DrawOptions {
             enabled("EDEN_NX2_AB_CLEAN_LOCK"),
             enabled("EDEN_NX2_AB_UNIFORM_PAIR"),
             enabled("EDEN_NX2_AB_RASTER_BATCH"),
+            enabled("EDEN_NX2_AB_RETAIN_DESCRIPTORS"),
+            enabled("EDEN_NX2_AB_COMPUTE_DESCRIPTORS"),
+            enabled("EDEN_NX2_AB_WRITTEN_PAIR"),
         };
         return options;
     }

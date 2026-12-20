@@ -12,7 +12,9 @@
 #include <boost/container/small_vector.hpp>
 #include <fmt/format.h>
 
+#include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_stages.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/pipeline_stats.h"
@@ -385,20 +387,36 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
     VkDeviceSize descriptor_buffer_offset{};
     u32 descriptor_buffer_chunk{};
     if (uses_descriptor_buffer) {
-        const DescriptorBufferRing::Allocation alloc{
-            descriptor_buffer_ring.Allocate(scheduler, descriptor_buffer_layout.size)};
-        if (!alloc.host) {
-            LOG_DEBUG(Render_Vulkan, "Failed to reserve descriptor memory, skipping dispatch");
-            return ConfigureResult::Failed;
-        }
-        if (scheduler.SeparateSubmission()) {
-            // The guest queue retains the payload as for push descriptors. The destination
-            // belongs to this tick until the ring waits for it before reuse.
-            scheduler.Record([this, descriptor_data, host = alloc.host](vk::CommandBuffer) {
-                WriteDescriptorBuffer(device, descriptor_buffer_layout, descriptor_data, host);
-            });
+        const bool reuse = VideoCommon::Nx2DrawOptions::Get().compute_descriptors &&
+                           VideoCommon::Nx2Stages::OnDirectAB() && scheduler.SeparateSubmission();
+        const u64 generation =
+            reuse ? guest_descriptor_queue.PayloadGeneration(num_descriptor_entries) : 0;
+        DescriptorBufferRing::Allocation alloc{};
+        if (generation && last_allocation.host &&
+            last_allocation.generation == descriptor_buffer_ring.CurrentGeneration() &&
+            last_payload.Matches(descriptor_data, num_descriptor_entries, generation)) {
+            alloc = last_allocation;
+            descriptor_buffer_ring.TouchFrame(scheduler);
+            Profile::Add(Profile::Counter::ComputeDescriptorHits, 1);
         } else {
-            WriteDescriptorBuffer(device, descriptor_buffer_layout, descriptor_data, alloc.host);
+            alloc = descriptor_buffer_ring.Allocate(scheduler, descriptor_buffer_layout.size);
+            if (!alloc.host) {
+                LOG_DEBUG(Render_Vulkan, "Failed to reserve descriptor memory, skipping dispatch");
+                return ConfigureResult::Failed;
+            }
+            if (scheduler.SeparateSubmission()) {
+                // The guest queue retains the payload as for push descriptors. The destination
+                // belongs to this tick until the ring waits for it before reuse.
+                scheduler.Record([this, descriptor_data, host = alloc.host](vk::CommandBuffer) {
+                    WriteDescriptorBuffer(device, descriptor_buffer_layout, descriptor_data, host);
+                });
+            } else {
+                WriteDescriptorBuffer(device, descriptor_buffer_layout, descriptor_data, alloc.host);
+            }
+            if (generation) {
+                last_payload.Remember(descriptor_data, num_descriptor_entries, generation);
+                last_allocation = alloc;
+            }
         }
         descriptor_buffer_offset = alloc.offset;
         descriptor_buffer_chunk = alloc.chunk;

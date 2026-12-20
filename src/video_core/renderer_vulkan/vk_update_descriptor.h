@@ -71,6 +71,12 @@ public:
         return upload_start;
     }
 
+    // Capture on the producer. The recording thread must never sample a later
+    // generation while it is still processing an earlier command.
+    [[nodiscard]] u64 PayloadGeneration(size_t expected) const noexcept {
+        return expected && UpdateCount() == expected ? payload_generation : 0;
+    }
+
     /// Entries written since Acquire: the index the next one gets.
     size_t UpdateCount() const noexcept {
         return upload_start ? static_cast<size_t>(payload_cursor - upload_start) : 0;
@@ -151,6 +157,7 @@ private:
     const bool supports_descriptor_buffer;
     bool use_descriptor_buffer{false};
     size_t frame_index{0};
+    u64 payload_generation{1};
     std::array<std::atomic<bool>, FRAMES_IN_FLIGHT> pending_reads{};
     DescriptorUpdateEntry* payload_cursor = nullptr;
     DescriptorUpdateEntry* payload_start = nullptr;

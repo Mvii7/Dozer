@@ -471,6 +471,9 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
                          "uniform pair {}, raster batch {}",
                  draw.active_targets, draw.read_pages, draw.clean_lock, draw.uniform_pair,
                  draw.raster_batch);
+        LOG_INFO(HW_GPU, "AB descriptor retention {}, compute descriptor reuse {}, "
+                         "paired GPU write tracking {}",
+                 draw.retain_descriptors, draw.compute_descriptors, draw.written_pair);
         LOG_INFO(HW_GPU, "AB experiments requested: query pages {}, texture writes {}, "
                          "unlock destroy {}, dynamic batch {}, unified caches {}",
                  requested("EDEN_NX2_AB_QUERY_PAGES"), requested("EDEN_NX2_AB_TEXTURE_WRITES"),

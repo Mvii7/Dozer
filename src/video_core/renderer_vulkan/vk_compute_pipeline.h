@@ -15,6 +15,7 @@
 #include "common/common_types.h"
 #include "common/thread_worker.h"
 #include "shader_recompiler/shader_info.h"
+#include "video_core/renderer_vulkan/descriptor_snapshot.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_descriptor_buffer.h"
@@ -130,6 +131,8 @@ private:
     bool uses_descriptor_buffer{false};
     bool can_memo_textures{false};
     DescriptorBufferLayout descriptor_buffer_layout;
+    DescriptorSnapshot<DescriptorUpdateEntry> last_payload;
+    DescriptorBufferRing::Allocation last_allocation{};
     DescriptorAllocator descriptor_allocator;
     vk::PipelineLayout pipeline_layout;
     vk::DescriptorUpdateTemplate descriptor_update_template;

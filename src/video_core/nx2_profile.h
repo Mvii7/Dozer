@@ -676,6 +676,10 @@ enum class Counter : u32 {
     CleanBufferLockSkips,
     UniformPairHits,
     RasterRecordsSaved,
+    DescriptorBytesRetained,
+    ComputeDescriptorHits,
+    WrittenPairHits,
+    SetPayloadsRetained,
     Count,
 };
 
@@ -909,6 +913,15 @@ inline void Report(const char* thread_name = "GPU thread") {
                            rate(static_cast<size_t>(Counter::DrawChangeIndirect) + index));
     };
     const auto counter = [&](Counter c) { return rate(static_cast<size_t>(c)); };
+    if (counter(Counter::DescriptorBytesRetained) || counter(Counter::ComputeDescriptorHits) ||
+        counter(Counter::WrittenPairHits) || counter(Counter::SetPayloadsRetained)) {
+        line += fmt::format(" | graphics descriptor copies saved {:.2f} MiB/s, retained set "
+                            "payloads {:.0f}/s, compute descriptor hits {:.0f}/s, paired GPU "
+                            "write hits {:.0f}/s",
+                            counter(Counter::DescriptorBytesRetained) / (1024 * 1024),
+                            counter(Counter::SetPayloadsRetained), counter(Counter::ComputeDescriptorHits),
+                            counter(Counter::WrittenPairHits));
+    }
     if (counter(Counter::InactiveTargetsSkipped) || counter(Counter::ReadPageBackupHits) ||
         counter(Counter::CleanBufferLockSkips) || counter(Counter::UniformPairHits) ||
         counter(Counter::RasterRecordsSaved)) {

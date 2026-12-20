@@ -25,6 +25,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/nx2_stage_draw.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
+#include "video_core/renderer_vulkan/descriptor_snapshot.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/stage_image_layout.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
@@ -425,7 +426,9 @@ private:
     /// payload) and whether a descriptor set needs writing.
     bool PrepareDescriptorBuffer(const DescriptorUpdateEntry* entries, VkDeviceSize& offset,
                                  u32& chunk);
-    bool UpdateDescriptorPayload(const DescriptorUpdateEntry* entries, bool bind_pipeline);
+    [[nodiscard]] u64 RetainedPayloadGeneration() const;
+    bool UpdateDescriptorPayload(const DescriptorUpdateEntry* entries, bool bind_pipeline,
+                                 u64 generation);
 
     /// ConfigureUniforms: records the descriptors of the payload just built, nothing else.
     bool RecordDescriptors();
@@ -513,7 +516,7 @@ private:
     vk::Pipeline pipeline;
 
     DescriptorBufferLayout descriptor_buffer_layout;
-    std::vector<DescriptorUpdateEntry> last_descriptor_payload;
+    DescriptorSnapshot<DescriptorUpdateEntry> last_descriptor_payload;
     VkDeviceSize last_descriptor_buffer_offset{};
     u32 last_descriptor_buffer_chunk{};
     u64 last_descriptor_buffer_generation{};

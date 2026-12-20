@@ -29,6 +29,7 @@
 #include "video_core/nx2_ab_experiments.h"
 #include "video_core/nx2_draw_options.h"
 #include "video_core/page_filter.h"
+#include "video_core/renderer_vulkan/descriptor_snapshot.h"
 #include "video_core/renderer_vulkan/dynamic_enables.h"
 #include "video_core/nx2_list_read.h"
 #include "video_core/nx2_resident_grid.h"
@@ -518,6 +519,40 @@ TEST_CASE("Tracked writes stamp both sides of a slice boundary", "[video_core]")
     CHECK_FALSE(writes.Clean(0, region - 1, 5));
     CHECK(writes.Clean(0, region - slice - 1, 5));
     CHECK(writes.Clean(0, region - 1, 6));
+}
+
+TEST_CASE("Descriptor snapshots expire on payload reuse and mode changes", "[video_core]") {
+    Vulkan::DescriptorSnapshot<u32> snapshot;
+    std::array<u32, 3> first{1, 2, 3};
+    auto next = first;
+    CHECK_FALSE(snapshot.Matches(next.data(), 3, 1));
+    snapshot.Remember(first.data(), 3, 1);
+    CHECK(snapshot.Matches(next.data(), 3, 1));
+    CHECK_FALSE(snapshot.Matches(next.data(), 2, 1));
+    CHECK_FALSE(snapshot.Matches(next.data(), 3, 0));
+    next[2] = 4;
+    CHECK_FALSE(snapshot.Matches(next.data(), 3, 1));
+    first = next; // Same storage after queue wrap.
+    CHECK_FALSE(snapshot.Matches(next.data(), 3, 2));
+    snapshot.Remember(first.data(), 3, 0);
+    first[0] = 42;
+    CHECK(snapshot.Matches(next.data(), 3, 0));
+    CHECK_FALSE(snapshot.Matches(first.data(), 3, 0));
+    CHECK_FALSE(snapshot.Matches(next.data(), 3, 2));
+}
+
+TEST_CASE("GPU write collisions require matching ownership and tracking epochs", "[video_core]") {
+    VideoCommon::WrittenMemoEntry entry{100, 200, 1, 2, 3, 4, false};
+    CHECK(entry.Covers(101, 190, 1, 3, 4, 5));
+    CHECK(entry.MatchesPrevious(100, 200, 1, 3, 4, 2));
+    CHECK_FALSE(entry.MatchesPrevious(101, 200, 1, 3, 4, 2));
+    CHECK_FALSE(entry.MatchesPrevious(100, 201, 1, 3, 4, 2));
+    CHECK_FALSE(entry.MatchesPrevious(100, 200, 2, 3, 4, 2));
+    CHECK_FALSE(entry.MatchesPrevious(100, 200, 1, 4, 4, 2));
+    CHECK_FALSE(entry.MatchesPrevious(100, 200, 1, 3, 5, 2));
+    CHECK_FALSE(entry.MatchesPrevious(100, 200, 1, 3, 4, 3));
+    entry.has_cpu_read = true;
+    CHECK_FALSE(entry.Covers(100, 200, 1, 3, 4, 3));
 }
 
 TEST_CASE("Active render targets preserve color then depth order", "[video_core]") {
