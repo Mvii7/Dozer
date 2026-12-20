@@ -455,28 +455,32 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
             const char* value = std::getenv("EDEN_NX2_PB_SNAPSHOT");
             return value == nullptr || value[0] != '0';
         }();
-        if (snapshot && channel_state->memory_manager &&
-            !channel_state->memory_manager->HasPendingMaps()) {
-            bool all_mapped = true;
+        if (snapshot && channel_state->memory_manager) {
+            auto& mem = *channel_state->memory_manager;
+            std::scoped_lock map_lock{mem.MapMutex()};
+            entries.submitted_offsets.reserve(entries.command_lists.size());
             size_t words = 0;
             for (const auto& entry : entries.command_lists) {
-                if (entry.size > 0 && !channel_state->memory_manager->IsFullyMappedRange(
-                                          entry.addr, entry.size * sizeof(u32))) {
-                    all_mapped = false;
-                    break;
+                const size_t bytes = entry.size * sizeof(u32);
+                if (entry.size == 0 ||
+                    (!mem.OverlapsPendingMapLocked(entry.addr, bytes) &&
+                     mem.IsFullyMappedRange(entry.addr, bytes))) {
+                    entries.submitted_offsets.push_back(static_cast<u32>(words));
+                    words += entry.size;
+                } else {
+                    entries.submitted_offsets.push_back(Tegra::CommandList::UnsnapshottedOffset);
                 }
-                words += entry.size;
             }
-            if (all_mapped) {
+            if (words > 0) {
                 entries.submitted_words.resize(words);
-                entries.submitted_offsets.reserve(entries.command_lists.size());
-                size_t offset = 0;
-                for (const auto& entry : entries.command_lists) {
-                    entries.submitted_offsets.push_back(static_cast<u32>(offset));
-                    channel_state->memory_manager->ReadBlockUnsafe(
-                        entry.addr, entries.submitted_words.data() + offset,
-                        entry.size * sizeof(u32));
-                    offset += entry.size;
+                for (size_t i = 0; i < entries.command_lists.size(); ++i) {
+                    const u32 offset = entries.submitted_offsets[i];
+                    const auto& entry = entries.command_lists[i];
+                    if (offset == Tegra::CommandList::UnsnapshottedOffset || entry.size == 0) {
+                        continue;
+                    }
+                    mem.ReadBlockUnsafe(entry.addr, entries.submitted_words.data() + offset,
+                                        entry.size * sizeof(u32));
                 }
             }
         }
