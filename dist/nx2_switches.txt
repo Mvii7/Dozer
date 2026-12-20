@@ -41,8 +41,6 @@
 #EDEN_NX2_PB_SNAPSHOT=0
 # FLUSH_COALESCE (on; =0 off): adjacent device pages of a GPU range are flushed together.
 #EDEN_NX2_FLUSH_COALESCE=0
-# HOISTED_CALL=1 (off): the shader lowering looks further back for a CALL's return-address move.
-#EDEN_NX2_HOISTED_CALL=1
 # Diagnostics. SYNC_DISPATCH=1: each compute dispatch is submitted on its own GPU tick.
 # WORK_RING=1: the last draws and dispatches are recorded, and a stalled GPU tick or a device
 # loss logs them.
