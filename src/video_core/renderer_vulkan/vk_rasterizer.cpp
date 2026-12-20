@@ -2431,21 +2431,23 @@ bool RasterizerVulkan::HoldsGpuWrittenData(DAddr addr, u64 size) {
     return false;
 }
 
-bool RasterizerVulkan::MayHoldImages(DAddr addr, u64 size) const {
-    // EDEN_NX2_TEX_PAGE_FILTER=0: the texture cache is always looked at under its lock.
+namespace {
+// EDEN_NX2_TEX_PAGE_FILTER=0: the texture cache is always looked at under its lock.
+bool TexPageFilterEnabled() {
     static const bool enabled = [] {
         const char* value = std::getenv("EDEN_NX2_TEX_PAGE_FILTER");
         return value == nullptr || value[0] != '0';
     }();
-    return !enabled || texture_cache.page_filter.Any(addr, size);
+    return enabled;
+}
+} // Anonymous namespace
+
+bool RasterizerVulkan::MayHoldImages(DAddr addr, u64 size) const {
+    return !TexPageFilterEnabled() || texture_cache.page_filter.Any(addr, size);
 }
 
 bool RasterizerVulkan::MayHoldGpuModifiedImages(DAddr addr, u64 size) const {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_TEX_PAGE_FILTER");
-        return value == nullptr || value[0] != '0';
-    }();
-    return !enabled || texture_cache.gpu_modified_page_filter.Any(addr, size);
+    return !TexPageFilterEnabled() || texture_cache.gpu_modified_page_filter.Any(addr, size);
 }
 
 VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64 size) {

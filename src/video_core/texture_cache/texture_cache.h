@@ -3068,7 +3068,6 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         }
         if (True(overlap.flags & ImageFlagBits::GpuModified)) {
             new_image.flags |= ImageFlagBits::GpuModified;
-            MarkImageGpuModifiedPages(new_image);
             ArmImageReadTraps(new_image);
             const auto& resolution = Settings::values.resolution_info;
             const SubresourceBase base = new_image.TryFindBase(overlap.gpu_addr).value();
@@ -4248,7 +4247,8 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     }
     ++alias_checks_walked;
     bool any_rescaled = True(image.flags & ImageFlagBits::Rescaled);
-    bool any_modified = True(image.flags & ImageFlagBits::GpuModified);
+    const bool was_modified = True(image.flags & ImageFlagBits::GpuModified);
+    bool any_modified = was_modified;
     u64 most_recent_tick = image.modification_tick;
     for (const AliasedImage& aliased : image.aliased_images) {
         ImageBase& aliased_image = slot_images[aliased.id];
@@ -4295,7 +4295,9 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     }
     if (any_modified) {
         image.flags |= ImageFlagBits::GpuModified;
-        MarkImageGpuModifiedPages(image);
+        if (!was_modified) {
+            MarkImageGpuModifiedPages(image);
+        }
         ArmImageReadTraps(image);
         if (Nx2Stages::GpuPages().Live() && !image.nx2_pages_set) [[unlikely]] {
             Nx2MarkImagePages(image, [&](auto&& func) { ForEachSparseSegment(image, func); });
