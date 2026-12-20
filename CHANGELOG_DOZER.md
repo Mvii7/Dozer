@@ -23,8 +23,8 @@ and `=0` brings back the 2.0.0 code path.
 - `EDEN_NX2_GPU_ONLY_LAZY` (on; `=0` off): non-sparse `nx2:gpu` sub 214 GPU-only regions (such as
   Donkey Kong Bananza's 1.2 GiB of render-target pools) are backed lazily per 4 MiB block on first
   GPU write instead of whole at creation (The Duskbloods keeps whole backing).
-- Windows: reduced `Nx2GraphicsServerMemorySize` from 8 GiB to 4 GiB (cutting upfront Switch 2
-  boot commit from 20 GiB to 16 GiB) and ported Lichii #645's `VirtualAlloc` probe and retry on
+- Reduced `Nx2GraphicsServerMemorySize` from 8 GiB to 4 GiB (cutting upfront Switch 2 Windows boot
+  commit from 20 GiB to 16 GiB), and ported Lichii #645's Windows `VirtualAlloc` probe and retry on
   `CreateFileMapping2` so Windows expands a system-managed pagefile instead of failing boot or
   dropping fastmem.
 - Vulkan: skip `VkPipelineCache` (`vulkan_pipelines.bin`) on NVIDIA, AMD proprietary, RADV (with

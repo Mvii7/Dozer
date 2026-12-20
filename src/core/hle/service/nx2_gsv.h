@@ -618,9 +618,11 @@ private:
             const u64 size = last + 1 - start;
             std::scoped_lock lk{m_region_mutex};
             FreeReleasedRegions();
-            const bool lazy_sparse = (w[7] & SparseRegionFlag) != 0 && LazySparseRegions();
+            const bool has_sparse_flag = (w[7] & SparseRegionFlag) != 0;
+            const bool lazy_sparse = has_sparse_flag && LazySparseRegions();
             const bool back_whole =
-                !lazy_sparse && (!LazyGpuOnlyRegions() || KeepsConstantsInGpuOnlyRegions());
+                !lazy_sparse &&
+                (has_sparse_flag || !LazyGpuOnlyRegions() || KeepsConstantsInGpuOnlyRegions());
             if (lazy_sparse) {
                 // Title 1's terrain texture arrays and layer pools (170 MB-5.8 GB, mostly empty):
                 // backed whole, they ran the pool dry and the later ones got no memory at all.
