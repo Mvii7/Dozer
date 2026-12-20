@@ -73,6 +73,17 @@ public:
         return mapping_epoch.load(std::memory_order_acquire);
     }
 
+    /// Tracks deferred GPU-thread Map/Unmap calls so CPU-side readers avoid racing them.
+    void BeginPendingMap() noexcept {
+        pending_maps.fetch_add(1, std::memory_order_acq_rel);
+    }
+    void EndPendingMap() noexcept {
+        pending_maps.fetch_sub(1, std::memory_order_release);
+    }
+    [[nodiscard]] bool HasPendingMaps() const noexcept {
+        return pending_maps.load(std::memory_order_acquire) != 0;
+    }
+
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr) const;
 
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr, std::size_t size) const;
@@ -279,6 +290,7 @@ private:
 
     std::atomic<GPUVAddr> native_syncpoint_shim{};
     std::atomic<u64> mapping_epoch{};
+    std::atomic<u32> pending_maps{};
     Core::System& system;
     MaxwellDeviceMemoryManager& memory;
 

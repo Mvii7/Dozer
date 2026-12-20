@@ -455,19 +455,29 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
             const char* value = std::getenv("EDEN_NX2_PB_SNAPSHOT");
             return value == nullptr || value[0] != '0';
         }();
-        if (snapshot && channel_state->memory_manager) {
+        if (snapshot && channel_state->memory_manager &&
+            !channel_state->memory_manager->HasPendingMaps()) {
+            bool all_mapped = true;
             size_t words = 0;
             for (const auto& entry : entries.command_lists) {
+                if (entry.size > 0 && !channel_state->memory_manager->IsFullyMappedRange(
+                                          entry.addr, entry.size * sizeof(u32))) {
+                    all_mapped = false;
+                    break;
+                }
                 words += entry.size;
             }
-            entries.submitted_words.resize(words);
-            entries.submitted_offsets.reserve(entries.command_lists.size());
-            size_t offset = 0;
-            for (const auto& entry : entries.command_lists) {
-                entries.submitted_offsets.push_back(static_cast<u32>(offset));
-                channel_state->memory_manager->ReadBlockUnsafe(
-                    entry.addr, entries.submitted_words.data() + offset, entry.size * sizeof(u32));
-                offset += entry.size;
+            if (all_mapped) {
+                entries.submitted_words.resize(words);
+                entries.submitted_offsets.reserve(entries.command_lists.size());
+                size_t offset = 0;
+                for (const auto& entry : entries.command_lists) {
+                    entries.submitted_offsets.push_back(static_cast<u32>(offset));
+                    channel_state->memory_manager->ReadBlockUnsafe(
+                        entry.addr, entries.submitted_words.data() + offset,
+                        entry.size * sizeof(u32));
+                    offset += entry.size;
+                }
             }
         }
     }
