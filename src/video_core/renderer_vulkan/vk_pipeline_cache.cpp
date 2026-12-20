@@ -514,6 +514,17 @@ std::chrono::microseconds GetNativeDrawWaitBudget() {
     return std::chrono::microseconds{static_cast<s64>(milliseconds * 1000.0)};
 }
 
+// EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1: draws that CanSkipNativeDraw rejects wait for their pipeline,
+// and compute dispatches skipped for over 2 s wait for theirs, instead of being skipped. Off by
+// default: these waits stall the GPU thread while new pipelines compile.
+bool WaitsForUnskippablePipelines() {
+    static const bool enabled = [] {
+        const char* const value = std::getenv("EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE");
+        return value != nullptr && value[0] == '1';
+    }();
+    return enabled;
+}
+
 // Translation threads also run the driver compile of what they translate. They get half of the
 // pipeline workers' count, so they cannot hold up the driver compiles queued on those (compute
 // pipelines wait for theirs).
@@ -1156,9 +1167,10 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
     auto it{graphics_cache.find(graphics_key)};
     if (it == graphics_cache.end()) {
         if (translating_graphics.contains(graphics_key)) {
-            // Its translation is still running on a worker thread. A draw that may build a
-            // texture used later waits for it (see BuildNewGraphicsPipeline).
-            if (CanSkipNativeDraw()) {
+            // Its translation is still running on a worker thread. With
+            // EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1 a draw that may build a texture used later waits
+            // for it (see BuildNewGraphicsPipeline).
+            if (!WaitsForUnskippablePipelines() || CanSkipNativeDraw()) {
                 return nullptr;
             }
             const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds{5};
@@ -1237,13 +1249,13 @@ bool PipelineCache::WaitForUnbuiltDispatch(ComputePipeline& pipeline) {
     case NativeDrawWait::Bounded:
         break;
     }
-    // A dispatch skipped for long is a pipeline that is not getting built in time (seen in
-    // Nintendo Switch Sports Resort, a black screen with one dispatch skipped every frame for a
-    // minute): stop skipping it, the dispatch waiting for the build.
+    // With EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1, a dispatch skipped for over 2 s waits for its
+    // pipeline instead of being skipped again. Off by default.
     const auto now{std::chrono::steady_clock::now()};
-    if (!pipeline.first_skip) {
+    const bool watchdog{WaitsForUnskippablePipelines()};
+    if (watchdog && !pipeline.first_skip) {
         pipeline.first_skip = now;
-    } else if (now - *pipeline.first_skip > std::chrono::seconds{2}) {
+    } else if (watchdog && now - *pipeline.first_skip > std::chrono::seconds{2}) {
         LOG_WARNING(Render_Vulkan,
                     "Compute pipeline {:016x} still building after {} ms of skipped dispatches "
                     "(driver compile {}); waiting for it",
@@ -1344,9 +1356,9 @@ bool PipelineCache::BuildNewGraphicsPipeline() {
             }
             // Only scene geometry, redrawn every frame, is skipped (CanSkipNativeDraw). Another
             // draw with a depth buffer bound can bake a texture the frame reads later, which left
-            // skipped is garbage (likely Yoshi and the Mysterious Book's passing exploded
-            // geometry): it waits for its pipeline.
-            if (CanSkipNativeDraw()) {
+            // skipped may be garbage: with EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1 it waits for its
+            // pipeline.
+            if (!WaitsForUnskippablePipelines() || CanSkipNativeDraw()) {
                 return false;
             }
             if (done->wait_for(std::chrono::seconds{5}) != std::future_status::ready) {
