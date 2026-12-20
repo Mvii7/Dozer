@@ -8,6 +8,13 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
+- **Shared x64 Dynarmic code cache** (`EDEN_NX2_JIT_SHARED_CACHE`, on on x64 multicore; `=0` off):
+  all 6 CPU cores share a single 1 GiB x64 code cache (committed as used) instead of 6 separate
+  512 MiB per-core caches, cutting ~72-74% of duplicated JIT code and block metadata.
+  - `EDEN_NX2_JIT_IDLE_COMPILE` is skipped automatically while the shared cache is active, as
+    blocks compiled by one core are immediately runnable by all other cores.
+  - `EDEN_NX2_JIT_BLOCK_LIST` precompilation partitions saved blocks across worker threads into
+    the shared cache so each block is compiled once instead of once per core.
 - **Switch 2 controllers**: Pro Controller 2 and Joy-Con 2 (left, right and as a pair).
   - USB: SDL's Switch 2 HIDAPI driver is enabled explicitly, and Switch 2 Joy-Cons are recognised
     by vendor and product ID, so they pair as dual Joy-Cons and get the SL/SR defaults.

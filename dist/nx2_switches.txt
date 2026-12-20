@@ -62,16 +62,22 @@
 # terrain is backed, the writes that keep landing in the span were taking those locks to find
 # nothing to allocate. =0 takes the locks on every write inside the sparse span.
 #EDEN_NX2_SPARSE_FAST=0
+# JIT_SHARED_CACHE (on on x64, multicore only; =0 off): all 6 cores share a single 1 GiB
+# Dynarmic x64 code cache (committed as used) instead of 6 separate 512 MiB per-core caches,
+# cutting ~72-74% of duplicated JIT code and metadata. =0 restores per-core code caches.
+#EDEN_NX2_JIT_SHARED_CACHE=0
 # JIT_BLOCK_LIST (on; =0 off): the CPU JIT's compiled blocks are saved per game
 # (<cache>/nx2_jit/<title id>.bin, every 30 s and when emulation stops, as offsets from where the
-# game's code loaded), and after the game loads, before it runs, every core compiles the saved
-# ones in parallel. Code reached in an earlier session is then not compiled in the frame that
-# first runs it, once by each core (x64 only). Boot takes a few seconds longer. A game update
-# starts a new list; the newest blocks that fit in 3/4 of a core's code cache are kept.
+# game's code loaded), and after the game loads, before it runs, the saved blocks are compiled in
+# parallel (partitioned across worker threads into the shared cache when JIT_SHARED_CACHE is on,
+# or on every core when it is off). Code reached in an earlier session is then not compiled in
+# the frame that first runs it (x64 only). Boot takes a few seconds longer. A game update starts
+# a new list; the newest blocks that fit in 3/4 of the code cache are kept.
 #EDEN_NX2_JIT_BLOCK_LIST=0
-# JIT_IDLE_COMPILE (on with JIT_BLOCK_LIST; =0 off): a block one core compiles for the first time
-# is compiled by the other cores while they have nothing to run, instead of by each one in the
-# frame it first runs it (x64 only).
+# JIT_IDLE_COMPILE (on with JIT_BLOCK_LIST when per-core caches are used; =0 off): a block one
+# core compiles for the first time is compiled by the other cores while they have nothing to run,
+# instead of by each one in the frame it first runs it (x64 only). Skipped automatically when
+# JIT_SHARED_CACHE is active, since all cores already share compiled blocks.
 #EDEN_NX2_JIT_IDLE_COMPILE=0
 # JIT_SCALAR_FWD (on; =0 off): scalar float values stay in host vector registers between
 # instructions instead of going through the guest state and a GPR (x64 only).

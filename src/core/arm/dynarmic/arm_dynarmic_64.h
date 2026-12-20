@@ -42,7 +42,7 @@ public:
     std::optional<u32> MemoryReadCode(u64 vaddr) override;
     void BlockCompiled(u64 descriptor) override;
     void InstructionSynchronizationBarrierRaised() override {
-        last_code_addr = u64(-1); //reset back, force refetch
+        code_generation->fetch_add(1, std::memory_order_release);
     }
     void MemoryWrite(Dynarmic::A64::VAddr vaddr, u64 value, std::size_t size) override;
     void MemoryWrite128(u64 vaddr, Dynarmic::A64::Vector value) override;
@@ -63,6 +63,9 @@ public:
 
     Dynarmic::CodePage cached_code_page;
     u64 last_code_addr = u64(-1);
+    u64 cached_code_generation = 0;
+    std::atomic<u64> local_code_generation{1};
+    std::atomic<u64>* code_generation{&local_code_generation};
     ArmDynarmic64& m_parent;
     Core::Memory::Memory& m_memory;
     u64 m_tpidrro_el0{};
@@ -77,8 +80,10 @@ public:
 
 class ArmDynarmic64 final : public ArmInterface {
 public:
+    /// `shared_code_cache`: the process's cores share one JIT code cache, where supported.
     ArmDynarmic64(System& system, bool uses_wall_clock, Kernel::KProcess* process,
-                  DynarmicExclusiveMonitor& exclusive_monitor, std::size_t core_index);
+                  DynarmicExclusiveMonitor& exclusive_monitor, std::size_t core_index,
+                  std::shared_ptr<Dynarmic::A64::SharedCodeCache> shared_code_cache = {});
     ~ArmDynarmic64() override;
 
     Architecture GetArchitecture() const override {
@@ -102,12 +107,19 @@ public:
     void ClearInstructionCache() override;
     void InvalidateCacheRange(u64 addr, std::size_t size) override;
 
-    /// EDEN_NX2_JIT_BLOCK_LIST: every core's JIT compiles the process's saved blocks, in
-    /// parallel, before the process starts (after it is loaded).
+    bool UsesSharedCodeCache() const noexcept {
+        return m_uses_shared_code_cache;
+    }
+
+    /// EDEN_NX2_JIT_SHARED_CACHE (on on x64; =0 off): share one code cache across all cores.
+    static bool SharedCacheEnabled();
+
+    /// EDEN_NX2_JIT_BLOCK_LIST: compiles the process's saved blocks, in parallel, before the
+    /// process starts (after it is loaded).
     static void PrecompileBlockList(System& system, Kernel::KProcess& process);
 
     /// EDEN_NX2_JIT_IDLE_COMPILE: on a core with nothing to run, its JIT compiles the new blocks
-    /// other cores compiled, one at a time, until it is interrupted.
+    /// other cores compiled, one at a time, until it is interrupted (skipped with a shared cache).
     static void CompileForOtherCores(std::size_t core, const std::atomic<bool>& interrupted);
 
 protected:
@@ -124,6 +136,8 @@ private:
     void MakeJit(Common::PageTable* page_table, std::size_t address_space_bits);
     std::optional<DynarmicCallbacks64> m_cb{};
     std::size_t m_core_index{};
+    std::shared_ptr<Dynarmic::A64::SharedCodeCache> m_shared_code_cache;
+    bool m_uses_shared_code_cache = false;
 
     std::optional<Dynarmic::A64::Jit> m_jit{};
 
