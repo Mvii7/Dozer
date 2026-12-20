@@ -7,6 +7,7 @@ on:
       - 'src/video_core/buffer_cache/usage_tracker.h'
       - 'src/video_core/nx2_list_read.h'
       - 'src/video_core/nx2_stage_ring.h'
+      - 'src/video_core/renderer_vulkan/vertex_input_key.h'
       - 'src/tests/video_core/nx2_stage_ring.cpp'
       - '.github/workflows/nx2-stage-tests.yml'
 

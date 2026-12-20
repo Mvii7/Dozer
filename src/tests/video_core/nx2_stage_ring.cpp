@@ -459,6 +459,29 @@ TEST_CASE("Compute storage masks require supported slots and live constant buffe
     CHECK(ComputeStorageLayout::Build(empty).CanBind(0, false));
 }
 
+TEST_CASE("Compute buffer IDs expire on changes to ranges or mappings", "[video_core]") {
+    const VideoCommon::ComputeBufferKey key{0x1000, 0x4000, 256, 2, 11, 17};
+    auto next = key;
+    CHECK(next == key);
+    ++next.device;
+    CHECK_FALSE(next == key);
+    next = key;
+    ++next.gpu;
+    CHECK_FALSE(next == key);
+    next = key;
+    ++next.size;
+    CHECK_FALSE(next == key);
+    next = key;
+    ++next.owner;
+    CHECK_FALSE(next == key);
+    next = key;
+    ++next.mapping;
+    CHECK_FALSE(next == key);
+    next = key;
+    ++next.layout;
+    CHECK_FALSE(next == key);
+}
+
 TEST_CASE("Contiguous storage prefixes expire on remap and deferred unmap", "[video_core]") {
     const VideoCommon::SingleStorageRange range{0x4000, 7, 10, 3, 8192};
     CHECK(range.Covers(0x4000, 7, 10, 3, 8192));
@@ -485,6 +508,7 @@ TEST_CASE("Compute reads require a clean range in the same usage generation", "[
     CHECK_FALSE(read.Holds(tracker, 5, 9, 0x4000, 128, 256));
     CHECK_FALSE(read.Holds(tracker, 4, 10, 0x4000, 128, 256));
     CHECK_FALSE(read.Holds(tracker, 4, 9, 0x4000, 64, 256));
+    CHECK_FALSE(read.Holds(tracker, 4, 9, 0x4000, 128, 128)); // Uniform bind shrank
     CHECK_FALSE(read.Holds(tracker, 4, 9, 0x4000, 128, 512));
     tracker.last_write = 8;
     CHECK_FALSE(hit());
@@ -592,6 +616,31 @@ TEST_CASE("GPU command completion handles early signals and cancellation", "[vid
     waiter.join();
     REQUIRE(first.load());
     REQUIRE(completion.Wait(9, cancelled.get_token()));
+}
+
+TEST_CASE("Dynamic vertex layouts preserve shader input classes", "[video_core]") {
+    struct Attribute {
+        struct Type {
+            u32 value{};
+            u32 Value() const { return value; }
+        } type;
+        u32 constant{};
+    };
+    std::array<Attribute, 32> attrs{};
+    const auto pack = [&] { return Vulkan::VertexInputKey::AttributeTypes(attrs); };
+    CHECK(pack() == 0);
+    attrs[0].type.value = 7; // Float
+    attrs[31].type.value = 3; // Signed integer
+    const u64 original = pack();
+    CHECK(original == ((u64{2} << 62) | 1));
+    for (u32 type : {1U, 2U, 5U, 6U}) {
+        attrs[0].type.value = type;
+        CHECK(pack() == original);
+    }
+    attrs[31].type.value = 4; // Unsigned integer
+    CHECK(pack() == ((u64{3} << 62) | 1));
+    attrs[31].constant = 1;
+    CHECK(pack() == 1);
 }
 
 TEST_CASE("Vertex input keys separate layout changes from buffer moves", "[video_core]") {

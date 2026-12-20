@@ -925,6 +925,9 @@ private:
 
     void BindHostVertexBuffer(u32 index, Buffer& buffer, u32 offset, u32 size, u32 stride);
 
+    bool CanReuseComputeReads() const;
+    bool TrackComputeBinding(Buffer& buffer, const Binding& binding, u32 offset, u32 size,
+                             ComputeReadMemo* memo);
     void BindHostComputeUniformBuffers();
 
     void BindHostComputeStorageBuffers();
@@ -1162,6 +1165,14 @@ private:
     bool fast_storage{};
     bool reuse_storage_ranges{};
     bool reuse_compute_reads{};
+    bool reuse_compute_uniforms{};
+    bool reuse_compute_ids{};
+    struct ComputeBufferEntry {
+        ComputeBufferKey key{};
+        BufferId id{};
+    };
+    std::array<ComputeBufferEntry, NUM_STORAGE_BUFFERS> compute_ids{};
+    std::array<ComputeReadMemo, NUM_COMPUTE_UNIFORM_BUFFERS> compute_uniform_reads{};
     std::array<ComputeReadMemo, NUM_STORAGE_BUFFERS> compute_reads{};
     /// EDEN_NX2_SSBO_FAST: GetMemoryLayoutSize answers (StorageBufferBindingAt).
     mutable LayoutRunMemo layout_runs;

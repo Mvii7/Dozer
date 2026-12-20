@@ -41,6 +41,10 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     reuse_storage_ranges = !ranges || *ranges != '0';
     const char* reads = std::getenv("EDEN_NX2_AB_BIND");
     reuse_compute_reads = !reads || *reads != '0';
+    const char* uniforms = std::getenv("EDEN_NX2_AB_UNIFORM");
+    reuse_compute_uniforms = !uniforms || *uniforms != '0';
+    const char* ids = std::getenv("EDEN_NX2_AB_BUFFER_ID");
+    reuse_compute_ids = !ids || *ids != '0';
     // Ensure the first slot is used for the null buffer
     void(slot_buffers.insert(runtime, NullBufferParams{}));
     gpu_modified_ranges.Clear();
@@ -2842,12 +2846,49 @@ void BufferCache<P>::BindHostTransformFeedbackBuffers() {
 }
 
 template <class P>
+bool BufferCache<P>::CanReuseComputeReads() const {
+#ifdef __ANDROID__
+    const bool optimized = Settings::values.use_optimized_vertex_buffers.GetValue();
+#else
+    constexpr bool optimized = true;
+#endif
+    return optimized && gpu_memory->UsesNativeTiling() &&
+           !fence_accurate && Nx2SyncMemo() && Nx2SyncSets() == 1 &&
+           g_nx2_sync_skip_mode == 1;
+}
+
+template <class P>
+bool BufferCache<P>::TrackComputeBinding(Buffer& buffer, const Binding& binding, u32 offset,
+                                         u32 size, ComputeReadMemo* memo) {
+    // A reusable read still needs the current submission stamp and a descriptor bind.
+    if constexpr (requires { buffer.UsageGeneration(); buffer.StampUsage(); }) {
+        if (memo && binding.buffer_id != NULL_BUFFER_ID && size) {
+            if (memo->Holds(memory_tracker, binding.buffer_id.index, buffer.UsageGeneration(),
+                            binding.device_addr, offset, size)) {
+                buffer.StampUsage();
+                return true;
+            }
+            const u64 epoch = memory_tracker.CpuSetEpoch();
+            const bool clean = SynchronizeBuffer(buffer, binding.device_addr, size);
+            buffer.MarkUsage(offset, size);
+            memo->Note(binding.buffer_id.index, buffer.UsageGeneration(), offset, size, clean,
+                       epoch, memory_tracker.CpuSetEpoch());
+            return false;
+        }
+    }
+    SynchronizeBuffer(buffer, binding.device_addr, size);
+    buffer.MarkUsage(offset, size);
+    return false;
+}
+
+template <class P>
 void BufferCache<P>::BindHostComputeUniformBuffers() {
     if constexpr (HAS_PERSISTENT_UNIFORM_BUFFER_BINDINGS) {
         // Mark all uniform buffers as dirty
         channel_state->dirty_uniform_buffers.fill(~u32{0});
         channel_state->fast_bound_uniform_buffers.fill(0);
     }
+    const bool reuse = reuse_compute_uniforms && CanReuseComputeReads();
     u32 binding_index = 0;
     const auto stream = [&](DAddr address, u32 size) {
         if constexpr (!IS_OPENGL) {
@@ -2911,9 +2952,10 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
             }
         }
 
-        SynchronizeBuffer(buffer, binding.device_addr, size);
-
-        buffer.MarkUsage(offset, size);
+        if (TrackComputeBinding(buffer, binding, offset, size,
+                                reuse ? &compute_uniform_reads[index] : nullptr)) {
+            Nx2Profile::Add(Nx2Profile::Counter::ComputeUniformHits, 1);
+        }
         if constexpr (NEEDS_BIND_UNIFORM_INDEX) {
             runtime.BindComputeUniformBuffer(binding_index, buffer, offset, size);
             ++binding_index;
@@ -2925,14 +2967,7 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
 
 template <class P>
 void BufferCache<P>::BindHostComputeStorageBuffers() {
-#ifdef __ANDROID__
-    const bool optimized = Settings::values.use_optimized_vertex_buffers.GetValue();
-#else
-    constexpr bool optimized = true;
-#endif
-    const bool reuse = optimized && reuse_compute_reads && gpu_memory->UsesNativeTiling() &&
-                       !fence_accurate && Nx2SyncMemo() && Nx2SyncSets() == 1 &&
-                       g_nx2_sync_skip_mode == 1;
+    const bool reuse = reuse_compute_reads && CanReuseComputeReads();
     u32 binding_index = 0;
     ForEachEnabledBit(channel_state->enabled_compute_storage_buffers, [&](u32 index) {
         const Binding& binding = channel_state->compute_storage_buffers[index];
@@ -2945,30 +2980,10 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         TouchBuffer(buffer, binding.buffer_id);
         const u32 size = binding.size;
         const u32 offset = buffer.Offset(binding.device_addr);
-        // Lichii also remembers read-only compute bindings. Keep Dozer's CPU write
-        // and usage generations independent, and always stamp the current submission.
-        const auto sync_and_track = [&] {
-            if constexpr (requires { buffer.UsageGeneration(); buffer.StampUsage(); }) {
-                if (reuse && !is_written && binding.buffer_id != NULL_BUFFER_ID && size) {
-                    auto& entry = compute_reads[index];
-                    if (entry.Holds(memory_tracker, binding.buffer_id.index, buffer.UsageGeneration(),
-                                    binding.device_addr, offset, size)) {
-                        buffer.StampUsage();
-                        Nx2Profile::Add(Nx2Profile::Counter::ComputeReadHits, 1);
-                        return;
-                    }
-                    const u64 epoch = memory_tracker.CpuSetEpoch();
-                    const bool clean = SynchronizeBuffer(buffer, binding.device_addr, size);
-                    buffer.MarkUsage(offset, size);
-                    entry.Note(binding.buffer_id.index, buffer.UsageGeneration(), offset, size,
-                               clean, epoch, memory_tracker.CpuSetEpoch());
-                    return;
-                }
-            }
-            SynchronizeBuffer(buffer, binding.device_addr, size);
-            buffer.MarkUsage(offset, size);
-        };
-        sync_and_track();
+        if (TrackComputeBinding(buffer, binding, offset, size,
+                                reuse && !is_written ? &compute_reads[index] : nullptr)) {
+            Nx2Profile::Add(Nx2Profile::Counter::ComputeReadHits, 1);
+        }
 
         if (is_written) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size, true);
@@ -3497,10 +3512,27 @@ void BufferCache<P>::UpdateComputeUniformBuffers() {
 
 template <class P>
 void BufferCache<P>::UpdateComputeStorageBuffers() {
+    const bool reuse = reuse_compute_ids && !fence_accurate && gpu_memory->UsesNativeTiling();
+    const size_t owner = reuse ? gpu_memory->GetID() : 0;
+    const u64 mapping = reuse ? gpu_memory->MappingEpoch() : 0;
     ForEachEnabledBit(channel_state->enabled_compute_storage_buffers, [&](u32 index) {
-        // Resolve buffer
         Binding& binding = channel_state->compute_storage_buffers[index];
-        binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
+        if (reuse && binding.device_addr && binding.size) {
+            auto& entry = compute_ids[index];
+            // Earlier slots can register or merge buffers. Sample the layout per slot.
+            const ComputeBufferKey key{binding.device_addr, binding.gpu_addr, binding.size,
+                                       owner, mapping, buffer_layout_epoch};
+            if (entry.key == key && entry.id && entry.id != NULL_BUFFER_ID) {
+                binding.buffer_id = entry.id;
+                Nx2Profile::Add(Nx2Profile::Counter::ComputeIdHits, 1);
+            } else {
+                binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
+                // Creation may have changed the layout. In that case resolve again next time.
+                entry = {key, binding.buffer_id};
+            }
+        } else {
+            binding.buffer_id = FindBuffer(binding.device_addr, binding.size, false);
+        }
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;
         ResolveMultiRangeStorage(binding, is_written, compute_segments);

@@ -897,7 +897,7 @@ void RasterizerVulkan::BeginLightDraw(bool indirect, bool shape_ok) {
     Profile::DrawChange change = Profile::DrawChange::Nothing;
     if (other_work || (changes & LightChange::Command) != 0) {
         change = Profile::DrawChange::OtherWork;
-    } else if ((changes & LightChange::State) != 0) {
+    } else if ((changes & (LightChange::State | LightChange::VertexFormat)) != 0) {
         change = Profile::DrawChange::State;
     } else if ((changes & LightChange::Textures) != 0) {
         change = Profile::DrawChange::Textures;
@@ -1174,9 +1174,9 @@ void RasterizerVulkan::NoteLightPipeline(const GraphicsPipeline& pipeline, bool 
     using LightChange = Tegra::Engines::Maxwell3D::LightChange;
     const LightAnchor& last = light_anchor;
     const auto& light = maxwell3d->light;
+    constexpr u32 state = LightChange::State | LightChange::VertexFormat;
     if (LightUniformMode() == 0 || last.level == LightLevel::None || last.pipeline == nullptr ||
-        (light.changes & LightChange::State) == 0 ||
-        (light.changes & ~(LightChange::Uniform | LightChange::State)) != 0 ||
+        (light.changes & state) == 0 || (light.changes & ~(LightChange::Uniform | state)) != 0 ||
         last.maxwell3d != maxwell3d || last.gpu_memory != gpu_memory ||
         last.record_count != light_entry.record_count ||
         scheduler.RecordCount() != light_entry.record_count ||
@@ -1280,7 +1280,9 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
         return false;
     }
     const u32 uniform_mode = LightUniformMode();
-    const u32 allowed = uniform_mode != 0 ? LightChange::Uniform : LightChange::Light;
+    const bool vertex = (light.changes & LightChange::VertexFormat) != 0;
+    const u32 allowed = uniform_mode != 0 ? (LightChange::Uniform | LightChange::VertexFormat)
+                                          : LightChange::Light;
     if ((light.changes & ~allowed) != 0) {
         Profile::Add((light.changes & LightChange::Command) != 0 ? Profile::Counter::LightOtherWork
                                                                  : Profile::Counter::LightStateChanged,
@@ -1315,6 +1317,17 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
             Profile::Add(Profile::Counter::LightOtherWork, 1);
             return false;
         }
+        // Attribute changes always take the uniform path, including all its memory checks.
+        // Leave logic ops to full setup (driver workarounds inspect the exact format).
+        if (vertex && (!VideoCommon::Nx2Stages::OnDirectAB() || !gpu_memory->UsesNativeTiling() ||
+                       !last.pipeline || !device.IsExtVertexInputDynamicStateSupported() ||
+                       maxwell3d->regs.logic_op.enable ||
+                       !maxwell3d->dirty.flags[Dirty::VertexInput] ||
+                       !last.pipeline->MatchesDynamicVertexTypes(
+                           VertexInputKey::AttributeTypes(maxwell3d->regs.vertex_attrib_format)))) {
+            Profile::Add(Profile::Counter::LightStateChanged, 1);
+            return false;
+        }
         GraphicsPipeline& pipeline = *last.pipeline;
         bool rebind_storage = false;
         if (!LightUniformOk(pipeline, invalidated, rebind_storage)) {
@@ -1343,6 +1356,11 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
             light_verify.pipeline = &pipeline;
             light_verify.active = true;
             return false;
+        }
+        if (vertex) {
+            // Record the new layout only after all fallback and verification exits.
+            UpdateVertexInput(maxwell3d->regs);
+            Profile::Add(Profile::Counter::LightVertexDraws, 1);
         }
         query_cache.NotifySegment(true);
         HandleTransformFeedback();

@@ -3285,6 +3285,7 @@ public:
             Textures = 1 << 7,      ///< Texture header and sampler pools
             State = 1 << 8,         ///< Any other register: pipeline, fixed function state
             Command = 1 << 9,       ///< Memory writes (inline, DMA, semaphores), clears, barriers
+            VertexFormat = 1 << 10, ///< Attribute words only. Requires a dynamic pipeline check.
             /// What a light draw sets up again or no draw reads.
             Light = VertexStreams | IndexBuffer | DrawParams | UniformSelect | UniformSame,
             /// What a light draw with uniform buffers (EDEN_NX2_LIGHT_UNIFORM) sets up again.

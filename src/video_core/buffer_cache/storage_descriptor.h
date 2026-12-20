@@ -89,6 +89,19 @@ struct SingleStorageRange {
     }
 };
 
+/// FindBuffer depends on the device range and current buffer page table. Keep
+/// address space and GPU mapping identity as well, independently of descriptor reuse.
+struct ComputeBufferKey {
+    DAddr device;
+    GPUVAddr gpu;
+    u32 size;
+    size_t owner;
+    u64 mapping;
+    u64 layout;
+
+    bool operator==(const ComputeBufferKey&) const = default;
+};
+
 struct StorageBindingKey {
     GPUVAddr address;
     u64 next_qword;

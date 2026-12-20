@@ -124,6 +124,11 @@ const std::array<u16, Maxwell3D::Regs::NUM_REGS>& LightClasses() {
             // vertex buffer ranges and vertex count estimates, as the limits.
             fill(0x600 / sizeof(u32) + i * 2, 2, LightChange::VertexStreams);
         }
+        const char* vertex = std::getenv("EDEN_NX2_AB_LIGHT_VERTEX");
+        if (!vertex || *vertex != '0') {
+            fill(MAXWELL3D_REG_INDEX(vertex_attrib_format), Maxwell3D::Regs::NumVertexAttributes,
+                 LightChange::VertexFormat);
+        }
         // Start and limit. EDEN_NX2_LIGHT_INDEX (on): the format too. The index bind reads the
         // current format, and it is not in the pipeline key. =0 leaves the format as State.
         fill(MAXWELL3D_REG_INDEX(index_buffer), 4, LightChange::IndexBuffer);

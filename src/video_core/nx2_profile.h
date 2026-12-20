@@ -628,6 +628,9 @@ enum class Counter : u32 {
     DirectCbWords,        ///< CB data words within runs using the direct register store
     SingleStorageHits,
     ComputeReadHits,
+    ComputeUniformHits,
+    ComputeIdHits,
+    LightVertexDraws,
     Count,
 };
 
@@ -895,6 +898,7 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::LightRefusedFeedback),
                             counter(Counter::LightRefusedTargets),
                             counter(Counter::LightRefusedCutShort));
+        line += fmt::format(" | light vertex draws {:.0f}/s", counter(Counter::LightVertexDraws));
         line += fmt::format(" | light uniform draws {:.0f} ({:.0f} indirect); full: {:.0f} memory, "
                             "{:.0f} caches, {:.0f} binds, {:.0f} handles, {:.0f} storage "
                             "descriptors, {:.0f} TIC, {:.0f} TSC, {:.0f} fell back; rewritten with "
@@ -1101,6 +1105,8 @@ inline void Report(const char* thread_name = "GPU thread") {
                             " | compute read reuse {:.0f}/s | single storage ranges reused {:.0f}/s",
                             buffer_ns * 1000.0 / window, counter(Counter::ComputeReadHits),
                             counter(Counter::SingleStorageHits));
+        line += fmt::format(" | compute buffer ID reuse {:.0f}/s | compute uniform reuse {:.0f}/s",
+                            counter(Counter::ComputeIdHits), counter(Counter::ComputeUniformHits));
         line += fmt::format(" | compute total {:.1f} ms/s ({:.0f}/s prepared layouts)",
                             compute_ns * 1000.0 / window, counter(Counter::ComputeLayouts));
     }
