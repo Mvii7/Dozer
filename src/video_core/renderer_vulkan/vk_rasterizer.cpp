@@ -3580,11 +3580,11 @@ void RasterizerVulkan::UpdateDynamicStates() {
     auto& regs = maxwell3d->regs;
     auto& flags = maxwell3d->dirty.flags;
     const auto topology = maxwell3d->draw_manager.draw_state.topology;
-    // An emulated mesh pipeline draws a fixed list topology and has no topology or primitive
-    // restart dynamic state. Setting the guest's anyway (often points) is invalid, and some
-    // drivers then draw that topology. The next draw sets both again.
+    // Mesh pipelines have no topology or primitive restart dynamic state. Setting the guest's
+    // anyway (mesh draws leave it at points) is invalid, and NVIDIA's driver then draws the
+    // compute fallback's triangles as points. The next draw sets both again.
     const GraphicsPipeline* const state_pipeline{DynamicStatePipeline()};
-    const bool fixed_topology{state_pipeline != nullptr && state_pipeline->IsEmulatedMesh()};
+    const bool fixed_topology{state_pipeline != nullptr && state_pipeline->HasFixedTopology()};
     if (fixed_topology) {
         state_tracker.InvalidatePrimitiveTopology();
     }

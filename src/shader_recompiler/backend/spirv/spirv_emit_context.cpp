@@ -616,12 +616,13 @@ void EmitContext::DefineLocalMemory(const IR::Program& program) {
 }
 
 void EmitContext::DefineSharedMemory(const IR::Program& program) {
-    // The mesh fallback's own workgroup arrays have no explicit layout, and SPIR-V does not allow
-    // mixing them with laid-out ones in one entry point.
-    const bool mesh_as_compute{(stage == Stage::Mesh || stage == Stage::Task) &&
-                               runtime_info.mesh_as_compute};
+    // A mesh program's stage buffer arrays, and a task program's payload in the compute fallback,
+    // are workgroup variables without explicit layout. SPIR-V allows no mix of those with laid-out
+    // ones in one entry point.
+    const bool plain_workgroup_arrays{
+        stage == Stage::Mesh || (stage == Stage::Task && runtime_info.mesh_as_compute)};
     uses_explicit_workgroup_layout =
-        profile.support_explicit_workgroup_layout && !mesh_as_compute &&
+        profile.support_explicit_workgroup_layout && !plain_workgroup_arrays &&
         (!program.info.uses_int8 || profile.support_workgroup_layout_8bit_access) &&
         (!program.info.uses_int16 || profile.support_workgroup_layout_16bit_access);
     if (program.shared_memory_size == 0) {

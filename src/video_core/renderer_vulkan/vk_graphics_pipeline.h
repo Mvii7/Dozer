@@ -111,6 +111,11 @@ public:
         return mesh_emulation.has_value();
     }
 
+    /// Native and emulated mesh pipelines have no topology or primitive restart dynamic state.
+    [[nodiscard]] bool HasFixedTopology() const noexcept {
+        return is_mesh || mesh_emulation.has_value();
+    }
+
     [[nodiscard]] bool MeshEmulationHasTask() const noexcept {
         return mesh_emulation && mesh_emulation->has_task;
     }
@@ -315,7 +320,7 @@ public:
     //   | key, device, the caches' and queues' references,         | read-only after the       |
     //   | stage_infos, enabled_uniform_buffer_masks,               | constructor: any stage    |
     //   | uniform_buffer_sizes, num_*, writes_memory,              |                           |
-    //   | fragment_has_color0_output, descriptor_words,            |                           |
+    //   | fragment_has_color0_output, is_mesh, descriptor_words,   |                           |
     //   | storage_word_begin, layouts, template, uses_*,           |                           |
     //   | configure funcs, split_funcs, spv_modules                |                           |
     //   | transition_keys, transitions (AddTransition, Next)       | B (pipeline cache lookup) |
@@ -502,6 +507,7 @@ private:
     std::shared_ptr<const GraphicsShaderModules> spv_modules;
 
     std::array<Shader::Info, NUM_STAGES> stage_infos;
+    bool is_mesh{};
     std::array<u32, 5> enabled_uniform_buffer_masks{};
     VideoCommon::UniformBufferSizes uniform_buffer_sizes{};
     u32 num_descriptor_entries{};
