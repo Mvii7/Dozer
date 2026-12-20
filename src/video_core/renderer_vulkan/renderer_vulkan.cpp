@@ -236,6 +236,8 @@ try
 
 RendererVulkan::~RendererVulkan() {
     scheduler.RegisterOnSubmit([] {});
+    scheduler.WaitWorker();
+    present_manager.WaitPresent();
     void(device.GetLogical().WaitIdle());
     Common::nx2_reflex_active.store(false, std::memory_order_relaxed);
 }
