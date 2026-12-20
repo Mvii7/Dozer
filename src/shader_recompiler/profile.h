@@ -52,6 +52,12 @@ struct Profile {
     bool support_geometry_shader_passthrough{};
     /// GFX11+ RADV mesh shaders need a NumWorkgroups input or the next mesh draw hangs.
     bool has_broken_mesh_user_sgprs{};
+    /// VK_EXT_mesh_shader limits; the defaults are the minimums the specification guarantees.
+    u32 max_mesh_output_vertices{256};
+    u32 max_mesh_output_primitives{256};
+    u32 max_mesh_shared_memory_size{28672};
+    u32 max_task_payload_size{16384};
+    u32 max_mesh_work_group_count{65535};
     bool support_native_ndc{};
     bool support_gl_nv_gpu_shader_5{};
     bool support_gl_amd_gpu_shader_half_float{};

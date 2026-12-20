@@ -106,7 +106,9 @@ void ConvertDepth(EmitContext& ctx, Id vertex) {
 
 void TaskEpilogue(EmitContext& ctx) {
     Barrier(ctx);
-    const Id count{ctx.OpLoad(ctx.U32[1], PayloadWord(ctx, ctx.Const(1U)))};
+    // A count past the device's limit is undefined behaviour in Vulkan (and can lose the device).
+    const Id count{ctx.OpUMin(ctx.U32[1], ctx.OpLoad(ctx.U32[1], PayloadWord(ctx, ctx.Const(1U))),
+                              ctx.Const(ctx.profile.max_mesh_work_group_count))};
     const Id one{ctx.Const(1U)};
     // Marker for OpEmitMeshTasksEXT count, 1, 1, payload (PatchMeshInstructions).
     ctx.OpStore(count, one);
@@ -166,7 +168,11 @@ void MeshEpilogue(EmitContext& ctx) {
             std::array<Id, 3> indices;
             for (u32 element = 0; element < primitive_vertices; ++element) {
                 const Id address{ctx.OpIAdd(ctx.U32[1], byte, ctx.Const(element))};
-                indices[element] = ctx.OpLoad(ctx.U32[1], SharedWord(ctx, ctx.mesh_map, address));
+                // An index past the vertex count is undefined behaviour, and a map byte the
+                // program did not write is uninitialized workgroup memory.
+                indices[element] = Clamped(
+                    ctx, ctx.OpLoad(ctx.U32[1], SharedWord(ctx, ctx.mesh_map, address)),
+                    (std::max)(mesh.max_vertices, 1U));
             }
             const Id index_type{ctx.U32[primitive_vertices]};
             const Id output_indices{ctx.TypePointer(spv::StorageClass::Output, index_type)};

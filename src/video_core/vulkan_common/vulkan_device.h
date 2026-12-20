@@ -738,6 +738,10 @@ FN_MAX_LIMIT_LIST
     }
 
     /// Task and mesh shaders (VK_EXT_mesh_shader). Both features and SPIR-V 1.4+ are required.
+    const VkPhysicalDeviceMeshShaderPropertiesEXT& GetMeshShaderProperties() const {
+        return properties.mesh_shader;
+    }
+
     bool IsExtMeshShaderSupported() const {
         return extensions.mesh_shader && features.mesh_shader.meshShader &&
                features.mesh_shader.taskShader && SupportedSpirvVersion() >= 0x00010400U;
@@ -1258,6 +1262,7 @@ private:
         VkPhysicalDeviceMaintenance5PropertiesKHR maintenance5{};
         VkPhysicalDeviceDepthStencilResolveProperties depth_stencil_resolve{};
         VkPhysicalDeviceCustomBorderColorPropertiesEXT custom_border_color{};
+        VkPhysicalDeviceMeshShaderPropertiesEXT mesh_shader{};
 
         VkPhysicalDeviceProperties properties{};
     };
