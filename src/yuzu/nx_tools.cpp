@@ -107,8 +107,8 @@ bool NpdmIsSwitch2(const FileSys::VirtualFile& npdm) {
            metadata.IsSwitch2();
 }
 
-// The platform of a NUP, as the emulator decides it at boot: the NPDM of the newest update
-// with an ExeFS, else of the base.
+// The platform of a NUP, as the emulator decides it at boot: its Switch 2 Edition program if it
+// has one, else the NPDM of the newest update with an ExeFS, else of the base.
 bool NupIsSwitch2(const FileSys::VirtualFile& file) {
     if (!FileSys::NupContainer::IsNupFile(file)) {
         return false;
@@ -116,6 +116,9 @@ bool NupIsSwitch2(const FileSys::VirtualFile& file) {
     FileSys::NupContainer nup{file};
     if (nup.GetStatus() != Loader::ResultStatus::Success) {
         return false;
+    }
+    if (nup.FindEditionProgram()) {
+        return true;
     }
     const auto base = nup.FindBasePackage();
     const auto update = nup.FindBestUpdatePackage();

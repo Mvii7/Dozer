@@ -3,6 +3,7 @@
 
 #include "yuzu/configuration/configure_nx2perf_per_game.h"
 
+#include <array>
 #include <optional>
 
 #include <QCheckBox>
@@ -45,7 +46,7 @@ const Entry* EntryOf(std::size_t key) {
         {&S::fg_timed, Perf::Game::Other, QT_TR_NOOP("Timed frame generation")},
         {&S::osd, Perf::Game::Other, QT_TR_NOOP("FPS overlay in RivaTuner")},
         {&S::safe_off, Perf::Game::Other, QT_TR_NOOP("Turn off the per-draw shortcuts")},
-        {&S::rt_fit, Perf::Game::Other, QT_TR_NOOP("Render target fit for Reactive Flushing")},
+        {&S::rt_fit, Perf::Game::Other, QT_TR_NOOP("Render target fit")},
         {&S::dk_dyn, Perf::Game::Bananza, QT_TR_NOOP("Dynamic frame rate")},
         {&S::mkw_dyn, Perf::Game::MarioKartWorld, QT_TR_NOOP("Dynamic frame rate")},
     };
@@ -87,7 +88,22 @@ ConfigureNx2PerfPerGame::ConfigureNx2PerfPerGame(u64 title_id_, QWidget* parent)
     layout->addStretch();
 
     bool separated = false;
-    for (std::size_t key = 0; key < Perf::KeyCount; ++key) {
+    // Match the global Tuning tab order (Render target fit above Timed frame generation).
+    static constexpr std::array<std::size_t, Perf::KeyCount> DisplayOrder{0, 1, 2, 3, 4, 8,
+                                                                           5, 6, 7, 9, 10};
+    static_assert(
+        [] {
+            std::array<bool, Perf::KeyCount> seen{};
+            for (const std::size_t key : DisplayOrder) {
+                if (key >= Perf::KeyCount || seen[key]) {
+                    return false;
+                }
+                seen[key] = true;
+            }
+            return true;
+        }(),
+        "DisplayOrder must list every key once");
+    for (const std::size_t key : DisplayOrder) {
         const Entry* entry = EntryOf(key);
         if (entry->game != Perf::Game::Other && entry->game != game) {
             continue;

@@ -27,6 +27,7 @@
 #include <ranges>
 #include "common/settings.h"
 #include "common/settings_enums.h"
+#include "video_core/renderer_vulkan/vk_gpu_ring.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
 #include "common/nx2_reflex_active.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
@@ -772,6 +773,11 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         RemoveExtensionFeature(extensions.buffer_device_address, features.buffer_device_address,
                                VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
     }
+    if (extensions.mesh_shader) {
+        features.mesh_shader.multiviewMeshShader = VK_FALSE;
+        features.mesh_shader.primitiveFragmentShadingRateMeshShader = VK_FALSE;
+        features.mesh_shader.meshShaderQueries = VK_FALSE;
+    }
 
     // NVIDIA Reflex (nx2_reflex.h): VK_NV_low_latency2 needs present ids.
     VkPhysicalDevicePresentIdFeaturesKHR present_id_features{
@@ -992,6 +998,9 @@ VkFormat Device::GetSupportedFormat(VkFormat wanted_format, VkFormatFeatureFlags
 
 void Device::ReportLoss() const {
     LOG_CRITICAL(Render_Vulkan, "Device loss occurred!");
+    LOG_CRITICAL(Render_Vulkan,
+                 "Last recorded GPU work (t=tick D draw vs ps w h fmt, C dispatch key 0 grid):{}",
+                 GpuWorkRing::DumpRecentIfEnabled());
 
     // Wait for the log to flush and for Nsight Aftermath to dump the results
     std::this_thread::sleep_for(std::chrono::seconds{15});
@@ -1169,6 +1178,11 @@ bool Device::GetSuitability(bool requires_swapchain) {
     RemoveExtensionIfUnsuitable(extensions.depth_stencil_resolve,
                                 VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME);
 
+    extensions.mesh_shader =
+        extensions.mesh_shader &&
+        (instance_version >= VK_API_VERSION_1_2 || extensions.spirv_1_4);
+    RemoveExtensionIfUnsuitable(extensions.mesh_shader, VK_EXT_MESH_SHADER_EXTENSION_NAME);
+
     if (supported_extensions.contains(VK_KHR_ROBUSTNESS_2_EXTENSION_NAME)) {
         loaded_extensions.erase(VK_EXT_ROBUSTNESS_2_EXTENSION_NAME);
         loaded_extensions.insert(VK_KHR_ROBUSTNESS_2_EXTENSION_NAME);
@@ -1320,6 +1334,10 @@ bool Device::GetSuitability(bool requires_swapchain) {
         properties.depth_stencil_resolve.sType =
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES;
         SetNext(next, properties.depth_stencil_resolve);
+    }
+    if (extensions.mesh_shader) {
+        properties.mesh_shader.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT;
+        SetNext(next, properties.mesh_shader);
     }
     if (extensions.descriptor_buffer) {
         properties.descriptor_buffer.sType =

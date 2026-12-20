@@ -6,6 +6,7 @@
 
 #include "core/core.h"
 #include "core/hle/kernel/k_event.h"
+#include "core/hle/kernel/svc_results.h"
 #include "core/hle/service/acc/async_context.h"
 #include "core/hle/service/ipc_helpers.h"
 
@@ -33,6 +34,11 @@ IAsyncContext::~IAsyncContext() {
 void IAsyncContext::GetSystemEvent(HLERequestContext& ctx) {
     LOG_DEBUG(Service_ACC, "called");
 
+    if (completion_event == nullptr) {
+        IPC::ResponseBuilder rb{ctx, 2};
+        rb.Push(Kernel::ResultOutOfResource);
+        return;
+    }
     IPC::ResponseBuilder rb{ctx, 2, 1};
     rb.Push(ResultSuccess);
     rb.PushCopyObjects(ctx, completion_event->GetReadableEvent());
@@ -67,7 +73,9 @@ void IAsyncContext::GetResult(HLERequestContext& ctx) {
 
 void IAsyncContext::MarkComplete() {
     is_complete.store(true);
-    completion_event->Signal(system.Kernel());
+    if (completion_event != nullptr) {
+        completion_event->Signal(system.Kernel());
+    }
 }
 
 } // namespace Service::Account

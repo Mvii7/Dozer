@@ -8,6 +8,7 @@
 
 #include <ranges>
 #include "common/settings.h"
+#include "video_core/renderer_vulkan/vk_gpu_ring.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -106,11 +107,43 @@ void MasterSemaphore::Wait(u64 tick) {
 
     // If none of the above is hit, fallback to a regular wait
     try {
-        while (!semaphore.Wait(tick)) {
+        constexpr u64 StallTimeoutNs = 5'000'000'000ULL;
+        if (const u64 known = gpu_tick.load(std::memory_order_relaxed); known != ~u64{0}) {
+            last_good_counter = known;
+        }
+        u64 dumped = 0;
+        for (u32 stalls = 0; !semaphore.Wait(tick, StallTimeoutNs);) {
+            const u64 counter = semaphore.GetCounter();
+            last_good_counter = counter;
+            // A tick the host never submitted waits forever: name it.
+            if (++stalls <= 8) {
+                LOG_WARNING(Render_Vulkan,
+                            "GPU tick {} not reached after {} s (counter {}, current {}, "
+                            "submitting {}, submitted {})",
+                            tick, stalls * 5, counter, CurrentTick(), submitting_tick.load(),
+                            submitted_tick.load());
+            }
+            // Only a submitted tick can be the one the GPU is stuck on.
+            const u64 stuck = counter + 1;
+            if (stuck != dumped && stuck <= submitted_tick.load()) {
+                dumped = stuck;
+                LOG_WARNING(Render_Vulkan,
+                            "Work recorded on stuck tick {} (D draw vs ps w h fmt, C dispatch "
+                            "key 0 grid):{}",
+                            stuck, GpuWorkRing::DumpTickIfEnabled(stuck));
+            }
         }
     } catch (const vk::Exception& exception) {
         // The throw ends the process; say why first (a device loss reached nothing else here).
-        LOG_CRITICAL(Render_Vulkan, "Waiting for GPU tick {} failed: {}", tick, exception.what());
+        // The counter reads as all ones once the device is lost.
+        const u64 stuck = last_good_counter + 1;
+        LOG_CRITICAL(Render_Vulkan,
+                     "Waiting for GPU tick {} failed: {} (last completed {}, submitted {})", tick,
+                     exception.what(), stuck - 1, submitted_tick.load(std::memory_order_relaxed));
+        LOG_CRITICAL(Render_Vulkan,
+                     "Work recorded on stuck tick {} (D draw vs ps w h fmt, C dispatch "
+                     "key 0 grid):{}",
+                     stuck, GpuWorkRing::DumpTickIfEnabled(stuck));
         throw;
     }
 
@@ -120,12 +153,14 @@ void MasterSemaphore::Wait(u64 tick) {
 VkResult MasterSemaphore::SubmitQueue(vk::CommandBuffer& cmdbuf, vk::CommandBuffer& upload_cmdbuf,
                                       VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
                                       u64 host_tick) {
-    if (semaphore) {
-        return SubmitQueueTimeline(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
-                                   host_tick);
-    } else {
-        return SubmitQueueFence(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore, host_tick);
-    }
+    submitting_tick.store(host_tick, std::memory_order_relaxed);
+    const VkResult result =
+        semaphore ? SubmitQueueTimeline(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
+                                        host_tick)
+                  : SubmitQueueFence(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
+                                     host_tick);
+    submitted_tick.store(host_tick, std::memory_order_relaxed);
+    return result;
 }
 
 static constexpr VkPipelineStageFlags wait_stage_mask = VK_PIPELINE_STAGE_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT |

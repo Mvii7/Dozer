@@ -55,6 +55,12 @@ public:
 
     ~GenericEnvironment() override;
 
+    [[nodiscard]] u64 ProgramAddress() const override {
+        return program_base;
+    }
+
+    [[nodiscard]] std::optional<u32> ReadGpuWord(u64 gpu_addr) override;
+
     [[nodiscard]] u32 TextureBoundBuffer() const final;
 
     [[nodiscard]] u32 LocalMemorySize() const final;
@@ -66,6 +72,8 @@ public:
     [[nodiscard]] u64 ReadInstruction(u32 address) final;
 
     [[nodiscard]] u32 TranslateProgramAddress(u32 address) const override;
+
+    [[nodiscard]] bool HasNativeInstructions() const override;
 
     [[nodiscard]] std::optional<u64> Analyze();
 
@@ -111,6 +119,10 @@ protected:
                                              bool via_header_index, u32 raw);
 
     Tegra::MemoryManager* gpu_memory{};
+    /// Logs a texture descriptor with no format that the shader is compiled against.
+    void NoteEmptyDescriptor(u32 raw, u32 index, u32 limit,
+                             const Tegra::Texture::TICEntry& entry) const;
+
     GPUVAddr program_base{};
 
     std::vector<u64> code;
@@ -249,7 +261,11 @@ public:
 
     [[nodiscard]] u32 TranslateProgramAddress(u32 address) const override;
 
+    [[nodiscard]] bool HasNativeInstructions() const override;
+
     [[nodiscard]] u32 ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) override;
+
+    [[nodiscard]] std::optional<u32> ReadGpuWord(u64 gpu_addr) override;
 
     [[nodiscard]] Shader::TextureType ReadTextureType(u32 handle) override;
 

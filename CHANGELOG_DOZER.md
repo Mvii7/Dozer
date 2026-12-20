@@ -30,6 +30,14 @@ and `=0` brings back the 2.0.0 code path.
 - Vulkan: skip `VkPipelineCache` (`vulkan_pipelines.bin`) on NVIDIA, AMD proprietary, RADV (with
   Mesa's shader cache enabled), and MoltenVK, where the driver already caches compiled pipelines on
   disk (avoids duplicating compiled pipeline blobs in RAM and mid-session save stalls).
+- **Switch 2 controllers**: Pro Controller 2 and Joy-Con 2 (left, right and as a pair).
+  - USB: SDL's Switch 2 HIDAPI driver is enabled explicitly, and Switch 2 Joy-Cons are recognised
+    by vendor and product ID, so they pair as dual Joy-Cons and get the SL/SR defaults.
+  - Windows Bluetooth LE (`switch2_ble.cpp`, MSVC builds): Pro Controller 2 and Joy-Con 2 L/R
+    connect without a cable and appear as SDL virtual gamepads, with motion and rumble.
+  - Games: the Switch 2 Joy-Con pair style (`NpadStyleTag` bit 12) is served by the dual Joy-Con
+    pad only to games that ask for it by name, and the Joy-Con mouse sensor (`hid` 3110-3113)
+    is answered, driven from the sticks (stick click lifts that Joy-Con off the surface).
 
 ## Dozer 0.2.9 (`v0.2.9`)
 
@@ -173,6 +181,10 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Dozer 0.2.3 (`v0.2.3`)
 
+- Switch 2 task and mesh shaders (`VK_EXT_mesh_shader`). While mesh control is on, the vertex
+  slot is the task program (or the mesh program when there is no task) and the tessellation slot
+  is the mesh program. Those draws run as `vkCmdDrawMeshTasksEXT`. A device without the extension
+  still skips them.
 - Mario Kart World's heavy stretch: about 12% faster (21.4 to 18.9 ms per frame on one lap),
   and Donkey Kong Bananza no slower. `=0` turns each off:
   - `EDEN_NX2_LIGHT_INDEX`: an index format change, `render_enable.mode` and

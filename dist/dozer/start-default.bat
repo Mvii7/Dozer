@@ -64,7 +64,6 @@ set EDEN_NX2_MEMBAR=
 set EDEN_NX2_BACK_CORE=
 set EDEN_NX2_FRONT_CORE=
 set EDEN_NX2_FG_DIAG=
-set EDEN_NX2_RX_RT_FIT=
 set EDEN_NX2_FLUSH_FIRST_READ=
 set EDEN_NX2_READ_LATCH_AGE=
 rem Read traps stay on when this is unset.
@@ -90,6 +89,7 @@ set EDEN_NX2_BACK_CUTS=a
 set EDEN_NX2_ACQUIRE_PEEK=1
 set EDEN_NX2_JIT_SAME=1
 set EDEN_NX2_FRONT_MACRO_LEAN=1
+set EDEN_NX2_RX_RT_FIT=3
 rem Donkey Kong Bananza: follow the game's own 60/30/20 fps choice at the right speed.
 set EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4
 set EDEN_NX2_PACE_SPIN_US=1500
@@ -218,22 +218,22 @@ set "FRESH=1"
 echo  [Dozer] config\sdl2-config.ini was made from qt-config.ini: the controller and settings of
 echo            the menu program (dozer.exe) are used.
 :sdlready
-if not defined FRESH goto checkrx
+if not defined FRESH goto checkbfl
 set "NX2_INI=%SDL%"
-set "NX2_SET=use_reactive_flushing\default=false|use_reactive_flushing=false"
+set "NX2_SET=use_reactive_flushing\default=false|use_reactive_flushing=true|barrier_feedback_loops\default=false|barrier_feedback_loops=true"
 call :psset
-if errorlevel 1 goto checkrx
-echo  [Dozer] Reactive flushing off in the new copy (the measured setup).
+if errorlevel 1 exit /b 0
+echo  [Dozer] Reactive flushing and barrier feedback loops on in the new copy.
 exit /b 0
-:checkrx
+:checkbfl
 set "NX2_INI=%SDL%"
 set "NX2_MODE=check"
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -NonInteractive -ExecutionPolicy Bypass -File "%HERE%dozer-config.ps1"
-rem exit code 42 = reactive flushing on; anything else (0, or PowerShell not found) = no note
-if errorlevel 43 exit /b 0
-if not errorlevel 42 exit /b 0
-echo  [Dozer] Note: reactive flushing is on in your sdl2-config.ini; this launcher was measured with
-echo            it off. The file was not changed.
+rem exit code 43 = barrier feedback loops off; anything else (0, or PowerShell not found) = no note
+if errorlevel 44 exit /b 0
+if not errorlevel 43 exit /b 0
+echo  [Dozer] Note: barrier feedback loops are off in your sdl2-config.ini; render target fit
+echo            (EDEN_NX2_RX_RT_FIT=3) needs them and stays off. The file was not changed.
 exit /b 0
 :noini
 echo.

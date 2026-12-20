@@ -39,6 +39,8 @@ u32 TranslationReads::Ask(Shader::Environment& env, Query query, u32 arg0, u32 a
     }
     case Query::HasHLEMacroState:
         return env.HasHLEMacroState() ? 1 : 0;
+    case Query::GpuWord:
+        return env.ReadGpuWord(static_cast<u64>(arg1) << 32 | arg0).value_or(NoReplacement);
     }
     UNREACHABLE_MSG("Unknown environment query {}", static_cast<u32>(query));
 }
@@ -49,6 +51,11 @@ TranslationReads::Properties TranslationReads::PropertiesOf(const Shader::Enviro
     // Only geometry programs read the passthrough mask, and only theirs is in the disk cache.
     if (env.ShaderStage() == Shader::Stage::Geometry) {
         result.gp_passthrough_mask = env.GpPassthroughMask();
+    }
+    if (env.ShaderStage() == Shader::Stage::Task || env.ShaderStage() == Shader::Stage::Mesh) {
+        result.mesh_registers = env.MeshRegisters();
+        std::memcpy(result.mesh_primitive_header.data(), &env.MeshPrimitiveHeader(),
+                    sizeof(result.mesh_primitive_header));
     }
     result.workgroup_size = env.WorkgroupSize();
     result.stage = env.ShaderStage();
@@ -91,6 +98,8 @@ RecordingEnvironment::RecordingEnvironment(Shader::Environment& inner_) : inner{
     // Shader::Environment's own accessors read these members.
     sph = inner->SPH();
     gp_passthrough_mask = inner->GpPassthroughMask();
+    mesh_registers = inner->MeshRegisters();
+    mesh_primitive_header = inner->MeshPrimitiveHeader();
     stage = inner->ShaderStage();
     start_address = inner->StartAddress();
     is_proprietary_driver = inner->IsProprietaryDriver();
@@ -103,8 +112,25 @@ u64 RecordingEnvironment::ReadInstruction(u32 address) {
     return inner->ReadInstruction(address);
 }
 
+u64 RecordingEnvironment::ProgramAddress() const {
+    return inner->ProgramAddress();
+}
+
+std::optional<u32> RecordingEnvironment::ReadGpuWord(u64 gpu_addr) {
+    const u32 answer{AskAndRecord(TranslationReads::Query::GpuWord, static_cast<u32>(gpu_addr),
+                                  static_cast<u32>(gpu_addr >> 32))};
+    if (answer == TranslationReads::NoReplacement) {
+        return std::nullopt;
+    }
+    return answer;
+}
+
 u32 RecordingEnvironment::TranslateProgramAddress(u32 address) const {
     return inner->TranslateProgramAddress(address);
+}
+
+bool RecordingEnvironment::HasNativeInstructions() const {
+    return inner->HasNativeInstructions();
 }
 
 u32 RecordingEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {

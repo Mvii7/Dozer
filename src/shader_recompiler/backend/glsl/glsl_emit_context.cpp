@@ -7,6 +7,7 @@
 #include "common/div_ceil.h"
 #include "shader_recompiler/backend/bindings.h"
 #include "shader_recompiler/backend/glsl/glsl_emit_context.h"
+#include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/profile.h"
 #include "shader_recompiler/runtime_info.h"
@@ -310,6 +311,9 @@ EmitContext::EmitContext(IR::Program& program, Bindings& bindings, const Profile
             "layout({},max_vertices={})out;in gl_PerVertex{{vec4 gl_Position;}}gl_in[];",
             OutputPrimitive(program.output_topology), program.output_vertices);
         break;
+    case Stage::Task:
+    case Stage::Mesh:
+        throw NotImplementedException("GLSL task and mesh programs");
     case Stage::Fragment:
         stage_name = "fs";
         position_name = "gl_FragCoord";
@@ -633,7 +637,8 @@ std::string EmitContext::DefineGlobalMemoryFunctions() {
     std::string load_func_128{"uvec4 LoadGlobal128(uint64_t addr){"};
     const size_t num_buffers{info.storage_buffers_descriptors.size()};
     for (size_t index = 0; index < num_buffers; ++index) {
-        if (!info.nvn_buffer_used[index]) {
+        if (!info.nvn_buffer_used[index] ||
+            info.storage_buffers_descriptors[index].indirect_offset != ~0U) {
             continue;
         }
         define_body(write_func, index, "{0}[uint(addr-{1})>>2]=data;return;}}");
