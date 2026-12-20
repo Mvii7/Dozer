@@ -514,13 +514,12 @@ std::chrono::microseconds GetNativeDrawWaitBudget() {
     return std::chrono::microseconds{static_cast<s64>(milliseconds * 1000.0)};
 }
 
-// EDEN_NX2_ASYNC_WAIT_ALL=1: draws that are not skippable scene geometry (CanSkipNativeDraw) and
-// compute dispatches skipped for long wait for their pipeline instead of being skipped. Off by
-// default: these waits stall the GPU thread while new pipelines compile (Yoshi and the Mysterious
-// Book and Nintendo Switch Sports Resort wanted them).
+// EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1: draws that CanSkipNativeDraw rejects wait for their pipeline,
+// and compute dispatches skipped for over 2 s wait for theirs, instead of being skipped. Off by
+// default: these waits stall the GPU thread while new pipelines compile.
 bool WaitsForUnskippablePipelines() {
     static const bool enabled = [] {
-        const char* const value = std::getenv("EDEN_NX2_ASYNC_WAIT_ALL");
+        const char* const value = std::getenv("EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE");
         return value != nullptr && value[0] == '1';
     }();
     return enabled;
@@ -1168,8 +1167,9 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
     auto it{graphics_cache.find(graphics_key)};
     if (it == graphics_cache.end()) {
         if (translating_graphics.contains(graphics_key)) {
-            // Its translation is still running on a worker thread. A draw that may build a
-            // texture used later waits for it (see BuildNewGraphicsPipeline).
+            // Its translation is still running on a worker thread. With
+            // EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1 a draw that may build a texture used later waits
+            // for it (see BuildNewGraphicsPipeline).
             if (!WaitsForUnskippablePipelines() || CanSkipNativeDraw()) {
                 return nullptr;
             }
@@ -1249,31 +1249,29 @@ bool PipelineCache::WaitForUnbuiltDispatch(ComputePipeline& pipeline) {
     case NativeDrawWait::Bounded:
         break;
     }
-    // A dispatch skipped for long is a pipeline that is not getting built in time (seen in
-    // Nintendo Switch Sports Resort, a black screen with one dispatch skipped every frame for a
-    // minute): stop skipping it, the dispatch waiting for the build.
+    // With EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1, a dispatch skipped for over 2 s waits for its
+    // pipeline instead of being skipped again. Off by default.
     const auto now{std::chrono::steady_clock::now()};
-    if (WaitsForUnskippablePipelines()) {
-        if (!pipeline.first_skip) {
-            pipeline.first_skip = now;
-        } else if (now - *pipeline.first_skip > std::chrono::seconds{2}) {
-            LOG_WARNING(Render_Vulkan,
-                        "Compute pipeline {:016x} still building after {} ms of skipped dispatches "
-                        "(driver compile {}); waiting for it",
+    const bool watchdog{WaitsForUnskippablePipelines()};
+    if (watchdog && !pipeline.first_skip) {
+        pipeline.first_skip = now;
+    } else if (watchdog && now - *pipeline.first_skip > std::chrono::seconds{2}) {
+        LOG_WARNING(Render_Vulkan,
+                    "Compute pipeline {:016x} still building after {} ms of skipped dispatches "
+                    "(driver compile {}); waiting for it",
+                    pipeline.ShaderHash(),
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - *pipeline.first_skip)
+                        .count(),
+                    pipeline.BuildStarted() ? "running" : "not started, still queued");
+        const auto begin{std::chrono::steady_clock::now()};
+        while (!pipeline.WaitBuilt(std::chrono::seconds{5})) {
+            LOG_WARNING(Render_Vulkan, "Compute pipeline {:016x} still building after {} s more",
                         pipeline.ShaderHash(),
-                        std::chrono::duration_cast<std::chrono::milliseconds>(now - *pipeline.first_skip)
-                            .count(),
-                        pipeline.BuildStarted() ? "running" : "not started, still queued");
-            const auto begin{std::chrono::steady_clock::now()};
-            while (!pipeline.WaitBuilt(std::chrono::seconds{5})) {
-                LOG_WARNING(Render_Vulkan, "Compute pipeline {:016x} still building after {} s more",
-                            pipeline.ShaderHash(),
-                            std::chrono::duration_cast<std::chrono::seconds>(
-                                std::chrono::steady_clock::now() - begin)
-                                .count());
-            }
-            return true;
+                        std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::steady_clock::now() - begin)
+                            .count());
         }
+        return true;
     }
     if (native_draw_wait_left.count() > 0) {
         const auto begin = std::chrono::steady_clock::now();
@@ -1358,8 +1356,8 @@ bool PipelineCache::BuildNewGraphicsPipeline() {
             }
             // Only scene geometry, redrawn every frame, is skipped (CanSkipNativeDraw). Another
             // draw with a depth buffer bound can bake a texture the frame reads later, which left
-            // skipped is garbage (likely Yoshi and the Mysterious Book's passing exploded
-            // geometry): it waits for its pipeline.
+            // skipped may be garbage: with EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1 it waits for its
+            // pipeline.
             if (!WaitsForUnskippablePipelines() || CanSkipNativeDraw()) {
                 return false;
             }
