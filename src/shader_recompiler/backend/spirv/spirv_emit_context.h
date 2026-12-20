@@ -229,6 +229,14 @@ public:
     const RuntimeInfo& runtime_info;
     Stage stage{};
 
+    /// Whether the device runs subgroup operations in this program's host stage: a task or mesh
+    /// program in the compute fallback runs as compute.
+    [[nodiscard]] bool SupportsSubgroups() const {
+        const bool as_compute{(stage == Stage::Task || stage == Stage::Mesh) &&
+                              runtime_info.mesh_as_compute};
+        return profile.SupportsSubgroupStage(as_compute ? Stage::Compute : stage);
+    }
+
     Id void_id{};
     Id U1{};
     Id U8{};
