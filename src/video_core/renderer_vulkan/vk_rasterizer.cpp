@@ -51,6 +51,7 @@
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
+#include "video_core/renderer_vulkan/vk_gpu_ring.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
@@ -905,6 +906,9 @@ RasterizerVulkan::LightLevel RasterizerVulkan::LightFollowable(const GraphicsPip
         refused = Profile::Counter::LightRefusedShape;
     } else if (!LightFeedbackOff()) {
         refused = Profile::Counter::LightRefusedFeedback;
+    } else if (pipeline.HasHandlePrograms()) {
+        // Texture handles read from storage buffers: no constant buffer word shows they changed.
+        refused = Profile::Counter::LightRefusedHandles;
     } else if (texture_cache.RenderTargetsNeedRepeat() || pipeline.ViewsNeedRepeat()) {
         // Also sampled or stored images (an alias written after them is copied in first).
         refused = Profile::Counter::LightRefusedTargets;
@@ -1597,6 +1601,13 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
         if (std::find(skip_list.begin(), skip_list.end(), vs) != skip_list.end()) return;
     }
+    if (GpuWorkRing::Enabled()) [[unlikely]] {
+        const auto& regs = maxwell3d->regs;
+        const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
+        const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
+        GpuWorkRing::Get().Push('D', scheduler.CurrentTick(), vs, ps, regs.rt[0].width,
+                                regs.rt[0].height, static_cast<u32>(regs.rt[0].format));
+    }
     // EDEN_NX2_RT_TRACE: log the first draw to every distinct colour target (debug aid).
     if (static const bool trace = std::getenv("EDEN_NX2_RT_TRACE") != nullptr; trace) {
         thread_local std::set<std::tuple<GPUVAddr, u32, u32, u64, u64>> seen;
@@ -2055,14 +2066,28 @@ void RasterizerVulkan::DispatchCompute() {
         if (kepler_compute->IsNativeMode()) throw Shader::RuntimeError("Native compute resources unavailable");
         return;
     }
+    static const bool sync_dispatch = [] {
+        const char* const value = std::getenv("EDEN_NX2_SYNC_DISPATCH");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (sync_dispatch) {
+        scheduler.Flush();
+    }
     // EDEN_NX2_EARLY_DOWNLOADS: downloads of the pages it writes go right behind it.
     SCOPE_EXIT {
         if (VideoCommon::Nx2AsyncReadback::EarlyDownloads()) {
             buffer_cache.NoteReadBackPoint(true);
         }
+        if (sync_dispatch) {
+            scheduler.Flush();
+        }
     };
 
     const auto& qmd{kepler_compute->launch_description};
+    if (GpuWorkRing::Enabled()) [[unlikely]] {
+        GpuWorkRing::Get().Push('C', scheduler.CurrentTick(), native_key, 0, qmd.grid_dim_x,
+                                qmd.grid_dim_y, qmd.grid_dim_z);
+    }
     // WaterSurfaceCollisionHeightMap publishes a pitch-linear image. Queue it for the next fence
     // instead of idling the GPU (Lichii, no runtime.Finish).
     const auto publish_collision_map = [&] {
@@ -2647,12 +2672,10 @@ void RasterizerVulkan::InnerInvalidation(std::span<const std::pair<DAddr, std::s
         std::scoped_lock lock{buffer_cache.mutex};
         buffer_cache.WriteMemoryRanges(sequences);
     }
-    {
-        for (const auto& [addr, size] : sequences) {
-            query_cache.InvalidateRegion(addr, size);
-            pipeline_cache.InvalidateRegion(addr, size);
-        }
+    for (const auto& [addr, size] : sequences) {
+        query_cache.InvalidateRegion(addr, size);
     }
+    pipeline_cache.InvalidateRegions(sequences);
 }
 
 bool RasterizerVulkan::OnCPUWrite(DAddr addr, u64 size) {
@@ -3900,8 +3923,13 @@ void RasterizerVulkan::UpdateDepthBias(Tegra::Engines::Maxwell3D::Regs& regs) {
         }
     }
 
-    scheduler.Record([constant = units, clamp = regs.depth_bias_clamp,
-                      factor = regs.slope_scale_depth_bias, this](vk::CommandBuffer cmdbuf) {
+    float factor = regs.slope_scale_depth_bias;
+    if (texture_cache.IsRescaling()) {
+        factor *= Settings::values.resolution_info.up_factor;
+    }
+
+    scheduler.Record([constant = units, clamp = regs.depth_bias_clamp, factor,
+                      this](vk::CommandBuffer cmdbuf) {
         if (device.IsExtDepthBiasControlSupported()) {
             static VkDepthBiasRepresentationInfoEXT bias_info{
                 .sType = VK_STRUCTURE_TYPE_DEPTH_BIAS_REPRESENTATION_INFO_EXT,
@@ -5280,6 +5308,10 @@ RasterizerVulkan::LightLevel RasterizerVulkan::FollowableB(const GraphicsPipelin
     }
     if (mb.regs.transform_feedback_enabled != 0) {
         Profile::Add(Profile::Counter::LightRefusedFeedback, 1);
+        return LightLevel::None;
+    }
+    if (pipeline.HasHandlePrograms()) {
+        Profile::Add(Profile::Counter::LightRefusedHandles, 1);
         return LightLevel::None;
     }
     if (pipeline.WritesMemory()) {

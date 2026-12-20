@@ -64,6 +64,12 @@ public:
     /// Stops the mirror, if owner still set it: a newer session may have replaced it.
     void ClearGuestMirror(const void* owner);
 
+    /// Bits of the guest syncpoints 64 * word .. 64 * word + 63 incremented since the last call.
+    /// The page the mirror fills cannot say: it is current before the poll looks at it.
+    u64 TakeMovedGuest(u32 word) {
+        return guest_moved[word].exchange(0, std::memory_order_acq_rel);
+    }
+
     /// Runs func with guest increments held off, so a copy of the guest values it makes can't
     /// overwrite a newer value the mirror wrote.
     template <typename Func>
@@ -110,6 +116,7 @@ private:
     std::mutex guard;
     GuestMirror guest_mirror;           ///< Guarded by `guard`.
     const void* guest_mirror_owner{}; ///< Guarded by `guard`.
+    std::array<std::atomic<u64>, (NUM_MAX_SYNCPOINTS + 63) / 64> guest_moved{};
     std::condition_variable wait_guest_cv;
     std::condition_variable wait_host_cv;
 };

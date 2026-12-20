@@ -123,7 +123,7 @@ using VideoCommon::GraphicsEnvironment;
 
 // The disk cache stores lowered native code, so lowering changes need a new version. Ours count
 // from 1000 + upstream's: 2.5.0's 19 is another file layout and must never be read here.
-constexpr u32 CACHE_VERSION = 1020;
+constexpr u32 CACHE_VERSION = 1025;
 constexpr size_t VULKAN_CACHE_FLUSH_PIPELINES = 128;
 constexpr size_t VULKAN_CACHE_FLUSH_MIN_SECONDS = 30;
 constexpr std::array<char, 8> VULKAN_CACHE_MAGIC_NUMBER{'y', 'u', 'z', 'u', 'v', 'k', 'c', 'h'};
@@ -729,6 +729,16 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
         .max_user_clip_distances = device.GetMaxUserClipDistances()
     };
+    if (device.IsExtMeshShaderSupported()) {
+        const auto& mesh{device.GetMeshShaderProperties()};
+        profile.max_mesh_output_vertices = mesh.maxMeshOutputVertices;
+        profile.max_mesh_output_primitives = mesh.maxMeshOutputPrimitives;
+        profile.max_mesh_shared_memory_size = mesh.maxMeshSharedMemorySize;
+        profile.max_task_payload_size = mesh.maxTaskPayloadSize;
+        // Mesh tasks are emitted as (count, 1, 1).
+        profile.max_mesh_work_group_count =
+            (std::min)(mesh.maxMeshWorkGroupCount[0], mesh.maxMeshWorkGroupTotalCount);
+    }
 
     host_info = Shader::HostTranslateInfo{
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
@@ -1141,14 +1151,28 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
     auto it{graphics_cache.find(graphics_key)};
     if (it == graphics_cache.end()) {
         if (translating_graphics.contains(graphics_key)) {
-            // Its translation is still running on a worker thread.
-            return nullptr;
+            // Its translation is still running on a worker thread. A draw that may build a
+            // texture used later waits for it (see BuildNewGraphicsPipeline).
+            if (CanSkipNativeDraw()) {
+                return nullptr;
+            }
+            const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds{5};
+            while (translating_graphics.contains(graphics_key) &&
+                   std::chrono::steady_clock::now() < give_up) {
+                std::this_thread::sleep_for(std::chrono::microseconds{100});
+                AdoptTranslatedGraphicsPipelines();
+            }
+            it = graphics_cache.find(graphics_key);
+            if (it == graphics_cache.end()) {
+                return nullptr;
+            }
+        } else {
+            ReportNewPipelineKey(graphics_key);
+            if (!BuildNewGraphicsPipeline()) {
+                return nullptr;
+            }
+            it = graphics_cache.find(graphics_key);
         }
-        ReportNewPipelineKey(graphics_key);
-        if (!BuildNewGraphicsPipeline()) {
-            return nullptr;
-        }
-        it = graphics_cache.find(graphics_key);
     }
     auto& pipeline{it->second};
     if (!pipeline) {
@@ -1207,6 +1231,30 @@ bool PipelineCache::WaitForUnbuiltDispatch(ComputePipeline& pipeline) {
         return false;
     case NativeDrawWait::Bounded:
         break;
+    }
+    // A dispatch skipped for long is a pipeline that is not getting built in time (seen in
+    // Nintendo Switch Sports Resort, a black screen with one dispatch skipped every frame for a
+    // minute): stop skipping it, the dispatch waiting for the build.
+    const auto now{std::chrono::steady_clock::now()};
+    if (!pipeline.first_skip) {
+        pipeline.first_skip = now;
+    } else if (now - *pipeline.first_skip > std::chrono::seconds{2}) {
+        LOG_WARNING(Render_Vulkan,
+                    "Compute pipeline {:016x} still building after {} ms of skipped dispatches "
+                    "(driver compile {}); waiting for it",
+                    pipeline.ShaderHash(),
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - *pipeline.first_skip)
+                        .count(),
+                    pipeline.BuildStarted() ? "running" : "not started, still queued");
+        const auto begin{std::chrono::steady_clock::now()};
+        while (!pipeline.WaitBuilt(std::chrono::seconds{5})) {
+            LOG_WARNING(Render_Vulkan, "Compute pipeline {:016x} still building after {} s more",
+                        pipeline.ShaderHash(),
+                        std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::steady_clock::now() - begin)
+                            .count());
+        }
+        return true;
     }
     if (native_draw_wait_left.count() > 0) {
         const auto begin = std::chrono::steady_clock::now();
@@ -1286,7 +1334,21 @@ bool PipelineCache::BuildNewGraphicsPipeline() {
             return true;
         }
         if (std::optional<std::future<void>> done{QueueGraphicsTranslation()}) {
-            return WaitForGraphicsTranslation(*done);
+            if (WaitForGraphicsTranslation(*done)) {
+                return true;
+            }
+            // Only scene geometry, redrawn every frame, is skipped (CanSkipNativeDraw). Another
+            // draw with a depth buffer bound can bake a texture the frame reads later, which left
+            // skipped is garbage (likely Yoshi and the Mysterious Book's passing exploded
+            // geometry): it waits for its pipeline.
+            if (CanSkipNativeDraw()) {
+                return false;
+            }
+            if (done->wait_for(std::chrono::seconds{5}) != std::future_status::ready) {
+                return false;
+            }
+            AdoptTranslatedGraphicsPipelines();
+            return graphics_cache.contains(graphics_key);
         }
     }
     graphics_cache.emplace(graphics_key, CreateGraphicsPipeline());

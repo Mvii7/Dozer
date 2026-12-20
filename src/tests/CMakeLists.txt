@@ -54,9 +54,14 @@ add_executable(tests
     video_core/ampere_returns.cpp
     video_core/nx2_present.cpp
     video_core/ampere_branch_flag.cpp
+    video_core/ampere_register_pressure.cpp
     video_core/ampere_hsetp2.cpp
     video_core/ampere_bindless_texture.cpp
     video_core/ampere_hmma.cpp
+    video_core/ampere_sports_resort.cpp
+    video_core/texture_header_index.cpp
+    video_core/handle_program.cpp
+    video_core/ampere_yoshi.cpp
     video_core/nx2_mode_gov.cpp
     video_core/nx2_mode_pace.cpp
     video_core/nx2_mode_pace21.cpp
