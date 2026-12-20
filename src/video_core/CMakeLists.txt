@@ -129,6 +129,7 @@ add_library(video_core STATIC
     nx2_sync_diag.h
     nx2_hle_render_enable.h
     nx2_hle_direct.h
+    nx2_list_read.h
     nx2_macro_dump.h
     nx2_profile.h
     nx2_resident_grid.h

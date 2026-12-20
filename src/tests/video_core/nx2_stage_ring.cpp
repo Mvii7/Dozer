@@ -22,6 +22,7 @@
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/gpu_command_completion.h"
+#include "video_core/nx2_list_read.h"
 #include "video_core/nx2_resident_grid.h"
 #include "video_core/nx2_stage_ring.h"
 #include "video_core/query_cache/fence_operations.h"
@@ -276,6 +277,64 @@ void Drain(TestPipeline& pipe) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("List capture keeps Vulkan snapshots within one page and 64 words", "[video_core]") {
+    using namespace Tegra::ListRead;
+    CHECK(Select(0xf00, 256, false, true) == Path::Snapshot);
+    CHECK(Select(0xf04, 256, false, true) == Path::Owner);
+    CHECK(Select(0xf04, 256, true, false) == Path::Drain);
+    CHECK(Select(0, 260, false, false) == Path::Drain);
+    CHECK(Select(0, 1024, true, false) == Path::Owner);
+    CHECK(Select(0, 1028, true, false) == Path::Drain);
+    CHECK(Select(0, 319 * 4, false, true) == Path::Owner);
+    CHECK(Select(0, 380 * 4, false, true) == Path::Owner);
+    CHECK(Select(0, 4098 * 4, true, true) == Path::Owner);
+    CHECK(Select(0, 35444 * 4, true, true) == Path::Owner);
+    CHECK(Select(0, 35444 * 4, false, true) == Path::Drain);
+    CHECK(Select(0, 32768, false, true) == Path::Owner);
+    CHECK(Select(0, 32772, false, true) == Path::Drain);
+    CHECK(Select(0, 262144, true, true) == Path::Owner);
+    CHECK(Select(0, 262148, true, true) == Path::Drain);
+    CHECK(Select(0, 0, false, true) == Path::Drain);
+    CHECK(Select(0, 3, true, true) == Path::Drain);
+    CHECK(Select(~u64{3}, 4, true, true) == Path::Drain);
+}
+
+TEST_CASE("List capture checks C hazards on each mapped page", "[video_core]") {
+    std::vector<std::pair<u64, size_t>> visits;
+    const auto held = [&](u64 address, size_t bytes) {
+        visits.emplace_back(address, bytes);
+        return address == 0x2000;
+    };
+    CHECK(Tegra::ListRead::AnyPage(0xffc, 4108, held));
+    const decltype(visits) expected{{0xffc, 4}, {0x1000, 4096}, {0x2000, 8}};
+    CHECK(visits == expected);
+    visits.clear();
+    CHECK_FALSE(Tegra::ListRead::AnyPage(0xffc, 4100, held));
+    CHECK(visits.size() == 2);
+}
+
+TEST_CASE("First list reads stay ordered across suspended channels", "[video_core]") {
+    Tegra::ListRead::FirstReadPages pages;
+    CHECK(pages.NeedsCapture(63, 10));
+    CHECK(pages.NeedsCapture(64, 10));
+    pages.Retire(9);
+    CHECK(pages.NeedsCapture(63, 10));
+    CHECK(pages.NeedsCapture(63, 12));
+    pages.Retire(10);
+    CHECK_FALSE(pages.NeedsCapture(64, 12));
+    CHECK(pages.NeedsCapture(63, 12));
+    pages.Retire(12);
+    CHECK_FALSE(pages.NeedsCapture(63, 15));
+    CHECK(pages.NeedsCapture(65, 15));
+    pages.Reset();
+    pages.Retire(15);
+    CHECK(pages.NeedsCapture(63, 16));
+    CHECK(pages.NeedsCapture(65, 16));
+    CHECK(pages.NeedsCapture(1ULL << 24, 16));
+    pages.Retire(16);
+    CHECK(pages.NeedsCapture(1ULL << 24, 17));
+}
 
 TEST_CASE("GPU wait sources partition scheduler time and reset each frame", "[video_core]") {
     namespace Slow = Common::Nx2SlowFrame;

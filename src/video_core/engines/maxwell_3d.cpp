@@ -61,6 +61,32 @@ constexpr u32 MacroRegistersStart = 0xE00;
 
 namespace {
 
+// Dispatch only after shadow RAM, register bookkeeping and the executable-method check.
+// Lichii's CallMethodFastExecutable also dispatches common draw and CB writes directly.
+enum class MethodAction : u8 { General, StateOnly, Begin, End, Indexed, Data, Bind };
+
+constexpr size_t FirstBind = MAXWELL3D_REG_INDEX(bind_groups[0].raw_config);
+constexpr size_t BindStride = sizeof(Maxwell3D::Regs::BindGroup) / sizeof(u32);
+static_assert(FirstBind + (Maxwell3D::Regs::MaxShaderStage - 1) * BindStride ==
+              MAXWELL3D_REG_INDEX(bind_groups[4].raw_config));
+constexpr auto MethodActions = [] {
+    std::array<MethodAction, MacroRegistersStart> actions{};
+    actions[MAXWELL3D_REG_INDEX(draw.begin)] = MethodAction::Begin;
+    actions[MAXWELL3D_REG_INDEX(draw.end)] = MethodAction::End;
+    actions[MAXWELL3D_REG_INDEX(index_buffer.count)] = MethodAction::Indexed;
+    actions[MAXWELL3D_REG_INDEX(index_buffer.first)] = MethodAction::StateOnly;
+    actions[MAXWELL3D_REG_INDEX(vertex_buffer.first)] = MethodAction::StateOnly;
+    actions[MAXWELL3D_REG_INDEX(vertex_buffer.count)] = MethodAction::StateOnly;
+    actions[MAXWELL3D_REG_INDEX(topology_override)] = MethodAction::StateOnly;
+    for (size_t i = 0; i < Maxwell3D::Regs::NumCBData; ++i) {
+        actions[MAXWELL3D_REG_INDEX(const_buffer.buffer) + i] = MethodAction::Data;
+    }
+    for (size_t i = 0; i < Maxwell3D::Regs::MaxShaderStage; ++i) {
+        actions[FirstBind + i * BindStride] = MethodAction::Bind;
+    }
+    return actions;
+}();
+
 // EDEN_NX2_LIGHT_DRAW=0: every draw is set up in full (vk_rasterizer.cpp). Its changes are still
 // tracked while profiling (EDEN_NX2_GPU_PROFILE), for the "draw changes" counts.
 bool LightTrackingEnabled() {
@@ -885,8 +911,12 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 
     }
 
     ASSERT(method < Regs::NUM_REGS && "Invalid Maxwell3D register, increase the size of the Regs structure");
+    const bool executable = Executable || execution_mask[method];
     if (VideoCommon::Nx2Profile::Enabled()) [[unlikely]] {
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::MethodWrites, 1);
+        if (executable && fast_methods && MethodActions[method] != MethodAction::General) {
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FastMethods, 1);
+        }
         if (regs.reg_array[method] == method_argument) {
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::SameValueWrites, 1);
         }
@@ -901,7 +931,7 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 
     // million 3D register writes a second, ~60% of them same-value, most from macro replays.
     // Methods with side effects (execution_mask: draws, clears, constant buffer data and
     // binds, semaphores, ...) always run. EDEN_NX2_SKIP_SAME=0 turns it off.
-    if (!Executable && !execution_mask[method]) {
+    if (!executable) {
         // ProcessMethodCall (and the draw manager behind it) acts only on executable methods.
         if (!SkipSameValueWrites() || regs.reg_array[method] != argument) {
             ProcessDirtyRegisters(method, argument);
@@ -909,6 +939,25 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 
         return;
     }
     ProcessDirtyRegisters(method, argument);
+    if (fast_methods) {
+        switch (MethodActions[method]) {
+        case MethodAction::StateOnly:
+            return;
+        case MethodAction::Begin:
+            return draw_manager.DrawBegin(*this);
+        case MethodAction::End:
+            return draw_manager.DrawEnd(*this);
+        case MethodAction::Indexed:
+            draw_manager.draw_state.draw_indexed = true;
+            return;
+        case MethodAction::Data:
+            return ProcessCBData(argument);
+        case MethodAction::Bind:
+            return ProcessCBBind((method - FirstBind) / BindStride);
+        case MethodAction::General:
+            break;
+        }
+    }
     ProcessMethodCall(method, argument, method_argument, is_last_call);
 }
 

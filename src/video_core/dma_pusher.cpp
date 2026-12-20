@@ -18,6 +18,7 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/memory.h"
+#include "video_core/nx2_list_read.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_resident_grid.h"
@@ -108,7 +109,7 @@ DmaPusher::DmaPusher(Core::System& system_, MemoryManager& memory_manager_, Cont
 {}
 
 struct DmaPusher::PendingList {
-    boost::container::small_vector<CommandHeader, 64> words;
+    boost::container::small_vector<CommandHeader, ListRead::SnapshotBytes / sizeof(u32)> words;
     VideoCore::RasterizerInterface::ListPoll poll;
     std::atomic<bool> recorded{};
     size_t bytes{};
@@ -146,7 +147,7 @@ bool DmaPusher::CanResume() {
     }
     if (read.poll) {
         ++read.polls;
-        std::array<CommandHeader, 64> candidate{};
+        std::array<CommandHeader, ListRead::SnapshotBytes / sizeof(u32)> candidate{};
         void* output = read.verified ? candidate.data() : read.words.data();
         if (!read.poll(output)) {
             return false;
@@ -184,8 +185,14 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
         return false;
     }
     static const bool park = std::getenv("EDEN_NX2_PARK_SPLIT_METHODS") != nullptr;
-    if (!(grid || params || lists) || !rasterizer || command_resume_offset || !size ||
-        size > (first_read ? 1024U : 256U) || (address & 0xfff) + size > 4096 || !g_nx2_ampere) {
+    if (!(grid || params || lists) || !rasterizer || command_resume_offset || !g_nx2_ampere) {
+        return false;
+    }
+    namespace Stages = VideoCommon::Nx2Stages;
+    static const bool extended = enabled("EDEN_NX2_LIST_EXTENDED", true);
+    const bool direct = extended && Stages::Active() && Stages::Get().direct_ab;
+    const auto path = ListRead::Select(address, size, first_read, direct);
+    if (path == ListRead::Path::Drain) {
         return false;
     }
     auto& split = VideoCommon::GpuSplit::Get();
@@ -193,7 +200,16 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
         return false;
     }
     Read kind = first_read ? Read::FirstList : Read::OtherList;
-    if (source == ListSource::Parameters) {
+    const bool owner = path == ListRead::Path::Owner;
+    if (owner) {
+        kind = first_read ? Read::OwnerFirstList : Read::OwnerList;
+    }
+    // Long macro tails arrive through the command-list check after the parameter guard.
+    // A complete non-incrementing tail goes to the native front in one CallMultiMethod.
+    const bool macro_tail = owner && source == ListSource::Commands && lists &&
+                            dma_state.method_count == size / sizeof(u32) &&
+                            dma_state.non_incrementing && dma_state.method >= MacroRegistersStart;
+    if (source == ListSource::Parameters || macro_tail) {
         if (!params || !split.FrontMacros() || !subchannels[dma_state.subchannel] ||
             subchannel_type[dma_state.subchannel] != Engines::EngineTypes::Maxwell3D ||
             !static_cast<Engines::Maxwell3D*>(subchannels[dma_state.subchannel])
@@ -209,12 +225,12 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
             }
             kind = Read::PartialMaxwell;
         } else {
-            kind = Read::MaxwellParameters;
+            kind = owner ? Read::OwnerMaxwell : Read::MaxwellParameters;
         }
     } else if (dma_state.method_count) {
         // Never replay a partial call or bypass a parameter check for a different engine.
         auto* engine = subchannels[dma_state.subchannel];
-        if (!engine || !split.FrontMacros() || dma_state.method < MacroRegistersStart ||
+        if (owner || !engine || !split.FrontMacros() || dma_state.method < MacroRegistersStart ||
             subchannel_type[dma_state.subchannel] != Engines::EngineTypes::KeplerCompute ||
             dma_state.method_count != size / sizeof(u32) ||
             !static_cast<Engines::KeplerCompute*>(engine)->FrontRunsMacros()) {
@@ -304,12 +320,11 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
     // Capture at the entry's position, before any subsequent channel can overwrite it.
     // Neither the pusher nor a pointer into its command queue is owned by the callback.
     const auto capture = [read, deferred = handed_off_grid, memory = &memory_manager, renderer = rasterizer,
-                          address, size] {
+                          address, size, owner] {
         constexpr auto buffers = VideoCommon::CacheType::BufferCache;
         if (memory->IsMemoryDirty(address, size, buffers)) {
-            // Larger first reads use the owner flush. Both the snapshot and verification
-            // buffers hold at most 64 words.
-            if (size <= 256) {
+            // Never pass a multi-page range or a large entry to the 64-word GPU path.
+            if (!owner) {
                 if (const auto device = memory->GpuToCpuAddress(address)) {
                     read->poll = renderer->SnapshotList(*device, static_cast<u32>(size),
                                                         read->prefetched,
@@ -339,11 +354,14 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
         }
     };
     split.DeferFunction([capture, memory = &memory_manager, address, size] {
-        namespace Stages = VideoCommon::Nx2Stages;
         if (Stages::OnStage(Stages::Stage::B) && Stages::Get().fused && Stages::Get().cut_c) {
             // A clean buffer can still overlap a queued query or texture write on C.
-            const auto device = memory->GpuToCpuAddress(address);
-            if (!device || (Stages::GpuPages().Holds(*device, size) && !Stages::FusedRetired())) {
+            const auto needs_c = [memory](GPUVAddr page, size_t bytes) {
+                const auto device = memory->GpuToCpuAddress(page);
+                return !device ||
+                       (Stages::GpuPages().Holds(*device, bytes) && !Stages::FusedRetired());
+            };
+            if (ListRead::AnyPage(address, size, needs_c)) {
                 Stages::JoinFromB(capture);
                 return;
             }
@@ -1207,7 +1225,8 @@ bool DmaPusher::CheckGpuRead(GPUVAddr address, size_t size, size_t entry_words, 
         Slow::Counter::GpfifoComputeTripleNs, Slow::Counter::GpfifoComputeMacroNs,
         Slow::Counter::GpfifoOtherListNs, Slow::Counter::GpfifoMaxwellNs,
         Slow::Counter::GpfifoInlineNs, Slow::Counter::GpfifoMaxwellNs,
-        Slow::Counter::GpfifoOtherListNs};
+        Slow::Counter::GpfifoOtherListNs, Slow::Counter::GpfifoOtherListNs,
+        Slow::Counter::GpfifoOtherListNs, Slow::Counter::GpfifoMaxwellNs};
     static_assert(slow_counters.size() == static_cast<size_t>(Read::Count));
     Slow::Add(slow_counters[static_cast<size_t>(kind)], end - start);
     return dirty;
@@ -1228,7 +1247,7 @@ void DmaPusher::FlushGpuWrittenCommands(GPUVAddr address, size_t size, u64 entry
         return;
     }
     // A first read still runs after queued producers, even on a previously unseen page.
-    // Only a fresh command list can suspend here. Parameter continuations keep their guard.
+    // Resumed entries keep the synchronous re-read after an acquire.
     if (QueueList(address, size, first_read_drain ? ListSource::FirstRead : ListSource::Commands)) {
         return;
     }

@@ -230,6 +230,9 @@ enum class GpfifoRead : size_t {
     InlineParameters,
     PartialMaxwell,
     FirstList,
+    OwnerList,
+    OwnerFirstList,
+    OwnerMaxwell,
     Count,
 };
 
@@ -607,6 +610,7 @@ enum class Counter : u32 {
                           ///< usage generation unchanged)
     HleDirectCalls,       ///< Macro calls run by their C++ version (EDEN_NX2_HLE_DIRECT=1)
     HleDirectDeclined,    ///< Calls of those macros it left to the JIT (not a case it covers)
+    FastMethods,          ///< Executable 3D writes dispatched directly
     Count,
 };
 
@@ -1066,6 +1070,9 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::PresetsKept), counter(Counter::StreamMarks),
                             counter(Counter::StreamMarksStamped));
     }
+    if (counter(Counter::FastMethods) > 0) {
+        line += fmt::format(" | direct 3D methods {:.0f}", counter(Counter::FastMethods));
+    }
     if (any(Counter::HleDirectCalls, Counter::HleDirectDeclined)) {
         line += fmt::format(" | HLE direct macro calls {:.0f} ({:.0f} left to the JIT)",
                             counter(Counter::HleDirectCalls),
@@ -1182,7 +1189,8 @@ inline void Report(const char* thread_name = "GPU thread") {
     }
     constexpr std::array<const char*, static_cast<size_t>(GpfifoRead::Count)> read_names{
         "compute 0xe74 triple", "other compute macro", "other list", "Maxwell parameters",
-        "inline parameters", "partial Maxwell 0xe59", "first list"};
+        "inline parameters", "partial Maxwell 0xe59", "first list",
+        "owner list", "owner first list", "owner Maxwell parameters"};
     for (size_t i = 0; i < data.gpfifo.size(); ++i) {
         const auto& pending = data.async_lists[i];
         if (pending.completed) {

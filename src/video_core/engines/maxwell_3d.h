@@ -3183,6 +3183,8 @@ public:
     void SetNativeTuringMacroMode(bool enabled) {
         GetNativeMacroEngine().native_turing = enabled;
         upload_state.SetNativePartialTransfers(enabled);
+        const char* fast = std::getenv("EDEN_NX2_AB_FAST_METHODS");
+        fast_methods = enabled && (!fast || *fast != '0');
     }
     void SetNativeMacroContext(std::shared_ptr<NativeMacroContext> context) {
         native_macro_context = std::move(context);
@@ -3526,6 +3528,7 @@ private:
         u32 pending;
     };
     std::array<RecentWrite, 48> recent_writes{};
+    bool fast_methods{};
     size_t recent_write_index = 0;
     const bool record_write_history{
 #ifdef NDEBUG
