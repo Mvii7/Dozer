@@ -2890,10 +2890,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
         }
     }
 
-    const bool is_mesh{std::ranges::any_of(stage_infos, [](const Shader::Info& info) {
-        return info.is_task || info.is_mesh;
-    })};
-    if (is_mesh || mesh_emulation) {
+    if (HasFixedTopology()) {
         // Native mesh pipelines have no vertex input, input assembly or tessellation state.
         // Emulated ones keep a fixed list topology, so the guest's dynamic topology must not
         // replace it.
