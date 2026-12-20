@@ -17,6 +17,7 @@
 
 #include "common/alignment.h"
 #include "common/common_types.h"
+#include "video_core/nx2_ab_experiments.h"
 #include "video_core/buffer_cache/word_manager.h"
 
 namespace VideoCommon {
@@ -34,8 +35,7 @@ class MemoryTrackerBase {
 
 public:
     static bool FineWritesEnabled() {
-        const char* flag = std::getenv("EDEN_NX2_AB_TRACKED_RANGES");
-        return flag && flag[0] == '1';
+        return AbExperiments::Enabled(AbExperiments::Bindings, "EDEN_NX2_AB_TRACKED_RANGES");
     }
 
     MemoryTrackerBase(DeviceTracker& device_tracker_, bool fine = FineWritesEnabled())

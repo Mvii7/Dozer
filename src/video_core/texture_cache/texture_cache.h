@@ -415,7 +415,7 @@ void TextureCache<P>::ApplyThresholdOverrides(bool log) {
 }
 
 template <class P>
-void TextureCache<P>::TickFrame() {
+void TextureCache<P>::TickFrame(RetiredTextures* retired) {
     if (Nx2Stages::GpuPages().Live()) [[unlikely]] {
         // Between cache operations: the page summary's queued clean-ups are made.
         Nx2Stages::GpuPages().Settle();
@@ -578,9 +578,20 @@ void TextureCache<P>::TickFrame() {
     }
     {
         Nx2Profile::Scope timer{Nx2Profile::Zone::TextureDestroy};
-        sentenced_images.Tick();
-        sentenced_framebuffers.Tick();
-        sentenced_image_view.Tick();
+        if (retired) {
+            sentenced_images.TakeExpired(retired->images);
+            sentenced_framebuffers.TakeExpired(retired->framebuffers);
+            sentenced_image_view.TakeExpired(retired->views);
+            if constexpr (requires(Image& image) { image.DetachResolveShadows(); }) {
+                for (auto& image : retired->images) {
+                    image.DetachResolveShadows();
+                }
+            }
+        } else {
+            sentenced_images.Tick();
+            sentenced_framebuffers.Tick();
+            sentenced_image_view.Tick();
+        }
     }
     {
         Nx2Profile::Scope timer{Nx2Profile::Zone::TextureDecode};

@@ -1148,6 +1148,10 @@ FN_MAX_LIMIT_LIST
         return nx2_reflex;
     }
 
+    bool UnlockCacheDestruction() const noexcept {
+        return unlock_cache_destruction;
+    }
+
     bool IsMoltenVK() const noexcept {
         return properties.driver.driverID == VK_DRIVER_ID_MOLTENVK;
     }
@@ -1270,6 +1274,7 @@ private:
     VkPhysicalDeviceProperties2 properties2{};
 
     // Misc features
+    bool unlock_cache_destruction{};
     bool is_optimal_astc_supported{};          ///< Support for all guest ASTC formats.
     bool is_blit_depth24_stencil8_supported{}; ///< Support for blitting from and to D24S8.
     bool is_blit_depth32_stencil8_supported{}; ///< Support for blitting from and to D32S8.

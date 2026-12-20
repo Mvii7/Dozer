@@ -23,6 +23,7 @@
 
 #include <fmt/format.h>
 
+#include "video_core/nx2_ab_experiments.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
 #include "common/assert.h"
@@ -53,6 +54,7 @@
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
+#include "video_core/renderer_vulkan/dynamic_enables.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
@@ -459,6 +461,16 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
     // the rest C's (Role::Record, the default).
     const VideoCommon::Nx2Stages::Config& stages = VideoCommon::Nx2Stages::Get();
     unified_caches = stages.Unified();
+    if (VideoCommon::Nx2Profile::Enabled()) {
+        const auto requested = [](const char* name) {
+            return VideoCommon::AbExperiments::Enabled(VideoCommon::AbExperiments::Frame, name);
+        };
+        LOG_INFO(HW_GPU, "AB experiments requested: query pages {}, texture writes {}, "
+                         "unlock destroy {}, dynamic batch {}, unified caches {}",
+                 requested("EDEN_NX2_AB_QUERY_PAGES"), requested("EDEN_NX2_AB_TEXTURE_WRITES"),
+                 device.UnlockCacheDestruction(), requested("EDEN_NX2_AB_DYNAMIC_BATCH"),
+                 unified_caches);
+    }
     split_draws = stages.mode != 0 && stages.mode != 3 && stages.cut_c;
     if (split_draws) {
         buffer_cache.SetStageRole(VideoCommon::Nx2Stages::Role::Memory);
@@ -3065,8 +3077,23 @@ void RasterizerVulkan::InnerInvalidation(std::span<const std::pair<DAddr, std::s
         }
     };
     {
-        std::scoped_lock lock{texture_cache.mutex};
+        static const bool filter = VideoCommon::AbExperiments::Enabled(
+            VideoCommon::AbExperiments::Frame, "EDEN_NX2_AB_TEXTURE_WRITES");
+        std::unique_lock lock{texture_cache.mutex, std::defer_lock};
+        if (!filter) {
+            lock.lock();
+        }
         for (const auto& [addr, size] : sequences) {
+            if (filter && size && !MayHoldImages(addr, size)) {
+                Profile::Add(Profile::Counter::TextureWriteSkips, 1);
+                if (diagnose) {
+                    note_range(addr, size, false);
+                }
+                continue;
+            }
+            if (!lock.owns_lock()) {
+                lock.lock();
+            }
             const u64 image_hits = diagnose ? texture_cache.WriteHits() : 0;
             texture_cache.WriteMemory(addr, size);
             if (diagnose) {
@@ -3471,16 +3498,29 @@ void RasterizerVulkan::TickFrame() {
         Profile::Scope timer{Profile::Zone::FrameStaging};
         staging_pool.TickFrame();
     }
+    const bool detach = device.UnlockCacheDestruction() && unified_caches &&
+                        !split_draws && !buffer_cache_runtime.Staged();
     {
+        TextureCache::RetiredTextures retired;
         std::unique_lock lock{texture_cache.mutex, std::defer_lock};
         {
             Profile::Scope timer{Profile::Zone::TextureLock};
             lock.lock();
         }
         Profile::Scope timer{Profile::Zone::TextureTick};
-        texture_cache.TickFrame();
+        texture_cache.TickFrame(detach ? &retired : nullptr);
+        if (detach) {
+            lock.unlock();
+            Profile::Scope destroy{Profile::Zone::TextureDestroy};
+            Profile::Add(Profile::Counter::DetachedTextures,
+                         retired.framebuffers.size() + retired.views.size() + retired.images.size());
+            retired.framebuffers.clear();
+            retired.views.clear();
+            retired.images.clear();
+        }
     }
     {
+        BufferCache::RetiredBuffers retired;
         CheckBufferLockOffB("RasterizerVulkan::TickFrame");
         std::unique_lock lock{buffer_cache.mutex, std::defer_lock};
         {
@@ -3488,7 +3528,13 @@ void RasterizerVulkan::TickFrame() {
             lock.lock();
         }
         Profile::Scope timer{Profile::Zone::BufferTick};
-        buffer_cache.TickFrame();
+        buffer_cache.TickFrame(detach ? &retired : nullptr);
+        if (detach) {
+            lock.unlock();
+            Profile::Scope destroy{Profile::Zone::BufferDestroy};
+            Profile::Add(Profile::Counter::DetachedBuffers, retired.size());
+            retired.clear();
+        }
     }
     if (Common::Nx2Reactive::StatsEnabled()) [[unlikely]] {
         ReportReactiveStats();
@@ -4011,7 +4057,43 @@ void RasterizerVulkan::UpdateDynamicStates() {
         if (flags[Dirty::StencilOp]) {
             UpdateStencilOp(regs);
         }
-        if (state_tracker.TouchStateEnable()) {
+        static const bool batch_enables = VideoCommon::AbExperiments::Enabled(
+            VideoCommon::AbExperiments::Frame, "EDEN_NX2_AB_DYNAMIC_BATCH");
+        const bool update_enables = state_tracker.TouchStateEnable();
+        bool topology_recorded = false;
+        if (update_enables && batch_enables && VideoCommon::Nx2Stages::OnDirectAB()) {
+            using Packet = DynamicEnables<VkPrimitiveTopology>;
+            Packet packet;
+            if (flags[Dirty::DepthBoundsEnable] && state_tracker.TouchDepthBoundsTestEnable()) {
+                bool enable = regs.depth_bounds_enable;
+                if (enable && !device.IsDepthBoundsSupported()) {
+                    LOG_WARNING(Render_Vulkan, "Depth bounds is enabled but not supported");
+                    enable = false;
+                }
+                packet.Set(Packet::Bounds, enable);
+            }
+            if (flags[Dirty::DepthTestEnable] && state_tracker.TouchDepthTestEnable()) {
+                packet.Set(Packet::Test, regs.depth_test_enable);
+            }
+            if (flags[Dirty::DepthWriteEnable] && state_tracker.TouchDepthWriteEnable()) {
+                packet.Set(Packet::Write, regs.depth_write_enabled);
+            }
+            if (flags[Dirty::StencilTestEnable] && state_tracker.TouchStencilTestEnable()) {
+                packet.Set(Packet::Stencil, regs.stencil_enable);
+            }
+            if (topology_changed) {
+                packet.topology = MaxwellToVK::PrimitiveTopology(device, topology);
+                packet.Set(Packet::Topology, true);
+                topology_recorded = true;
+            }
+            if (packet.changed) {
+                VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::DynamicRecordsSaved,
+                                             std::popcount(packet.changed) - 1);
+                scheduler.Record([packet](vk::CommandBuffer cmdbuf) {
+                    packet.Apply(cmdbuf);
+                });
+            }
+        } else if (update_enables) {
             if (flags[Dirty::DepthBoundsEnable]) {
                 UpdateDepthBoundsTestEnable(regs);
             }
@@ -4025,7 +4107,7 @@ void RasterizerVulkan::UpdateDynamicStates() {
                 UpdateStencilTestEnable(regs);
             }
         }
-        if (topology_changed) {
+        if (topology_changed && !topology_recorded) {
             scheduler.Record([topology_vk = MaxwellToVK::PrimitiveTopology(device, topology)](
                                  vk::CommandBuffer cmdbuf) {
                 cmdbuf.SetPrimitiveTopologyEXT(topology_vk);

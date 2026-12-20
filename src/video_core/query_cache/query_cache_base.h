@@ -20,6 +20,8 @@
 #include "common/common_types.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
+#include "video_core/nx2_profile.h"
+#include "video_core/page_filter.h"
 #include "video_core/query_cache/query_base.h"
 #include "video_core/query_cache/types.h"
 
@@ -159,6 +161,13 @@ protected:
                  highest_query_page.load(std::memory_order_acquire))) {
             return;
         }
+        // Query starts are indexed by device page. Leave large and empty ranges
+        // to the original walker and only use a negative result to bypass its lock.
+        if (query_pages && size && size <= 256 * 1024 && addr_end > addr_begin &&
+            !query_pages->Any(addr_begin, size)) {
+            Nx2Profile::Add(Nx2Profile::Counter::QueryPageSkips, 1);
+            return;
+        }
         std::scoped_lock lock(cache_mutex);
         for (u64 page = addr_begin >> Core::DEVICE_PAGEBITS; page <= page_end; ++page) {
             const u64 page_start = page << Core::DEVICE_PAGEBITS;
@@ -203,6 +212,7 @@ protected:
 
     ::Common::unordered_map<u64, ::Common::unordered_map<u32, QueryLocation>> cached_queries;
     std::mutex cache_mutex;
+    std::optional<PageFilter> query_pages;
     /// Lowest and highest page ever added to cached_queries (never shrink; written under
     /// cache_mutex, read without it by IterateCache).
     std::atomic<u64> lowest_query_page{~u64{}};

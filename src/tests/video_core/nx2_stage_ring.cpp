@@ -24,7 +24,11 @@
 #include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/engines/engine_interface.h"
+#include "video_core/delayed_destruction_ring.h"
 #include "video_core/gpu_command_completion.h"
+#include "video_core/nx2_ab_experiments.h"
+#include "video_core/page_filter.h"
+#include "video_core/renderer_vulkan/dynamic_enables.h"
 #include "video_core/nx2_list_read.h"
 #include "video_core/nx2_resident_grid.h"
 #include "video_core/nx2_stage_ring.h"
@@ -513,6 +517,75 @@ TEST_CASE("Tracked writes stamp both sides of a slice boundary", "[video_core]")
     CHECK_FALSE(writes.Clean(0, region - 1, 5));
     CHECK(writes.Clean(0, region - slice - 1, 5));
     CHECK(writes.Clean(0, region - 1, 6));
+}
+
+TEST_CASE("AB experiment groups allow individual overrides", "[video_core]") {
+    using namespace VideoCommon::AbExperiments;
+    CHECK_FALSE(Select(Bindings, nullptr, nullptr));
+    CHECK(Select(Bindings, nullptr, "1"));
+    CHECK_FALSE(Select(Frame, nullptr, "1"));
+    CHECK_FALSE(Select(Bindings, nullptr, "2"));
+    CHECK(Select(Frame, nullptr, "2"));
+    CHECK(Select(Bindings, nullptr, "3"));
+    CHECK(Select(Frame, nullptr, "3"));
+    CHECK_FALSE(Select(Frame, "0", "3"));
+    CHECK(Select(Bindings, "1", "2"));
+    CHECK_FALSE(Select(Frame, nullptr, "30"));
+}
+
+TEST_CASE("Detached destruction retains ownership through the original expiry tick", "[video_core]") {
+    VideoCommon::DelayedDestructionRing<std::shared_ptr<int>, 3> ring;
+    auto first = std::make_shared<int>(1);
+    std::weak_ptr<int> weak = first;
+    ring.Push(std::move(first));
+    std::vector<std::shared_ptr<int>> expired;
+    ring.TakeExpired(expired);
+    CHECK(expired.empty());
+    ring.Tick();
+    CHECK_FALSE(weak.expired());
+    ring.TakeExpired(expired);
+    REQUIRE(expired.size() == 1);
+    CHECK_FALSE(weak.expired());
+    expired.clear();
+    CHECK(weak.expired());
+}
+
+TEST_CASE("Query page negatives preserve overlapping and out-of-domain ranges", "[video_core]") {
+    VideoCommon::PageFilter pages;
+    pages.Mark(0x3fffe, 4);
+    CHECK(pages.Any(0x3ffff, 1));
+    CHECK(pages.Any(0x40000, 1));
+    CHECK_FALSE(pages.Any(0x41000, 4096));
+    CHECK(pages.Any(1ULL << 36, 4));
+}
+
+TEST_CASE("Dynamic batches preserve enable values and command order", "[video_core]") {
+    using Packet = Vulkan::DynamicEnables<u32>;
+    struct Commands {
+        std::vector<u32> values;
+        void SetDepthBoundsTestEnableEXT(bool on) { values.push_back(on ? 1 : 0); }
+        void SetDepthTestEnableEXT(bool on) { values.push_back(on ? 3 : 2); }
+        void SetDepthWriteEnableEXT(bool on) { values.push_back(on ? 5 : 4); }
+        void SetStencilTestEnableEXT(bool on) { values.push_back(on ? 7 : 6); }
+        void SetPrimitiveTopologyEXT(u32 topology) { values.push_back(topology); }
+    };
+    for (u32 mask = 0; mask < 32; ++mask) {
+        for (u32 values = 0; values < 16; ++values) {
+            Packet packet;
+            Commands commands;
+            std::vector<u32> expected;
+            for (u32 i = 0; i < 5; ++i) {
+                if (mask & (1U << i)) {
+                    const u32 value = (values >> i) & 1U;
+                    packet.Set(static_cast<Packet::Bit>(1U << i), value != 0);
+                    expected.push_back(i == 4 ? 13U : 2 * i + value);
+                }
+            }
+            packet.topology = 13;
+            packet.Apply(commands);
+            CHECK(commands.values == expected);
+        }
+    }
 }
 
 TEST_CASE("Vertex stream scans follow invalidations across flag words", "[video_core]") {

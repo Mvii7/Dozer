@@ -249,7 +249,12 @@ public:
     explicit TextureCache(Runtime&, Tegra::MaxwellDeviceMemoryManager&);
 
     /// Notify the cache that a new frame has been queued
-    void TickFrame();
+    struct RetiredTextures {
+        std::vector<Image> images;
+        std::vector<ImageView> views;
+        std::vector<Framebuffer> framebuffers;
+    };
+    void TickFrame(RetiredTextures* retired = nullptr);
 
     /// Return a constant reference to the given image view id
     [[nodiscard]] const ImageView& GetImageView(ImageViewId id) const noexcept;

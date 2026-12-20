@@ -364,6 +364,7 @@ public:
     explicit Image(const VideoCommon::NullImageParams&);
 
     ~Image();
+    void DetachResolveShadows();
 
     Image(const Image&) = delete;
     Image& operator=(const Image&) = delete;

@@ -2404,6 +2404,10 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
 Image::Image(const VideoCommon::NullImageParams& params) : VideoCommon::ImageBase{params} {}
 
 Image::~Image() {
+    DetachResolveShadows();
+}
+
+void Image::DetachResolveShadows() {
     if (ENABLE_MSAA_RESOLVE_CONSUME && runtime != nullptr) {
         if (original_image) {
             runtime->EraseResolveShadow(*original_image);
@@ -2412,6 +2416,7 @@ Image::~Image() {
             runtime->EraseResolveShadow(*scaled_image);
         }
     }
+    runtime = nullptr;
 }
 
 void Image::AllocateComputeUnswizzleBuffer(u32 max_slices) {

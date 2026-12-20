@@ -133,6 +133,7 @@ add_library(video_core STATIC
     nx2_hle_direct.h
     nx2_list_read.h
     nx2_macro_dump.h
+    nx2_ab_experiments.h
     nx2_profile.h
     nx2_resident_grid.h
     nx2_read_budget.h
@@ -237,6 +238,7 @@ add_library(video_core STATIC
     renderer_vulkan/vk_rasterizer.h
     renderer_vulkan/rescaling_mask.h
     renderer_vulkan/stage_image_layout.h
+    renderer_vulkan/dynamic_enables.h
     renderer_vulkan/vertex_input_key.h
     renderer_vulkan/vk_render_pass_cache.cpp
     renderer_vulkan/vk_render_pass_cache.h

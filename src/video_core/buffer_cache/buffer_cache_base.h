@@ -374,7 +374,8 @@ public:
 
     ~BufferCache();
 
-    void TickFrame();
+    using RetiredBuffers = std::vector<Buffer>;
+    void TickFrame(RetiredBuffers* retired = nullptr);
 
     bool BindMultiRangeStorage(const Binding& binding, bool is_written,
                                std::span<const MultiRangeSegment> pool);

@@ -18,6 +18,7 @@
 #include "common/nx2_sync_serial.h"
 #include "common/range_sets.inc"
 #include "shader_recompiler/shader_info.h"
+#include "video_core/nx2_ab_experiments.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/buffer_cache/word_manager.h"
 #include "video_core/guest_memory.h"
@@ -46,8 +47,7 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     const char* ids = std::getenv("EDEN_NX2_AB_BUFFER_ID");
     reuse_compute_ids = !ids || *ids != '0';
     const auto experiment = [](const char* name) {
-        const char* value = std::getenv(name);
-        return value && *value == '1';
+        return AbExperiments::Enabled(AbExperiments::Bindings, name);
     };
     reuse_graphics_reads = experiment("EDEN_NX2_AB_GRAPHICS_READ");
     reuse_graphics_ids = experiment("EDEN_NX2_AB_GRAPHICS_ID");
@@ -132,7 +132,7 @@ void BufferCache<P>::RunGarbageCollector(bool aggressive_gc) {
 }
 
 template <class P>
-void BufferCache<P>::TickFrame() {
+void BufferCache<P>::TickFrame(RetiredBuffers* retired) {
     fence_accurate = Settings::IsGPUFenceBehaviorAccurate();
     // Homebrew console apps don't create or bind any channels, so this will be nullptr.
     if (!channel_state) {
@@ -217,7 +217,11 @@ void BufferCache<P>::TickFrame() {
     ++frame_tick;
     {
         Nx2Profile::Scope timer{Nx2Profile::Zone::BufferDestroy};
-        delayed_destruction_ring.Tick();
+        if (retired) {
+            delayed_destruction_ring.TakeExpired(*retired);
+        } else {
+            delayed_destruction_ring.Tick();
+        }
     }
 
     for (auto& buffer : async_buffers_death_ring) {

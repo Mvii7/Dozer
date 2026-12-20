@@ -666,6 +666,11 @@ enum class Counter : u32 {
     GraphicsIdHits,
     MaskedVertexUpdates,
     UniformAddressHits,
+    QueryPageSkips,
+    TextureWriteSkips,
+    DetachedTextures,
+    DetachedBuffers,
+    DynamicRecordsSaved,
     Count,
 };
 
@@ -899,6 +904,15 @@ inline void Report(const char* thread_name = "GPU thread") {
                            rate(static_cast<size_t>(Counter::DrawChangeIndirect) + index));
     };
     const auto counter = [&](Counter c) { return rate(static_cast<size_t>(c)); };
+    if (counter(Counter::QueryPageSkips) || counter(Counter::TextureWriteSkips) ||
+        counter(Counter::DetachedTextures) || counter(Counter::DetachedBuffers) ||
+        counter(Counter::DynamicRecordsSaved)) {
+        line += fmt::format(" | query lock skips {:.0f}/s, texture writes skipped {:.0f}/s, "
+                            "unlocked texture/buffer releases {:.0f}/{:.0f}/s, dynamic records "
+                            "saved {:.0f}/s", counter(Counter::QueryPageSkips),
+                            counter(Counter::TextureWriteSkips), counter(Counter::DetachedTextures),
+                            counter(Counter::DetachedBuffers), counter(Counter::DynamicRecordsSaved));
+    }
     if (counter(Counter::GraphicsReadHits) || counter(Counter::GraphicsIdHits) ||
         counter(Counter::MaskedVertexUpdates) || counter(Counter::UniformAddressHits)) {
         line += fmt::format(" | graphics read reuse {:.0f}/s, ID reuse {:.0f}/s, masked vertex "
