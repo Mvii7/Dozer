@@ -6,12 +6,15 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bitset>
 #include <memory>
 #include <optional>
 #include <vector>
 #include <queue>
+#include <string>
 
+#include "common/logging.h"
 #include "common/settings.h"
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
@@ -354,6 +357,22 @@ void TightenOutputVertices(IR::Program& program) {
         program.output_vertices = (std::min)(program.output_vertices, num_emits);
     }
 }
+
+// Storage buffers whose address is read from a table, bound by the buffer cache at each draw.
+void ReportTableStorageBuffers(Environment& env, const IR::Program& program) {
+    static std::atomic<u32> reports{};
+    std::string tables;
+    for (const auto& desc : program.info.storage_buffers_descriptors) {
+        if (desc.indirect_offset != ~0U) {
+            tables += fmt::format(" c{}[{:#x}]+{:#x}", desc.cbuf_index, desc.cbuf_offset,
+                                  desc.indirect_offset);
+        }
+    }
+    if (!tables.empty() && reports.fetch_add(1, std::memory_order_relaxed) < 128) {
+        LOG_WARNING(Shader, "nx2 storage: shader {:#x} binds storage buffers through tables:{}",
+                    env.ProgramAddress(), tables);
+    }
+}
 } // Anonymous namespace
 
 IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Block>& block_pool,
@@ -455,6 +474,7 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     Optimization::BlitConstantsPass(env, program);
 
     Optimization::GlobalMemoryToStorageBufferPass(program, normalized_host_info);
+    ReportTableStorageBuffers(env, program);
     Optimization::GeometryCompactionPass(program, normalized_host_info);
     Optimization::TexturePass(env, program, normalized_host_info);
 
