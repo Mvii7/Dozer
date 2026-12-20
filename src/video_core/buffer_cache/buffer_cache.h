@@ -929,21 +929,19 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                 ++written_state_epoch;
             }
             for (const auto& [start, end] : landed) {
-                if (download.early) {
-                    stage_predictions.Landed(start);
-                }
                 gpu_modified_ranges.Subtract(start, end - start);
                 if (download.early && AsyncReadback::Verify()) [[unlikely]] {
                     early_landed_ranges.Add(start, end - start);
                 }
-                const DAddr page_end = Common::AlignUp(end, Core::DEVICE_PAGESIZE);
-                for (DAddr page = Common::AlignDown(start, Core::DEVICE_PAGESIZE); page < page_end;
-                     page += Core::DEVICE_PAGESIZE) {
-                    if (!gpu_modified_ranges.Intersects(page, Core::DEVICE_PAGESIZE)) {
-                        memory_tracker.ForEachDownloadRange(page, Core::DEVICE_PAGESIZE, true,
-                                                            [](u64, u64) {});
+                static_assert(StageReadPredictions::PageSize == Core::DEVICE_PAGESIZE);
+                stage_predictions.FinishPages(start, end, download.early, [&](DAddr page) {
+                    if (gpu_modified_ranges.Intersects(page, Core::DEVICE_PAGESIZE)) {
+                        return false;
                     }
-                }
+                    memory_tracker.ForEachDownloadRange(page, Core::DEVICE_PAGESIZE, true,
+                                                        [](u64, u64) {});
+                    return true;
+                });
             }
             // A newer GPU write may already have its own download in flight. Retire
             // only coverage that survived both GPU writes and guest overwrites.

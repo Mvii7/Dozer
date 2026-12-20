@@ -3662,6 +3662,50 @@ TEST_CASE("Shared read predictions stay bounded when dedicated submissions are e
     REQUIRE(table.Due());
 }
 
+TEST_CASE("Merged early downloads credit every clean page and respect the exclusive end") {
+    using Table = VideoCommon::StageReadPredictions;
+    constexpr DAddr bytes = Table::PageSize;
+    Table table;
+    table.Configure(true, true);
+    for (DAddr page = bytes; page <= 4 * bytes; page += bytes) {
+        table.Read(page, true, false);
+        table.Write(page, 4, true);
+        table.Read(page, true, false);
+        table.Write(page, 4, true);
+    }
+    table.Drain([&](DAddr page) { table.Sent(page); });
+    std::vector<DAddr> visited;
+    table.FinishPages(bytes + 8, 4 * bytes, true, [&](DAddr page) {
+        visited.push_back(page);
+        return page != 2 * bytes;
+    });
+    const std::vector<DAddr> expected{bytes, 2 * bytes, 3 * bytes};
+    REQUIRE(visited == expected);
+    REQUIRE(table.Read(bytes, false, false) == Table::Result::Ready);
+    REQUIRE(table.Read(2 * bytes, true, false) == Table::Result::Miss);
+    REQUIRE(table.Read(3 * bytes, false, false) == Table::Result::Ready);
+    REQUIRE(table.Read(4 * bytes, false, false) == Table::Result::Miss);
+}
+
+TEST_CASE("Demand landings still retire pages without crediting speculative reads") {
+    VideoCommon::StageReadPredictions table;
+    constexpr DAddr page = VideoCommon::StageReadPredictions::PageSize;
+    table.Read(page, true, false);
+    table.Write(page, 4, true);
+    table.Read(page, true, false);
+    table.Write(page, 4, true);
+    table.Drain([&](DAddr addr) { table.Sent(addr); });
+    u32 visits{};
+    const auto finish = [&](DAddr) {
+        ++visits;
+        return true;
+    };
+    table.FinishPages(page, page, true, finish);
+    table.FinishPages(page, page + 1, false, finish);
+    REQUIRE(visits == 1);
+    REQUIRE(table.Read(page, false, false) == VideoCommon::StageReadPredictions::Result::Miss);
+}
+
 TEST_CASE("Adaptive read budgets grow only with feedback and shrink when idle") {
     using Table = VideoCommon::StageReadPredictions;
     Table table;

@@ -262,6 +262,22 @@ public:
         }
     }
 
+    // Adjacent copies can land as one interval. Only give a prediction
+    // credit once the entire page has no outstanding GPU modifications.
+    template <typename FinishPage>
+    void FinishPages(DAddr begin, DAddr end, bool early, FinishPage finish_page) {
+        if (begin >= end) {
+            return;
+        }
+        const DAddr last = (end - 1) / PageSize;
+        for (DAddr index = begin / PageSize; index <= last; ++index) {
+            const DAddr page = index * PageSize;
+            if (finish_page(page) && early) {
+                Landed(page);
+            }
+        }
+    }
+
     void Tick() {
         // Learn over multiple frames because readers can arrive after Tick.
         if (adaptive) {
