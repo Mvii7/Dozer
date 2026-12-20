@@ -73,6 +73,42 @@ public:
         return mapping_epoch.load(std::memory_order_acquire);
     }
 
+    /// Synchronizes CPU-side pushbuffer snapshots with deferred GPU-thread Map/Unmap/SMMU calls.
+    [[nodiscard]] std::mutex& MapMutex() const noexcept {
+        return map_mutex;
+    }
+    void BeginPendingMap(GPUVAddr start, u64 size) {
+        if (size == 0) {
+            return;
+        }
+        std::scoped_lock lock{map_mutex};
+        pending_map_ranges.emplace_back(start, start + size);
+    }
+    void EndPendingMapLocked(GPUVAddr start, u64 size) {
+        if (size == 0) {
+            return;
+        }
+        const std::pair<GPUVAddr, GPUVAddr> target{start, start + size};
+        for (auto it = pending_map_ranges.begin(); it != pending_map_ranges.end(); ++it) {
+            if (*it == target) {
+                pending_map_ranges.erase(it);
+                return;
+            }
+        }
+    }
+    [[nodiscard]] bool OverlapsPendingMapLocked(GPUVAddr start, u64 size) const noexcept {
+        if (size == 0 || pending_map_ranges.empty()) {
+            return false;
+        }
+        const GPUVAddr end = start + size;
+        for (const auto& [range_start, range_end] : pending_map_ranges) {
+            if (range_start < end && start < range_end) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr) const;
 
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr, std::size_t size) const;
@@ -279,6 +315,8 @@ private:
 
     std::atomic<GPUVAddr> native_syncpoint_shim{};
     std::atomic<u64> mapping_epoch{};
+    mutable std::mutex map_mutex;
+    std::vector<std::pair<GPUVAddr, GPUVAddr>> pending_map_ranges;
     Core::System& system;
     MaxwellDeviceMemoryManager& memory;
 
