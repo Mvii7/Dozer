@@ -403,8 +403,9 @@ public:
     /// waiting for the host GPU. Returns where the read's bytes are (the tick to wait for and the
     /// newest download the read lands), nothing once guest memory is up to date there. The bytes
     /// stay GPU-modified until FinishReadDownloads writes them.
+    template <typename Eligible>
     std::optional<VideoCore::ReadPoint> DownloadMemoryForRead(DAddr device_addr, u64 size,
-                                                             bool staged_submit = false);
+                                                             bool staged_submit, Eligible eligible);
 
     /// Waits for a tick DownloadMemoryForRead returned, on any thread without the lock.
     void WaitForReadDownload(u64 tick) {
@@ -492,11 +493,11 @@ public:
 
     // The fused recording owner calls this under the buffer lock at a joined dispatch.
     template <typename Eligible>
-    [[nodiscard]] bool RecordStageReads(Eligible eligible) {
+    [[nodiscard]] bool RecordStageReads(Eligible eligible, bool piggyback = false) {
         namespace Rx = VideoCommon::Nx2AsyncReadback;
         constexpr u64 bytes = StageReadPredictions::PageSize;
         static_assert(bytes == Core::DEVICE_PAGESIZE);
-        if (!stage_predictions.Due()) {
+        if (!stage_predictions.Due(piggyback)) {
             return false;
         }
         WriteRunReadDownloads();
@@ -506,20 +507,28 @@ public:
             Rx::Add(Rx::g_stats.early_capped, 1);
             return false;
         }
-        std::array<std::pair<DAddr, u64>, 8> pages;
+        std::array<std::pair<DAddr, u64>, 64> pages;
+        const bool wide = Rx::Options().wide;
+        const size_t capacity = wide ? pages.size() : 8;
         size_t count = 0;
-        stage_predictions.Drain([&](DAddr page) {
+        const auto consider = [&](DAddr page) {
             Rx::Add(Rx::g_stats.candidates, 1);
-            if (count < pages.size() && IsRegionGpuModified(page, bytes) &&
+            if (count < capacity && IsRegionGpuModified(page, bytes) &&
                 !IsRegionCpuModified(page, bytes) && !read_download_ranges.Intersects(page, bytes) &&
                 !CopyBackCovers(page, bytes) && eligible(page, bytes)) {
                 pages[count++] = {page, bytes};
             }
-        });
+            return count < capacity;
+        };
+        if (wide) {
+            stage_predictions.DrainBounded(consider);
+        } else {
+            stage_predictions.Drain(consider);
+        }
         if (!count || !RecordReadDownload(std::span{pages}.first(count), true)) {
             return false;
         }
-        stage_predictions.Submitted();
+        stage_predictions.Submitted(piggyback);
         for (size_t i = 0; i < count; ++i) {
             if (read_download_ranges.Intersects(pages[i].first, bytes)) {
                 stage_predictions.Sent(pages[i].first);
@@ -532,6 +541,7 @@ public:
     void ResetGridPredictions() {
         grid_predictions.Reset();
         stage_predictions = {};
+        ConfigureReadPolicy();
     }
     u64 ReadGridTicket(DAddr addr) {
         return grid_predictions.Read(addr);
@@ -1484,6 +1494,13 @@ private:
     Common::RangeSet<DAddr> early_landed_ranges;
     void RecordReadCheck(DAddr device_addr, u64 size);
     StageReadPredictions stage_predictions;
+    DAddr demand_cursor{};
+
+    void ConfigureReadPolicy() {
+        const auto& policy = Nx2AsyncReadback::Options();
+        stage_predictions.Configure(policy.associative, policy.adaptive);
+        demand_cursor = 0;
+    }
     GridPredictions grid_predictions{VideoCommon::Nx2AsyncReadback::WideGrids()};
     /// A guest write also invalidates speculative grid copies.
     void NoteGuestChange(DAddr device_addr, u64 size) {

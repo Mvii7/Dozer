@@ -3522,6 +3522,125 @@ TEST_CASE("Nx2StagePipeline: =2 checks no Target record, the record after it (R1
     }
 }
 
+TEST_CASE("Read batches exclude the primary, skip rejected ranges and wrap at the cursor") {
+    VideoCommon::ReadBatchBudget budget;
+    std::vector<std::pair<DAddr, u64>> selected;
+    budget.Collect(80, 30, 40, [](auto visit) {
+        visit(10, 50);
+        visit(60, 100);
+    }, [&](DAddr addr, u64 length) {
+        if (addr == 40) {
+            return false;
+        }
+        selected.emplace_back(addr, length);
+        return true;
+    });
+    const std::vector<std::pair<DAddr, u64>> expected{{80, 20}, {10, 20}, {60, 20}};
+    REQUIRE(selected == expected);
+    REQUIRE(budget.bytes == 60);
+}
+
+TEST_CASE("Demand batching resumes a partial range and caps fragmented work") {
+    using Budget = VideoCommon::ReadBatchBudget;
+    Budget first;
+    const auto scan = [](auto visit) { visit(0, Budget::MaxBytes + 1024); };
+    first.Collect(0, 0, 16, scan, [](DAddr, u64) { return true; });
+    REQUIRE(first.Full());
+    REQUIRE(first.next == Budget::MaxBytes + 16);
+    Budget second;
+    second.Collect(first.next, 0, 16, scan, [&](DAddr addr, u64 length) {
+        if (!second.count) {
+            REQUIRE(addr == first.next);
+            REQUIRE(length == 1008);
+        }
+        return true;
+    });
+    REQUIRE(second.count == 2);
+    Budget fragmented;
+    for (size_t i = 0; i < Budget::MaxExtras; ++i) {
+        REQUIRE(fragmented.Take(2 * i, 2 * i + 1) == 1);
+    }
+    REQUIRE(fragmented.Full());
+    REQUIRE(fragmented.Take(1024, 2048) == 0);
+}
+
+TEST_CASE("Associative read predictions survive aliases and preserve a bounded drain tail") {
+    using Table = VideoCommon::StageReadPredictions;
+    Table table;
+    table.Configure(true, false);
+    constexpr DAddr first = Table::PageSize;
+    constexpr DAddr second = first + 256 * Table::PageSize;
+    for (DAddr addr : {first, second}) {
+        table.Read(addr, true, false);
+        table.Write(addr, 4, true);
+        table.Read(addr, true, false);
+        table.Write(addr, 4, true);
+    }
+    DAddr sent{};
+    table.DrainBounded([&](DAddr page) {
+        sent = page;
+        table.Sent(page);
+        return false;
+    });
+    REQUIRE(sent != 0);
+    REQUIRE(table.Due());
+    table.Write(sent, 4, true);
+    REQUIRE(table.TakeOverwrites() == 1);
+    REQUIRE(table.TakeOverwrites() == 0);
+    u32 remaining{};
+    table.DrainBounded([&](DAddr page) {
+        REQUIRE(page != sent);
+        ++remaining;
+        return true;
+    });
+    REQUIRE(remaining == 1);
+    REQUIRE_FALSE(table.Due());
+}
+
+TEST_CASE("Shared read predictions stay bounded when dedicated submissions are exhausted") {
+    VideoCommon::StageReadPredictions table;
+    table.Read(4096, true, false);
+    table.Write(4096, 4, true);
+    table.Read(4096, true, false);
+    table.Write(4096, 4, true);
+    for (u32 i = 0; i < table.Limit(); ++i) {
+        table.Submitted();
+    }
+    REQUIRE_FALSE(table.Due());
+    REQUIRE(table.Due(true));
+    for (u32 i = 0; i < 16; ++i) {
+        table.Submitted(true);
+    }
+    REQUIRE_FALSE(table.Due(true));
+    table.Tick();
+    REQUIRE(table.Due(true));
+    REQUIRE(table.Due());
+}
+
+TEST_CASE("Adaptive read budgets grow only with feedback and shrink when idle") {
+    using Table = VideoCommon::StageReadPredictions;
+    Table table;
+    table.Configure(true, true);
+    constexpr DAddr addr = Table::PageSize;
+    table.Read(addr, true, false);
+    table.Write(addr, 4, true);
+    table.Read(addr, true, false);
+    for (u32 i = 0; i < 16; ++i) {
+        table.Write(addr, 4, true);
+        table.Drain([&](DAddr page) { table.Sent(page); });
+        REQUIRE(table.Read(addr, true, true) == Table::Result::Pending);
+        for (u32 j = 0; j < table.Limit(); ++j) {
+            table.Submitted();
+        }
+        table.Tick();
+    }
+    REQUIRE(table.Limit() == 6);
+    for (u32 i = 0; i < 64; ++i) {
+        table.Tick();
+    }
+    REQUIRE(table.Limit() == 2);
+}
+
 TEST_CASE("Staged read prediction requires distinct writes and consumes a prediction once") {
     using Table = VideoCommon::StageReadPredictions;
     using Result = Table::Result;

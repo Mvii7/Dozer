@@ -167,6 +167,25 @@ namespace VideoCommon::Nx2AsyncReadback {
     return enabled;
 }
 
+struct ReadOptions {
+    bool batch;
+    bool associative;
+    bool wide;
+    bool adaptive;
+    bool combine;
+};
+
+inline const ReadOptions& Options() {
+    const auto enabled = [](const char* key) {
+        return Common::Nx2Reactive::ParseFlag(Common::Nx2Reactive::GetEnv(key));
+    };
+    static const ReadOptions options{
+        enabled("EDEN_NX2_RX_DEMAND_BATCH"), enabled("EDEN_NX2_RX_ASSOC"),
+        enabled("EDEN_NX2_RX_WIDE"), enabled("EDEN_NX2_RX_ADAPTIVE"),
+        enabled("EDEN_NX2_RX_COMBINE")};
+    return options;
+}
+
 // Opt in to waiting for a grid submission. Many predictions expire before one arrives.
 [[nodiscard]] inline bool ShareStagePrefetch() noexcept {
     static const bool enabled = Nx2Stages::PipelineOption(
@@ -203,6 +222,15 @@ struct Stats {
     std::atomic<u64> lock_us{};
     std::atomic<u64> lock_10{};
     std::atomic<u64> lock_100{};
+    std::atomic<u64> demand_shared{};
+    std::atomic<u64> demand_batches{};
+    std::atomic<u64> demand_extras{};
+    std::atomic<u64> demand_bytes{};
+    std::atomic<u64> demand_full{};
+    std::atomic<u64> covered_reads{};
+    std::atomic<u64> overwritten{};
+    std::atomic<u64> at_limit{};
+    std::atomic<u64> frame_budget{};
     std::atomic<u64> candidates{};
     std::atomic<u64> sent{};
     std::atomic<u64> ready{};
@@ -272,6 +300,17 @@ inline void Report() noexcept {
                  take(g_stats.candidates), take(g_stats.sent), take(g_stats.ready),
                  take(g_stats.pending), take(g_stats.missed), take(g_stats.early_checks),
                  take(g_stats.shared_batches));
+    }
+    const auto& options = Options();
+    if (options.batch || options.associative || options.wide || options.adaptive || options.combine) {
+        LOG_INFO(HW_GPU, "Read policy: {} requests, {} extra ranges ({} KiB selected), "
+                         "{} full batches, {} shared demand submissions, {} reads covered in flight, "
+                         "{} predictions overwritten "
+                         "before landing, {} frames at limit, {} total slots budgeted",
+                 take(g_stats.demand_batches), take(g_stats.demand_extras),
+                 take(g_stats.demand_bytes) / 1024, take(g_stats.demand_full),
+                 take(g_stats.demand_shared), take(g_stats.covered_reads), take(g_stats.overwritten),
+                 take(g_stats.at_limit), take(g_stats.frame_budget));
     }
     const u64 requests = take(g_stats.staged_requests);
     if (requests != 0) {

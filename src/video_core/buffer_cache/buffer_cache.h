@@ -38,6 +38,7 @@ using Core::DEVICE_PAGESIZE;
 template <class P>
 BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, Runtime& runtime_)
     : runtime{runtime_}, device_memory{device_memory_}, memory_tracker{device_memory} {
+    ConfigureReadPolicy();
     const char* storage = std::getenv("EDEN_NX2_AB_STORAGE");
     fast_storage = !storage || *storage != '0';
     const char* ranges = std::getenv("EDEN_NX2_AB_RANGES");
@@ -56,6 +57,10 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     mask_vertex_updates = experiment("EDEN_NX2_AB_VERTEX_MASK");
     reuse_uniform_addresses = experiment("EDEN_NX2_AB_UNIFORM_ADDRESS");
     if (Nx2Profile::Enabled()) {
+        const auto& policy = Nx2AsyncReadback::Options();
+        LOG_INFO(HW_GPU, "Read options: demand batch {}, associative {}, wide {}, adaptive {}, "
+                         "combine submits {}",
+                 policy.batch, policy.associative, policy.wide, policy.adaptive, policy.combine);
         LOG_INFO(HW_GPU, "AB experiments requested: tracked ranges {}, graphics read {}, graphics "
                          "ID {}, vertex mask {}, uniform address {}",
                  experiment("EDEN_NX2_AB_TRACKED_RANGES"), reuse_graphics_reads, reuse_graphics_ids,
@@ -206,6 +211,12 @@ void BufferCache<P>::TickFrame(RetiredBuffers* retired) {
     if (VideoCommon::Nx2AsyncReadback::Enabled()) [[unlikely]] {
         NoteReadBackPoint();
         early_bytes_this_frame = 0;
+        if (Nx2Profile::Enabled() && Nx2AsyncReadback::StagePrefetch()) {
+            namespace Rx = Nx2AsyncReadback;
+            Rx::Add(Rx::g_stats.overwritten, stage_predictions.TakeOverwrites());
+            Rx::Add(Rx::g_stats.at_limit, stage_predictions.AtLimit());
+            Rx::Add(Rx::g_stats.frame_budget, stage_predictions.Limit());
+        }
         stage_predictions.Tick();
         if (frame_tick % 600 == 599) {
             VideoCommon::Nx2AsyncReadback::Report();
@@ -402,8 +413,9 @@ void BufferCache<P>::DownloadMemory(DAddr device_addr, u64 size) {
 }
 
 template <class P>
+template <typename Eligible>
 std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(
-    DAddr device_addr, u64 size, bool staged_submit) {
+    DAddr device_addr, u64 size, bool staged_submit, Eligible eligible_extra) {
     namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
     if constexpr (IS_OPENGL || !USE_MEMORY_MAPS) {
         DownloadMemory(device_addr, size);
@@ -426,6 +438,7 @@ std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(
         }
         boost::container::small_vector<std::pair<DAddr, u64>, 16> ranges{{device_addr, size}};
         if (SkipFenceCopyBackForSwTraps()) {
+            const bool batch = AsyncReadback::Options().batch;
             constexpr u64 MaxRunBytes = 256ULL << 10;
             const DAddr aligned_begin = Common::AlignDown(device_addr, DEVICE_PAGESIZE);
             const DAddr aligned_end = Common::AlignUp(device_addr + size, DEVICE_PAGESIZE);
@@ -438,7 +451,8 @@ std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(
                     if (aligned_begin >= buffer_begin && aligned_end <= buffer_end) {
                         const auto eligible = [&](DAddr page) {
                             return IsRegionGpuModified(page, DEVICE_PAGESIZE) &&
-                                   !memory_tracker.IsRegionCpuModified(page, DEVICE_PAGESIZE);
+                                   !memory_tracker.IsRegionCpuModified(page, DEVICE_PAGESIZE) &&
+                                   (!batch || eligible_extra(page, DEVICE_PAGESIZE));
                         };
                         DAddr run_begin = aligned_begin;
                         DAddr run_end = aligned_end;
@@ -459,23 +473,51 @@ std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(
             }
             const auto [primary_begin, primary_size] = ranges[0];
             const DAddr primary_end = primary_begin + primary_size;
-            static constexpr size_t MaxBatchRanges = 16;
-            cpu_read_ranges.ForEach([&](DAddr lower, DAddr upper) {
-                if (ranges.size() >= MaxBatchRanges) {
-                    return;
-                }
-                gpu_modified_ranges.ForEachInRange(
-                    lower, upper - lower, [&](DAddr start, DAddr end) {
-                        if (ranges.size() >= MaxBatchRanges) {
-                            return;
-                        }
-                        if (end <= primary_begin || start >= primary_end) {
-                            ranges.emplace_back(start, end - start);
+            if (batch) {
+                ReadBatchBudget budget;
+                const auto scan = [&](auto visit) {
+                    cpu_read_ranges.ForEach([&](DAddr lower, DAddr upper) {
+                        if (!budget.Full()) {
+                            gpu_modified_ranges.ForEachInRange(lower, upper - lower, visit);
                         }
                     });
-            });
+                };
+                budget.Collect(demand_cursor, primary_begin, primary_end, scan,
+                               [&](DAddr start, u64 length) {
+                                   if (IsRegionCpuModified(start, length) ||
+                                       !eligible_extra(start, length)) {
+                                       return false;
+                                   }
+                                   ranges.emplace_back(start, length);
+                                   return true;
+                               });
+                demand_cursor = budget.Full() ? budget.next : 0;
+                if (Nx2Profile::Enabled()) {
+                    AsyncReadback::Add(AsyncReadback::g_stats.demand_batches, 1);
+                    AsyncReadback::Add(AsyncReadback::g_stats.demand_extras, budget.count);
+                    AsyncReadback::Add(AsyncReadback::g_stats.demand_bytes, budget.bytes);
+                    AsyncReadback::Add(AsyncReadback::g_stats.demand_full, budget.Full());
+                }
+            } else {
+                static constexpr size_t MaxBatchRanges = 16;
+                cpu_read_ranges.ForEach([&](DAddr lower, DAddr upper) {
+                    if (ranges.size() >= MaxBatchRanges) {
+                        return;
+                    }
+                    gpu_modified_ranges.ForEachInRange(
+                        lower, upper - lower, [&](DAddr start, DAddr end) {
+                            if (ranges.size() >= MaxBatchRanges) {
+                                return;
+                            }
+                            if (end <= primary_begin || start >= primary_end) {
+                                ranges.emplace_back(start, end - start);
+                            }
+                        });
+                });
+            }
         }
-        RecordReadDownload(ranges, false);
+        const bool recorded = RecordReadDownload(ranges, false);
+        const bool needs_submit = recorded && !runtime.IsSubmittedForRead(read_downloads.back().tick);
         std::optional<VideoCore::ReadPoint> point;
         for (const ReadDownload& download : read_downloads) {
             if (download.write_ranges.Intersects(device_addr, size)) {
@@ -492,7 +534,17 @@ std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(
                                              read_download_seq};
             }
         }
-        if (point && !runtime.IsSubmittedForRead(point->tick)) {
+        // An overlapping write can leave only the extras to record. Never
+        // leave their tick unpublished when the primary already has a point.
+        if (needs_submit || (point && !runtime.IsSubmittedForRead(point->tick))) {
+            // Append only after fixing the reader's sequence. Speculative
+            // pages share this tick but are never a prerequisite for landing.
+            if (AsyncReadback::Options().combine && AsyncReadback::StagePrefetch() &&
+                Nx2Stages::OnDirectAB() && !AsyncReadback::Verify() &&
+                Settings::values.use_reactive_flushing.GetValue() &&
+                RecordStageReads(eligible_extra, true)) {
+                AsyncReadback::Add(AsyncReadback::g_stats.demand_shared, 1);
+            }
             runtime.SubmitForRead();
         }
         return point;

@@ -3,9 +3,11 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
+#include <span>
 #include <utility>
 
 #include "common/common_types.h"
@@ -26,6 +28,59 @@ bool SubmitDispatchReads(bool grid_due, bool shared_only, Record record, Submit 
     return recorded;
 }
 
+// Rotate the first address examined on the next miss. The demand range always
+// goes first and never consumes this speculative budget.
+class ReadBatchBudget {
+public:
+    static constexpr size_t MaxExtras = 255;
+    static constexpr u64 MaxBytes = 2ULL << 20;
+
+    bool Full() const {
+        return count == MaxExtras || bytes == MaxBytes;
+    }
+
+    u64 Take(DAddr start, DAddr end) {
+        if (Full() || end <= start) {
+            return 0;
+        }
+        const u64 length = (std::min<u64>)(end - start, MaxBytes - bytes);
+        ++count;
+        bytes += length;
+        next = start + length;
+        return length;
+    }
+
+    // The visitor supplies sorted, non-overlapping dirty intersections.
+    template <typename Scan, typename Add>
+    void Collect(DAddr cursor, DAddr primary, DAddr primary_end, Scan scan, Add add) {
+        const auto pass = [&](DAddr low, DAddr high) {
+            const auto select = [&](DAddr start, DAddr end) {
+                start = (std::max)(low, start);
+                end = (std::min)(high, end);
+                if (Full() || start >= end) {
+                    return;
+                }
+                end = start + (std::min<u64>)(end - start, MaxBytes - bytes);
+                if (add(start, end - start)) {
+                    Take(start, end);
+                }
+            };
+            scan([&](DAddr start, DAddr end) {
+                select(start, (std::min)(end, primary));
+                select((std::max)(start, primary_end), end);
+            });
+        };
+        pass(cursor, ~DAddr{0});
+        if (cursor && !Full()) {
+            pass(0, cursor);
+        }
+    }
+
+    size_t count{};
+    u64 bytes{};
+    DAddr next{};
+};
+
 // Only predict after CPU demand on two different GPU writes to the same page.
 // This table is advisory. Collisions discard predictions, never actual downloads.
 // The buffer lock serializes access, including the reader's feedback.
@@ -34,6 +89,23 @@ public:
     static constexpr u64 PageSize = 4096;
     static constexpr u32 FrameLimit = 4;
     enum class Result { None, Ready, Pending, Miss };
+
+    void Configure(bool associative_, bool adaptive_) {
+        associative = associative_;
+        adaptive = adaptive_;
+    }
+
+    bool AtLimit() const {
+        return submits >= limit;
+    }
+
+    u32 Limit() const {
+        return limit;
+    }
+
+    u32 TakeOverwrites() {
+        return std::exchange(overwrites, 0u);
+    }
 
     Result Read(DAddr page, bool dirty, bool covered) {
         auto& slot = Lookup(page);
@@ -53,6 +125,9 @@ public:
                      : dirty && covered    ? Result::Pending
                                            : Result::Miss;
         }
+        if (adaptive && (result == Result::Ready || result == Result::Pending)) {
+            ++useful;
+        }
         const bool trained = slot.trained || (dirty && !covered);
         slot = Entry{page, frame, true, trained};
         return result;
@@ -63,6 +138,9 @@ public:
             return;
         }
         const auto touch = [&](Entry& slot) {
+            if (slot.sent && !slot.landed) {
+                ++overwrites;
+            }
             slot.sent = slot.landed = false;
             if (!gpu) {
                 slot.written = slot.queued = false;
@@ -75,8 +153,8 @@ public:
         };
         const DAddr first = addr / PageSize;
         const DAddr last = (addr + size - 1) / PageSize;
-        if (last - first >= slots.size()) {
-            for (auto& slot : slots) {
+        if (last - first >= Capacity()) {
+            for (auto& slot : std::span{slots}.first(Capacity())) {
                 if (slot.valid && slot.page / PageSize >= first && slot.page / PageSize <= last) {
                     touch(slot);
                 }
@@ -91,14 +169,16 @@ public:
         }
     }
 
-    bool Due() const {
-        return queued && submits < FrameLimit;
+    // A submission already required for a grid or demand read can carry
+    // more work without spending the standalone submission budget.
+    bool Due(bool piggyback = false) const {
+        return queued && (piggyback ? combined < 16 : submits < limit);
     }
 
     template <typename Visit>
     void Drain(Visit visit) {
         queued = false;
-        for (auto& slot : slots) {
+        for (auto& slot : std::span{slots}.first(Capacity())) {
             if (slot.queued) {
                 slot.queued = false;
                 visit(slot.page);
@@ -106,14 +186,39 @@ public:
         }
     }
 
-    void Submitted() {
-        ++submits;
+    // A full batch leaves excess predictions queued until another dispatch.
+    template <typename Visit>
+    void DrainBounded(Visit visit) {
+        queued = false;
+        const size_t capacity = Capacity();
+        for (size_t i = 0; i < capacity; ++i) {
+            auto& slot = slots[cursor];
+            cursor = (cursor + 1) % capacity;
+            if (slot.queued) {
+                slot.queued = false;
+                if (!visit(slot.page)) {
+                    queued = true;
+                    return;
+                }
+            }
+        }
+    }
+
+    void Submitted(bool piggyback = false) {
+        if (piggyback) {
+            ++combined;
+        } else {
+            ++submits;
+        }
     }
 
     void Sent(DAddr page) {
         auto& slot = Lookup(page);
         if (slot.valid && slot.page == page) {
             slot.sent = true;
+            if (adaptive) {
+                ++sent_pages;
+            }
         }
     }
 
@@ -125,10 +230,22 @@ public:
     }
 
     void Tick() {
-        submits = 0;
+        // Learn over multiple frames because readers can arrive after Tick.
+        if (adaptive) {
+            saturated += submits >= limit;
+            if (++window == 16) {
+                if (saturated >= 8 && useful && useful * 8 >= sent_pages && limit < 16) {
+                    limit += 2;
+                } else if (limit > 2 && (!sent_pages || useful * 16 < sent_pages)) {
+                    limit -= 2;
+                }
+                saturated = window = useful = sent_pages = 0;
+            }
+        }
+        combined = submits = 0;
         if (active && ++frame % 60 == 0) {
             active = false;
-            for (auto& slot : slots) {
+            for (auto& slot : std::span{slots}.first(Capacity())) {
                 if (frame - slot.frame >= 120) {
                     slot = {};
                 }
@@ -149,13 +266,43 @@ private:
         bool landed{};
     };
 
-    Entry& Lookup(DAddr addr) {
-        return slots[(addr / PageSize) % slots.size()];
+    size_t Capacity() const {
+        return associative ? slots.size() : 256;
     }
 
-    std::array<Entry, 256> slots{};
+    Entry& Lookup(DAddr addr) {
+        const u64 page = addr / PageSize;
+        if (!associative) {
+            return slots[page % 256];
+        }
+        constexpr size_t Ways = 4;
+        const size_t base = ((page ^ (page >> 7)) % (slots.size() / Ways)) * Ways;
+        Entry* victim = &slots[base];
+        for (size_t i = 0; i < Ways; ++i) {
+            auto& entry = slots[base + i];
+            if (entry.valid && entry.page / PageSize == page) {
+                return entry;
+            }
+            if (!entry.valid || (victim->valid && frame - entry.frame > frame - victim->frame)) {
+                victim = &entry;
+            }
+        }
+        return *victim;
+    }
+
+    std::array<Entry, 512> slots{};
+    bool associative{};
+    bool adaptive{};
+    size_t cursor{};
+    u32 limit{FrameLimit};
+    u32 saturated{};
+    u32 window{};
+    u32 useful{};
+    u32 sent_pages{};
+    u32 overwrites{};
     u32 frame{};
     u32 submits{};
+    u32 combined{};
     bool active{};
     bool queued{};
 };

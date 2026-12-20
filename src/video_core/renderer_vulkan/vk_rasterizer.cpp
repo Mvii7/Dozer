@@ -2247,7 +2247,7 @@ void RasterizerVulkan::DispatchCompute() {
         if (direct ? !packet : Stages::CanPrefetchDispatch(Stages::Get().fused,
                                                            Stages::InJoin(), false, packet)) {
             const bool grid_due = Rx::FusedPrefetch() && RecordGridPrefetch();
-            const bool shared = Rx::ShareStagePrefetch();
+            const bool shared = Rx::ShareStagePrefetch() || (grid_due && Rx::Options().combine);
             const auto record = [&] {
                 if (!Rx::StagePrefetch() ||
                     (!direct && ((!unified_caches && !buffer_cache_runtime.Staged()) ||
@@ -2258,7 +2258,7 @@ void RasterizerVulkan::DispatchCompute() {
                 return buffer_cache.RecordStageReads([&](DAddr page, u64 bytes) {
                     return !MayHoldGpuModifiedImages(page, bytes) &&
                            !query_cache.HoldsQueries(page, bytes);
-                });
+                }, grid_due && Rx::Options().combine);
             };
             if (VideoCommon::SubmitDispatchReads(grid_due, shared, record,
                                                 [&] { buffer_cache_runtime.SubmitForRead(); })) {
@@ -2568,7 +2568,11 @@ std::optional<VideoCore::ReadPoint> RasterizerVulkan::FlushRegionForRead(DAddr a
         const bool submit = staged && Stages::CanSubmitStageRead(
             Readback::StagedReads(), owned, Stages::MayTakeBufferLock(),
             buffer_cache_runtime.Target().list != nullptr, has_query);
-        point = buffer_cache.DownloadMemoryForRead(addr, size, submit);
+        point = buffer_cache.DownloadMemoryForRead(
+            addr, size, submit, [&](DAddr extra, u64 length) {
+                return !MayHoldGpuModifiedImages(extra, length) &&
+                       !query_cache.HoldsQueries(extra, length);
+            });
         if (staged) {
             Readback::Add(Readback::g_stats.staged_requests, 1);
             Readback::Add(Readback::g_stats.staged_points, point.has_value());
@@ -2997,6 +3001,9 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                     buffer_cache.RefreshCpuReadAge(page_start, page_end - page_start);
                 }
             }
+        }
+        if (in_flight_point && VideoCommon::Nx2Profile::Enabled()) {
+            AsyncReadback::Add(AsyncReadback::g_stats.covered_reads, 1);
         }
         if (AsyncReadback::Verify() && !flush_buffer &&
             buffer_cache.EarlyLandedIn(page_start, page_end - page_start)) [[unlikely]] {
