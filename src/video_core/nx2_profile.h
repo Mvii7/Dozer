@@ -108,6 +108,9 @@ enum class Zone : u32 {
     ComputeStorage,
     ComputeTextures,
     ComputeBuffers,
+    ComputeResolve,
+    ComputeUniformBind,
+    ComputeStorageBind,
     Count,
 };
 
@@ -126,7 +129,8 @@ inline constexpr std::array<const char*, static_cast<size_t>(Zone::Count)> zone_
     "uniform binds", "uniform record", "ring dispatch", "cache callback", "engine callback",
     "ordered callback", "release callback", "list end", "sync requests", "composite",
     "GPU tick wait", "worker drain", "frame acquire", "present fence",
-    "compute storage setup", "compute textures", "compute buffer update and bind",
+    "compute storage setup", "compute textures", "compute buffer other",
+    "compute resolve", "compute uniform bind", "compute storage bind",
 };
 
 /// Report's thread names for the back stages (nx2_stages.h): A, B (BC with cut a alone), C.
@@ -622,6 +626,8 @@ enum class Counter : u32 {
     FastMethods,          ///< Executable 3D writes dispatched directly
     ComputeLayouts,       ///< Launches using precomputed storage masks
     DirectCbWords,        ///< CB data words within runs using the direct register store
+    SingleStorageHits,
+    ComputeReadHits,
     Count,
 };
 
@@ -1083,10 +1089,18 @@ inline void Report(const char* thread_name = "GPU thread") {
     }
     if (counter(Counter::ComputeDispatches) > 0) {
         // Preserve the former compute zone total alongside its exclusive parts.
+        const u64 buffer_ns = exclusive_ns[static_cast<size_t>(Zone::ComputeBuffers)] +
+                              exclusive_ns[static_cast<size_t>(Zone::ComputeResolve)] +
+                              exclusive_ns[static_cast<size_t>(Zone::ComputeUniformBind)] +
+                              exclusive_ns[static_cast<size_t>(Zone::ComputeStorageBind)];
         const u64 compute_ns = exclusive_ns[static_cast<size_t>(Zone::Compute)] +
                                exclusive_ns[static_cast<size_t>(Zone::ComputeStorage)] +
                                exclusive_ns[static_cast<size_t>(Zone::ComputeTextures)] +
-                               exclusive_ns[static_cast<size_t>(Zone::ComputeBuffers)];
+                               buffer_ns;
+        line += fmt::format(" | compute buffer update and bind {:.1f} ms/s"
+                            " | compute read reuse {:.0f}/s | single storage ranges reused {:.0f}/s",
+                            buffer_ns * 1000.0 / window, counter(Counter::ComputeReadHits),
+                            counter(Counter::SingleStorageHits));
         line += fmt::format(" | compute total {:.1f} ms/s ({:.0f}/s prepared layouts)",
                             compute_ns * 1000.0 / window, counter(Counter::ComputeLayouts));
     }

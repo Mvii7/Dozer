@@ -75,6 +75,20 @@ struct ComputeStorageLayout {
     }
 };
 
+/// A contiguous mapped range proves the same for a prefix. A gap proves nothing.
+struct SingleStorageRange {
+    GPUVAddr address{};
+    size_t owner{};
+    u64 mapping{};
+    u64 unmaps{};
+    u32 bytes{};
+
+    bool Covers(GPUVAddr start, size_t id, u64 epoch, u64 serial, u32 size) const {
+        return size && size <= bytes && start == address && id == owner && epoch == mapping &&
+               serial == unmaps;
+    }
+};
+
 struct StorageBindingKey {
     GPUVAddr address;
     u64 next_qword;

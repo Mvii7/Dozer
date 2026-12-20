@@ -37,6 +37,10 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     : runtime{runtime_}, device_memory{device_memory_}, memory_tracker{device_memory} {
     const char* storage = std::getenv("EDEN_NX2_AB_STORAGE");
     fast_storage = !storage || *storage != '0';
+    const char* ranges = std::getenv("EDEN_NX2_AB_RANGES");
+    reuse_storage_ranges = !ranges || *ranges != '0';
+    const char* reads = std::getenv("EDEN_NX2_AB_BIND");
+    reuse_compute_reads = !reads || *reads != '0';
     // Ensure the first slot is used for the null buffer
     void(slot_buffers.insert(runtime, NullBufferParams{}));
     gpu_modified_ranges.Clear();
@@ -1402,8 +1406,14 @@ void BufferCache<P>::BindHostStageBuffers(size_t stage) {
 
 template <class P>
 void BufferCache<P>::BindHostComputeBuffers() {
-    BindHostComputeUniformBuffers();
-    BindHostComputeStorageBuffers();
+    {
+        Nx2Profile::FineScope scope{Nx2Profile::Zone::ComputeUniformBind};
+        BindHostComputeUniformBuffers();
+    }
+    {
+        Nx2Profile::FineScope scope{Nx2Profile::Zone::ComputeStorageBind};
+        BindHostComputeStorageBuffers();
+    }
     BindHostComputeTextureBuffers();
     if (any_buffer_uploaded) {
         runtime.PostCopyBarrier();
@@ -2680,8 +2690,10 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
             }
         }
         // Null unless the range has two or more segments (EDEN_NX2_SSBO_MEMO remembers it).
+        const bool reuse = reuse_storage_ranges && gpu_memory->UsesNativeTiling() &&
+                           Nx2SsboFast() == 1;
         const VirtualSegments* found =
-            virtual_ranges.QueryMultiRange(*gpu_memory, binding.gpu_addr, binding.size);
+            virtual_ranges.QueryMultiRange(*gpu_memory, binding.gpu_addr, binding.size, reuse);
         if (!found) {
             return;
         }
@@ -2913,6 +2925,14 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
 
 template <class P>
 void BufferCache<P>::BindHostComputeStorageBuffers() {
+#ifdef __ANDROID__
+    const bool optimized = Settings::values.use_optimized_vertex_buffers.GetValue();
+#else
+    constexpr bool optimized = true;
+#endif
+    const bool reuse = optimized && reuse_compute_reads && gpu_memory->UsesNativeTiling() &&
+                       !fence_accurate && Nx2SyncMemo() && Nx2SyncSets() == 1 &&
+                       g_nx2_sync_skip_mode == 1;
     u32 binding_index = 0;
     ForEachEnabledBit(channel_state->enabled_compute_storage_buffers, [&](u32 index) {
         const Binding& binding = channel_state->compute_storage_buffers[index];
@@ -2924,10 +2944,31 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         Buffer& buffer = slot_buffers[binding.buffer_id];
         TouchBuffer(buffer, binding.buffer_id);
         const u32 size = binding.size;
-        SynchronizeBuffer(buffer, binding.device_addr, size);
-
         const u32 offset = buffer.Offset(binding.device_addr);
-        buffer.MarkUsage(offset, size);
+        // Lichii also remembers read-only compute bindings. Keep Dozer's CPU write
+        // and usage generations independent, and always stamp the current submission.
+        const auto sync_and_track = [&] {
+            if constexpr (requires { buffer.UsageGeneration(); buffer.StampUsage(); }) {
+                if (reuse && !is_written && binding.buffer_id != NULL_BUFFER_ID && size) {
+                    auto& entry = compute_reads[index];
+                    if (entry.Holds(memory_tracker, binding.buffer_id.index, buffer.UsageGeneration(),
+                                    binding.device_addr, offset, size)) {
+                        buffer.StampUsage();
+                        Nx2Profile::Add(Nx2Profile::Counter::ComputeReadHits, 1);
+                        return;
+                    }
+                    const u64 epoch = memory_tracker.CpuSetEpoch();
+                    const bool clean = SynchronizeBuffer(buffer, binding.device_addr, size);
+                    buffer.MarkUsage(offset, size);
+                    entry.Note(binding.buffer_id.index, buffer.UsageGeneration(), offset, size,
+                               clean, epoch, memory_tracker.CpuSetEpoch());
+                    return;
+                }
+            }
+            SynchronizeBuffer(buffer, binding.device_addr, size);
+            buffer.MarkUsage(offset, size);
+        };
+        sync_and_track();
 
         if (is_written) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size, true);

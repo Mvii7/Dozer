@@ -1160,6 +1160,9 @@ private:
     /// advance the memory manager's epoch. Buffer IDs and synchronization are resolved later.
     StorageBindingCache<Binding> storage_binding_memo;
     bool fast_storage{};
+    bool reuse_storage_ranges{};
+    bool reuse_compute_reads{};
+    std::array<ComputeReadMemo, NUM_STORAGE_BUFFERS> compute_reads{};
     /// EDEN_NX2_SSBO_FAST: GetMemoryLayoutSize answers (StorageBufferBindingAt).
     mutable LayoutRunMemo layout_runs;
 

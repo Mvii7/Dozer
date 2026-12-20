@@ -346,7 +346,10 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
 
     {
         Profile::FineScope scope{Profile::Zone::ComputeBuffers};
-        buffer_cache.UpdateComputeBuffers();
+        {
+            Profile::FineScope resolve{Profile::Zone::ComputeResolve};
+            buffer_cache.UpdateComputeBuffers();
+        }
         // Asked before BindHostComputeBuffers and PushImageDescriptors mark the outputs written.
         if (unbuilt_policy && !IsBuilt() &&
             OutputsHoldGpuData(buffer_cache, texture_cache, std::span(views.data(), views.size())) &&

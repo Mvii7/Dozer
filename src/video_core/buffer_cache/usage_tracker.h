@@ -214,4 +214,22 @@ struct UsageMarkMemo {
     }
 };
 
+/// A read-only compute binding may reuse both the usage mark and a clean sync.
+struct ComputeReadMemo {
+    UsageMarkMemo usage;
+    u64 clean_epoch{};
+
+    template <typename Tracker>
+    bool Holds(const Tracker& tracker, u32 id, u64 generation, DAddr address, u64 offset,
+               u32 size) const {
+        return clean_epoch && usage.Holds(id, generation, offset, size) &&
+               tracker.UnsetSince(address, size, clean_epoch);
+    }
+
+    void Note(u32 id, u64 generation, u64 offset, u32 size, bool clean, u64 before, u64 after) {
+        usage.Note(id, generation, offset, size);
+        clean_epoch = clean && before == after ? before : 0;
+    }
+};
+
 } // namespace VideoCommon

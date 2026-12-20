@@ -15,7 +15,9 @@
 
 #include "common/common_types.h"
 #include "common/container/unordered_map.h"
+#include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/memory_manager.h"
+#include "video_core/nx2_profile.h"
 
 namespace VideoCommon {
 
@@ -101,7 +103,7 @@ public:
     /// while no entry was added, replaced or dropped, the map is untouched, so Query's lookup
     /// would find the same entry at the same place and return the same segments.
     const VirtualSegments* QueryMultiRange(Tegra::MemoryManager& memory, GPUVAddr gpu_addr,
-                                           u32 size) {
+                                           u32 size, bool reuse_single = false) {
         if (!g_nx2_ssbo_memo) {
             const VirtualSegments* const found = Query(memory, gpu_addr, size);
             return found != nullptr && found->size() >= 2 ? found : nullptr;
@@ -115,6 +117,19 @@ public:
             ++changes;
         }
         const size_t as_id = memory.GetID();
+        // Like Lichii, retain single-range results across unrelated map insertions.
+        // Only store values here. Pointers into entries still require the changes check.
+        SingleStorageRange* single = nullptr;
+        u64 epoch{};
+        const u64 serial = unmaps;
+        if (reuse_single) {
+            epoch = memory.MappingEpoch();
+            single = &single_ranges[(gpu_addr * 0x9e3779b97f4a7c15ULL) >> 55];
+            if (single->Covers(gpu_addr, as_id, epoch, serial, size)) {
+                Nx2Profile::Add(Nx2Profile::Counter::SingleStorageHits, 1);
+                return nullptr;
+            }
+        }
         FrontEntry& front =
             front_entries[static_cast<size_t>((gpu_addr >> 8) ^ (gpu_addr >> 20)) &
                           (FRONT_SIZE - 1)];
@@ -123,6 +138,9 @@ public:
             return front.multi;
         }
         const VirtualSegments* const found = Query(memory, gpu_addr, size);
+        if (single && found && found->size() == 1) {
+            *single = {gpu_addr, as_id, epoch, serial, size};
+        }
         const VirtualSegments* const multi =
             found != nullptr && found->size() >= 2 ? found : nullptr;
         // The count after Query: the entry it returned stays where it is until the count moves.
@@ -183,6 +201,7 @@ private:
     }
 
     void ApplyDeferred() {
+        ++unmaps;
         std::vector<DeferredUnmap> pending;
         bool overflow = false;
         {
@@ -236,6 +255,8 @@ private:
     /// Bumped whenever entries gains, replaces or loses an entry (clear included). Starts above
     /// the zero of unused front entries.
     u64 changes = 1;
+    u64 unmaps{};
+    std::array<SingleStorageRange, 512> single_ranges{};
     std::array<FrontEntry, FRONT_SIZE> front_entries{};
     std::vector<DeferredUnmap> deferred;
     std::mutex deferred_mutex;

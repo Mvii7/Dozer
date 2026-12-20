@@ -20,6 +20,7 @@
 #include "common/nx2_slow_frame.h"
 #include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
+#include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/gpu_command_completion.h"
 #include "video_core/nx2_list_read.h"
@@ -456,6 +457,43 @@ TEST_CASE("Compute storage masks require supported slots and live constant buffe
     CHECK_FALSE(ComputeStorageLayout::Build(too_many).valid);
     const std::array<Descriptor, 0> empty{};
     CHECK(ComputeStorageLayout::Build(empty).CanBind(0, false));
+}
+
+TEST_CASE("Contiguous storage prefixes expire on remap and deferred unmap", "[video_core]") {
+    const VideoCommon::SingleStorageRange range{0x4000, 7, 10, 3, 8192};
+    CHECK(range.Covers(0x4000, 7, 10, 3, 8192));
+    CHECK(range.Covers(0x4000, 7, 10, 3, 5000));
+    CHECK_FALSE(range.Covers(0x4000, 7, 10, 3, 8193));
+    CHECK_FALSE(range.Covers(0x4004, 7, 10, 3, 5000));
+    CHECK_FALSE(range.Covers(0x4000, 8, 10, 3, 5000));
+    CHECK_FALSE(range.Covers(0x4000, 7, 11, 3, 5000));
+    CHECK_FALSE(range.Covers(0x4000, 7, 10, 4, 5000));
+}
+
+TEST_CASE("Compute reads require a clean range in the same usage generation", "[video_core]") {
+    struct Tracker {
+        u64 last_write{};
+        bool UnsetSince(DAddr address, u32 size, u64 epoch) const {
+            return address == 0x4000 && size == 256 && last_write <= epoch;
+        }
+    } tracker;
+    VideoCommon::ComputeReadMemo read;
+    const auto hit = [&] { return read.Holds(tracker, 4, 9, 0x4000, 128, 256); };
+    CHECK_FALSE(hit());
+    read.Note(4, 9, 128, 256, true, 7, 7);
+    CHECK(hit());
+    CHECK_FALSE(read.Holds(tracker, 5, 9, 0x4000, 128, 256));
+    CHECK_FALSE(read.Holds(tracker, 4, 10, 0x4000, 128, 256));
+    CHECK_FALSE(read.Holds(tracker, 4, 9, 0x4000, 64, 256));
+    CHECK_FALSE(read.Holds(tracker, 4, 9, 0x4000, 128, 512));
+    tracker.last_write = 8;
+    CHECK_FALSE(hit());
+    read.Note(4, 9, 128, 256, false, 8, 8);
+    CHECK_FALSE(hit());
+    read.Note(4, 9, 128, 256, true, 8, 9);
+    CHECK_FALSE(hit());
+    read.Note(4, 9, 128, 256, true, 9, 9);
+    CHECK(hit());
 }
 
 TEST_CASE("Storage cache keeps both access modes and rejects stale bindings", "[video_core]") {
