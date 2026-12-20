@@ -140,7 +140,7 @@ enum class Counter : u32 {
     CopyBackWaitUs,         ///< Their wait, microseconds
     CopyBackWaitMisses,     ///< Of them, the ones that still sync flushed (timeout, newer write)
     CoalesceDeferredReads,  ///< EDEN_NX2_RX_COALESCE: reads that fetched data a fence held back
-    // Of PopBufferNs, by part (BufferCache::PopAsyncFlushesBatch):
+    // Of PopBufferNs, by part (BufferCache::PopAsyncBuffers):
     PopReadDownloadsNs,     ///< Read downloads landing before the copy back
     PopWriteNs,             ///< Copies written to guest memory, GPU-written ranges subtracted
     PopDisarmNs,            ///< Read traps disarmed (EDEN_NX2_TRAP_POP_DISARM)

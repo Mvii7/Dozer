@@ -329,24 +329,18 @@ private:
             if (buffer_pops != 0) {
                 const bool stats = Common::Nx2Reactive::StatsEnabled();
                 const s64 wait_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
-                bool notify_copy_back = false;
-                {
-                    std::scoped_lock lock{buffer_cache.mutex};
-                    const s64 held_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
-                    notify_copy_back = buffer_cache.PopAsyncFlushesBatch(buffer_pops);
-                    if (stats) {
-                        using Common::Nx2Reactive::Counter;
-                        Common::Nx2Reactive::Add(
-                            Counter::PopBufferWaitNs,
-                            static_cast<u64>((std::max)(s64{0}, held_ns - wait_ns)));
-                        Common::Nx2Reactive::Add(
-                            Counter::PopBufferNs,
-                            static_cast<u64>(
-                                (std::max)(s64{0}, Common::Nx2Reactive::NowNs() - held_ns)));
-                    }
+                std::scoped_lock lock{buffer_cache.mutex};
+                const s64 held_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
+                for (size_t i = 0; i < buffer_pops; ++i) {
+                    buffer_cache.PopAsyncFlushes();
                 }
-                if (notify_copy_back) {
-                    buffer_cache.NotifyCopyBackWaiters();
+                if (stats) [[unlikely]] {
+                    using Common::Nx2Reactive::Counter;
+                    Common::Nx2Reactive::Add(Counter::PopBufferWaitNs,
+                                             static_cast<u64>((std::max)(s64{0}, held_ns - wait_ns)));
+                    Common::Nx2Reactive::Add(
+                        Counter::PopBufferNs,
+                        static_cast<u64>((std::max)(s64{0}, Common::Nx2Reactive::NowNs() - held_ns)));
                 }
             }
             // Queries and operations keep their per-fence order.
@@ -382,14 +376,8 @@ private:
             texture_cache.PopAsyncFlushes();
         }
         if (committed & BufferFlushes) {
-            bool notify_copy_back = false;
-            {
-                std::scoped_lock lock{buffer_cache.mutex};
-                notify_copy_back = buffer_cache.PopAsyncFlushesBatch(1);
-            }
-            if (notify_copy_back) {
-                buffer_cache.NotifyCopyBackWaiters();
-            }
+            std::scoped_lock lock{buffer_cache.mutex};
+            buffer_cache.PopAsyncFlushes();
         }
         query_cache.PopAsyncFlushes();
     }
