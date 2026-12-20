@@ -272,10 +272,22 @@ struct SharedCodeCache final {
         dropped_seq.store(seq + 1, std::memory_order_release);
     }
 
-    /// Blocks are gone: Jits must drop their RSB and fast dispatch entries. `entering` is not
-    /// halted: it is about to run and drops its entries before it does.
-    void DroppedBlocksLocked(const A64JitState* entering = nullptr) {
-        epoch.fetch_add(1, std::memory_order_release);
+    /// Blocks are gone: Jits must drop their RSB and fast dispatch entries. Small batches go into
+    /// `dropped_locations` so Jits evict only those entries instead of wiping their whole fast
+    /// dispatch table; larger batches bump `epoch` for a full wipe. `entering` is not halted: it
+    /// is about to run and drops its entries before it does.
+    void DroppedBlocksLocked(const ::Common::unordered_set<IR::LocationDescriptor>& dropped,
+                             const A64JitState* entering = nullptr) {
+        if (dropped.size() <= DroppedRingSize) {
+            u64 seq = dropped_seq.load(std::memory_order_relaxed);
+            for (const auto& loc : dropped) {
+                dropped_locations[seq & (DroppedRingSize - 1)] = loc.Value();
+                ++seq;
+            }
+            dropped_seq.store(seq, std::memory_order_release);
+        } else {
+            epoch.fetch_add(1, std::memory_order_release);
+        }
         HaltAllLocked(entering);
     }
 
@@ -297,7 +309,7 @@ struct SharedCodeCache final {
         }
         has_pending_ranges.store(false, std::memory_order_release);
         if (!dropped.empty()) {
-            DroppedBlocksLocked(entering);
+            DroppedBlocksLocked(dropped, entering);
         }
     }
 
@@ -651,7 +663,7 @@ private:
         }
     }
 
-    void ApplyDroppedFastmem() {
+    void ApplyDroppedLocations() {
         std::array<u64, SharedCodeCache::DroppedRingSize> to_evict{};
         size_t count = 0;
         bool overflow = false;
@@ -696,7 +708,7 @@ private:
             jit_state.ResetRSB();
             ClearFastDispatchTable();
         } else if (cache->dropped_seq.load(std::memory_order_acquire) != applied_dropped_seq) {
-            ApplyDroppedFastmem();
+            ApplyDroppedLocations();
         }
     }
 
