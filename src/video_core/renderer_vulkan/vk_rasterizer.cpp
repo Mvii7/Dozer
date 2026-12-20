@@ -3580,7 +3580,16 @@ void RasterizerVulkan::UpdateDynamicStates() {
     auto& regs = maxwell3d->regs;
     auto& flags = maxwell3d->dirty.flags;
     const auto topology = maxwell3d->draw_manager.draw_state.topology;
-    const bool topology_changed = state_tracker.ChangePrimitiveTopology(topology);
+    // An emulated mesh pipeline draws a fixed list topology and has no topology or primitive
+    // restart dynamic state. Setting the guest's anyway (often points) is invalid, and some
+    // drivers then draw that topology. The next draw sets both again.
+    const GraphicsPipeline* const state_pipeline{DynamicStatePipeline()};
+    const bool fixed_topology{state_pipeline != nullptr && state_pipeline->IsEmulatedMesh()};
+    if (fixed_topology) {
+        state_tracker.InvalidatePrimitiveTopology();
+    }
+    const bool topology_changed =
+        !fixed_topology && state_tracker.ChangePrimitiveTopology(topology);
     if (topology_changed) {
         flags[Dirty::DepthBiasEnable] = true;
         flags[Dirty::PrimitiveRestartEnable] = true;
@@ -3682,7 +3691,7 @@ void RasterizerVulkan::UpdateDynamicStates() {
     }
 
     if (device.IsExtExtendedDynamicState2Supported()) {
-        if (flags[Dirty::PrimitiveRestartEnable]) {
+        if (flags[Dirty::PrimitiveRestartEnable] && !fixed_topology) {
             UpdatePrimitiveRestartEnable(regs);
         }
         if (flags[Dirty::RasterizerDiscardEnable]) {
