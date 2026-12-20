@@ -6,8 +6,56 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
-## Unreleased
+## Dozer 0.3.0 (`v0.3.0`)
 
+- **Defaults**: the Default preset now enables Reactive Flushing, software read traps, Render target fit
+  (`EDEN_NX2_RX_RT_FIT=3`) and Barrier Feedback Loops, in the menu and `start-default.bat`. The
+  Experimental preset is gone. Configs move to FormatVersion 3 once: boxes left at their default take
+  the new defaults, boxes set by hand are kept. Barrier feedback loops are switched on at the first start only.
+- **Reactive Flushing, software read traps** (`EDEN_NX2_READ_TRAPS`): GPU-written pages are tracked in a
+  lock-free two-level bitmap, so a CPU read of them needs no `VirtualProtect` call, TLB shootdown or
+  hardware fault. Buffer and texture caches arm and disarm it, and memoised arms are invalidated per
+  8 MiB bucket, so unrelated buffers stay hot. Batched CPU read-backs serve a frame's reads with one
+  async download, and most clean-page checks skip the buffer cache lock.
+  - Eager fence copy-backs stay on under the traps (`EDEN_NX2_SW_TRAP_COPYBACK=0` skips them).
+    EarlyDownloads stay off under the traps unless `EDEN_NX2_EARLY_DOWNLOADS=1`.
+  - The pitch-linear forced flush stays on for Switch 2 with Reactive Flushing (`EDEN_NX2_RX_PITCH_FORCED=0`
+    turns it off); it fixes the folded Lakitu lap and countdown sign in Mario Kart World.
+- **Block writes notify the GPU after they land**, for any size (`EDEN_NX2_BLOCK_WRITE_AFTER=0` restores
+  the old order). A write to a page the GPU was not caching is now checked afterwards, with fences on
+  both sides. The Duskbloods' network test no longer shows stuck or exploding vertices.
+- **Native Switch 2 task and mesh shaders** are drawn with `VK_EXT_mesh_shader`. Without that extension
+  they run as compute and their output is drawn (`#161`). Indirect mesh draws are still skipped.
+- **Native draws that cannot be skipped no longer wait for their pipeline** by default. The
+  waits come back with `EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1`.
+- **Stage B and kernel throughput**: fast paths for small writes, TLB hits, dynamic state and
+  single-range flushes; batched same-buffer copies in the fence copy-back; a GPU-modified texture
+  page filter, so CPU reads stop taking the texture cache lock; a compute version of the sampled
+  texture memo; a lock-free scheduler context guard; a `CoreTiming::RescheduleEvent` used by the
+  hardware timer. They aim at the CPU cost of the ~25k/s signal and wait address calls in Switch 2 titles.
+- **Yoshi and the Mysterious Book** boots and runs: the Ampere shader forms its shaders use are
+  lowered (draws were skipped before), `VSMS_MAPPING` and the engine support bits are reported,
+  and the movie decoder's images are mapped for the GPU. Syncpoint waits wake after a mirrored increment.
+- **Switch 2 Editions**: a linked NX or NUP archive whose Switch 1 program has a Switch 2 Edition
+  boots the Switch 2 program and shares the Switch 1 add-ons (`#243`). Super Mario Bros. Wonder keeps
+  its 19.2 MHz guest counter (`EDEN_NX2_CNTFRQ` overrides it). `pl:u` `RequestLoadNxFont` and `prepo:u`
+  command 10500 are implemented, so Tears of the Kingdom's Switch 2 Edition no longer aborts.
+- **Switch Sports Resort**: the six-axis sensor ranges are reported (the gyro abort), and 64-bit
+  integer compares (`ISETP.EX`) are lowered, which brings back its black and missing shaders.
+- Switch Sports Resort's crash on a null system archive name is fixed (`#261`).
+- **Pokémon Pokopia**: command buffers submitted before their GPU mapping lands read the pushbuffer
+  again (`#284`), so the game no longer hangs when it opens channel 3 at start. It replaces Super Mario Bros.
+  Wonder in the README's game table; its FPS figure is carried over and not verified.
+- **Early switch loading**: `nx2_switches.txt` is read before static initialisation, so the switches
+  that were read into globals at startup (`EDEN_NX2_ALIAS_LAZY`, `EDEN_NX2_SSBO_MEMO` and others)
+  now take the value the file sets (`#233`).
+- Build fixes: the Linux release build (X11 `Success` and `BadValue` macros, `#291`), MSVC (Switch 2
+  mesh shader ops and narrowing, `#160`), and lambda captures on Clang and GCC (`#286`, `#288`).
+- Upstream fixes ported from Lichii and Orchid: Switch 2 shader lowering (SHFL, IMAD.WIDE, LEA, TLD,
+  texture and surface forms, phi and immediate fixes), texture and buffer cache fixes (synchronised
+  uploads, sparse segments, blit sources, aliases), kernel and common fixes (page tables, sparse vectors,
+  fibers, worker tasks), and HLE fixes (H.264 framing, NV12 copies, CMIF out buffers). The commits are in
+  the git history since `v0.2.9`.
 - **Shared x64 Dynarmic code cache** (`EDEN_NX2_JIT_SHARED_CACHE`, on on x64 multicore; `=0` off):
   all 6 CPU cores share a single 1 GiB x64 code cache (committed as used) instead of 6 separate
   512 MiB per-core caches, cutting ~72-74% of duplicated JIT code and block metadata.
