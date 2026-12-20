@@ -616,8 +616,12 @@ void EmitContext::DefineLocalMemory(const IR::Program& program) {
 }
 
 void EmitContext::DefineSharedMemory(const IR::Program& program) {
+    // The mesh fallback's own workgroup arrays have no explicit layout, and SPIR-V does not allow
+    // mixing them with laid-out ones in one entry point.
+    const bool mesh_as_compute{(stage == Stage::Mesh || stage == Stage::Task) &&
+                               runtime_info.mesh_as_compute};
     uses_explicit_workgroup_layout =
-        profile.support_explicit_workgroup_layout &&
+        profile.support_explicit_workgroup_layout && !mesh_as_compute &&
         (!program.info.uses_int8 || profile.support_workgroup_layout_8bit_access) &&
         (!program.info.uses_int16 || profile.support_workgroup_layout_16bit_access);
     if (program.shared_memory_size == 0) {
