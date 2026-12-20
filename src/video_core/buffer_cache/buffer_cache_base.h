@@ -1309,6 +1309,8 @@ private:
     std::optional<Async_Buffer> current_buffer;
 
     std::deque<Async_Buffer> async_buffers_death_ring;
+    /// Guest memory large uploads came from since the last cold hint (device address, size).
+    std::vector<std::pair<DAddr, u64>> uploaded_buffer_ranges;
 
     /// EDEN_NX2_ASYNC_READBACK: copies for guest CPU reads (and early ones, before them) not in
     /// guest memory yet

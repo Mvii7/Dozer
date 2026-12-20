@@ -23,7 +23,9 @@ public:
 
     // Extra DRAM on the 12 GB layout for memory the Switch 2 graphics server keeps itself (nx2:gpu
     // 214 GPU-only regions). It sits in the non-secure system pool, outside the application pool.
-    static constexpr size_t Nx2GraphicsServerMemorySize = 8ULL * 1024 * 1024 * 1024; // 8_GiB
+    // With sparse regions mapping tiles onto guest memory (216), 4 GiB leaves room for non-sparse
+    // GPU-only regions while cutting upfront Windows commit from 20 GiB to 16 GiB.
+    static constexpr size_t Nx2GraphicsServerMemorySize = 4ULL * 1024 * 1024 * 1024; // 4_GiB
 
     // Switch 2 "remote memory" (svcGetInfo types 31 and 32), for The Duskbloods network test. The
     // application pool grows by this much, and the memory totals the game reads leave it out.
