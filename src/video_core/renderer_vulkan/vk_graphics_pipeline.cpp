@@ -2112,6 +2112,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
                                  &render_area_data);
         }
         if (!descriptor_set_layout) {
+            device.SetCheckpoint(cmdbuf, "gfx:bind_none", 0, key.Hash(), 0);
             return;
         }
         if (uses_descriptor_buffer) {
@@ -2128,6 +2129,10 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
             cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline_layout, 0,
                                       descriptor_set, nullptr);
         }
+        device.SetCheckpoint(
+            cmdbuf,
+            uses_descriptor_buffer ? "gfx:bind_db" : (uses_push_descriptor ? "gfx:bind_push" : "gfx:bind_set"),
+            0, key.Hash(), descriptor_buffer_offset);
     });
     return true;
 }
@@ -2214,6 +2219,10 @@ bool GraphicsPipeline::RecordDescriptors() {
             cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, *pipeline_layout, 0,
                                       descriptor_set, nullptr);
         }
+        device.SetCheckpoint(
+            cmdbuf,
+            uses_descriptor_buffer ? "gfx:desc_db" : (uses_push_descriptor ? "gfx:desc_push" : "gfx:desc_set"),
+            0, key.Hash(), descriptor_buffer_offset);
     });
     return true;
 }

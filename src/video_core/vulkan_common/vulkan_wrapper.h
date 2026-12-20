@@ -364,6 +364,8 @@ struct DeviceDispatch : InstanceDispatch {
     PFN_vkGetDescriptorEXT vkGetDescriptorEXT{};
     PFN_vkCmdBindDescriptorBuffersEXT vkCmdBindDescriptorBuffersEXT{};
     PFN_vkCmdSetDescriptorBufferOffsetsEXT vkCmdSetDescriptorBufferOffsetsEXT{};
+    PFN_vkCmdSetCheckpointNV vkCmdSetCheckpointNV{};
+    PFN_vkGetQueueCheckpointDataNV vkGetQueueCheckpointDataNV{};
     PFN_vkUpdateDescriptorSets vkUpdateDescriptorSets{};
     PFN_vkWaitForFences vkWaitForFences{};
     PFN_vkWaitSemaphores vkWaitSemaphores{};
@@ -873,6 +875,19 @@ public:
 
     VkResult Present(const VkPresentInfoKHR& present_info) const noexcept {
         return dld->vkQueuePresentKHR(queue, &present_info);
+    }
+
+    [[nodiscard]] VkQueue Handle() const noexcept {
+        return queue;
+    }
+
+    void GetCheckpointDataNV(u32* checkpoint_data_count,
+                             VkCheckpointDataNV* checkpoint_data) const noexcept {
+        if (dld && dld->vkGetQueueCheckpointDataNV) {
+            dld->vkGetQueueCheckpointDataNV(queue, checkpoint_data_count, checkpoint_data);
+        } else if (checkpoint_data_count) {
+            *checkpoint_data_count = 0;
+        }
     }
 
 private:
@@ -1765,6 +1780,12 @@ public:
 
     void EndDebugUtilsLabelEXT() const noexcept {
         dld->vkCmdEndDebugUtilsLabelEXT(handle);
+    }
+
+    void SetCheckpointNV(const void* marker) const noexcept {
+        if (dld->vkCmdSetCheckpointNV) {
+            dld->vkCmdSetCheckpointNV(handle, marker);
+        }
     }
 
 private:

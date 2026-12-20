@@ -253,6 +253,13 @@ public:
     /// Logs what VK_EXT_device_fault reports about a device loss.
     void ReportDeviceFault() const;
 
+    /// Records an NVIDIA diagnostic checkpoint in the command buffer if supported.
+    void SetCheckpoint(vk::CommandBuffer cmdbuf, const char* name, u64 tick = 0, u64 a = 0,
+                       u64 b = 0) const noexcept;
+
+    /// Logs VK_NV_device_diagnostic_checkpoints data after a device loss.
+    void ReportDeviceCheckpoints() const;
+
     /// Reports a shader to Nsight Aftermath.
     void SaveShader(std::span<const u32> spirv) const;
 
@@ -1321,6 +1328,18 @@ private:
 
     /// Nsight Aftermath GPU crash tracker
     std::unique_ptr<NsightAftermathTracker> nsight_aftermath_tracker;
+
+    struct DiagnosticCheckpoint {
+        u64 seq{};
+        u64 tick{};
+        const char* name{};
+        u64 a{};
+        u64 b{};
+    };
+    static constexpr size_t NUM_DIAGNOSTIC_CHECKPOINTS = 4096;
+    bool has_nv_checkpoints{};
+    mutable std::vector<DiagnosticCheckpoint> checkpoints;
+    mutable std::atomic<u64> checkpoint_seq{0};
 };
 
 } // namespace Vulkan

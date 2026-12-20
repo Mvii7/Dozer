@@ -1607,16 +1607,18 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const bool mesh{maxwell3d->GetNativeMacroEngine().native_turing &&
                         maxwell3d->regs.IsMeshEnabled()};
 
-        scheduler.Record([draw_params, mesh](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([dev = &device, tick = scheduler.CurrentTick(), draw_params,
+                          mesh](vk::CommandBuffer cmdbuf) {
+            dev->SetCheckpoint(cmdbuf,
+                               mesh ? "draw:mesh" : (draw_params.is_indexed ? "draw:idx" : "draw"),
+                               tick, draw_params.num_vertices, draw_params.num_instances);
             if (mesh) {
                 // The draw count is the number of task workgroups (one mesh workgroup when there
                 // is no task). An empty launch is a no-op.
                 if (draw_params.num_vertices != 0) {
                     cmdbuf.DrawMeshTasksEXT(draw_params.num_vertices, 1, 1);
                 }
-                return;
-            }
-            if (draw_params.is_indexed) {
+            } else if (draw_params.is_indexed) {
                 cmdbuf.DrawIndexed(draw_params.num_vertices, draw_params.num_instances,
                                    draw_params.first_index, draw_params.base_vertex,
                                    draw_params.base_instance);
@@ -1624,6 +1626,8 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                 cmdbuf.Draw(draw_params.num_vertices, draw_params.num_instances,
                             draw_params.base_vertex, draw_params.base_instance);
             }
+            dev->SetCheckpoint(cmdbuf, "draw:done", tick, draw_params.num_vertices,
+                               draw_params.num_instances);
         });
 
         // Log draw call
@@ -1689,10 +1693,13 @@ void RasterizerVulkan::DrawIndirect() {
         const auto& buffer = indirect_buffer.first;
         const auto& offset = indirect_buffer.second;
         if (params.is_byte_count) {
-            scheduler.Record([buffer_obj = buffer->Handle(), offset,
+            scheduler.Record([dev = &device, tick = scheduler.CurrentTick(),
+                              buffer_obj = buffer->Handle(), offset,
                               stride = params.stride](vk::CommandBuffer cmdbuf) {
+                dev->SetCheckpoint(cmdbuf, "draw:ind_bc", tick, offset, stride);
                 cmdbuf.DrawIndirectByteCountEXT(1, 0, buffer_obj, offset, 0,
                                                 static_cast<u32>(stride));
+                dev->SetCheckpoint(cmdbuf, "draw:ind_done", tick, offset, stride);
             });
             return;
         }
@@ -1700,9 +1707,12 @@ void RasterizerVulkan::DrawIndirect() {
             const auto count = buffer_cache.GetDrawIndirectCount();
             const auto& draw_buffer = count.first;
             const auto& offset_base = count.second;
-            scheduler.Record([draw_buffer_obj = draw_buffer->Handle(),
+            scheduler.Record([dev = &device, tick = scheduler.CurrentTick(),
+                              draw_buffer_obj = draw_buffer->Handle(),
                               buffer_obj = buffer->Handle(), offset_base, offset,
                               params](vk::CommandBuffer cmdbuf) {
+                dev->SetCheckpoint(cmdbuf, "draw:ind_cnt", tick, params.max_draw_counts,
+                                   params.stride);
                 if (params.is_indexed) {
                     cmdbuf.DrawIndexedIndirectCount(
                         buffer_obj, offset, draw_buffer_obj, offset_base,
@@ -1712,10 +1722,15 @@ void RasterizerVulkan::DrawIndirect() {
                                              static_cast<u32>(params.max_draw_counts),
                                              static_cast<u32>(params.stride));
                 }
+                dev->SetCheckpoint(cmdbuf, "draw:ind_done", tick, params.max_draw_counts,
+                                   params.stride);
             });
             return;
         }
-        scheduler.Record([buffer_obj = buffer->Handle(), offset, params](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([dev = &device, tick = scheduler.CurrentTick(),
+                          buffer_obj = buffer->Handle(), offset,
+                          params](vk::CommandBuffer cmdbuf) {
+            dev->SetCheckpoint(cmdbuf, "draw:ind", tick, params.max_draw_counts, params.stride);
             if (params.is_indexed) {
                 cmdbuf.DrawIndexedIndirect(buffer_obj, offset,
                                            static_cast<u32>(params.max_draw_counts),
@@ -1724,6 +1739,8 @@ void RasterizerVulkan::DrawIndirect() {
                 cmdbuf.DrawIndirect(buffer_obj, offset, static_cast<u32>(params.max_draw_counts),
                                     static_cast<u32>(params.stride));
             }
+            dev->SetCheckpoint(cmdbuf, "draw:ind_done", tick, params.max_draw_counts,
+                               params.stride);
         });
 
         // Log indirect draw call
@@ -1934,13 +1951,18 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
             if (can_defer_clear) {
                 scheduler.DeferColorClear(framebuffer, color_attachment, clear_value);
             } else {
-                scheduler.Record([color_attachment, clear_value, clear_rect](vk::CommandBuffer cmdbuf) {
+                scheduler.Record([dev = &device, tick = scheduler.CurrentTick(), color_attachment,
+                                  clear_value, clear_rect](vk::CommandBuffer cmdbuf) {
                     const VkClearAttachment attachment{
                         .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
                         .colorAttachment = color_attachment,
                         .clearValue = clear_value,
                     };
+                    dev->SetCheckpoint(cmdbuf, "clear:color", tick, color_attachment,
+                                       clear_rect.layerCount);
                     cmdbuf.ClearAttachments(attachment, clear_rect);
+                    dev->SetCheckpoint(cmdbuf, "clear:done", tick, color_attachment,
+                                       clear_rect.layerCount);
                 });
             }
         } else {
@@ -1982,14 +2004,17 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
         ds_value.depthStencil.stencil = regs.clear_stencil;
         scheduler.DeferDepthStencilClear(framebuffer, ds_value);
     } else {
-        scheduler.Record([clear_depth = regs.clear_depth, clear_stencil = regs.clear_stencil,
+        scheduler.Record([dev = &device, tick = scheduler.CurrentTick(),
+                          clear_depth = regs.clear_depth, clear_stencil = regs.clear_stencil,
                           clear_rect, aspect_flags](vk::CommandBuffer cmdbuf) {
             VkClearAttachment attachment;
             attachment.aspectMask = aspect_flags;
             attachment.colorAttachment = 0;
             attachment.clearValue.depthStencil.depth = clear_depth;
             attachment.clearValue.depthStencil.stencil = clear_stencil;
+            dev->SetCheckpoint(cmdbuf, "clear:ds", tick, aspect_flags, clear_rect.layerCount);
             cmdbuf.ClearAttachments(attachment, clear_rect);
+            dev->SetCheckpoint(cmdbuf, "clear:done", tick, aspect_flags, clear_rect.layerCount);
         });
     }
 }
@@ -2093,7 +2118,8 @@ void RasterizerVulkan::DispatchCompute() {
             pipeline->UsesDescriptorBuffer() &&
             scheduler.UpdateDescriptorBufferChunk(bind_state.header.descriptor_buffer_chunk);
         if (bind_state.header.is_rescaling) {
-            scheduler.Record([pipeline, bind_state, bind_descriptor_buffer,
+            scheduler.Record([dev = &device, tick = scheduler.CurrentTick(), native_key, pipeline,
+                              bind_state, bind_descriptor_buffer,
                               indirect_buffer = buffer->Handle(),
                               indirect_offset = offset](vk::CommandBuffer cmdbuf) {
                 if (!pipeline->RecordBind(cmdbuf, bind_state.header, &bind_state.rescaling_data,
@@ -2102,10 +2128,13 @@ void RasterizerVulkan::DispatchCompute() {
                 }
                 cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
                                        READ_BARRIER);
+                dev->SetCheckpoint(cmdbuf, "cmp:ind", tick, native_key, indirect_offset);
                 cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
+                dev->SetCheckpoint(cmdbuf, "cmp:done", tick, native_key, indirect_offset);
             });
         } else {
-            scheduler.Record([pipeline, bind_header = bind_state.header, bind_descriptor_buffer,
+            scheduler.Record([dev = &device, tick = scheduler.CurrentTick(), native_key, pipeline,
+                              bind_header = bind_state.header, bind_descriptor_buffer,
                               indirect_buffer = buffer->Handle(),
                               indirect_offset = offset](vk::CommandBuffer cmdbuf) {
                 if (!pipeline->RecordBind(cmdbuf, bind_header, nullptr, bind_descriptor_buffer)) {
@@ -2113,7 +2142,9 @@ void RasterizerVulkan::DispatchCompute() {
                 }
                 cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
                                        READ_BARRIER);
+                dev->SetCheckpoint(cmdbuf, "cmp:ind", tick, native_key, indirect_offset);
                 cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
+                dev->SetCheckpoint(cmdbuf, "cmp:done", tick, native_key, indirect_offset);
             });
         }
         publish_collision_map();
@@ -2132,25 +2163,32 @@ void RasterizerVulkan::DispatchCompute() {
         pipeline->UsesDescriptorBuffer() &&
         scheduler.UpdateDescriptorBufferChunk(bind_state.header.descriptor_buffer_chunk);
     if (bind_state.header.is_rescaling) {
-        scheduler.Record(
-            [pipeline, bind_state, bind_descriptor_buffer, dim](vk::CommandBuffer cmdbuf) {
-                if (!pipeline->RecordBind(cmdbuf, bind_state.header, &bind_state.rescaling_data,
-                                          bind_descriptor_buffer)) {
-                    return;
-                }
-                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                                       READ_BARRIER);
-                cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
-            });
+        scheduler.Record([dev = &device, tick = scheduler.CurrentTick(), native_key, pipeline,
+                          bind_state, bind_descriptor_buffer, dim](vk::CommandBuffer cmdbuf) {
+            if (!pipeline->RecordBind(cmdbuf, bind_state.header, &bind_state.rescaling_data,
+                                      bind_descriptor_buffer)) {
+                return;
+            }
+            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
+                                   READ_BARRIER);
+            const u64 grid = (u64{dim[0]} << 32) | dim[1];
+            dev->SetCheckpoint(cmdbuf, "cmp:disp", tick, native_key, grid);
+            cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
+            dev->SetCheckpoint(cmdbuf, "cmp:done", tick, native_key, grid);
+        });
     } else {
-        scheduler.Record([pipeline, bind_header = bind_state.header, bind_descriptor_buffer,
+        scheduler.Record([dev = &device, tick = scheduler.CurrentTick(), native_key, pipeline,
+                          bind_header = bind_state.header, bind_descriptor_buffer,
                           dim](vk::CommandBuffer cmdbuf) {
             if (!pipeline->RecordBind(cmdbuf, bind_header, nullptr, bind_descriptor_buffer)) {
                 return;
             }
             cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
                                    READ_BARRIER);
+            const u64 grid = (u64{dim[0]} << 32) | dim[1];
+            dev->SetCheckpoint(cmdbuf, "cmp:disp", tick, native_key, grid);
             cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
+            dev->SetCheckpoint(cmdbuf, "cmp:done", tick, native_key, grid);
         });
     }
     publish_collision_map();
