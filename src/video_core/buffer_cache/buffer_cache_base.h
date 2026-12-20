@@ -38,6 +38,7 @@
 #include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/buffer_cache/nx2_draw_memo.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
+#include "video_core/buffer_cache/vertex_stream_mask.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
@@ -925,9 +926,9 @@ private:
 
     void BindHostVertexBuffer(u32 index, Buffer& buffer, u32 offset, u32 size, u32 stride);
 
-    bool CanReuseComputeReads() const;
-    bool TrackComputeBinding(Buffer& buffer, const Binding& binding, u32 offset, u32 size,
-                             ComputeReadMemo* memo);
+    bool CanReuseBindingReads() const;
+    bool TrackBindingRead(Buffer& buffer, const Binding& binding, u32 offset, u32 size,
+                          BindingReadMemo* memo);
     void BindHostComputeUniformBuffers();
 
     void BindHostComputeStorageBuffers();
@@ -1168,13 +1169,21 @@ private:
     bool reuse_compute_reads{};
     bool reuse_compute_uniforms{};
     bool reuse_compute_ids{};
-    struct ComputeBufferEntry {
-        ComputeBufferKey key{};
+    bool reuse_graphics_reads{};
+    bool reuse_graphics_ids{};
+    bool mask_vertex_updates{};
+    bool reuse_uniform_addresses{};
+    std::array<UniformTranslation, NUM_COMPUTE_UNIFORM_BUFFERS> uniform_addresses{};
+    std::array<std::array<BindingReadMemo, NUM_STORAGE_BUFFERS>, NUM_STAGES> graphics_reads{};
+    struct StorageBufferEntry {
+        StorageBufferKey key{};
         BufferId id{};
     };
-    std::array<ComputeBufferEntry, NUM_STORAGE_BUFFERS> compute_ids{};
-    std::array<ComputeReadMemo, NUM_COMPUTE_UNIFORM_BUFFERS> compute_uniform_reads{};
-    std::array<ComputeReadMemo, NUM_STORAGE_BUFFERS> compute_reads{};
+    bool ResolveStorageId(Binding& binding, StorageBufferEntry& entry, size_t owner, u64 mapping);
+    std::array<StorageBufferEntry, NUM_STORAGE_BUFFERS> compute_ids{};
+    std::array<std::array<StorageBufferEntry, NUM_STORAGE_BUFFERS>, NUM_STAGES> graphics_ids{};
+    std::array<BindingReadMemo, NUM_COMPUTE_UNIFORM_BUFFERS> compute_uniform_reads{};
+    std::array<BindingReadMemo, NUM_STORAGE_BUFFERS> compute_reads{};
     /// EDEN_NX2_SSBO_FAST: GetMemoryLayoutSize answers (StorageBufferBindingAt).
     mutable LayoutRunMemo layout_runs;
 

@@ -20,6 +20,7 @@
 #include "common/nx2_slow_frame.h"
 #include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
+#include "video_core/buffer_cache/vertex_stream_mask.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/engines/engine_interface.h"
@@ -514,8 +515,36 @@ TEST_CASE("Tracked writes stamp both sides of a slice boundary", "[video_core]")
     CHECK(writes.Clean(0, region - 1, 6));
 }
 
-TEST_CASE("Compute buffer IDs expire on changes to ranges or mappings", "[video_core]") {
-    const VideoCommon::ComputeBufferKey key{0x1000, 0x4000, 256, 2, 11, 17};
+TEST_CASE("Vertex stream scans follow invalidations across flag words", "[video_core]") {
+    std::bitset<256> flags;
+    flags.set(60).set(91).set(92);
+    std::vector<u32> visited;
+    const auto initial = VideoCommon::VisitDirtyStreams<60, 32>(flags, 59, [&](u32 index) {
+        visited.push_back(index);
+        if (index == 0) {
+            flags.set(59).set(66);
+        }
+    });
+    CHECK(initial == 0x80000001U);
+    CHECK((visited == std::vector<u32>{0, 6, 31}));
+    flags.reset(59);
+    visited.clear();
+    VideoCommon::VisitDirtyStreams<60, 16>(flags, 59, [&](u32 i) { visited.push_back(i); });
+    CHECK((visited == std::vector<u32>{0, 6}));
+}
+
+TEST_CASE("Uniform translations expire on address or mapping changes", "[video_core]") {
+    VideoCommon::UniformTranslation entry{};
+    CHECK_FALSE(entry.Matches(0, 0, 0));
+    entry = {0x4000, 3, 7, 0x8000};
+    CHECK(entry.Matches(0x4000, 3, 7));
+    CHECK_FALSE(entry.Matches(0x4001, 3, 7));
+    CHECK_FALSE(entry.Matches(0x4000, 4, 7));
+    CHECK_FALSE(entry.Matches(0x4000, 3, 8));
+}
+
+TEST_CASE("Storage buffer IDs expire on changes to ranges or mappings", "[video_core]") {
+    const VideoCommon::StorageBufferKey key{0x1000, 0x4000, 256, 2, 11, 17};
     auto next = key;
     CHECK(next == key);
     ++next.device;
@@ -548,14 +577,14 @@ TEST_CASE("Contiguous storage prefixes expire on remap and deferred unmap", "[vi
     CHECK_FALSE(range.Covers(0x4000, 7, 10, 4, 5000));
 }
 
-TEST_CASE("Compute reads require a clean range in the same usage generation", "[video_core]") {
+TEST_CASE("Binding reads require a clean range in the same usage generation", "[video_core]") {
     struct Tracker {
         u64 last_write{};
         bool UnsetSince(DAddr address, u32 size, u64 epoch) const {
             return address == 0x4000 && size == 256 && last_write <= epoch;
         }
     } tracker;
-    VideoCommon::ComputeReadMemo read;
+    VideoCommon::BindingReadMemo read;
     const auto hit = [&] { return read.Holds(tracker, 4, 9, 0x4000, 128, 256); };
     CHECK_FALSE(hit());
     read.Note(4, 9, 128, 256, true, 7, 7);

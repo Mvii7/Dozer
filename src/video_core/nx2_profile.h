@@ -662,6 +662,10 @@ enum class Counter : u32 {
     ComputeUniformHits,
     ComputeIdHits,
     LightVertexDraws,
+    GraphicsReadHits,
+    GraphicsIdHits,
+    MaskedVertexUpdates,
+    UniformAddressHits,
     Count,
 };
 
@@ -895,6 +899,13 @@ inline void Report(const char* thread_name = "GPU thread") {
                            rate(static_cast<size_t>(Counter::DrawChangeIndirect) + index));
     };
     const auto counter = [&](Counter c) { return rate(static_cast<size_t>(c)); };
+    if (counter(Counter::GraphicsReadHits) || counter(Counter::GraphicsIdHits) ||
+        counter(Counter::MaskedVertexUpdates) || counter(Counter::UniformAddressHits)) {
+        line += fmt::format(" | graphics read reuse {:.0f}/s, ID reuse {:.0f}/s, masked vertex "
+                            "updates {:.0f}/s, compute uniform translation reuse {:.0f}/s",
+                            counter(Counter::GraphicsReadHits), counter(Counter::GraphicsIdHits),
+                            counter(Counter::MaskedVertexUpdates), counter(Counter::UniformAddressHits));
+    }
     const auto method = [](s64 value) { return fmt::format("{:#x}", value); };
     // Cut c: B decides light draws without classifying them (PrepareDrawB): its light counters
     // alone.

@@ -214,8 +214,8 @@ struct UsageMarkMemo {
     }
 };
 
-/// A read-only compute binding may reuse both the usage mark and a clean sync.
-struct ComputeReadMemo {
+/// A read-only binding may reuse both the usage mark and a clean sync.
+struct BindingReadMemo {
     UsageMarkMemo usage;
     u64 clean_epoch{};
 
