@@ -28,6 +28,39 @@ bool SubmitDispatchReads(bool grid_due, bool shared_only, Record record, Submit 
     return recorded;
 }
 
+// Keep staging offsets and landing order intact. Each run has one source
+// buffer and writes disjoint pieces of the same download allocation.
+template <typename Copies, typename Visit>
+size_t ForEachReadCopyRun(const Copies& copies, Visit visit) {
+    size_t runs = 0;
+    for (size_t first = 0; first < copies.size();) {
+        size_t end = first + 1;
+        while (end < copies.size() && copies[end].buffer_id == copies[first].buffer_id) {
+            ++end;
+        }
+        visit(first, end);
+        ++runs;
+        first = end;
+    }
+    return runs;
+}
+
+// Exclude already scheduled bytes before charging the demand budget.
+// Coverage is visited in address order and clipped to [begin, end).
+template <typename Covered, typename Visit>
+void VisitReadGaps(DAddr begin, DAddr end, Covered covered, Visit visit) {
+    DAddr next = begin;
+    covered([&](DAddr lower, DAddr upper) {
+        if (next < lower) {
+            visit(next, lower);
+        }
+        next = (std::max)(next, upper);
+    });
+    if (next < end) {
+        visit(next, end);
+    }
+}
+
 // Rotate the first address examined on the next miss. The demand range always
 // goes first and never consumes this speculative budget.
 class ReadBatchBudget {

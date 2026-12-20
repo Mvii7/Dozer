@@ -3522,6 +3522,51 @@ TEST_CASE("Nx2StagePipeline: =2 checks no Target record, the record after it (R1
     }
 }
 
+TEST_CASE("Read copies preserve order across source changes and fragmented staging offsets") {
+    struct Region {
+        u32 buffer_id;
+        u64 offset;
+    };
+    const std::array<Region, 6> copies{{
+        {3, 128}, {3, 192}, {3, 384}, {7, 448}, {3, 640}, {3, 704},
+    }};
+    std::vector<std::pair<size_t, size_t>> runs;
+    std::vector<u64> offsets;
+    const auto visit = [&](size_t first, size_t end) {
+        runs.emplace_back(first, end);
+        for (size_t i = first; i < end; ++i) {
+            REQUIRE(copies[i].buffer_id == copies[first].buffer_id);
+            offsets.push_back(copies[i].offset);
+        }
+    };
+    REQUIRE(VideoCommon::ForEachReadCopyRun(std::span{copies}.first(0), visit) == 0);
+    const size_t count = VideoCommon::ForEachReadCopyRun(copies, visit);
+    REQUIRE(count == 3);
+    const std::vector<std::pair<size_t, size_t>> expected{{0, 3}, {3, 4}, {4, 6}};
+    REQUIRE(runs == expected);
+    REQUIRE(offsets.size() == copies.size());
+    for (size_t i = 0; i < copies.size(); ++i) {
+        REQUIRE(offsets[i] == copies[i].offset);
+    }
+}
+
+TEST_CASE("Demand extras only spend the budget on gaps in submitted coverage") {
+    VideoCommon::ReadBatchBudget budget;
+    const auto covered = [](auto visit) {
+        visit(0, 16);
+        visit(32, 64);
+        visit(64, 80);
+    };
+    const auto scan = [&](auto visit) {
+        VideoCommon::VisitReadGaps(0, 128, covered, visit);
+    };
+    budget.Collect(0, 96, 112, scan, [](DAddr, u64) { return true; });
+    REQUIRE(budget.count == 3);
+    REQUIRE(budget.bytes == 48);
+    VideoCommon::VisitReadGaps(0, 128, [](auto visit) { visit(0, 128); },
+                               [](DAddr, DAddr) { FAIL("already covered"); });
+}
+
 TEST_CASE("Read batches exclude the primary, skip rejected ranges and wrap at the cursor") {
     VideoCommon::ReadBatchBudget budget;
     std::vector<std::pair<DAddr, u64>> selected;

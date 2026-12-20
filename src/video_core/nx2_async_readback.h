@@ -173,6 +173,7 @@ struct ReadOptions {
     bool wide;
     bool adaptive;
     bool combine;
+    bool group_copies;
 };
 
 inline const ReadOptions& Options() {
@@ -182,7 +183,7 @@ inline const ReadOptions& Options() {
     static const ReadOptions options{
         enabled("EDEN_NX2_RX_DEMAND_BATCH"), enabled("EDEN_NX2_RX_ASSOC"),
         enabled("EDEN_NX2_RX_WIDE"), enabled("EDEN_NX2_RX_ADAPTIVE"),
-        enabled("EDEN_NX2_RX_COMBINE")};
+        enabled("EDEN_NX2_RX_COMBINE"), enabled("EDEN_NX2_RX_GROUP_COPIES")};
     return options;
 }
 
@@ -222,6 +223,9 @@ struct Stats {
     std::atomic<u64> lock_us{};
     std::atomic<u64> lock_10{};
     std::atomic<u64> lock_100{};
+    std::atomic<u64> copy_regions{};
+    std::atomic<u64> copy_commands{};
+    std::atomic<u64> barrier_pairs{};
     std::atomic<u64> demand_shared{};
     std::atomic<u64> demand_batches{};
     std::atomic<u64> demand_extras{};
@@ -302,7 +306,13 @@ inline void Report() noexcept {
                  take(g_stats.shared_batches));
     }
     const auto& options = Options();
-    if (options.batch || options.associative || options.wide || options.adaptive || options.combine) {
+    const u64 regions = take(g_stats.copy_regions);
+    if (regions) {
+        LOG_INFO(HW_GPU, "Read copies: {} regions in {} commands, {} barrier pairs",
+                 regions, take(g_stats.copy_commands), take(g_stats.barrier_pairs));
+    }
+    if (options.batch || options.associative || options.wide || options.adaptive ||
+        options.combine || options.group_copies) {
         LOG_INFO(HW_GPU, "Read policy: {} requests, {} extra ranges ({} KiB selected), "
                          "{} full batches, {} shared demand submissions, {} reads covered in flight, "
                          "{} predictions overwritten "

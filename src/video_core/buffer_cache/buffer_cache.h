@@ -59,8 +59,9 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     if (Nx2Profile::Enabled()) {
         const auto& policy = Nx2AsyncReadback::Options();
         LOG_INFO(HW_GPU, "Read options: demand batch {}, associative {}, wide {}, adaptive {}, "
-                         "combine submits {}",
-                 policy.batch, policy.associative, policy.wide, policy.adaptive, policy.combine);
+                         "combine submits {}, group copies {}",
+                 policy.batch, policy.associative, policy.wide, policy.adaptive, policy.combine,
+                 policy.group_copies);
         LOG_INFO(HW_GPU, "AB experiments requested: tracked ranges {}, graphics read {}, graphics "
                          "ID {}, vertex mask {}, uniform address {}",
                  experiment("EDEN_NX2_AB_TRACKED_RANGES"), reuse_graphics_reads, reuse_graphics_ids,
@@ -476,9 +477,22 @@ std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(
             if (batch) {
                 ReadBatchBudget budget;
                 const auto scan = [&](auto visit) {
+                    const auto dirty = [&](DAddr start, DAddr end) {
+                        if (budget.Full()) {
+                            return;
+                        }
+                        if (read_downloads.empty()) {
+                            visit(start, end);
+                            return;
+                        }
+                        const auto covered = [&](auto on_range) {
+                            read_download_ranges.ForEachInRange(start, end - start, on_range);
+                        };
+                        VisitReadGaps(start, end, covered, visit);
+                    };
                     cpu_read_ranges.ForEach([&](DAddr lower, DAddr upper) {
                         if (!budget.Full()) {
-                            gpu_modified_ranges.ForEachInRange(lower, upper - lower, visit);
+                            gpu_modified_ranges.ForEachInRange(lower, upper - lower, dirty);
                         }
                     });
                 };
@@ -616,11 +630,15 @@ bool BufferCache<P>::RecordReadDownload(std::span<const std::pair<DAddr, u64>> r
         download.staging = runtime.DownloadStagingBuffer(total_size_bytes, true);
         DAddr lowest = ~DAddr{0};
         DAddr highest = 0;
+        const bool grouped = AsyncReadback::Options().group_copies && copies.size() > 1;
+        download.copies.reserve(copies.size());
         for (Copy& entry : copies) {
             Buffer& buffer = slot_buffers[entry.buffer_id];
             entry.copy.dst_offset += download.staging.offset;
             buffer.MarkUsage(entry.copy.src_offset, entry.copy.size);
-            runtime.CopyBuffer(download.staging.buffer, buffer, std::span{&entry.copy, 1}, true);
+            if (!grouped) {
+                runtime.CopyBuffer(download.staging.buffer, buffer, std::span{&entry.copy, 1}, true);
+            }
             const DAddr copy_addr = buffer.CpuAddr() + entry.copy.src_offset;
             download.copies.push_back(BufferCopy{
                 .src_offset = copy_addr,
@@ -631,6 +649,28 @@ bool BufferCache<P>::RecordReadDownload(std::span<const std::pair<DAddr, u64>> r
             async_downloads.DeleteAll(copy_addr, entry.copy.size);
             lowest = (std::min)(lowest, copy_addr);
             highest = (std::max)(highest, copy_addr + entry.copy.size);
+        }
+        size_t commands = copies.size();
+        if (grouped) {
+            // As in CommitAsyncFlushesHigh, no source is written between
+            // copies and the staging destinations are disjoint by construction.
+            boost::container::small_vector<BufferCopy, 16> regions;
+            runtime.PreCopyBarrier();
+            commands = ForEachReadCopyRun(copies, [&](size_t first, size_t end) {
+                regions.clear();
+                regions.reserve(end - first);
+                for (size_t i = first; i < end; ++i) {
+                    regions.push_back(copies[i].copy);
+                }
+                runtime.CopyBuffer(download.staging.buffer, slot_buffers[copies[first].buffer_id],
+                                   regions, false);
+            });
+            runtime.PostCopyBarrier();
+        }
+        if (Nx2Profile::Enabled()) {
+            AsyncReadback::Add(AsyncReadback::g_stats.copy_regions, copies.size());
+            AsyncReadback::Add(AsyncReadback::g_stats.copy_commands, commands);
+            AsyncReadback::Add(AsyncReadback::g_stats.barrier_pairs, grouped ? 1 : commands);
         }
         download.tick = runtime.ReadTick();
         download.seq = ++read_download_seq;
