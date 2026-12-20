@@ -122,6 +122,7 @@ private:
     u32 num_texel_buffers{};
 
     VideoCommon::ComputeUniformBufferSizes uniform_buffer_sizes{};
+    VideoCommon::ComputeStorageLayout storage_layout{};
 
     vk::ShaderModule spv_module;
     vk::DescriptorSetLayout descriptor_set_layout;

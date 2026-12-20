@@ -205,8 +205,12 @@ public:
         return cached_writes;
     }
 
-    const u8* GetSpan(const GPUVAddr src_addr, const std::size_t size) const;
+    /// Also return the device address behind a successful read when requested.
+    const u8* GetSpan(GPUVAddr src_addr, std::size_t size, DAddr* device = nullptr) const;
     u8* GetSpan(const GPUVAddr src_addr, const std::size_t size);
+
+    /// Raw, single-page read. Fall back to individual reads if a blit may be pending.
+    [[nodiscard]] const u8* TryReadPage(GPUVAddr address, std::size_t size) const;
 
     /// Host memory backing part of a GPU range.
     struct HostSegment {

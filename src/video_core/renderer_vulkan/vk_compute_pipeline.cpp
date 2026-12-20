@@ -12,6 +12,7 @@
 #include <boost/container/small_vector.hpp>
 #include <fmt/format.h>
 
+#include "video_core/nx2_profile.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/pipeline_stats.h"
@@ -51,6 +52,7 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
     }
     std::copy_n(info.constant_buffer_used_sizes.begin(), uniform_buffer_sizes.size(),
                 uniform_buffer_sizes.begin());
+    storage_layout = VideoCommon::ComputeStorageLayout::Build(info.storage_buffers_descriptors);
     num_descriptor_entries = NumDescriptorEntries(info);
     num_texel_buffers = Shader::NumDescriptors(info.texture_buffer_descriptors) +
                         Shader::NumDescriptors(info.image_buffer_descriptors);
@@ -198,24 +200,21 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
     Tegra::Engines::KeplerCompute& kepler_compute, Tegra::MemoryManager& gpu_memory,
     Scheduler& scheduler, BufferCache& buffer_cache, TextureCache& texture_cache,
     BindState& bind_state, PipelineCache* unbuilt_policy) {
-    guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
-
-    buffer_cache.SetComputeUniformBufferState(info.constant_buffer_mask, &uniform_buffer_sizes);
-    buffer_cache.UnbindComputeStorageBuffers();
-    size_t ssbo_index{};
-    for (const auto& desc : info.storage_buffers_descriptors) {
-        ASSERT(desc.count == 1);
-        buffer_cache.BindComputeStorageBuffer(ssbo_index, desc.cbuf_index, desc.cbuf_offset,
-                                              desc.is_written);
-        ++ssbo_index;
+    namespace Profile = VideoCommon::Nx2Profile;
+    {
+        Profile::FineScope scope{Profile::Zone::ComputeStorage};
+        guest_descriptor_queue.Acquire(scheduler, num_descriptor_entries, uses_descriptor_buffer);
+        buffer_cache.SetComputeUniformBufferState(info.constant_buffer_mask, &uniform_buffer_sizes);
+        const auto& buffers = info.storage_buffers_descriptors;
+        buffer_cache.BindComputeStorageBuffers({buffers.data(), buffers.size()}, storage_layout);
+        buffer_cache.UnbindComputeTextureBuffers();
     }
-
-    buffer_cache.UnbindComputeTextureBuffers();
     boost::container::small_vector<VideoCommon::ImageViewInOut, 160> views;
     boost::container::small_vector<VideoCommon::SamplerId, 96> samplers;
 
     const bool uses_textures = UsesTextures();
     if (uses_textures) {
+        Profile::FineScope scope{Profile::Zone::ComputeTextures};
         texture_cache.SynchronizeDescriptors(true);
 
         const auto& qmd{kepler_compute.launch_description};
@@ -345,14 +344,17 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
         }
     }
 
-    buffer_cache.UpdateComputeBuffers();
-    // Asked before BindHostComputeBuffers and PushImageDescriptors mark the outputs written.
-    if (unbuilt_policy && !IsBuilt() &&
-        OutputsHoldGpuData(buffer_cache, texture_cache, std::span(views.data(), views.size())) &&
-        !unbuilt_policy->WaitForUnbuiltDispatch(*this)) {
-        return ConfigureResult::Skipped;
+    {
+        Profile::FineScope scope{Profile::Zone::ComputeBuffers};
+        buffer_cache.UpdateComputeBuffers();
+        // Asked before BindHostComputeBuffers and PushImageDescriptors mark the outputs written.
+        if (unbuilt_policy && !IsBuilt() &&
+            OutputsHoldGpuData(buffer_cache, texture_cache, std::span(views.data(), views.size())) &&
+            !unbuilt_policy->WaitForUnbuiltDispatch(*this)) {
+            return ConfigureResult::Skipped;
+        }
+        buffer_cache.BindHostComputeBuffers();
     }
-    buffer_cache.BindHostComputeBuffers();
 
     RescalingPushConstant rescaling;
     if (uses_textures) {

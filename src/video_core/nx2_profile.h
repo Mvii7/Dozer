@@ -105,6 +105,9 @@ enum class Zone : u32 {
     WorkerDrain,
     PresentFrame,
     PresentFence,
+    ComputeStorage,
+    ComputeTextures,
+    ComputeBuffers,
     Count,
 };
 
@@ -123,6 +126,7 @@ inline constexpr std::array<const char*, static_cast<size_t>(Zone::Count)> zone_
     "uniform binds", "uniform record", "ring dispatch", "cache callback", "engine callback",
     "ordered callback", "release callback", "list end", "sync requests", "composite",
     "GPU tick wait", "worker drain", "frame acquire", "present fence",
+    "compute storage setup", "compute textures", "compute buffer update and bind",
 };
 
 /// Report's thread names for the back stages (nx2_stages.h): A, B (BC with cut a alone), C.
@@ -315,6 +319,11 @@ struct ThreadData {
     u64 target_walks{};
     std::array<u64, join_names.size()> join_max_ns{};
     RenderReadStats render_reads{};
+    struct StorageStats {
+        u64 lookups{};
+        u64 hits{};
+    };
+    std::array<StorageStats, 2> storage{};
     std::array<u64, 192> counters{}; ///< See Counter
     std::array<std::array<u64, 3>, 10> drains{}; ///< See DrainSite: calls, waits, wait ticks
     std::array<HistogramData, static_cast<size_t>(Histogram::Count)> histograms{};
@@ -611,6 +620,8 @@ enum class Counter : u32 {
     HleDirectCalls,       ///< Macro calls run by their C++ version (EDEN_NX2_HLE_DIRECT=1)
     HleDirectDeclined,    ///< Calls of those macros it left to the JIT (not a case it covers)
     FastMethods,          ///< Executable 3D writes dispatched directly
+    ComputeLayouts,       ///< Launches using precomputed storage masks
+    DirectCbWords,        ///< CB data words within runs using the direct register store
     Count,
 };
 
@@ -1069,6 +1080,26 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::RepairsPipeline), counter(Counter::RepairsRecords),
                             counter(Counter::PresetsKept), counter(Counter::StreamMarks),
                             counter(Counter::StreamMarksStamped));
+    }
+    if (counter(Counter::ComputeDispatches) > 0) {
+        // Preserve the former compute zone total alongside its exclusive parts.
+        const u64 compute_ns = exclusive_ns[static_cast<size_t>(Zone::Compute)] +
+                               exclusive_ns[static_cast<size_t>(Zone::ComputeStorage)] +
+                               exclusive_ns[static_cast<size_t>(Zone::ComputeTextures)] +
+                               exclusive_ns[static_cast<size_t>(Zone::ComputeBuffers)];
+        line += fmt::format(" | compute total {:.1f} ms/s ({:.0f}/s prepared layouts)",
+                            compute_ns * 1000.0 / window, counter(Counter::ComputeLayouts));
+    }
+    for (size_t i = 0; i < data.storage.size(); ++i) {
+        const auto& stats = data.storage[i];
+        if (stats.lookups) {
+            line += fmt::format(" | {} storage bindings {:.0f}/s ({:.1f}% reused)",
+                                i ? "compute" : "graphics", stats.lookups * 1e9 / window,
+                                100.0 * stats.hits / stats.lookups);
+        }
+    }
+    if (counter(Counter::DirectCbWords) > 0) {
+        line += fmt::format(" | direct CB run words {:.0f}/s", counter(Counter::DirectCbWords));
     }
     if (counter(Counter::FastMethods) > 0) {
         line += fmt::format(" | direct 3D methods {:.0f}", counter(Counter::FastMethods));

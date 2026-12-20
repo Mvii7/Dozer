@@ -724,9 +724,7 @@ void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
         }
     }
     const bool changed = regs.reg_array[method] != argument;
-    regs.reg_array[method] = argument;
-    for (auto const& table : dirty.tables)
-        dirty.flags[table[method]] = true;
+    StoreRegister(method, argument);
     if (LightTrackingEnabled() && (changed || execution_mask[method])) {
         NoteLightChange(g_light_classes[method], method);
     }
@@ -999,6 +997,12 @@ void Maxwell3D::CallMethodRun(Core::System& system, const u32* methods, const u3
         }
         return;
     }
+    // Only CB data registers enter a run. Their light change is recorded once by
+    // CbWriteImpl. Keep the general path when the first word must finish an instance loop.
+    const bool direct = fast_cb && !stage_capture && !draw_manager.HasDeferredDraw();
+    if (direct) {
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::DirectCbWords, count);
+    }
     std::array<u32, MaxMethodRun> values;
     for (u32 i = 0; i < count; ++i) {
         const u32 method = methods[i];
@@ -1014,7 +1018,11 @@ void Maxwell3D::CallMethodRun(Core::System& system, const u32* methods, const u3
             }
         }
         const u32 argument = ProcessShadowRam(method, method_argument);
-        ProcessDirtyRegisters(method, argument);
+        if (direct) {
+            StoreRegister(method, argument);
+        } else {
+            ProcessDirtyRegisters(method, argument);
+        }
         values[i] = argument;
     }
     ProcessCBMultiData(values.data(), count);
@@ -1431,7 +1439,9 @@ MAXWELL3D_FORCE_INLINE bool Maxwell3D::IsLightSameWrite(GPUVAddr address, const 
     if (!may_be_light && !VideoCommon::Nx2Profile::Enabled()) {
         return false;
     }
-    const u8* const memory = memory_manager.GetSpan(address, size);
+    DAddr device{};
+    const u8* const memory = fast_cb ? memory_manager.GetSpan(address, size, &device)
+                                     : memory_manager.GetSpan(address, size);
     if (memory == nullptr || std::memcmp(memory, data, size) != 0) {
         return false;
     }
@@ -1440,7 +1450,8 @@ MAXWELL3D_FORCE_INLINE bool Maxwell3D::IsLightSameWrite(GPUVAddr address, const 
         address + size > Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed) &&
         address < Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed);
     if (may_be_light && !sparse) {
-        const std::optional<DAddr> device_address = memory_manager.GpuToCpuAddress(address);
+        const auto device_address =
+            fast_cb ? std::optional<DAddr>{device} : memory_manager.GpuToCpuAddress(address);
         bool untracked{};
         // Inlined into ProcessCBMultiData as when this function was not forced inline.
         MAXWELL3D_INLINE_CALLS untracked =

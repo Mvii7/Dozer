@@ -1332,16 +1332,38 @@ bool MemoryManager::FlushCaching() {
     return true;
 }
 
-const u8* MemoryManager::GetSpan(const GPUVAddr src_addr, const std::size_t size) const {
+const u8* MemoryManager::TryReadPage(GPUVAddr address, std::size_t size) const {
+    constexpr size_t page = size_t{1} << cpu_page_bits;
+    if (page_bits < cpu_page_bits || big_page_bits < cpu_page_bits || !size ||
+        size > page - (address & (page - 1)) ||
+        pending_write_count.load(std::memory_order_acquire) != 0) {
+        return nullptr;
+    }
+    return SmallReadPointer(address);
+}
+
+const u8* MemoryManager::GetSpan(GPUVAddr src_addr, std::size_t size, DAddr* device) const {
     WaitPendingWrites(src_addr, size);
+    constexpr size_t page = size_t{1} << cpu_page_bits;
+    if (device && big_page_bits >= cpu_page_bits && size &&
+        size <= page - (src_addr & (page - 1))) {
+        // A cached writable translation excludes reserved pages and covers this whole range.
+        if (const auto cached = SmallDevAddress(src_addr)) {
+            *device = *cached;
+            return memory.GetSpan(*cached, size);
+        }
+    }
     if (!IsContinuousRange(src_addr, size)) {
         return nullptr;
     }
-    auto dev_addr = GpuToCpuAddress(src_addr);
-    if (dev_addr) {
-        return memory.GetSpan(*dev_addr, size);
+    const auto dev_addr = GpuToCpuAddress(src_addr);
+    if (!dev_addr) {
+        return nullptr;
     }
-    return nullptr;
+    if (device) {
+        *device = *dev_addr;
+    }
+    return memory.GetSpan(*dev_addr, size);
 }
 
 u8* MemoryManager::GetSpan(const GPUVAddr src_addr, const std::size_t size) {

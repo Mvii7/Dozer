@@ -37,6 +37,7 @@
 #include "video_core/buffer_cache/buffer_base.h"
 #include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/buffer_cache/nx2_draw_memo.h"
+#include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
@@ -52,6 +53,10 @@
 #include "video_core/memory_manager.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/types.h"
+
+namespace Shader {
+struct StorageBufferDescriptor;
+}
 
 namespace VideoCommon {
 
@@ -620,6 +625,9 @@ public:
     void BindGraphicsTextureBuffer(size_t stage, size_t tbo_index, GPUVAddr gpu_addr, u32 size,
                                    PixelFormat format, bool is_written, bool is_image);
 
+    void BindComputeStorageBuffers(std::span<const Shader::StorageBufferDescriptor> descriptors,
+                                   const ComputeStorageLayout& layout);
+
     void UnbindComputeStorageBuffers();
 
     void BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
@@ -993,7 +1001,7 @@ private:
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
 
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                bool is_written, u32* capture = nullptr);
+                                                bool is_written, bool compute, u32* capture);
 
     /// StorageBufferBinding from the two words already read at ssbo_addr (gpu_addr non-zero).
     [[nodiscard]] Binding StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword,
@@ -1148,23 +1156,10 @@ private:
     /// EDEN_NX2_SYNC_SETS: the same, in pages and sets (Nx2SyncSets).
     SyncMemoSets sync_sets;
 
-    /// EDEN_NX2_SSBO_MEMO (BindGraphicsStorageBuffer): bindings StorageBufferBindingAt resolved,
-    /// keyed by the two constant buffer words it read (address, then the size when packed), the
-    /// memory manager and its MappingEpoch read before, direct-mapped by address. Besides those
-    /// words the binding depends only on that manager's page table and kind map (both changed
-    /// only together with MappingEpoch) and on the device's storage buffer alignment (fixed), so
-    /// an entry matching all of them is what StorageBufferBindingAt would return again. Only
-    /// resolved bindings are kept: the failing ones still log as before.
-    struct StorageBindingMemo {
-        GPUVAddr gpu_addr;
-        u64 next_qword;
-        u64 map_epoch;
-        size_t owner;
-        Binding binding;
-        bool is_written;
-    };
-    static constexpr size_t STORAGE_BINDING_MEMO_SIZE = 256;
-    std::array<StorageBindingMemo, STORAGE_BINDING_MEMO_SIZE> storage_binding_memo{};
+    /// Only cache successful address resolutions. The alignment is fixed and mapping changes
+    /// advance the memory manager's epoch. Buffer IDs and synchronization are resolved later.
+    StorageBindingCache<Binding> storage_binding_memo;
+    bool fast_storage{};
     /// EDEN_NX2_SSBO_FAST: GetMemoryLayoutSize answers (StorageBufferBindingAt).
     mutable LayoutRunMemo layout_runs;
 

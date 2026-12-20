@@ -17,8 +17,8 @@
 #include "common/nx2_reactive.h"
 #include "common/nx2_sync_serial.h"
 #include "common/range_sets.inc"
+#include "shader_recompiler/shader_info.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
-#include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/word_manager.h"
 #include "video_core/guest_memory.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
@@ -35,6 +35,8 @@ using Core::DEVICE_PAGESIZE;
 template <class P>
 BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, Runtime& runtime_)
     : runtime{runtime_}, device_memory{device_memory_}, memory_tracker{device_memory} {
+    const char* storage = std::getenv("EDEN_NX2_AB_STORAGE");
+    fast_storage = !storage || *storage != '0';
     // Ensure the first slot is used for the null buffer
     void(slot_buffers.insert(runtime, NullBufferParams{}));
     gpu_modified_ranges.Clear();
@@ -1474,7 +1476,7 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
     }
 
     channel_state->storage_buffers[stage][ssbo_index] =
-        StorageBufferBinding(ssbo_addr, cbuf_index, is_written, capture);
+        StorageBufferBinding(ssbo_addr, cbuf_index, is_written, false, capture);
     return (channel_state->storage_buffers[stage][ssbo_index].buffer_id != NULL_BUFFER_ID);
 }
 
@@ -1496,6 +1498,38 @@ void BufferCache<P>::BindGraphicsTextureBuffer(size_t stage, size_t tbo_index, G
     }
     channel_state->texture_buffers[stage][tbo_index] =
         GetTextureBufferBinding(gpu_addr, size, format);
+}
+
+template <class P>
+void BufferCache<P>::BindComputeStorageBuffers(
+    std::span<const Shader::StorageBufferDescriptor> descriptors,
+    const ComputeStorageLayout& layout) {
+    static_assert(NUM_STORAGE_BUFFERS == 32 && Tegra::Engines::KeplerCompute::NumConstBuffers == 8);
+    if constexpr (requires { runtime.ShouldLimitDynamicStorageBuffers(); }) {
+        const auto& launch = kepler_compute->launch_description;
+        if (fast_storage && gpu_memory->UsesNativeTiling() &&
+            layout.CanBind(launch.const_buffer_enable_mask.Value(),
+                           runtime.ShouldLimitDynamicStorageBuffers())) {
+            channel_state->enabled_compute_storage_buffers = layout.enabled;
+            channel_state->written_compute_storage_buffers = layout.written;
+            channel_state->image_compute_texture_buffers = 0;
+            size_t slot = 0;
+            for (const auto& desc : descriptors) {
+                const auto& cbuf = launch.const_buffer_config[desc.cbuf_index];
+                channel_state->compute_storage_buffers[slot++] =
+                    StorageBufferBinding(cbuf.Address() + desc.cbuf_offset, desc.cbuf_index,
+                                         desc.is_written, true, nullptr);
+            }
+            Nx2Profile::Add(Nx2Profile::Counter::ComputeLayouts, 1);
+            return;
+        }
+    }
+    UnbindComputeStorageBuffers();
+    size_t slot = 0;
+    for (const auto& desc : descriptors) {
+        ASSERT(desc.count == 1);
+        BindComputeStorageBuffer(slot++, desc.cbuf_index, desc.cbuf_offset, desc.is_written);
+    }
 }
 
 template <class P>
@@ -1541,7 +1575,8 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
     }
 
     const auto& launch_desc = kepler_compute->launch_description;
-    if (((launch_desc.const_buffer_enable_mask >> cbuf_index) & 1) == 0) {
+    if (cbuf_index >= launch_desc.const_buffer_config.size() ||
+        ((launch_desc.const_buffer_enable_mask >> cbuf_index) & 1) == 0) {
         LOG_WARNING(HW_GPU, "Skipped binding SSBO: cbuf index {} is not enabled", cbuf_index);
         return;
     }
@@ -1550,7 +1585,7 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
     const auto& cbufs = launch_desc.const_buffer_config;
     const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
     channel_state->compute_storage_buffers[ssbo_index] =
-        StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
+        StorageBufferBinding(ssbo_addr, cbuf_index, is_written, true, nullptr);
 }
 
 template <class P>
@@ -4330,40 +4365,30 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                             bool is_written, u32* capture) {
-    const auto [gpu_addr, next_qword] = ReadStorageDescriptor(*gpu_memory, ssbo_addr, capture);
+                                             bool is_written, bool compute, u32* capture) {
+    const bool fast = fast_storage && gpu_memory->UsesNativeTiling();
+    const auto [gpu_addr, next_qword] =
+        ReadStorageDescriptor(*gpu_memory, ssbo_addr, capture, fast);
     if (gpu_addr == 0) {
         return NULL_BINDING;
     }
     if (!g_nx2_ssbo_memo) {
         return StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written);
     }
-    const size_t owner = gpu_memory->GetID();
-    // Read before resolving: a page table change meanwhile leaves an entry no later call matches.
-    const u64 map_epoch = gpu_memory->MappingEpoch();
-    StorageBindingMemo& memo =
-        storage_binding_memo[static_cast<size_t>((gpu_addr >> 8) ^ (gpu_addr >> 20)) &
-                             (STORAGE_BINDING_MEMO_SIZE - 1)];
-    static u64 bindings{};
-    static u64 reused{};
-    if ((++bindings & ((u64{1} << 22) - 1)) == 0) {
-        LOG_INFO(HW_GPU, "Storage binding memo: {} of {} bindings reused", reused, bindings);
+    const StorageBindingKey key{gpu_addr, next_qword, gpu_memory->MappingEpoch(),
+                                gpu_memory->GetID(), is_written};
+    const Binding* memo = storage_binding_memo.Find(key, fast);
+    if (Nx2Profile::Enabled()) {
+        auto& stats = Nx2Profile::t_data.storage[compute ? 1 : 0];
+        ++stats.lookups;
+        stats.hits += memo != nullptr;
     }
-    if (memo.gpu_addr == gpu_addr && memo.next_qword == next_qword &&
-        memo.map_epoch == map_epoch && memo.owner == owner && memo.is_written == is_written) {
-        ++reused;
-        return memo.binding;
+    if (memo) {
+        return *memo;
     }
     const Binding binding = StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written);
     if (binding.buffer_id != NULL_BUFFER_ID) {
-        memo = StorageBindingMemo{
-            .gpu_addr = gpu_addr,
-            .next_qword = next_qword,
-            .map_epoch = map_epoch,
-            .owner = owner,
-            .binding = binding,
-            .is_written = is_written,
-        };
+        storage_binding_memo.Insert(key, binding, fast);
     }
     return binding;
 }

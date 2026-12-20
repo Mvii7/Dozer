@@ -3185,6 +3185,8 @@ public:
         upload_state.SetNativePartialTransfers(enabled);
         const char* fast = std::getenv("EDEN_NX2_AB_FAST_METHODS");
         fast_methods = enabled && (!fast || *fast != '0');
+        const char* cb = std::getenv("EDEN_NX2_AB_CB");
+        fast_cb = enabled && (!cb || *cb != '0');
     }
     void SetNativeMacroContext(std::shared_ptr<NativeMacroContext> context) {
         native_macro_context = std::move(context);
@@ -3417,6 +3419,12 @@ private:
 
     u32 ProcessShadowRam(u32 method, u32 argument);
 
+    void StoreRegister(u32 method, u32 argument) {
+        regs.reg_array[method] = argument;
+        for (const auto& table : dirty.tables) {
+            dirty.flags[table[method]] = true;
+        }
+    }
     void ProcessDirtyRegisters(u32 method, u32 argument);
 
     /// EDEN_NX2_ROOT_DIAG: logs a write to 0x504 / 0x508 (RootTables).
@@ -3529,6 +3537,7 @@ private:
     };
     std::array<RecentWrite, 48> recent_writes{};
     bool fast_methods{};
+    bool fast_cb{};
     size_t recent_write_index = 0;
     const bool record_write_history{
 #ifdef NDEBUG

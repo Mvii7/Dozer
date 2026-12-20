@@ -41,6 +41,13 @@ struct StorageTestMemory {
     u32 scalars{};
 
     bool shim{};
+    bool page_available{};
+
+    const u8* TryReadPage(GPUVAddr address, size_t bytes) const {
+        REQUIRE(address == 0x2000);
+        REQUIRE(bytes == sizeof(words));
+        return page_available ? reinterpret_cast<const u8*>(words.data()) : nullptr;
+    }
 
     bool ReadWordsUnsafe(GPUVAddr address, u32* dest, size_t count) {
         REQUIRE(address == 0x2000);
@@ -395,6 +402,99 @@ TEST_CASE("Storage binding shares its descriptor read with light draw tracking",
     REQUIRE(shim.address == 0);
     REQUIRE(captured[0] == 99);
     REQUIRE(memory.scalars == 4);
+}
+
+TEST_CASE("Raw storage reads use one page and fall back to scalar reads", "[video_core]") {
+    StorageTestMemory memory;
+    memory.page_available = true;
+    const auto direct = VideoCommon::ReadStorageDescriptor(memory, 0x2000, nullptr, true);
+    CHECK(direct.address == 0x3412345678ULL);
+    CHECK(direct.next_qword == 0x4200001000ULL);
+    CHECK(memory.scalars == 0);
+    memory.words[2] = 0x2000;
+    const auto fresh = VideoCommon::ReadStorageDescriptor(memory, 0x2000, nullptr, true);
+    CHECK(fresh.next_qword == 0x4200002000ULL);
+    memory.page_available = false;
+    const auto fallback = VideoCommon::ReadStorageDescriptor(memory, 0x2000, nullptr, true);
+    CHECK(fallback.address == fresh.address);
+    CHECK(fallback.next_qword == fresh.next_qword);
+    CHECK(memory.scalars == 2);
+    memory.page_available = true;
+    memory.words = {0, 0, 123, 456};
+    const auto empty = VideoCommon::ReadStorageDescriptor(memory, 0x2000, nullptr, true);
+    CHECK(empty.address == 0);
+    CHECK(empty.next_qword == 0);
+    memory.shim = true;
+    std::array<u32, 4> capture{};
+    const auto shim = VideoCommon::ReadStorageDescriptor(memory, 0x2000, capture.data(), true);
+    CHECK(shim.address == 0);
+    CHECK(capture[0] == 99);
+    CHECK(memory.scalars == 3);
+}
+
+TEST_CASE("Compute storage masks require supported slots and live constant buffers", "[video_core]") {
+    using VideoCommon::ComputeStorageLayout;
+    struct Descriptor {
+        u32 cbuf_index{};
+        u32 count{1};
+        bool is_written{};
+    };
+    std::array<Descriptor, 32> descriptors{};
+    descriptors[31] = {7, 1, true};
+    descriptors[2].is_written = true;
+    const auto layout = ComputeStorageLayout::Build(descriptors);
+    CHECK(layout.enabled == 0xffffffffU);
+    CHECK(layout.written == 0x80000004U);
+    CHECK(layout.CanBind(0x81, false));
+    CHECK_FALSE(layout.CanBind(1, false));
+    CHECK_FALSE(layout.CanBind(0xff, true));
+    descriptors[31].cbuf_index = 8;
+    CHECK_FALSE(ComputeStorageLayout::Build(descriptors).valid);
+    descriptors[31] = {0, 2, false};
+    CHECK_FALSE(ComputeStorageLayout::Build(descriptors).valid);
+    const std::array<Descriptor, 33> too_many{};
+    CHECK_FALSE(ComputeStorageLayout::Build(too_many).valid);
+    const std::array<Descriptor, 0> empty{};
+    CHECK(ComputeStorageLayout::Build(empty).CanBind(0, false));
+}
+
+TEST_CASE("Storage cache keeps both access modes and rejects stale bindings", "[video_core]") {
+    VideoCommon::StorageBindingCache<u32> cache;
+    const VideoCommon::StorageBindingKey input{0x2000, 128, 1, 9, false};
+    auto output = input;
+    output.written = true;
+    cache.Insert(input, 1, true);
+    CHECK_FALSE(cache.Find(output, true));
+    cache.Insert(output, 2, true);
+    REQUIRE(cache.Find(input, true));
+    REQUIRE(cache.Find(output, true));
+    CHECK(*cache.Find(input, true) == 1);
+    CHECK(*cache.Find(output, true) == 2);
+    auto key = input;
+    ++key.owner;
+    CHECK_FALSE(cache.Find(key, true));
+    key = input;
+    ++key.map_epoch;
+    CHECK_FALSE(cache.Find(key, true));
+    key = input;
+    ++key.next_qword;
+    CHECK_FALSE(cache.Find(key, true));
+    cache.Insert(key, 3, true);
+    CHECK_FALSE(cache.Find(input, true));
+    CHECK(cache.Find(output, true));
+    auto collision = output;
+    collision.address = 0x5c00;
+    REQUIRE(cache.Index(collision.address, true) == cache.Index(output.address, true));
+    CHECK_FALSE(cache.Find(collision, true));
+    cache.Insert(collision, 4, true);
+    REQUIRE(cache.Find(collision, true));
+    CHECK(*cache.Find(collision, true) == 4);
+    CHECK_FALSE(cache.Find(output, true));
+
+    cache.Insert(input, 1, false);
+    cache.Insert(output, 2, false);
+    CHECK_FALSE(cache.Find(input, false));
+    CHECK(cache.Find(output, false));
 }
 
 TEST_CASE("Stage image replay tracks writable array slots after sampled views", "[video_core]") {
