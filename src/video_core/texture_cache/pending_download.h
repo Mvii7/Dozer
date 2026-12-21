@@ -8,6 +8,7 @@
 #include <cstddef>
 #include <utility>
 #include "common/slot_vector.h"
+#include "video_core/texture_cache/image_base.h"
 
 namespace VideoCommon {
 
@@ -16,7 +17,15 @@ struct PendingImageDownload {
     bool is_swizzle;
     size_t async_buffer_id;
     Common::SlotId object_id;
+    u32 cpu_write_generation = 0;
     std::shared_ptr<Image> retired_image{};
+
+    // A retained image keeps the GPU resource alive, but no longer tracks guest writes.
+    [[nodiscard]] bool IsStalePitchDownload(const Image& image) const noexcept {
+        return image.info.type == ImageType::Linear &&
+               (retired_image || True(image.flags & ImageFlagBits::Remapped) ||
+                cpu_write_generation != image.cpu_write_generation);
+    }
 
     Image& GetImage(Common::SlotVector<Image>& images) const {
         return retired_image ? *retired_image : images[object_id];

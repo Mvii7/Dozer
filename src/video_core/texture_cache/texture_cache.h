@@ -1700,8 +1700,9 @@ void TextureCache<P>::CommitAsyncFlushes() {
         bool any_none_dma = false;
         for (PendingDownload& download_info : download_ids) {
             if (download_info.is_swizzle) {
-                total_size_bytes +=
-                    Common::AlignUp(download_info.GetImage(slot_images).unswizzled_size_bytes, 64);
+                const Image& image = download_info.GetImage(slot_images);
+                download_info.cpu_write_generation = image.cpu_write_generation;
+                total_size_bytes += Common::AlignUp(image.unswizzled_size_bytes, 64);
                 any_none_dma = true;
                 download_info.async_buffer_id = last_async_buffer_id;
             }
@@ -1759,16 +1760,26 @@ void TextureCache<P>::PopAsyncFlushes() {
             auto& download_info = download_ids[i - 1];
             auto& download_buffer = download_map[download_info.async_buffer_id];
             if (download_info.is_swizzle) {
-                const ImageBase& image = download_info.GetImage(slot_images);
-                const auto copies = FullDownloadCopies(image.info);
+                const Image& image = download_info.GetImage(slot_images);
                 download_buffer.offset -= Common::AlignUp(image.unswizzled_size_bytes, 64);
                 std::span<u8> download_span =
                     download_buffer.mapped_span.subspan(download_buffer.offset);
-                // Written by the CPU since the download was taken: these bytes are older.
-                if (False(image.flags & ImageFlagBits::CpuModified)) {
-                    SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, download_span,
-                                 swizzle_data_buffer);
+                if (True(image.flags & ImageFlagBits::CpuModified)) {
+                    continue;
                 }
+                if (download_info.IsStalePitchDownload(image)) {
+                    if (Common::Nx2Reactive::StatsEnabled()) {
+                        using Counter = Common::Nx2Reactive::Counter;
+                        const bool detached = download_info.retired_image ||
+                                              True(image.flags & ImageFlagBits::Remapped);
+                        Common::Nx2Reactive::Add(detached ? Counter::DetachedPitchDownloads
+                                                          : Counter::StalePitchDownloads, 1);
+                    }
+                    continue;
+                }
+                const auto copies = FullDownloadCopies(image.info);
+                SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, download_span,
+                             swizzle_data_buffer);
             } else {
                 const BufferDownload& buffer_info = slot_buffer_downloads[download_info.object_id];
                 std::span<u8> download_span =
@@ -1817,6 +1828,7 @@ void TextureCache<P>::PopAsyncFlushes() {
             const ImageBase& image = download_info.GetImage(slot_images);
             const auto copies = FullDownloadCopies(image.info);
             if (False(image.flags & ImageFlagBits::CpuModified)) {
+                const auto copies = FullDownloadCopies(image.info);
                 SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, download_span,
                              swizzle_data_buffer);
             }
@@ -2105,6 +2117,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         // Only upload modified images
         return;
     }
+    ++image.cpu_write_generation;
     Common::Nx2SlowFrame::Timer slow_timer{Common::Nx2SlowFrame::Counter::UploadNs};
     image.first_gpu_write_frame = 0;
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::TextureUpload};
@@ -4410,6 +4423,9 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
     Image& image = slot_images[image_id];
     if (invalidate) {
         RestorePartialPages(image);
+        if (True(image.flags & ImageFlagBits::CpuModified)) {
+            ++image.cpu_write_generation;
+        }
         image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GpuModified);
         if (!is_modification && image.nx2_pages_set && Nx2Stages::GpuPages().Live())
             [[unlikely]] {

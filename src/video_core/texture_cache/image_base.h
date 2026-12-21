@@ -119,6 +119,8 @@ struct ImageBase {
     size_t channel = 0;
 
     ImageFlagBits flags = ImageFlagBits::CpuModified;
+    // Survives clearing CpuModified while older downloads are still in flight.
+    u32 cpu_write_generation = 0;
 
     GPUVAddr gpu_addr = 0;
     VAddr cpu_addr = 0;

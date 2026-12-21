@@ -98,6 +98,8 @@ enum class Counter : u32 {
     TextureLockUs,          ///< GetFlushArea's wait for TextureCache::mutex
     RtDownloadsForced,      ///< BindRenderTarget queued a download: pitch linear from the start
     RtDownloadBytesForced,  ///< Their unswizzled bytes
+    StalePitchDownloads,    ///< Pitch downloads superseded by CPU writes
+    DetachedPitchDownloads, ///< Retired or remapped pitch downloads
     RtDownloadsLatched,     ///< BindRenderTarget queued a download: latched by a CPU read
     RtDownloadBytesLatched, ///< Their unswizzled bytes
     BufferDownloads,        ///< Buffer copies back to guest memory queued at fences
@@ -312,7 +314,8 @@ struct Window {
                        "barriers {} (light {}); fastmem read fallbacks {}, read faults kept {}; traps "
                        "disarmed at copy back {}; copy back waits {} ({} us, {} missed); coalesce limit {} ({} "
                        "reads of held back copies); copy back pops by part: read downloads {} us, "
-                       "{} copies {} us, disarm {} us ({} runs)",
+                       "{} copies {} us, disarm {} us ({} runs); stale pitch skipped {} "
+                       "(retired or remapped {})",
                        w.Get(C::Fences), w.Get(C::FencesSkipped), w.Get(C::FencesReal),
                        w.Get(C::FencesBufferCommit), w.Get(C::FencesTextureCommit),
                        w.Get(C::FencesBufferDeferred), w.Get(C::FenceExtraFlushes),
@@ -329,7 +332,9 @@ struct Window {
                        w.Get(C::CopyBackWaitMisses), w.Get(Gauge::CoalesceLimit),
                        w.Get(C::CoalesceDeferredReads), us(C::PopReadDownloadsNs),
                        w.Get(C::PopCopies), us(C::PopWriteNs), us(C::PopDisarmNs),
-                       w.Get(C::PopDisarmRuns));
+                       w.Get(C::PopDisarmRuns), w.Get(C::StalePitchDownloads) +
+                                                   w.Get(C::DetachedPitchDownloads),
+                       w.Get(C::DetachedPitchDownloads));
 }
 
 [[nodiscard]] inline std::string FormatWindow(const Window& w) {
