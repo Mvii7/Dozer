@@ -25,6 +25,10 @@
 # ORDERED_READS: a guest CPU read flushes only after the GPU work queued before it. On for Yoshi
 # and the Mysterious Book only; =1 on for every title, =0 off.
 #EDEN_NX2_ORDERED_READS=0
+# ASYNC_WAIT_UNSKIPPABLE waits for essential draw pipelines and for compute pipelines after
+# two seconds of skipped dispatches. On only for Yoshi and the Mysterious Book by default.
+# Set to 0 to disable or 1 to enable for all games.
+#EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=0
 # SYNC_MOVIE_SUBMITS (on; =0 off): while a video plays, Yoshi and the Mysterious Book's GPU
 # submissions run synchronously (Eglantine #976).
 #EDEN_NX2_SYNC_MOVIE_SUBMITS=0

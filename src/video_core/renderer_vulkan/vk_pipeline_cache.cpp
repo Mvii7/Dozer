@@ -24,6 +24,7 @@
 #include "common/scope_exit.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
+#include "common/settings.h"
 #include "common/thread_worker.h"
 #include "core/core.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
@@ -514,15 +515,17 @@ std::chrono::microseconds GetNativeDrawWaitBudget() {
     return std::chrono::microseconds{static_cast<s64>(milliseconds * 1000.0)};
 }
 
-// EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1: draws that CanSkipNativeDraw rejects wait for their pipeline,
-// and compute dispatches skipped for over 2 s wait for theirs, instead of being skipped. Off by
-// default: these waits stall the GPU thread while new pipelines compile.
+// Yoshi can reuse incomplete draw results for later frames. Cache only the override
+// because the active game can change without restarting the emulator.
 bool WaitsForUnskippablePipelines() {
-    static const bool enabled = [] {
-        const char* const value = std::getenv("EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE");
-        return value != nullptr && value[0] == '1';
+    static const char mode = [] {
+        const char* value = std::getenv("EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE");
+        return value ? value[0] : '\0';
     }();
-    return enabled;
+    if (mode != '\0') {
+        return mode == '1';
+    }
+    return Settings::GetCurrentProgramID() == Settings::YoshiMysteriousBookProgramID;
 }
 
 // Translation threads also run the driver compile of what they translate. They get half of the
@@ -1167,9 +1170,8 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
     auto it{graphics_cache.find(graphics_key)};
     if (it == graphics_cache.end()) {
         if (translating_graphics.contains(graphics_key)) {
-            // Its translation is still running on a worker thread. With
-            // EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1 a draw that may build a texture used later waits
-            // for it (see BuildNewGraphicsPipeline).
+            // Its translation is still running on a worker thread. Apply the same wait
+            // policy as BuildNewGraphicsPipeline.
             if (!WaitsForUnskippablePipelines() || CanSkipNativeDraw()) {
                 return nullptr;
             }
@@ -1249,8 +1251,7 @@ bool PipelineCache::WaitForUnbuiltDispatch(ComputePipeline& pipeline) {
     case NativeDrawWait::Bounded:
         break;
     }
-    // With EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1, a dispatch skipped for over 2 s waits for its
-    // pipeline instead of being skipped again. Off by default.
+    // The watchdog waits for the pipeline after two seconds of skipped dispatches.
     const auto now{std::chrono::steady_clock::now()};
     const bool watchdog{WaitsForUnskippablePipelines()};
     if (watchdog && !pipeline.first_skip) {
@@ -1354,10 +1355,7 @@ bool PipelineCache::BuildNewGraphicsPipeline() {
             if (WaitForGraphicsTranslation(*done)) {
                 return true;
             }
-            // Only scene geometry, redrawn every frame, is skipped (CanSkipNativeDraw). Another
-            // draw with a depth buffer bound can bake a texture the frame reads later, which left
-            // skipped may be garbage: with EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1 it waits for its
-            // pipeline.
+            // A draw can produce a texture used later, even with a depth buffer bound.
             if (!WaitsForUnskippablePipelines() || CanSkipNativeDraw()) {
                 return false;
             }
