@@ -62,6 +62,7 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
     case 0xa0c:
     case 0x804:
     case 0x80b:
+    case 0xc0b: // FSETP with a uniform B
     case 0x80c:
     case 0x3c2: // R2UR: bits 16-23 name the uniform register written
         operand(24);
