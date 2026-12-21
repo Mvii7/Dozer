@@ -21,13 +21,13 @@ rem barrier_feedback_loops=true.
 rem ---- your settings -------------------------------------------------------------------
 rem GAME: the game to start (a drag-and-drop file wins over this line, this line over Games).
 set "GAME="
-rem CONFIG: a separate sdl2-config .ini to use; empty = automatic (above, README).
+rem CONFIG: a separate sdl2-config .ini to use; empty = automatic (above, GUIDE_DOZER.md).
 set "CONFIG="
 rem FULLSCREEN: -f starts in full screen; empty = window.
 set "FULLSCREEN=-f"
-rem DK_DYN: 1 = Bananza dynamic frame rate patch (in memory, README), 0 = off.
+rem DK_DYN: 1 = Bananza dynamic frame rate patch (in memory, GUIDE_DOZER.md), 0 = off.
 set "DK_DYN=1"
-rem MKW_DYN: 1 = Mario Kart World dynamic frame rate patch (in memory, README), 0 = off.
+rem MKW_DYN: 1 = Mario Kart World dynamic frame rate patch (in memory, GUIDE_DOZER.md), 0 = off.
 set "MKW_DYN=1"
 rem OSD: 1 = FPS / speed overlay through RivaTuner Statistics Server (if running); off by default.
 set "OSD=0"
@@ -86,7 +86,7 @@ set EDEN_NX2_REACTIVE_STATS=
 set EDEN_NX2_RX_NO_COPYBACK=
 set EDEN_NX2_RX_NO_RT_LATCH=
 set EDEN_NX2_RX_COALESCE_LOOSE=
-rem The main switches (README.md, "Launchers").
+rem The main switches (GUIDE_DOZER.md, "Launchers").
 rem Split GPU thread: the back as stages (cut a), acquire peek, leaner front macro path.
 set EDEN_NX2_BACK_STAGES=1
 set EDEN_NX2_BACK_CUTS=a
@@ -98,19 +98,19 @@ set EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4
 set EDEN_NX2_PACE_SPIN_US=1500
 rem Donkey Kong Bananza dynamic frame rate (DK_DYN above; 0 = the game's own 60/30 rule).
 set EDEN_NX2_DK_DYN=%DK_DYN%
-rem Donkey Kong Bananza foliage low: 10% of its grass, flowers and plants (50% of the thorns), in patches, drawn up to 200 units (README).
+rem Donkey Kong Bananza foliage low: 10% of its grass, flowers and plants (50% of the thorns), in patches, drawn up to 200 units (GUIDE_DOZER.md).
 set EDEN_NX2_DK_FOLIAGE_OFF=
 set EDEN_NX2_DK_FOLIAGE_DENSITY=10
 set EDEN_NX2_DK_FOLIAGE_THORN_DENSITY=50
 set EDEN_NX2_DK_FOLIAGE_DISTANCE=200
 rem Donkey Kong Bananza: medium shadows (the sun shadow in 2 cascades) and very low reflection
-rem updates (the reflection cube map captured every 240 frames instead of 8, README).
+rem updates (the reflection cube map captured every 240 frames instead of 8, GUIDE_DOZER.md).
 set EDEN_NX2_DK_SHADOW_CASCADES=2
 set EDEN_NX2_DK_CUBEMAP_INTERVAL=240
 rem Mario Kart World dynamic frame rate (MKW_DYN above).
 set EDEN_NX2_MKW_DYN=%MKW_DYN%
 rem Optical Flow frame generation: generated frames blended for the time they are shown (only
-rem does something when frame generation is on in the config, README).
+rem does something when frame generation is on in the config, GUIDE_DOZER.md).
 set EDEN_NX2_FG_TIMED=1
 rem Game FPS, display FPS and speed in RivaTuner Statistics Server's overlay (OSD above).
 set EDEN_NX2_OSD=%OSD%

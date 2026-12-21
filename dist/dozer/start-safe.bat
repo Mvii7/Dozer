@@ -14,7 +14,7 @@ rem switch stay in (CHANGELOG_DOZER.md).
 rem ---- your settings -------------------------------------------------------------------
 rem GAME: the game to start (a drag-and-drop file wins over this line, this line over Games).
 set "GAME="
-rem CONFIG: a separate sdl2-config .ini to use; empty = automatic (above, README).
+rem CONFIG: a separate sdl2-config .ini to use; empty = automatic (above, GUIDE_DOZER.md).
 set "CONFIG="
 rem FULLSCREEN: -f starts in full screen; empty = window.
 set "FULLSCREEN=-f"
