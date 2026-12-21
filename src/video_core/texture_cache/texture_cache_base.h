@@ -801,6 +801,7 @@ private:
             ArmImageReadTraps(image);
         }
     }
+
     u64 modification_tick = 0;
     u64 frame_tick = 0;
     /// EDEN_NX2_READ_LATCH_AGE (0: off; nx2_reactive_flush.h)
