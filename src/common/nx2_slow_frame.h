@@ -67,6 +67,7 @@ enum class Counter : size_t {
     FrontIdleNs, ///< The front waits for the guest's next command list
     FrontHeldNs, ///< The front waits on a suspended channel (acquires, GPU-written lists)
     ReflexNs,    ///< The driver's Reflex sleep, on the back
+    LimiterNs,   ///< The FPS limit's sleep, on the back
     Count,
 };
 

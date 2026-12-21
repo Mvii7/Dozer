@@ -185,22 +185,36 @@ private:
         }
     }
 
-    /// The FPS limit setting: frames start at least 1 / limit apart, counted from the previous
-    /// frame's start, so the guest's own pacing is inside the interval and not added to it.
+    /// The FPS limit setting: frames start 1 / limit apart on average. The schedule advances by
+    /// the interval, not from a late frame's start: restarting it there made every slow frame's
+    /// loss permanent and put the GPU thread to sleep while the game was behind. At most one
+    /// interval is caught up.
     void LimitFps() {
         using Clock = std::chrono::steady_clock;
         const u32 fps = FpsLimit();
-        if (fps != 0 && last_start != Clock::time_point{}) {
-            const auto target = last_start + std::chrono::microseconds{1'000'000 / fps};
-            constexpr auto spin = std::chrono::milliseconds{1};
-            if (Clock::now() + spin < target) {
-                std::this_thread::sleep_until(target - spin);
-            }
-            while (Clock::now() < target) {
-                std::this_thread::yield();
-            }
+        if (fps == 0) {
+            last_start = {};
+            return;
         }
-        last_start = Clock::now();
+        const auto now = Clock::now();
+        if (last_start == Clock::time_point{}) {
+            last_start = now;
+            return;
+        }
+        const auto interval = std::chrono::nanoseconds{1'000'000'000 / fps};
+        const auto target = last_start + interval;
+        last_start = (std::max)(target, now - interval);
+        if (now >= target) {
+            return;
+        }
+        Common::Nx2SlowFrame::Timer timer{Common::Nx2SlowFrame::Counter::LimiterNs};
+        constexpr auto spin = std::chrono::milliseconds{1};
+        if (now + spin < target) {
+            std::this_thread::sleep_until(target - spin);
+        }
+        while (Clock::now() < target) {
+            std::this_thread::yield();
+        }
     }
 
     static constexpr u64 SleepTimeoutNs = 100'000'000;
@@ -221,7 +235,7 @@ private:
     const Device* device{};
     PFN_vkSetLatencySleepModeNV set_sleep_mode{};
     PFN_vkLatencySleepNV sleep{};
-    std::chrono::steady_clock::time_point last_start{};
+    std::chrono::steady_clock::time_point last_start{}; ///< Scheduled, see LimitFps
     u32 sleep_frames{};
     s64 sleep_total_us{};
     s64 sleep_max_us{};

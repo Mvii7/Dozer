@@ -376,7 +376,8 @@
 # time IStorage reads were held to EDEN_NX2_FS_READ_MBPS, and the CPU JIT's compiles (how many
 # the same core or another core compiled before, the code ranges invalidated and the fastmem
 # faults that recompiled a block; none on NCE builds, which have no JIT). Also its draws and
-# dispatches, and how long each half of the split GPU thread had nothing to do.
+# dispatches, how long each half of the split GPU thread had nothing to do, and the FPS Limit's
+# sleep.
 #EDEN_NX2_SLOW_FRAME_MS=100
 # FS_READ_MBPS=<MB/s>: the rate game data (IStorage) reads are held to, 40 unless set; =0 no
 # limit (each read is charged at most 64 KiB).
@@ -405,9 +406,9 @@
 # at present (for frame generation such as Smooth Motion on a capped rate). Boost keeps the GPU at
 # higher clocks: more power, little gain when the GPU is not the limit. Needs a restart; nothing
 # happens without the extension. The FPS Limit setting under it (0: none, grayed out while
-# Reflex is Off) keeps frame starts at least 1/limit apart, counted from the previous frame's
-# start (the guest's own pacing is inside it); it can be changed while a game runs. Below 60 it
-# drifts frame-count-paced VP9 video from its audio.
+# Reflex is Off) keeps frame starts 1/limit apart on average (the guest's own pacing is inside
+# it; a late frame is made up by the next, by at most one interval); it can be changed while a
+# game runs. Below 60 it drifts frame-count-paced VP9 video from its audio.
 #EDEN_NX2_REFLEX=1
 
 # --- Donkey Kong Bananza foliage (game-specific; core/loader/nx2_dk_foliage.h) ---

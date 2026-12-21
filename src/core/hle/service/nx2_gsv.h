@@ -1961,8 +1961,8 @@ private:
                  "another), {} cache clears, {} ranges invalidated, {} fastmem faults recompiled"
                  " | GPU waits by source (ms){} | direct buffer read waits {:.2f} ms"
                  " | accelerated reads >=1 MiB {:.1f} MiB in {:.2f} ms"
-                 " | {} draws {} dispatches | back idle {:.1f} ms, Reflex {:.1f} ms | front idle "
-                 "{:.1f} ms, held {:.1f} ms",
+                 " | {} draws {} dispatches | back idle {:.1f} ms, Reflex {:.1f} ms, FPS limit "
+                 "{:.1f} ms | front idle {:.1f} ms, held {:.1f} ms",
                  static_cast<double>(frame_us) / 1e3, m_presents,
                  static_cast<double>(fence_us) / 1e3, static_cast<double>(composite_us) / 1e3,
                  get(Slow::Counter::ImagesCreated), ms(Slow::Counter::ImageCreateNs),
@@ -1993,8 +1993,8 @@ private:
                  static_cast<double>(get(Slow::Counter::LargeReadBytes)) / (1 << 20),
                  ms(Slow::Counter::LargeReadNs), get(Slow::Counter::Draws),
                  get(Slow::Counter::Dispatches), ms(Slow::Counter::BackIdleNs),
-                 ms(Slow::Counter::ReflexNs), ms(Slow::Counter::FrontIdleNs),
-                 ms(Slow::Counter::FrontHeldNs));
+                 ms(Slow::Counter::ReflexNs), ms(Slow::Counter::LimiterNs),
+                 ms(Slow::Counter::FrontIdleNs), ms(Slow::Counter::FrontHeldNs));
     }
 
     void DiagPresent(const u32* w, std::chrono::steady_clock::time_point entered,
