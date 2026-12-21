@@ -89,23 +89,6 @@ namespace VideoCommon::Nx2AsyncReadback {
     return enabled;
 }
 
-/// Learn pages from ordered GPFIFO reads independently of guest CPU read prediction.
-[[nodiscard]] inline bool ListPrefetch() noexcept {
-    static const bool enabled = [] {
-        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_LIST_PREFETCH");
-        return Enabled() && (!value || !*value || value[0] == '1');
-    }();
-    return enabled;
-}
-
-[[nodiscard]] inline bool FusedPrefetch() noexcept {
-    static const bool enabled = [] {
-        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_FUSED_PREFETCH");
-        return Nx2Stages::PipelineOption(Nx2Stages::Get().fused, value) && ListPrefetch();
-    }();
-    return enabled;
-}
-
 [[nodiscard]] inline bool ResidentGrid() noexcept {
     static const bool enabled = [] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_RESIDENT");
@@ -134,6 +117,24 @@ namespace VideoCommon::Nx2AsyncReadback {
         return Nx2Stages::PipelineOption(Nx2Stages::Get().fused, value) && GridHandoff() &&
                GridUniform() &&
                !Common::Nx2Reactive::GetEnv("EDEN_NATIVE_DRAW_DIAGNOSTICS");
+    }();
+    return enabled;
+}
+
+/// Learn pages from ordered GPFIFO reads independently of guest CPU read prediction. Off with
+/// deferred grids: nobody waits for those copies, so guessing them early only adds submits.
+[[nodiscard]] inline bool ListPrefetch() noexcept {
+    static const bool enabled = [] {
+        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_LIST_PREFETCH");
+        return Enabled() && (value && *value ? value[0] == '1' : !DeferredGrid());
+    }();
+    return enabled;
+}
+
+[[nodiscard]] inline bool FusedPrefetch() noexcept {
+    static const bool enabled = [] {
+        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_FUSED_PREFETCH");
+        return Nx2Stages::PipelineOption(Nx2Stages::Get().fused, value) && ListPrefetch();
     }();
     return enabled;
 }

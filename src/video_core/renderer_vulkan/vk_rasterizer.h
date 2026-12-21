@@ -561,7 +561,7 @@ private:
     ListSlot* FindGridSlot(u64 ticket);
     std::unique_ptr<GridResolvePass> grid_resolve;
     u64 next_grid_ticket{};
-    std::array<std::shared_ptr<ListSlot>, 8> list_slots{};
+    std::array<std::shared_ptr<ListSlot>, 32> list_slots{};
     std::array<std::shared_ptr<ListSlot>, VideoCommon::GridPredictions::Wide> grid_slots{};
     size_t next_grid_slot{};
     [[nodiscard]] bool RecordGridPrefetch();
