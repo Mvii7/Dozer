@@ -505,7 +505,7 @@
 # GPU-written data: rendered at a performance cost with this on, and not rendered when this and
 # reactive flushing are both off. With reactive flushing on they do nothing. 0 turns them off.
 # Performance and Quality leave this unset; Experimental and Safe set 0
-# (start-reactive-experimental.bat, start-safe.bat). With Bananza's foliage off, on is faster.
+# (start-safe.bat). With Bananza's foliage off, on is faster.
 #EDEN_NX2_READ_TRAPS=0
 # READ_TRAP_BUDGET_US=<n> (test switch; unset or 0: off): with read traps, reads of GPU-written
 # buffer memory wait for its data at most n microseconds in each 1/60 s; past that a read goes on
@@ -592,7 +592,7 @@
 # --- reactive flushing (video_core/nx2_reactive_flush.h, common/nx2_reactive.h) ---
 # All off by default. Most matter only with use_reactive_flushing=true in the config;
 # RX_RT_FIT, RX_MASKED_TARGETS, RX_ONE_SUBMIT and RX_COALESCE act without it too. None of
-# them was measured together with frame generation (README, "Reactive flushing").
+# them was measured together with frame generation (GUIDE_DOZER.md, "Reactive flushing").
 # RX_RT_FIT: a render target lookup takes the narrower image with the target's memory when
 # the guest's surface clip is exactly that image (Bananza's opening: one image instead of a
 # copy per draw). Both 1 and 3 need barrier_feedback_loops=true in the config. 1: a color

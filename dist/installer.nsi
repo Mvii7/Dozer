@@ -166,6 +166,7 @@ Section Uninstall
   Delete "$INSTDIR\uninst.exe"
   Delete "$INSTDIR\LICENSE.txt"
   Delete "$INSTDIR\README.md"
+  Delete "$INSTDIR\GUIDE_DOZER.md"
   RMDir /r "$INSTDIR\LICENSES"
   RMDir "$INSTDIR"
 
