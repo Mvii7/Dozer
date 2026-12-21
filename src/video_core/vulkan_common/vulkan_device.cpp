@@ -8,7 +8,6 @@
 #include <array>
 #include <bitset>
 #include <chrono>
-#include <cstdint>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -800,11 +799,6 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
 
     graphics_queue = logical.GetQueue(graphics_family);
     present_queue = logical.GetQueue(present_family);
-    if (has_nv_checkpoints && dld.vkCmdSetCheckpointNV && dld.vkGetQueueCheckpointDataNV) {
-        checkpoints.resize(NUM_DIAGNOSTIC_CHECKPOINTS);
-    } else {
-        has_nv_checkpoints = false;
-    }
 
     VmaVulkanFunctions functions{};
     functions.vkGetInstanceProcAddr = dld.vkGetInstanceProcAddr;
@@ -1009,89 +1003,12 @@ void Device::ReportLoss(const char* caller) const {
         LOG_CRITICAL(Render_Vulkan, "Device loss occurred!");
     }
     ReportDeviceFault();
-    ReportDeviceCheckpoints();
     LOG_CRITICAL(Render_Vulkan,
                  "Last recorded GPU work (t=tick D draw vs ps w h fmt, C dispatch key 0 grid):{}",
                  GpuWorkRing::DumpRecentIfEnabled());
 
     // Wait for the log to flush and for Nsight Aftermath to dump the results
     std::this_thread::sleep_for(std::chrono::seconds{15});
-}
-
-void Device::SetCheckpoint(vk::CommandBuffer cmdbuf, const char* name, u64 tick, u64 a,
-                           u64 b) const noexcept {
-    if (!has_nv_checkpoints || checkpoints.empty()) {
-        return;
-    }
-    const u64 seq = checkpoint_seq.fetch_add(1, std::memory_order_relaxed);
-    DiagnosticCheckpoint& slot = checkpoints[seq & (NUM_DIAGNOSTIC_CHECKPOINTS - 1)];
-    slot.seq = seq + 1;
-    slot.tick = tick;
-    slot.name = name;
-    slot.a = a;
-    slot.b = b;
-    cmdbuf.SetCheckpointNV(&slot);
-}
-
-void Device::ReportDeviceCheckpoints() const {
-    LOG_CRITICAL(Render_Vulkan,
-                 "Device features: desc_buf={} bda={} null_desc={} sync2={} vids={} reflex={} "
-                 "nv_checkpoints={}",
-                 IsExtDescriptorBufferSupported(), IsBufferDeviceAddressSupported(),
-                 HasNullDescriptor(), HasSynchronization2(), IsExtVertexInputDynamicStateSupported(),
-                 nx2_reflex, has_nv_checkpoints);
-    if (!has_nv_checkpoints || !dld.vkGetQueueCheckpointDataNV) {
-        LOG_CRITICAL(Render_Vulkan, "NV checkpoints: not supported");
-        return;
-    }
-
-    const auto dump_queue = [this](const char* label, vk::Queue queue) {
-        u32 count = 0;
-        queue.GetCheckpointDataNV(&count, nullptr);
-        LOG_CRITICAL(Render_Vulkan, "NV checkpoints ({}): {} entries", label, count);
-        if (count == 0) {
-            return;
-        }
-        std::vector<VkCheckpointDataNV> data(
-            count, VkCheckpointDataNV{
-                       .sType = VK_STRUCTURE_TYPE_CHECKPOINT_DATA_NV,
-                       .pNext = nullptr,
-                       .stage = {},
-                       .pCheckpointMarker = nullptr,
-                   });
-        queue.GetCheckpointDataNV(&count, data.data());
-        const uintptr_t base = reinterpret_cast<uintptr_t>(checkpoints.data());
-        const uintptr_t end = base + checkpoints.size() * sizeof(DiagnosticCheckpoint);
-        for (u32 i = 0; i < count; ++i) {
-            const VkCheckpointDataNV& entry = data[i];
-            const uintptr_t ptr = reinterpret_cast<uintptr_t>(entry.pCheckpointMarker);
-            if (ptr >= base && ptr < end && ((ptr - base) % sizeof(DiagnosticCheckpoint)) == 0) {
-                const auto* cp = static_cast<const DiagnosticCheckpoint*>(entry.pCheckpointMarker);
-                LOG_CRITICAL(Render_Vulkan,
-                             "  [{}] stage={:#x} seq={} tick={} name={} a={:#x} b={:#x}", i,
-                             static_cast<u32>(entry.stage), cp->seq, cp->tick,
-                             cp->name ? cp->name : "(null)", cp->a, cp->b);
-            } else {
-                LOG_CRITICAL(Render_Vulkan, "  [{}] stage={:#x} marker={:#x}", i,
-                             static_cast<u32>(entry.stage), static_cast<u64>(ptr));
-            }
-        }
-    };
-
-    dump_queue("graphics", graphics_queue);
-    if (present_queue.Handle() != graphics_queue.Handle()) {
-        dump_queue("present", present_queue);
-    }
-
-    const u64 total = checkpoint_seq.load(std::memory_order_relaxed);
-    const u64 start = total > 32 ? total - 32 : 0;
-    LOG_CRITICAL(Render_Vulkan, "Recent recorded checkpoints ({} total, showing {}..{}):", total,
-                 start + 1, total);
-    for (u64 i = start; i < total; ++i) {
-        const DiagnosticCheckpoint& cp = checkpoints[i & (NUM_DIAGNOSTIC_CHECKPOINTS - 1)];
-        LOG_CRITICAL(Render_Vulkan, "  seq={} tick={} name={} a={:#x} b={:#x}", cp.seq, cp.tick,
-                     cp.name ? cp.name : "(null)", cp.a, cp.b);
-    }
 }
 
 void Device::ReportDeviceFault() const {
@@ -1420,12 +1337,6 @@ bool Device::GetSuitability(bool requires_swapchain) {
         device_fault_features.deviceFaultVendorBinary = VK_FALSE;
     }
 
-    has_nv_checkpoints =
-        supported_extensions.contains(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
-    if (has_nv_checkpoints) {
-        loaded_extensions.insert(VK_NV_DEVICE_DIAGNOSTIC_CHECKPOINTS_EXTENSION_NAME);
-    }
-
     // Base Vulkan 1.0 features are always valid regardless of instance version.
     features.features = features2.features;
 
@@ -1636,10 +1547,6 @@ void Device::RemoveUnsuitableExtensions() {
 
     // VK_EXT_descriptor_buffer
     extensions.descriptor_buffer = features.descriptor_buffer.descriptorBuffer;
-    if (const char* no_db = std::getenv("EDEN_NX2_NO_DESC_BUFFER");
-        no_db != nullptr && no_db[0] == '1') {
-        extensions.descriptor_buffer = false;
-    }
     RemoveExtensionFeatureIfUnsuitable(extensions.descriptor_buffer, features.descriptor_buffer,
                                        VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME);
 

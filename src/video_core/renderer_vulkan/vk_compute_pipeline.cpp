@@ -422,7 +422,6 @@ bool ComputePipeline::RecordBind(
     }
     cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
     if (!descriptor_set_layout) {
-        device.SetCheckpoint(cmdbuf, "cmp:bind_none", 0, shader_hash, 0);
         return true;
     }
     if (bind.is_rescaling && rescaling_data != nullptr) {
@@ -444,10 +443,6 @@ bool ComputePipeline::RecordBind(
         cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline_layout, 0,
                                   descriptor_set, nullptr);
     }
-    device.SetCheckpoint(
-        cmdbuf,
-        uses_descriptor_buffer ? "cmp:bind_db" : (uses_push_descriptor ? "cmp:bind_push" : "cmp:bind_set"),
-        0, shader_hash, bind.descriptor_buffer_offset);
     return true;
 }
 

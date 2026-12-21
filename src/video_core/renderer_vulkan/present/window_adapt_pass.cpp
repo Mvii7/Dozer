@@ -68,7 +68,6 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
         layer_it++;
     }
 
-    const Device* const dev = &device;
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         const f32 bg_red = Settings::values.bg_red.GetValue() / 255.0f;
         const f32 bg_green = Settings::values.bg_green.GetValue() / 255.0f;
@@ -91,7 +90,6 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
             .layerCount = 1,
         };
 
-        dev->SetCheckpoint(cmdbuf, "adapt:begin", 0, render_area.width, render_area.height);
         BeginRenderPass(cmdbuf, renderpass, host_framebuffer, render_area);
         cmdbuf.ClearAttachments({clear_attachment}, {clear_rect});
 
@@ -105,7 +103,6 @@ void WindowAdaptPass::Draw(const Device& device, RasterizerVulkan& rasterizer, S
         }
 
         cmdbuf.EndRenderPass();
-        dev->SetCheckpoint(cmdbuf, "adapt:end", 0, layer_count, 0);
     });
 }
 

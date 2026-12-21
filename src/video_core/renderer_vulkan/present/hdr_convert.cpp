@@ -131,18 +131,15 @@ void HdrConvertPass::Record(const Device& device, Scheduler& scheduler, size_t i
     const VkPipeline pipeline{*m_pipeline};
     const VkPipelineLayout layout{*m_pipeline_layout};
 
-    const Device* const dev = &device;
     scheduler.RequestOutsideRenderPassOperationContext();
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         TransitionImageLayout(cmdbuf, input_image, VK_IMAGE_LAYOUT_GENERAL);
-        dev->SetCheckpoint(cmdbuf, "hdr:begin", 0, extent.width, extent.height);
         BeginRenderPass(cmdbuf, renderpass, framebuffer, extent);
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, descriptor_set, {});
         cmdbuf.PushConstants(layout, VK_SHADER_STAGE_FRAGMENT_BIT, push_constants);
         cmdbuf.Draw(3, 1, 0, 0);
         cmdbuf.EndRenderPass();
-        dev->SetCheckpoint(cmdbuf, "hdr:end", 0, extent.width, extent.height);
         TransitionImageLayout(cmdbuf, output_image, VK_IMAGE_LAYOUT_GENERAL);
     });
 }

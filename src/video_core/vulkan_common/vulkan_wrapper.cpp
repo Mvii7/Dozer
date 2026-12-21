@@ -249,8 +249,6 @@ void Load(VkDevice device, DeviceDispatch& dld) noexcept {
     X(vkGetDescriptorEXT);
     X(vkCmdBindDescriptorBuffersEXT);
     X(vkCmdSetDescriptorBufferOffsetsEXT);
-    X(vkCmdSetCheckpointNV);
-    X(vkGetQueueCheckpointDataNV);
     X(vkWaitForFences);
     X(vkWaitSemaphores);
 
