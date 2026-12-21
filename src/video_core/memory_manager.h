@@ -193,6 +193,19 @@ public:
     /// Hands the ranges written since the last call to the caches. Returns whether there were any.
     bool FlushCaching();
 
+    [[nodiscard]] u64 TranslationGeneration() const noexcept;
+
+    [[nodiscard]] u8* GetDevicePointer(DAddr device_addr) const noexcept;
+
+    [[nodiscard]] bool HasPendingWrites() const noexcept {
+        return pending_write_count.load(std::memory_order_acquire) != 0;
+    }
+
+    [[nodiscard]] bool IsDeviceRangeWritable(GPUVAddr gpu_addr, std::size_t size) const;
+
+    /// Records a constant buffer write already made directly to guest memory at `device_addr`.
+    void WriteConstantBufferDevice(DAddr device_addr, std::size_t size);
+
     /// EDEN_NX2_SAME_SKIP (Maxwell3D::ProcessCBMultiData): a constant buffer write of the bytes
     /// memory holds, within one 4 KiB page at `device_addr`, left unmade. False: it must be made
     /// (too many left since the last FlushCaching). The next FlushCaching invalidates it as if it
@@ -343,6 +356,7 @@ private:
 
     const size_t unique_identifier;
     VideoCommon::InvalidationAccumulator accumulator;
+    boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> cb_inval_ranges{};
     u64 cached_writes{};
 
     /// See NoteSkippedWrite.

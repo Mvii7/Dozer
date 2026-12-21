@@ -594,16 +594,17 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
 }
 
 void BufferCacheRuntime::NoteStageUniform(size_t stage, u32 index, const UniformSlice& slice,
-                                          DAddr addr, u32 size, u64 sync, u64 writes) {
+                                          DAddr addr, u32 size, u64 sync, u64 writes,
+                                          u64 cb_writes) {
     if (stage < UNIFORM_STAGES && index < UNIFORM_STAGE_SLOTS) {
-        stage_uniforms[stage][index] = StageUniform{
-            .serial = slice.serial,
-            .slot = static_cast<u32>(&slice - uniform_slices.data()),
-            .keep_size = size,
-            .keep_addr = addr,
-            .keep_sync = sync,
-            .keep_writes = writes,
-        };
+        StageUniform& su = stage_uniforms[stage][index];
+        su.serial = slice.serial;
+        su.slot = static_cast<u32>(&slice - uniform_slices.data());
+        su.keep_size = size;
+        su.keep_addr = addr;
+        su.keep_sync = sync;
+        su.keep_writes = writes;
+        su.keep_cb_writes = cb_writes;
     }
 }
 
@@ -627,25 +628,48 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::KeptUniform(size_t s
 }
 
 void BufferCacheRuntime::BindKeptUniform(size_t stage, u32 index, const UniformSlice& slice,
-                                         u32 size, u64 writes) {
+                                         u32 size, u64 writes, u64 cb_writes) {
     guest_descriptor_queue.AddBuffer(slice.buffer, slice.buffer_address, slice.offset, size);
-    stage_uniforms[stage][index].keep_writes = writes;
+    StageUniform& su = stage_uniforms[stage][index];
+    su.keep_writes = writes;
+    su.keep_cb_writes = cb_writes;
+    su.misses = 0;
+    su.direct = 0;
+    su.direct_cap = 128;
 }
 
 bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, DAddr device_addr,
                                                       u32 size, const u8* guest, u64 sync_serial,
-                                                      u64 writes) {
+                                                      u64 writes, u64 cb_writes) {
     const u8* const bytes = guest ? guest : uniform_reuse_scratch.data();
     if (staged) {
         return BindMappedUniformBufferReuseStaged(stage, index, device_addr, bytes, size, !guest);
+    }
+    const bool has_slot = stage < UNIFORM_STAGES && index < UNIFORM_STAGE_SLOTS;
+    if (has_slot) {
+        StageUniform& su = stage_uniforms[stage][index];
+        if (su.direct > 0) {
+            const StagingBufferRef ref = staging_pool.Request(size, MemoryUsage::Upload);
+            guest_descriptor_queue.AddBuffer(ref.buffer, ref.device_address,
+                                             static_cast<u32>(ref.offset), size);
+            std::memcpy(ref.mapped_span.data(), bytes, size);
+            --su.direct;
+            su.serial = 0;
+            return false;
+        }
     }
     const auto slot = ((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> (64 - UNIFORM_SLICE_BITS);
     UniformSlice& slice = uniform_slices[slot];
     const u64 tick = scheduler.CurrentTick();
     if (const auto* found = FindUniformSlice(stage, index, slice, device_addr, bytes, size, tick)) {
+        if (has_slot) {
+            StageUniform& su = stage_uniforms[stage][index];
+            su.misses = 0;
+            su.direct_cap = 128;
+        }
         guest_descriptor_queue.AddBuffer(found->buffer, found->buffer_address, found->offset, size);
         // A larger slice or one from another address may have supplied this binding.
-        NoteStageUniform(stage, index, *found, device_addr, size, sync_serial, writes);
+        NoteStageUniform(stage, index, *found, device_addr, size, sync_serial, writes, cb_writes);
         return true;
     }
 
@@ -669,7 +693,15 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, D
     slice.offset = static_cast<u32>(ref.offset);
     slice.size = size;
     slice.serial = ++uniform_serial;
-    NoteStageUniform(stage, index, slice, device_addr, size, sync_serial, writes);
+    NoteStageUniform(stage, index, slice, device_addr, size, sync_serial, writes, cb_writes);
+    if (has_slot) {
+        StageUniform& su = stage_uniforms[stage][index];
+        if (++su.misses >= 3) {
+            su.direct = su.direct_cap;
+            su.direct_cap = static_cast<u16>((std::min<u32>)(u32{su.direct_cap} * 2U, 1024U));
+            su.misses = 0;
+        }
+    }
     return false;
 }
 

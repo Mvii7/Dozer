@@ -12,13 +12,16 @@ struct WrittenMemoEntry {
     DAddr end{};
     u64 state_epoch{};
     u64 flush_epoch{};
-    u64 cpu_set_epoch{};
+    u64 external_cpu_epoch{};
     u32 recent_set{};
     bool has_cpu_read{};
 
-    bool Covers(DAddr first, DAddr limit, u64 state, u64 cpu, u32 recent, u64 flush) const {
-        return state_epoch == state && cpu_set_epoch == cpu && recent_set == recent &&
-               begin <= first && limit <= end && (!has_cpu_read || flush_epoch == flush);
+    template <typename Tracker>
+    bool Covers(const Tracker& tracker, DAddr first, DAddr limit, u64 state, u32 recent,
+                u64 flush) const {
+        return state_epoch == state && recent_set == recent && begin <= first && limit <= end &&
+               (!has_cpu_read || flush_epoch == flush) &&
+               tracker.ExternalUnsetSince(first, limit - first, external_cpu_epoch);
     }
 };
 

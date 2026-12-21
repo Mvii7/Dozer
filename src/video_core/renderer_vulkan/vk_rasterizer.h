@@ -148,6 +148,8 @@ public:
     void InvalidateRegion(DAddr addr, u64 size,
                           VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
+    void InvalidateConstantBufferData(
+        std::span<const std::pair<DAddr, std::size_t>> sequences) override;
     void OnCacheInvalidation(DAddr addr, u64 size) override;
     void OnCachedWrite(DAddr addr, u64 size) override;
     bool TryCacheInvalidation(DAddr addr, u64 size) override;
@@ -255,13 +257,15 @@ private:
     };
     void BeginLightDraw(bool indirect, bool shape_ok);
     template <typename Func>
-    bool TryLightDraw(bool is_indexed, bool indirect, bool invalidated, Func& draw_func);
+    bool TryLightDraw(const LightAnchor& anchor, bool is_indexed, bool indirect, bool invalidated,
+                      Func& draw_func);
     /// TryLightDraw: whether nothing a full setup reads changed but constant buffer data the
     /// uniform way sets up again (counts why not, profiling). rebind_storage: storage buffer
     /// descriptors hold other values too, which ConfigureUniforms then binds again
     /// (EDEN_NX2_LIGHT_STORAGE).
-    [[nodiscard]] bool LightUniformOk(GraphicsPipeline& pipeline, bool invalidated,
-                                      bool& rebind_storage);
+    [[nodiscard]] bool LightUniformOk(const LightAnchor& anchor, GraphicsPipeline& pipeline,
+                                      bool invalidated, bool& rebind_storage);
+    void UpdateLightDynamicStates(u32 dynamic_changes);
     [[nodiscard]] bool LightFeedbackOff() const;
     /// What may follow this fully set up draw (counts why not a plain light draw, profiling).
     [[nodiscard]] LightLevel LightFollowable(const GraphicsPipeline& pipeline);

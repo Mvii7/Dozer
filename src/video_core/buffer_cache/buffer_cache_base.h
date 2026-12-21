@@ -801,6 +801,29 @@ public:
         }
         return false;
     }
+    /// GPUBack-only ring of CB-only invalidations that skipped buffer_cache.mutex.
+    UniformWriteLog cb_uniform_write_log;
+    void NoteCbUniformData(std::span<const std::pair<DAddr, std::size_t>> ranges) {
+        UniformWriteLog& log = cb_uniform_write_log;
+        for (const auto& [addr, size] : ranges) {
+            log.ranges[log.count % UniformWriteLog::SIZE] = {addr, addr + size};
+            ++log.count;
+        }
+    }
+    [[nodiscard]] bool CbUniformWrittenSince(u64 since, DAddr device_addr, u64 size) const {
+        const UniformWriteLog& log = cb_uniform_write_log;
+        if (log.count - since > UniformWriteLog::SIZE) {
+            return true;
+        }
+        const DAddr end = device_addr + size;
+        for (u64 i = since; i < log.count; ++i) {
+            const auto& [begin, write_end] = log.ranges[i % UniformWriteLog::SIZE];
+            if (begin < end && device_addr < write_end) {
+                return true;
+            }
+        }
+        return false;
+    }
     /// EDEN_NX2_VERTEX_CLEAN=2: streams whose flag UpdateVertexBuffer cleared as disabled.
     u32 vertex_clean_mask = 0;
 
@@ -1174,6 +1197,30 @@ private:
     }
 
 public:
+    [[nodiscard]] static bool EngineWriteKeepTracked() noexcept {
+        static const bool keep_tracked = [] {
+            const char* value = std::getenv("EDEN_NX2_ENGINE_WRITE_TRACKED");
+            return value == nullptr || value[0] != '0';
+        }();
+        return keep_tracked;
+    }
+
+    /// Lock-free check: true when a CB-only data write may affect cached buffers, GPU-written
+    /// state, grid predictions, or read-back verification and must take buffer_cache.mutex.
+    [[nodiscard]] bool ConstantDataReachesBuffers(DAddr device_addr,
+                                                  std::size_t size) const noexcept {
+        if (size == 0) {
+            return false;
+        }
+        return !EngineWriteKeepTracked() ||
+               memory_tracker.IsRegionEverSynchronized(device_addr, size) ||
+               !DefinitelyClean(device_addr, size) ||
+               Tegra::Nx2MayBeGpuWritten(device_addr, size) ||
+               grid_predictions.MayOverlap(device_addr, size) ||
+               VideoCommon::Nx2AsyncReadback::Verify() ||
+               VideoCore::g_read_checks.load(std::memory_order_relaxed);
+    }
+
     /// A synchronous download can clear the summary before landing its bytes.
     [[nodiscard]] bool DefinitelyClean(DAddr addr, size_t size) const noexcept {
         return sync_downloads_in_flight.load(std::memory_order_acquire) == 0 &&
@@ -1450,6 +1497,15 @@ private:
     static constexpr u64 EarlyBytesPerFrame = 2ULL << 20;
     static constexpr u32 MaxPendingEarlyDownloads = 64;
     std::vector<ReadBackPage> read_back_pages; ///< Sorted by page
+    [[nodiscard]] bool HasReadBackPagesIn(DAddr addr, u64 size) const noexcept {
+        if (read_back_pages.empty() || size == 0) {
+            return false;
+        }
+        const DAddr begin = Common::AlignDown(addr, DEVICE_PAGESIZE);
+        const DAddr end = Common::AlignUp(addr + size, DEVICE_PAGESIZE);
+        const auto it = std::ranges::lower_bound(read_back_pages, begin, {}, &ReadBackPage::page);
+        return it != read_back_pages.end() && it->page < end;
+    }
     bool list_download_due{};
     std::vector<DAddr> early_pages;            ///< Written since their last early download
     u64 read_back_reads{};

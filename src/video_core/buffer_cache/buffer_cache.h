@@ -231,13 +231,7 @@ void BufferCache<P>::WriteMemory(DAddr device_addr, u64 size, bool engine_write)
 template <class P>
 void BufferCache<P>::MarkCpuWritten(DAddr device_addr, u64 size, bool engine_write) {
     NoteGuestChange(device_addr, size);
-    // Untracking the pages and tracking them again at the upload changed their host protection
-    // twice for writes no guest CPU access saw (EDEN_NX2_ENGINE_WRITE_TRACKED=0: untracked).
-    static const bool keep_tracked = [] {
-        const char* value = std::getenv("EDEN_NX2_ENGINE_WRITE_TRACKED");
-        return value == nullptr || value[0] != '0';
-    }();
-    if (engine_write && keep_tracked) {
+    if (engine_write && EngineWriteKeepTracked()) {
         memory_tracker.MarkRegionAsWrittenTracked(device_addr, size);
     } else {
         memory_tracker.MarkRegionAsCpuModified(device_addr, size);
@@ -2568,14 +2562,17 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                 const int keep_mode = Nx2UniformKeep();
                 const u64 sync_serial = Common::Nx2SyncSerial::Get();
                 const u64 writes = uniform_write_log.count;
+                const u64 cb_writes = cb_uniform_write_log.count;
                 if (keep_mode != 0) {
                     const auto* const kept =
                         runtime.KeptUniform(stage, index, device_addr, size, sync_serial);
                     if (kept != nullptr &&
                         !UniformWrittenSince(runtime.KeptUniformWrites(stage, index), device_addr,
-                                             size)) {
+                                             size) &&
+                        !CbUniformWrittenSince(runtime.KeptUniformCbWrites(stage, index),
+                                               device_addr, size)) {
                         if (keep_mode != 2) {
-                            runtime.BindKeptUniform(stage, index, *kept, size, writes);
+                            runtime.BindKeptUniform(stage, index, *kept, size, writes, cb_writes);
                             ++uniform_keeps;
                             return;
                         }
@@ -2609,7 +2606,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                     device_memory.ReadBlockUnsafe(device_addr, bytes.data(), size);
                 }
                 const bool reused = runtime.BindMappedUniformBufferReuse(
-                    stage, index, device_addr, size, guest, sync_serial, writes);
+                    stage, index, device_addr, size, guest, sync_serial, writes, cb_writes);
                 static u64 binds{};
                 static u64 reuses{};
                 static u64 reused_bytes{};
@@ -2977,7 +2974,7 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         const u32 size = binding.size;
         const u32 offset = buffer.Offset(binding.device_addr);
         if (TrackBindingRead(buffer, binding, offset, size,
-                             reuse && !is_written ? &compute_reads[index] : nullptr)) {
+                             reuse ? &compute_reads[index] : nullptr)) {
             Nx2Profile::Add(Nx2Profile::Counter::ComputeReadHits, 1);
         }
 
@@ -3587,18 +3584,19 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     }();
     const DAddr end = device_addr + size;
     const bool can_memo = written_memo_enabled && size != 0 && end > device_addr &&
-                          read_downloads.empty() && early_landed_ranges.Empty() &&
-                          read_back_pages.empty();
+                          !read_download_ranges.Intersects(device_addr, size) &&
+                          !early_landed_ranges.Intersects(device_addr, size) &&
+                          !HasReadBackPagesIn(device_addr, size);
     WrittenMemoEntry* memo_entry = nullptr;
-    u64 cpu_set_epoch = 0;
+    u64 external_cpu_epoch = 0;
     u32 recent_set = 0;
     if (can_memo) {
-        cpu_set_epoch = memory_tracker.CpuSetEpoch();
+        external_cpu_epoch = memory_tracker.ExternalCpuEpoch();
         recent_set = Tegra::g_nx2_recent_set.load(std::memory_order_acquire);
         const size_t slot = ((device_addr >> 6) ^ (device_addr >> 14)) & (WRITTEN_MEMO_SIZE - 1);
         memo_entry = &written_memo[slot];
-        if (memo_entry->Covers(device_addr, end, written_state_epoch, cpu_set_epoch,
-                               recent_set, written_flush_epoch)) {
+        if (memo_entry->Covers(memory_tracker, device_addr, end, written_state_epoch, recent_set,
+                               written_flush_epoch)) {
             if (SoftwareReadTrapsActive()) {
                 ArmReadTraps(device_addr, size, "WrittenMemo");
             }
@@ -3631,7 +3629,7 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
             .end = end,
             .state_epoch = written_state_epoch,
             .flush_epoch = written_flush_epoch,
-            .cpu_set_epoch = cpu_set_epoch,
+            .external_cpu_epoch = external_cpu_epoch,
             .recent_set = recent_set,
             .has_cpu_read = has_cpu_read,
         };

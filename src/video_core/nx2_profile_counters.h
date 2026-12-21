@@ -217,6 +217,7 @@ enum class Counter : u32 {
     ComputeReadHits,
     ComputeIdHits,
     LightVertexDraws,
+    LightDynamicDraws,
     GraphicsIdHits,
     UniformAddressHits,
     TextureWriteSkips,

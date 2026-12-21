@@ -242,7 +242,8 @@ public:
 
     /// A null guest pointer selects the bytes already copied into UniformReuseScratch.
     bool BindMappedUniformBufferReuse(size_t stage, u32 index, DAddr device_addr, u32 size,
-                                      const u8* guest, u64 sync_serial, u64 writes);
+                                      const u8* guest, u64 sync_serial, u64 writes,
+                                      u64 cb_writes = 0);
 
     /// EDEN_NX2_UBO_DIRECT (on unless =0): with EDEN_NX2_UBO_REUSE on, the buffer cache hands
     /// guest bytes that are contiguous in host memory to BindMappedUniformBufferReuse, which
@@ -586,6 +587,11 @@ private:
         DAddr keep_addr{};
         u64 keep_sync{};
         u64 keep_writes{};
+        u64 keep_cb_writes{};
+        // Adaptive backoff when a slot streams changing data every draw.
+        u16 misses{};
+        u16 direct{};
+        u16 direct_cap{128};
     };
     static constexpr size_t UNIFORM_STAGES = 5;
     static constexpr size_t UNIFORM_STAGE_SLOTS = 18;
@@ -603,8 +609,13 @@ public:
     [[nodiscard]] u64 KeptUniformWrites(size_t stage, u32 index) const {
         return stage_uniforms[stage][index].keep_writes;
     }
-    /// Binds a KeptUniform slice again; `writes` is the write count it is now known to hold for.
-    void BindKeptUniform(size_t stage, u32 index, const UniformSlice& slice, u32 size, u64 writes);
+    /// The GPUBack CB-only write count when the slot's last bind read guest memory.
+    [[nodiscard]] u64 KeptUniformCbWrites(size_t stage, u32 index) const {
+        return stage_uniforms[stage][index].keep_cb_writes;
+    }
+    /// Binds a KeptUniform slice again; `writes`/`cb_writes` are the write counts it holds for.
+    void BindKeptUniform(size_t stage, u32 index, const UniformSlice& slice, u32 size, u64 writes,
+                         u64 cb_writes = 0);
 
 private:
     /// A slice streamed in this tick whose bytes start with `bytes` (`size` of them), to bind
@@ -616,7 +627,8 @@ private:
 
     /// Remembers `slice` as the one the stage's slot was bound to (EDEN_NX2_UBO_STAGE).
     void NoteStageUniform(size_t stage, u32 index, const UniformSlice& slice,
-                          DAddr addr = 0, u32 size = 0, u64 sync = 0, u64 writes = 0);
+                          DAddr addr = 0, u32 size = 0, u64 sync = 0, u64 writes = 0,
+                          u64 cb_writes = 0);
 
     bool limit_dynamic_storage_buffers = false;
     u32 max_dynamic_storage_buffers = (std::numeric_limits<u32>::max)();

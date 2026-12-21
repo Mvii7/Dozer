@@ -1207,6 +1207,63 @@ void MemoryManager::ReviewSkippedWrites() {
     skipped_count = 0;
 }
 
+u64 MemoryManager::TranslationGeneration() const noexcept {
+    return memory.TranslationGeneration();
+}
+
+u8* MemoryManager::GetDevicePointer(DAddr device_addr) const noexcept {
+    return memory.GetPointer<u8>(device_addr);
+}
+
+bool MemoryManager::IsDeviceRangeWritable(GPUVAddr gpu_addr, std::size_t size) const {
+    return size != 0 && page_bits >= cpu_page_bits && big_page_bits >= cpu_page_bits &&
+           IsWithinGPUAddressRange(gpu_addr) && size <= address_space_size - gpu_addr &&
+           IsContinuousRange(gpu_addr, size);
+}
+
+void MemoryManager::WriteConstantBufferDevice(DAddr device_addr, std::size_t size) {
+    ++cached_writes;
+    if (size == 0) {
+        return;
+    }
+    if (!cb_inval_ranges.empty()) {
+        auto& [last_addr, last_size] = cb_inval_ranges.back();
+        const DAddr last_end = last_addr + last_size;
+        const DAddr new_end = device_addr + size;
+        if (device_addr <= last_end && last_addr <= new_end) {
+            const DAddr merged_begin = (std::min)(last_addr, device_addr);
+            const DAddr merged_end = (std::max)(last_end, new_end);
+            last_addr = merged_begin;
+            last_size = static_cast<std::size_t>(merged_end - merged_begin);
+            return;
+        }
+    }
+    cb_inval_ranges.emplace_back(device_addr, size);
+}
+
+namespace {
+void SortAndMergeDeviceRanges(
+    boost::container::small_vector<std::pair<DAddr, std::size_t>, 32>& ranges) {
+    if (ranges.size() <= 1) {
+        return;
+    }
+    if (!std::is_sorted(ranges.begin(), ranges.end())) {
+        std::sort(ranges.begin(), ranges.end());
+    }
+    std::size_t last = 0;
+    for (std::size_t i = 1; i < ranges.size(); ++i) {
+        const auto [addr, size] = ranges[i];
+        auto& [last_addr, last_size] = ranges[last];
+        if (addr <= last_addr + last_size) {
+            last_size = (std::max)(last_size, static_cast<std::size_t>(addr + size - last_addr));
+        } else {
+            ranges[++last] = ranges[i];
+        }
+    }
+    ranges.resize(last + 1);
+}
+} // namespace
+
 bool MemoryManager::FlushCaching() {
     if (skipped_count != 0) [[unlikely]] {
         ReviewSkippedWrites();
@@ -1220,11 +1277,19 @@ bool MemoryManager::FlushCaching() {
     }();
     if (!merge_ranges) {
         // Flush from the invalidate accumulator
-        if (accumulator.InvalidateAll([this](GPUVAddr addr, size_t size) {
+        const bool had_acc = accumulator.InvalidateAll([this](GPUVAddr addr, size_t size) {
             GetSubmappedRangeImpl<false>(addr, size, page_stash2);
-        })) {
-            rasterizer->InnerInvalidation(page_stash2);
-            page_stash2.clear();
+        });
+        const bool had_cb = !cb_inval_ranges.empty();
+        if (had_cb) {
+            page_stash2.insert(page_stash2.end(), cb_inval_ranges.begin(), cb_inval_ranges.end());
+            cb_inval_ranges.clear();
+        }
+        if (had_acc || had_cb) {
+            if (!page_stash2.empty()) {
+                rasterizer->InnerInvalidation(page_stash2);
+                page_stash2.clear();
+            }
             return true;
         }
         return false;
@@ -1236,13 +1301,20 @@ bool MemoryManager::FlushCaching() {
     // invalidates the same (the buffer cache clears pending downloads over the whole union when
     // any of it is GPU-modified); ranges within one page (nearly all) are translated directly,
     // as GetSubmappedRangeImpl would.
+    const bool has_cb = !cb_inval_ranges.empty();
     if (accumulator.Empty()) {
-        return false;
+        if (!has_cb) {
+            return false;
+        }
+        SortAndMergeDeviceRanges(cb_inval_ranges);
+        rasterizer->InvalidateConstantBufferData(cb_inval_ranges);
+        cb_inval_ranges.clear();
+        return true;
     }
     constexpr std::size_t SmallPage = std::size_t{1} << cpu_page_bits;
     GPUVAddr single_addr = 0;
     size_t single_size = 0;
-    if (accumulator.TakeSingleRange(single_addr, single_size)) {
+    if (!has_cb && accumulator.TakeSingleRange(single_addr, single_size)) {
         if (single_size == 0) {
             return true;
         }
@@ -1289,7 +1361,13 @@ bool MemoryManager::FlushCaching() {
                 ranges.emplace_back(addr, size);
             }
         })) {
-        return false;
+        if (!has_cb) {
+            return false;
+        }
+        SortAndMergeDeviceRanges(cb_inval_ranges);
+        rasterizer->InvalidateConstantBufferData(cb_inval_ranges);
+        cb_inval_ranges.clear();
+        return true;
     }
     const size_t collected = ranges.size();
     if (collected > 1) {
@@ -1338,6 +1416,11 @@ bool MemoryManager::FlushCaching() {
             }
         }
         GetSubmappedRangeImpl<false>(addr, size, page_stash2);
+    }
+    if (has_cb) {
+        page_stash2.insert(page_stash2.end(), cb_inval_ranges.begin(), cb_inval_ranges.end());
+        cb_inval_ranges.clear();
+        SortAndMergeDeviceRanges(page_stash2);
     }
     thread_local u64 stat_calls{}, stat_collected{}, stat_merged{}, stat_direct{}, stat_device{};
     ++stat_calls;

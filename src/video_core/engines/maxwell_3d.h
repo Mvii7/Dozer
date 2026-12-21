@@ -3286,6 +3286,10 @@ public:
             State = 1 << 8,         ///< Any other register: pipeline, fixed function state
             Command = 1 << 9,       ///< Memory writes (inline, DMA, semaphores), clears, barriers
             VertexFormat = 1 << 10, ///< Attribute words only. Requires a dynamic pipeline check.
+            DynamicCore = 1 << 11,  ///< Pure Vulkan 1.0 dynamic state
+            DynamicExt1 = 1 << 12,  ///< VK_EXT_extended_dynamic_state pure dynamic state
+            DynamicExt2 = 1 << 13,  ///< VK_EXT_extended_dynamic_state2 pure dynamic state
+            Dynamic = DynamicCore | DynamicExt1 | DynamicExt2,
             /// What a light draw sets up again or no draw reads.
             Light = VertexStreams | IndexBuffer | DrawParams | UniformSelect | UniformSame,
             /// What a light draw with uniform buffers (EDEN_NX2_LIGHT_UNIFORM) sets up again.
@@ -3503,6 +3507,12 @@ private:
     /// ProcessCBMultiData's write at `address` (and StageCbWrite's): light tracking, SAME_SKIP,
     /// the cached write; the offset moves on.
     void CbWriteImpl(GPUVAddr address, const u32* start_base, u32 amount);
+    bool TryFastCbWrite(GPUVAddr address, const u32* start_base, u32 amount);
+    void InvalidateConstBufferBindTokens() noexcept {
+        for (auto& stage : const_buffer_bind_tokens) {
+            stage.fill(~u64{0});
+        }
+    }
 
     // Back stages, the primary on A while staged (T2): the paths the old functions take there.
     void StageNoteWrite(u32 method, u32 argument);
@@ -3523,6 +3533,21 @@ private:
     MemoryManager& memory_manager;
 
     VideoCore::RasterizerInterface* rasterizer = nullptr;
+
+    struct BoundConstantBuffer {
+        GPUVAddr gpu_base{};
+        u32 size{};
+        DAddr device_base{};
+        u64 map_epoch{~u64{0}};
+        u64 trans_gen{~u64{0}};
+        DAddr last_page{~DAddr{0}};
+        u8* last_ptr{};
+        u64 last_use{};
+    };
+    std::array<BoundConstantBuffer, 4> bound_cb_cache{};
+    u64 bound_cb_use{};
+    std::array<std::array<u64, Regs::MaxConstBuffers>, Regs::MaxShaderStage>
+        const_buffer_bind_tokens{};
 
     /// Start offsets of each macro in macro_memory
     std::array<u32, 0x80> macro_positions{};

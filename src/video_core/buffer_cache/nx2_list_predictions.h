@@ -4,6 +4,7 @@
 #pragma once
 
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cstddef>
 #include <utility>
@@ -14,7 +15,7 @@ namespace VideoCommon {
 
 // The fused buffer owner learns the device addresses of recently read grid triples.
 // A ticket names one speculative copy, valid only until the next overlapping write.
-// All operations are under the buffer cache lock.
+// All operations are under the buffer cache lock except MayOverlap (relaxed atomic read).
 class GridPredictions {
 public:
     static constexpr u32 Bytes = 3 * sizeof(u32);
@@ -28,12 +29,26 @@ public:
         return count == 0;
     }
 
+    [[nodiscard]] bool MayOverlap(u64 addr, u64 size) const noexcept {
+        if (size == 0) {
+            return false;
+        }
+        const u64 mask = pages.load(std::memory_order_relaxed);
+        if (mask == 0) {
+            return false;
+        }
+        if (size > 4096 - (addr & 4095)) {
+            return true;
+        }
+        return (mask & PageBit(addr)) != 0;
+    }
+
     void Reset() {
         // Staging slots can outlive the split. Never reuse their ticket numbers.
         count = 0;
         next = 0;
         pending = 0;
-        pages = 0;
+        pages.store(0, std::memory_order_relaxed);
     }
 
     u64 Read(u64 addr) {
@@ -46,7 +61,8 @@ public:
                 return ticket;
             }
         }
-        pages |= PageBit(addr) | PageBit(addr + Bytes - 1);
+        const u64 bits = PageBit(addr) | PageBit(addr + Bytes - 1);
+        pages.store(pages.load(std::memory_order_relaxed) | bits, std::memory_order_relaxed);
         if (count < capacity) {
             entries[count++] = Entry{addr};
         } else {
@@ -60,7 +76,8 @@ public:
     void Write(u64 addr, u64 size, bool gpu) {
         // A stale page bit after eviction only costs a scan. Check both pages of a
         // straddling triple, and always scan writes that cross a page boundary.
-        if (!size || (size <= 4096 - (addr & 4095) && !(pages & PageBit(addr)))) {
+        const u64 mask = pages.load(std::memory_order_relaxed);
+        if (!size || (size <= 4096 - (addr & 4095) && !(mask & PageBit(addr)))) {
             return;
         }
         for (u32 i = 0; i < count; ++i) {
@@ -106,7 +123,7 @@ private:
     std::array<Entry, Wide> entries{};
     u32 capacity;
     u64 pending{};
-    u64 pages{};
+    std::atomic<u64> pages{};
     u32 count{};
     std::size_t next{};
     u64 serial{};

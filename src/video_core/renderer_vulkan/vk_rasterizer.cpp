@@ -556,7 +556,7 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         // Same-value constant buffer writes matter to a plain light draw only.
         light.armed = light_follows == LightLevel::Full;
     };
-    if (LightDrawEnabled() && TryLightDraw(is_indexed, indirect, invalidated, draw_func)) {
+    if (LightDrawEnabled() && TryLightDraw(anchor, is_indexed, indirect, invalidated, draw_func)) {
         // A light draw leaves the setup it followed: what may follow that may follow it.
         submitted = true;
         anchor.pipeline = light_anchor.pipeline;
@@ -897,7 +897,8 @@ void RasterizerVulkan::BeginLightDraw(bool indirect, bool shape_ok) {
     Profile::DrawChange change = Profile::DrawChange::Nothing;
     if (other_work || (changes & LightChange::Command) != 0) {
         change = Profile::DrawChange::OtherWork;
-    } else if ((changes & (LightChange::State | LightChange::VertexFormat)) != 0) {
+    } else if ((changes & (LightChange::State | LightChange::VertexFormat |
+                           LightChange::Dynamic)) != 0) {
         change = Profile::DrawChange::State;
     } else if ((changes & LightChange::Textures) != 0) {
         change = Profile::DrawChange::Textures;
@@ -951,8 +952,8 @@ RasterizerVulkan::LightLevel RasterizerVulkan::LightFollowable(const GraphicsPip
     return LightLevel::None;
 }
 
-bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidated,
-                                      bool& rebind_storage) {
+bool RasterizerVulkan::LightUniformOk(const LightAnchor& anchor, GraphicsPipeline& pipeline,
+                                      bool invalidated, bool& rebind_storage) {
     // The full setup reads, besides what TryLightDraw checked: the shaders (their memory), the
     // texture header and sampler pools, texture handles and storage buffer descriptors in
     // constant buffers, the images it samples, stores to and renders to, and buffers through the
@@ -964,11 +965,11 @@ bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidat
     namespace Profile = VideoCommon::Nx2Profile;
     const LightAnchor& last = light_anchor;
     const auto& light = maxwell3d->light;
-    const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
+    const u64 cached_writes = anchor.cached_writes - last.cached_writes;
     const u32 ranges = light.written_count;
     if (cached_writes != light.cb_writes - last.cb_writes || ranges > light.written.size() ||
-        (invalidated && cached_writes == 0) || gpu_memory->MappingEpoch() != last.mapping_epoch ||
-        Tegra::Nx2SparseBackingEpoch() != last.sparse_epoch) {
+        (invalidated && cached_writes == 0) || anchor.mapping_epoch != last.mapping_epoch ||
+        anchor.sparse_epoch != last.sparse_epoch) {
         // Other writes (inline, DMA, query reports), mapping changes (including sparse backing),
         // or too many ranges to check.
         Profile::Add(Profile::Counter::LightUniformMemory, 1);
@@ -978,8 +979,7 @@ bool RasterizerVulkan::LightUniformOk(GraphicsPipeline& pipeline, bool invalidat
     // An image found in a written range is marked CPU-modified (uploaded at its next use); a
     // shader found there is removed and its pipelines looked up again. Checked before the
     // anchor's pipeline is used.
-    if (texture_cache.WriteHits() != last.image_hits ||
-        pipeline_cache.InvalidationHits() != last.shader_hits) {
+    if (anchor.image_hits != last.image_hits || anchor.shader_hits != last.shader_hits) {
         Profile::Add(Profile::Counter::LightUniformCaches, 1);
         return false;
     }
@@ -1176,7 +1176,7 @@ void RasterizerVulkan::NoteLightPipeline(const GraphicsPipeline& pipeline, bool 
     using LightChange = Tegra::Engines::Maxwell3D::LightChange;
     const LightAnchor& last = light_anchor;
     const auto& light = maxwell3d->light;
-    constexpr u32 state = LightChange::State | LightChange::VertexFormat;
+    constexpr u32 state = LightChange::State | LightChange::VertexFormat | LightChange::Dynamic;
     if (LightUniformMode() == 0 || last.level == LightLevel::None || last.pipeline == nullptr ||
         (light.changes & state) == 0 || (light.changes & ~(LightChange::Uniform | state)) != 0 ||
         last.maxwell3d != maxwell3d || last.gpu_memory != gpu_memory ||
@@ -1231,8 +1231,8 @@ void RasterizerVulkan::NoteLightPipeline(const GraphicsPipeline& pipeline, bool 
 }
 
 template <typename Func>
-bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalidated,
-                                    Func& draw_func) {
+bool RasterizerVulkan::TryLightDraw(const LightAnchor& anchor, bool is_indexed, bool indirect,
+                                    bool invalidated, Func& draw_func) {
     // The last draw (the anchor) was set up in full, or light after one: its pipeline, image
     // and buffer descriptors, push constants, render pass and dynamic state are still what the
     // command buffer holds, as nothing was recorded since (Scheduler::RecordCount; a submission
@@ -1282,9 +1282,22 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
         return false;
     }
     const u32 uniform_mode = LightUniformMode();
+    const bool direct_native =
+        VideoCommon::Nx2Stages::OnDirectAB() && gpu_memory->UsesNativeTiling();
+    u32 dynamic_allowed = 0;
+    if (direct_native) {
+        dynamic_allowed = LightChange::DynamicCore |
+                          (device.IsExtExtendedDynamicStateSupported() ? LightChange::DynamicExt1
+                                                                       : 0U) |
+                          (device.IsExtExtendedDynamicState2Supported() ? LightChange::DynamicExt2
+                                                                        : 0U);
+    }
+    const u32 dynamic_changes = light.changes & dynamic_allowed;
     const bool vertex = (light.changes & LightChange::VertexFormat) != 0;
-    const u32 allowed = uniform_mode != 0 ? (LightChange::Uniform | LightChange::VertexFormat)
-                                          : LightChange::Light;
+    const u32 allowed =
+        (uniform_mode != 0 ? (LightChange::Uniform | LightChange::VertexFormat)
+                           : LightChange::Light) |
+        dynamic_allowed;
     if ((light.changes & ~allowed) != 0) {
         Profile::Add((light.changes & LightChange::Command) != 0 ? Profile::Counter::LightOtherWork
                                                                  : Profile::Counter::LightStateChanged,
@@ -1293,8 +1306,7 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
     }
     if (last.maxwell3d != maxwell3d || last.gpu_memory != gpu_memory ||
         last.record_count != light_entry.record_count ||
-        scheduler.RecordCount() != light_entry.record_count ||
-        last.epoch != light_epoch.load(std::memory_order_acquire)) {
+        scheduler.RecordCount() != light_entry.record_count || last.epoch != anchor.epoch) {
         Profile::Add(Profile::Counter::LightOtherWork, 1);
         if (Profile::Enabled() && (last.record_count != light_entry.record_count ||
                                    scheduler.RecordCount() != light_entry.record_count)) {
@@ -1309,10 +1321,10 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
         Profile::Add(Profile::Counter::LightShape, 1);
         return false;
     }
-    const u64 cached_writes = gpu_memory->CachedWrites() - last.cached_writes;
+    const u64 cached_writes = anchor.cached_writes - last.cached_writes;
     const u64 same_writes = light.same_writes - last.same_writes;
     const bool plain = last.level == LightLevel::Full &&
-                       (light.changes & ~LightChange::Light) == 0 &&
+                       (light.changes & ~(LightChange::Light | dynamic_allowed)) == 0 &&
                        cached_writes == same_writes && !(invalidated && cached_writes == 0);
     if (!plain) {
         if (uniform_mode == 0) {
@@ -1321,8 +1333,8 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
         }
         // Attribute changes always take the uniform path, including all its memory checks.
         // Leave logic ops to full setup (driver workarounds inspect the exact format).
-        if (vertex && (!VideoCommon::Nx2Stages::OnDirectAB() || !gpu_memory->UsesNativeTiling() ||
-                       !last.pipeline || !device.IsExtVertexInputDynamicStateSupported() ||
+        if (vertex && (!direct_native || !last.pipeline ||
+                       !device.IsExtVertexInputDynamicStateSupported() ||
                        maxwell3d->regs.logic_op.enable ||
                        !maxwell3d->dirty.flags[Dirty::VertexInput] ||
                        !last.pipeline->MatchesDynamicVertexTypes(
@@ -1332,7 +1344,7 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
         }
         GraphicsPipeline& pipeline = *last.pipeline;
         bool rebind_storage = false;
-        if (!LightUniformOk(pipeline, invalidated, rebind_storage)) {
+        if (!LightUniformOk(anchor, pipeline, invalidated, rebind_storage)) {
             return false;
         }
         Profile::Scope scope{Profile::Zone::LightDraw};
@@ -1365,6 +1377,10 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
             // Record the new layout only after all fallback and verification exits.
             UpdateVertexInput(maxwell3d->regs);
             Profile::Add(Profile::Counter::LightVertexDraws, 1);
+        }
+        if (dynamic_changes != 0) {
+            UpdateLightDynamicStates(dynamic_changes);
+            Profile::Add(Profile::Counter::LightDynamicDraws, 1);
         }
         query_cache.NotifySegment(true);
         HandleTransformFeedback();
@@ -1429,6 +1445,10 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
         Profile::Add(Profile::Counter::LightFellBack, 1);
         return false;
     }
+    if (dynamic_changes != 0) {
+        UpdateLightDynamicStates(dynamic_changes);
+        Profile::Add(Profile::Counter::LightDynamicDraws, 1);
+    }
     {
         Profile::FineScope queries_scope{Profile::Zone::LightQueries};
         query_cache.NotifySegment(true);
@@ -1456,6 +1476,10 @@ bool RasterizerVulkan::TryLightDraw(bool is_indexed, bool indirect, bool invalid
 
 namespace {
 const bool g_window_trace = std::getenv("EDEN_NX2_WINDOW_TRACE") != nullptr;
+const bool g_draw_debug_trace = std::getenv("EDEN_NX2_CB24_TRACE") != nullptr ||
+                                std::getenv("EDEN_NX2_TRACE_VS") != nullptr ||
+                                std::getenv("EDEN_NX2_SKIP_VS") != nullptr ||
+                                std::getenv("EDEN_NX2_RT_TRACE") != nullptr;
 
 // EDEN_NX2_WINDOW_TRACE: describe clears and draws into screen-sized colour targets (debug aid).
 void TraceWindowTarget(const Tegra::Engines::Maxwell3D& maxwell3d, Tegra::MemoryManager& memory,
@@ -1564,47 +1588,79 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                           is_indexed ? maxwell3d->draw_manager.draw_state.index_buffer.count
                                      : maxwell3d->draw_manager.draw_state.vertex_buffer.count);
     }
-    // EDEN_NX2_CB24_TRACE: for draws whose vertex shader reads bank 24, show the inline
-    // constant buffer upload target (CB_ADDRESS) and its first words.
-    if (static const bool trace = std::getenv("EDEN_NX2_CB24_TRACE") != nullptr; trace) {
-        const auto& regs = maxwell3d->regs;
-        const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
-        thread_local u32 logged{};
-        if ((vs == 0x11471c9a00 || vs == 0x11471ca600 || vs == 0x11471cd300) && logged++ < 3) {
-            std::array<u32, 24> words{};
-            gpu_memory->ReadBlockUnsafe(regs.const_buffer.Address(), words.data(), sizeof(words));
-            LOG_INFO(HW_GPU, "bank24 draw vs={:#x}: CB_ADDRESS {:#x} size {:#x} offset {:#x}: {:08x}", vs,
-                     regs.const_buffer.Address(), regs.const_buffer.size, regs.const_buffer.offset,
-                     fmt::join(words, " "));
-            // Search every bound vertex-stage buffer for render-target-size values.
-            const auto& stage = maxwell3d->state.shader_stages[0];
-            for (u32 slot = 0; slot < Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers; ++slot) {
-                const auto& buffer = stage.const_buffers[slot];
-                if (!buffer.enabled || buffer.size == 0) continue;
-                std::vector<u32> data(std::min<u32>(buffer.size, 0x10000) / 4);
-                gpu_memory->ReadBlockUnsafe(buffer.address, data.data(), data.size() * 4);
-                for (size_t i = 0; i < data.size(); ++i) {
-                    const u32 w = data[i];
-                    if (w == 0x45200000 || w == 0x44b40000 || w == 0x39cccccd || w == 0x3a360b61 ||
-                        w == 0x44a00000 || w == 0x44340000 || w == 2559 || w == 1439) {
-                        LOG_INFO(HW_GPU, "  slot {} +{:#x} = {:#x}", slot, i * 4, w);
+    if (g_draw_debug_trace) {
+        // EDEN_NX2_CB24_TRACE: for draws whose vertex shader reads bank 24, show the inline
+        // constant buffer upload target (CB_ADDRESS) and its first words.
+        if (static const bool trace = std::getenv("EDEN_NX2_CB24_TRACE") != nullptr; trace) {
+            const auto& regs = maxwell3d->regs;
+            const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
+            thread_local u32 logged{};
+            if ((vs == 0x11471c9a00 || vs == 0x11471ca600 || vs == 0x11471cd300) && logged++ < 3) {
+                std::array<u32, 24> words{};
+                gpu_memory->ReadBlockUnsafe(regs.const_buffer.Address(), words.data(), sizeof(words));
+                LOG_INFO(HW_GPU, "bank24 draw vs={:#x}: CB_ADDRESS {:#x} size {:#x} offset {:#x}: {:08x}", vs,
+                         regs.const_buffer.Address(), regs.const_buffer.size, regs.const_buffer.offset,
+                         fmt::join(words, " "));
+                // Search every bound vertex-stage buffer for render-target-size values.
+                const auto& stage = maxwell3d->state.shader_stages[0];
+                for (u32 slot = 0; slot < Tegra::Engines::Maxwell3D::Regs::MaxConstBuffers; ++slot) {
+                    const auto& buffer = stage.const_buffers[slot];
+                    if (!buffer.enabled || buffer.size == 0) continue;
+                    std::vector<u32> data((std::min<u32>)(buffer.size, 0x10000) / 4);
+                    gpu_memory->ReadBlockUnsafe(buffer.address, data.data(), data.size() * 4);
+                    for (size_t i = 0; i < data.size(); ++i) {
+                        const u32 w = data[i];
+                        if (w == 0x45200000 || w == 0x44b40000 || w == 0x39cccccd || w == 0x3a360b61 ||
+                            w == 0x44a00000 || w == 0x44340000 || w == 2559 || w == 1439) {
+                            LOG_INFO(HW_GPU, "  slot {} +{:#x} = {:#x}", slot, i * 4, w);
+                        }
                     }
                 }
             }
         }
-    }
-    // EDEN_NX2_TRACE_VS=<address>: describe the next few draws using that vertex shader like the
-    // after-upscale trace does (render target, blend, fragment textures).
-    static const u64 trace_vs = [] {
-        const char* value = std::getenv("EDEN_NX2_TRACE_VS");
-        return value ? std::strtoull(value, nullptr, 16) : 0ULL;
-    }();
-    if (trace_vs != 0) {
-        const auto& regs = maxwell3d->regs;
-        const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
-        thread_local u32 traced{};
-        if (vs == trace_vs && traced++ % 200 == 0 && traced < 1000) {
-            Tegra::Engines::g_nx2_trace_draws_after_upscale = 1;
+        // EDEN_NX2_TRACE_VS=<address>: describe the next few draws using that vertex shader like the
+        // after-upscale trace does (render target, blend, fragment textures).
+        static const u64 trace_vs = [] {
+            const char* value = std::getenv("EDEN_NX2_TRACE_VS");
+            return value ? std::strtoull(value, nullptr, 16) : 0ULL;
+        }();
+        if (trace_vs != 0) {
+            const auto& regs = maxwell3d->regs;
+            const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
+            thread_local u32 traced{};
+            if (vs == trace_vs && traced++ % 200 == 0 && traced < 1000) {
+                Tegra::Engines::g_nx2_trace_draws_after_upscale = 1;
+            }
+        }
+        // EDEN_NX2_SKIP_VS=<address>[,<address>...]: drop draws using those vertex shaders (debug aid).
+        static const std::vector<u64> skip_list = [] {
+            std::vector<u64> list;
+            if (const char* value = std::getenv("EDEN_NX2_SKIP_VS")) {
+                for (char* end = nullptr; *value; value = *end ? end + 1 : end) {
+                    list.push_back(std::strtoull(value, &end, 16));
+                    if (end == value) break;
+                }
+            }
+            return list;
+        }();
+        if (!skip_list.empty()) {
+            const auto& regs = maxwell3d->regs;
+            const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
+            if (std::find(skip_list.begin(), skip_list.end(), vs) != skip_list.end()) return;
+        }
+        // EDEN_NX2_RT_TRACE: log the first draw to every distinct colour target (debug aid).
+        if (static const bool trace = std::getenv("EDEN_NX2_RT_TRACE") != nullptr; trace) {
+            thread_local std::set<std::tuple<GPUVAddr, u32, u32, u64, u64>> seen;
+            const auto& regs = maxwell3d->regs;
+            const auto& rt = regs.rt[0];
+            const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
+            const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
+            const auto key = std::make_tuple(rt.Address(), rt.width, static_cast<u32>(rt.format), vs, ps);
+            if (rt.width >= 640 && seen.size() < 600 && seen.insert(key).second) {
+                LOG_INFO(HW_GPU, "nx2 draw target {:#x} {}x{} format={:#x} vs={:#x} ps={:#x} blend={} (pairs so far {})",
+                         rt.Address(), rt.width, rt.height, static_cast<u32>(rt.format), vs, ps,
+                         regs.blend.enable[0], seen.size());
+            }
         }
     }
     if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
@@ -1639,36 +1695,6 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                  static_cast<u32>(bt.color_source), static_cast<u32>(bt.color_dest),
                  static_cast<u32>(bt.alpha_source), static_cast<u32>(bt.alpha_dest),
                  regs.color_mask[0].raw);
-    }
-    // EDEN_NX2_SKIP_VS=<address>[,<address>...]: drop draws using those vertex shaders (debug aid).
-    static const std::vector<u64> skip_list = [] {
-        std::vector<u64> list;
-        if (const char* value = std::getenv("EDEN_NX2_SKIP_VS")) {
-            for (char* end = nullptr; *value; value = *end ? end + 1 : end) {
-                list.push_back(std::strtoull(value, &end, 16));
-                if (end == value) break;
-            }
-        }
-        return list;
-    }();
-    if (!skip_list.empty()) {
-        const auto& regs = maxwell3d->regs;
-        const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
-        if (std::find(skip_list.begin(), skip_list.end(), vs) != skip_list.end()) return;
-    }
-    // EDEN_NX2_RT_TRACE: log the first draw to every distinct colour target (debug aid).
-    if (static const bool trace = std::getenv("EDEN_NX2_RT_TRACE") != nullptr; trace) {
-        thread_local std::set<std::tuple<GPUVAddr, u32, u32, u64, u64>> seen;
-        const auto& regs = maxwell3d->regs;
-        const auto& rt = regs.rt[0];
-        const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
-        const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
-        const auto key = std::make_tuple(rt.Address(), rt.width, static_cast<u32>(rt.format), vs, ps);
-        if (rt.width >= 640 && seen.size() < 600 && seen.insert(key).second) {
-            LOG_INFO(HW_GPU, "nx2 draw target {:#x} {}x{} format={:#x} vs={:#x} ps={:#x} blend={} (pairs so far {})",
-                     rt.Address(), rt.width, rt.height, static_cast<u32>(rt.format), vs, ps,
-                     regs.blend.enable[0], seen.size());
-        }
     }
     PrepareDraw(is_indexed, false, [this, is_indexed, instance_count] {
         const auto& draw_state = maxwell3d->draw_manager.draw_state;
@@ -3087,6 +3113,63 @@ void RasterizerVulkan::InnerInvalidation(std::span<const std::pair<DAddr, std::s
     }
 }
 
+void RasterizerVulkan::InvalidateConstantBufferData(
+    std::span<const std::pair<DAddr, std::size_t>> sequences) {
+    if (SplitOnB() || split_draws || buffer_cache_runtime.Staged() || !unified_caches ||
+        !VideoCommon::Nx2Stages::OnDirectAB()) {
+        InnerInvalidation(sequences);
+        return;
+    }
+    namespace Profile = VideoCommon::Nx2Profile;
+    const bool diagnose = Profile::Enabled();
+    const auto note_range = [&](DAddr addr, std::size_t size, bool on_image) {
+        if (on_image) {
+            Profile::Add(Profile::Counter::CbDataOnImages, 1);
+        }
+        if (Diagnostics::OnTexturePools(maxwell3d, gpu_memory, addr, size)) {
+            Profile::Add(Profile::Counter::CbDataOnPools, 1);
+        }
+    };
+    {
+        std::unique_lock lock{texture_cache.mutex, std::defer_lock};
+        for (const auto& [addr, size] : sequences) {
+            if (size && !MayHoldImages(addr, size)) {
+                Profile::Add(Profile::Counter::TextureWriteSkips, 1);
+                if (diagnose) {
+                    note_range(addr, size, false);
+                }
+                continue;
+            }
+            if (!lock.owns_lock()) {
+                lock.lock();
+            }
+            const u64 image_hits = diagnose ? texture_cache.WriteHits() : 0;
+            texture_cache.WriteMemory(addr, size);
+            if (diagnose) {
+                note_range(addr, size, texture_cache.WriteHits() != image_hits);
+            }
+        }
+    }
+    bool reaches_buffers = false;
+    for (const auto& [addr, size] : sequences) {
+        if (buffer_cache.ConstantDataReachesBuffers(addr, size)) {
+            reaches_buffers = true;
+            break;
+        }
+    }
+    if (reaches_buffers) {
+        CheckBufferLockOffB("RasterizerVulkan::InvalidateConstantBufferData");
+        std::scoped_lock lock{buffer_cache.mutex};
+        buffer_cache.WriteMemoryRanges(sequences);
+    } else {
+        buffer_cache.NoteCbUniformData(sequences);
+    }
+    for (const auto& [addr, size] : sequences) {
+        query_cache.InvalidateRegion(addr, size);
+        pipeline_cache.InvalidateRegion(addr, size);
+    }
+}
+
 bool RasterizerVulkan::OnCPUWrite(DAddr addr, u64 size) {
     NoteLightWork();
     DEBUG_ASSERT(addr != 0 || size != 0);
@@ -4099,6 +4182,64 @@ void RasterizerVulkan::UpdateDynamicStates() {
             if (auto* gp = DynamicStatePipeline(); gp && gp->HasDynamicVertexInput()) {
                 UpdateVertexInput(regs);
             }
+        }
+    }
+}
+
+void RasterizerVulkan::UpdateLightDynamicStates(u32 dynamic_changes) {
+    using LightChange = Tegra::Engines::Maxwell3D::LightChange;
+    auto& regs = maxwell3d->regs;
+    auto& flags = maxwell3d->dirty.flags;
+    if ((dynamic_changes & LightChange::DynamicCore) != 0) {
+        if (flags[Dirty::Scissors] || flags[VideoCommon::Dirty::RescaleScissors]) {
+            UpdateScissorsState(regs);
+        }
+        if (flags[Dirty::DepthBias] || flags[VideoCommon::Dirty::DepthBiasGlobal]) {
+            UpdateDepthBias(regs);
+        }
+        if (flags[Dirty::BlendConstants]) {
+            UpdateBlendConstants(regs);
+        }
+        if (flags[Dirty::StencilProperties]) {
+            UpdateStencilFaces(regs);
+        }
+        if (flags[Dirty::LineWidth]) {
+            UpdateLineWidth(regs);
+        }
+    }
+    if ((dynamic_changes & LightChange::DynamicExt1) != 0) {
+        if (flags[Dirty::CullMode]) {
+            UpdateCullMode(regs);
+        }
+        if (flags[Dirty::DepthCompareOp]) {
+            UpdateDepthCompareOp(regs);
+        }
+        if (flags[Dirty::FrontFace]) {
+            UpdateFrontFace(regs);
+        }
+        if (flags[Dirty::StencilOp]) {
+            UpdateStencilOp(regs);
+        }
+        if (flags[Dirty::StencilProperties]) {
+            UpdateStencilFaces(regs);
+        }
+        if (flags[Dirty::DepthBoundsEnable] || flags[Dirty::DepthTestEnable]) {
+            if (state_tracker.TouchStateEnable()) {
+                if (flags[Dirty::DepthBoundsEnable]) {
+                    UpdateDepthBoundsTestEnable(regs);
+                }
+                if (flags[Dirty::DepthTestEnable]) {
+                    UpdateDepthTestEnable(regs);
+                }
+            }
+        }
+    }
+    if ((dynamic_changes & LightChange::DynamicExt2) != 0) {
+        if (flags[Dirty::PrimitiveRestartEnable]) {
+            UpdatePrimitiveRestartEnable(regs);
+        }
+        if (flags[Dirty::DepthBiasEnable]) {
+            UpdateDepthBiasEnable(regs);
         }
     }
 }

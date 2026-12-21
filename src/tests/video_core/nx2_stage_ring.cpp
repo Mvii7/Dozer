@@ -523,13 +523,36 @@ TEST_CASE("A light draw cannot reuse a pass after descriptor exhaustion", "[vide
 }
 
 TEST_CASE("GPU write collisions require matching ownership and tracking epochs", "[video_core]") {
+    struct MockTracker {
+        u64 external_stamp{3};
+        bool ExternalUnsetSince(DAddr, u64, u64 epoch) const noexcept {
+            return external_stamp <= epoch;
+        }
+    };
+    MockTracker tracker;
     VideoCommon::WrittenMemoEntry entry{100, 200, 1, 2, 3, 4, false};
-    CHECK(entry.Covers(101, 190, 1, 3, 4, 5));
-    CHECK_FALSE(entry.Covers(100, 200, 2, 3, 4, 2));
-    CHECK_FALSE(entry.Covers(100, 200, 1, 4, 4, 2));
-    CHECK_FALSE(entry.Covers(100, 200, 1, 3, 5, 2));
+    CHECK(entry.Covers(tracker, 101, 190, 1, 4, 5));
+    CHECK_FALSE(entry.Covers(tracker, 100, 200, 2, 4, 2));
+    CHECK_FALSE(entry.Covers(tracker, 100, 200, 1, 5, 2));
+    tracker.external_stamp = 4;
+    CHECK_FALSE(entry.Covers(tracker, 100, 200, 1, 4, 2));
+    tracker.external_stamp = 3;
     entry.has_cpu_read = true;
-    CHECK_FALSE(entry.Covers(100, 200, 1, 3, 4, 3));
+    CHECK_FALSE(entry.Covers(tracker, 100, 200, 1, 4, 3));
+    CHECK(entry.Covers(tracker, 100, 200, 1, 4, 2));
+}
+
+TEST_CASE("GridPredictions::MayOverlap tracks pages lock-free and clears on reset", "[video_core]") {
+    VideoCommon::GridPredictions grids;
+    CHECK_FALSE(grids.MayOverlap(0x1000, 64));
+    grids.Read(0x5000);
+    CHECK(grids.MayOverlap(0x5000, 16));
+    CHECK(grids.MayOverlap(0x5100, 32));
+    CHECK_FALSE(grids.MayOverlap(0x6000, 32));
+    CHECK(grids.MayOverlap(0x6ff0, 32)); // Cross-page is conservative
+    CHECK_FALSE(grids.MayOverlap(0x5000, 0));
+    grids.Reset();
+    CHECK_FALSE(grids.MayOverlap(0x5000, 16));
 }
 
 TEST_CASE("Active render targets preserve color then depth order", "[video_core]") {
