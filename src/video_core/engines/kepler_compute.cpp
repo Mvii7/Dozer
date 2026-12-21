@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -17,6 +18,7 @@
 #include <unordered_set>
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "shader_recompiler/exception.h"
 #include "core/core.h"
 #include "video_core/front_qmd.h"
@@ -779,18 +781,26 @@ struct UpscaleOptions {
 };
 
 const UpscaleOptions& GetUpscaleOptions() {
-    static const UpscaleOptions options = [] {
-        UpscaleOptions o;
-        const char* scan = std::getenv("EDEN_NX2_UPSCALE_SCAN");
-        o.scan = scan == nullptr || scan[0] != '0';
-        const char* learn = std::getenv("EDEN_NX2_UPSCALE_LEARN");
-        o.learn = learn == nullptr || learn[0] != '0';
-        const char* header = std::getenv("EDEN_NX2_UPSCALE_HEADER");
-        o.skip_header = header == nullptr || header[0] != '0';
-        o.input_at = Nx2UpscalePick::ParseLocation(std::getenv("EDEN_NX2_UPSCALE_IN"));
-        o.output_at = Nx2UpscalePick::ParseLocation(std::getenv("EDEN_NX2_UPSCALE_OUT"));
-        return o;
-    }();
+    static std::mutex mutex;
+    static std::atomic<u32> cached_gen{0};
+    static UpscaleOptions options{};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        std::scoped_lock lock{mutex};
+        if (cached_gen.load(std::memory_order_relaxed) != gen) {
+            UpscaleOptions o;
+            const char* scan = std::getenv("EDEN_NX2_UPSCALE_SCAN");
+            o.scan = scan == nullptr || scan[0] != '0';
+            const char* learn = std::getenv("EDEN_NX2_UPSCALE_LEARN");
+            o.learn = learn == nullptr || learn[0] != '0';
+            const char* header = std::getenv("EDEN_NX2_UPSCALE_HEADER");
+            o.skip_header = header == nullptr || header[0] != '0';
+            o.input_at = Nx2UpscalePick::ParseLocation(std::getenv("EDEN_NX2_UPSCALE_IN"));
+            o.output_at = Nx2UpscalePick::ParseLocation(std::getenv("EDEN_NX2_UPSCALE_OUT"));
+            options = o;
+            cached_gen.store(gen, std::memory_order_release);
+        }
+    }
     return options;
 }
 
@@ -1021,6 +1031,13 @@ bool KeplerCompute::UpscaleBySizes(const NativeQmdScheduler::Descriptor& qmd) {
     };
     static std::unordered_map<u64, Memo> memos;
     static std::optional<Up::Location> learned_input;
+    static u32 last_session = ~u32{0};
+    if (const u32 session = Core::g_nx2_session.load(std::memory_order_relaxed);
+        session != last_session) {
+        memos.clear();
+        learned_input.reset();
+        last_session = session;
+    }
     const u64 program = regs.code_loc.Address();
     Memo& memo = memos[program];
     // The 10 s summary (written at the first dispatch after it is due, over the time up to the

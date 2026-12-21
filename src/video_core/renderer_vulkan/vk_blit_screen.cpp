@@ -36,7 +36,11 @@ BlitScreen::~BlitScreen() = default;
 void BlitScreen::WaitIdle(const Device& device) {
     present_manager.WaitPresent();
     scheduler.Finish();
-    device.GetLogical().WaitIdle();
+    const VkResult result = device.GetLogical().WaitIdle();
+    if (result == VK_ERROR_DEVICE_LOST) {
+        device.ReportLoss("BlitScreen::WaitIdle");
+        vk::Check(result);
+    }
 }
 
 void BlitScreen::SetWindowAdaptPass(const Device& device) {

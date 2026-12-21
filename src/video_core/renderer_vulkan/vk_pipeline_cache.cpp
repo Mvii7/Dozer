@@ -552,7 +552,7 @@ bool GraphicsPipelineCacheKey::operator==(const GraphicsPipelineCacheKey& rhs) c
     // EDEN_NX2_KEY_CMP (elBart0 0017): the shader hashes as six words first, then the state's
     // bytes in use; the same bytes as one memcmp of Size() (no padding between them). =0 one
     // memcmp as before; =2 both, logging a different answer.
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     const int compare = VideoCommon::ReadNx2Mode(mode, "EDEN_NX2_KEY_CMP");
     if (compare == 0) {
         return std::memcmp(&rhs, this, Size()) == 0;

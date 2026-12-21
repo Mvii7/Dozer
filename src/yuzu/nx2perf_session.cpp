@@ -17,6 +17,7 @@
 #include <QStringList>
 
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/settings.h"
 #include "core/nx2_perf_settings.h"
 #include "qt_common/config/uisettings.h"
@@ -64,6 +65,15 @@ void SetVariable(const Perf::Var& var) {
     _putenv_s(name.c_str(), value.c_str());
 #else
     setenv(name.c_str(), value.c_str(), 1);
+#endif
+}
+
+void UnsetVariable(std::string_view name_view) {
+    const std::string name{name_view};
+#ifdef _WIN32
+    _putenv_s(name.c_str(), "");
+#else
+    unsetenv(name.c_str());
 #endif
 }
 
@@ -140,14 +150,15 @@ bool SetOutside(std::string_view name) {
     return false;
 }
 
-Boot Prepare(QWidget* parent, u64 program_id, const QString& game, bool fullscreen,
-             bool applet) {
+Boot Prepare([[maybe_unused]] QWidget* parent, u64 program_id, [[maybe_unused]] const QString& game,
+             [[maybe_unused]] bool fullscreen, bool applet) {
     const Perf::Game kind = Perf::GameOf(program_id);
     auto plan = Perf::Plan(SwitchesFor(program_id), kind, SetOutside);
     if (!g_applied) {
         for (const auto& var : plan) {
             SetVariable(var);
         }
+        Common::Nx2Switch::BumpGeneration();
         LOG_INFO(Frontend, "Dozer settings for {:016X}{}: {}", program_id,
                  kind == Perf::Game::Other ? "" : fmt::format(" ({})", GameName(kind)),
                  Describe(plan).toStdString());
@@ -158,6 +169,8 @@ Boot Prepare(QWidget* parent, u64 program_id, const QString& game, bool fullscre
         return Boot::Go;
     }
     if (plan == g_applied->plan) {
+        g_applied->game = kind;
+        g_applied->program_id = program_id;
         return Boot::Go;
     }
     if (applet) {
@@ -166,47 +179,30 @@ Boot Prepare(QWidget* parent, u64 program_id, const QString& game, bool fullscre
         return Boot::Go;
     }
 
-    QString why;
-    if (kind != Perf::Game::Other && kind != g_applied->game) {
-        why = QObject::tr("%1's own settings are off in this session, which started with "
-                          "another game.")
-                  .arg(QString::fromUtf8(GameName(kind)));
-    } else if (kind == Perf::Game::Other && g_applied->game != Perf::Game::Other) {
-        why = QObject::tr("%1's own settings are still on in this session; they are only for "
-                          "that game.")
-                  .arg(QString::fromUtf8(GameName(g_applied->game)));
-    } else if (program_id != g_applied->program_id) {
-        why = QObject::tr("This game's tuning settings differ from this session's first game's.");
-    } else {
-        why = QObject::tr("The tuning settings changed since this session's first game.");
+    // Clear variables from the previous game's plan that are no longer wanted, then apply the new
+    // plan and bump the switch generation so cached readers re-read their environment variables.
+    for (const auto& prev : g_applied->plan) {
+        if (!SetOutside(prev.name)) {
+            UnsetVariable(prev.name);
+        }
     }
-    QMessageBox box{parent};
-    box.setIcon(QMessageBox::Information);
-    box.setWindowTitle(QObject::tr("Tuning"));
-    box.setText(QObject::tr("Restart to start this game with the right tuning settings?"));
-    box.setInformativeText(why + QStringLiteral("\n\n") +
-                           QObject::tr("These settings are read once per session, so the "
-                                       "program restarts and starts the game."));
-    QPushButton* const restart = box.addButton(QObject::tr("Restart"), QMessageBox::AcceptRole);
-    QPushButton* const anyway = box.addButton(QObject::tr("Start Anyway"), QMessageBox::NoRole);
-    box.addButton(QMessageBox::Cancel);
-    box.setDefaultButton(restart);
-    box.exec();
-    if (box.clickedButton() == restart) {
-        LOG_INFO(Frontend, "Dozer: restarting for {:016X}: {}", program_id,
-                 Describe(plan).toStdString());
-        g_restart = Restart{game, fullscreen};
-        return Boot::Restart;
+    for (const auto& var : plan) {
+        SetVariable(var);
     }
-    if (box.clickedButton() == anyway) {
-        LOG_INFO(Frontend, "Dozer: {:016X} started with this session's settings: {}",
-                 program_id, Describe(g_applied->plan).toStdString());
-        return Boot::Go;
-    }
-    return Boot::Cancel;
+    Common::Nx2Switch::BumpGeneration();
+    LOG_INFO(Frontend, "Dozer settings for {:016X}{}: {}", program_id,
+             kind == Perf::Game::Other ? "" : fmt::format(" ({})", GameName(kind)),
+             Describe(plan).toStdString());
+    g_applied = Applied{std::move(plan), kind, program_id};
+    return Boot::Go;
 }
 
 bool OfferRestart(QWidget* parent, const QString& running_game, bool fullscreen) {
+    // When no game is running, the new settings will be applied directly on the next boot.
+    if (running_game.isEmpty()) {
+        g_pending_unasked = false;
+        return false;
+    }
     std::optional<std::vector<Perf::Var>> applied;
     Perf::Game game = Perf::Game::Other;
     u64 program_id = 0;
@@ -229,11 +225,9 @@ bool OfferRestart(QWidget* parent, const QString& running_game, bool fullscreen)
                             "game: they are applied before the restart, or when the game stops "
                             "if you choose Later.");
     }
-    if (!running_game.isEmpty()) {
-        text += QStringLiteral("\n\n") +
-                QObject::tr("The program opens again with the running game: unsaved game progress is "
-                            "lost.");
-    }
+    text += QStringLiteral("\n\n") +
+            QObject::tr("The program opens again with the running game: unsaved game progress is "
+                        "lost.");
     QMessageBox box{parent};
     box.setIcon(QMessageBox::Question);
     box.setWindowTitle(QObject::tr("Tuning"));

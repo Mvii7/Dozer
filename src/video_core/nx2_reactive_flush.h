@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <optional>
 #include <unordered_map>
@@ -12,6 +13,7 @@
 
 #include "common/common_types.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_switch.h"
 #include "video_core/rasterizer_download_area.h"
 
 /// Experimental reactive flushing switches (off by default; they matter with use_reactive_flushing
@@ -187,16 +189,16 @@ private:
 /// =auto or unset: the number adapts per game (CoalesceTuner), where a read catches a copy back
 /// not landed yet (read traps or reactive flushing); else off. 0 / 1: off.
 [[nodiscard]] inline u64 CoalesceFences() noexcept {
-    static const u64 fences = ReadCount("EDEN_NX2_RX_COALESCE");
-    return fences;
+    static Common::Nx2Switch::Cache<u64> cache;
+    return cache.Get([] { return ReadCount("EDEN_NX2_RX_COALESCE"); });
 }
 
 [[nodiscard]] inline bool CoalesceAuto() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_RX_COALESCE");
         return value == nullptr || value[0] == '\0' || value[0] == 'a' || value[0] == 'A';
-    }();
-    return enabled;
+    });
 }
 
 /// EDEN_NX2_RX_COALESCE=auto: picks the number of fences a copy back may wait, every
@@ -310,11 +312,11 @@ template <typename Stubbed>
 /// flush: an empty submission (and state invalidation) per such fence. The second one is left
 /// out; nothing was recorded between the two. =0 submits it as before.
 [[nodiscard]] inline bool OneSubmit() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* const value = Common::Nx2Reactive::GetEnv("EDEN_NX2_RX_ONE_SUBMIT");
         return value == nullptr || value[0] == '\0' || Common::Nx2Reactive::ParseFlag(value);
-    }();
-    return enabled;
+    });
 }
 
 /// EDEN_NX2_RX_MASKED_TARGETS=1: a draw marks only the render targets it can write as modified
@@ -362,8 +364,16 @@ template <typename Stubbed>
 
 /// EDEN_NX2_RX_RT_FIT's mode (RtFitMode).
 [[nodiscard]] inline u32 RtFit() noexcept {
-    static const u32 mode = RtFitMode(ReadCount("EDEN_NX2_RX_RT_FIT"));
-    return mode;
+    static std::atomic<u32> cached_gen{0};
+    static std::atomic<u32> cached_mode{0};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        const u32 mode = RtFitMode(ReadCount("EDEN_NX2_RX_RT_FIT"));
+        cached_mode.store(mode, std::memory_order_relaxed);
+        cached_gen.store(gen, std::memory_order_release);
+        return mode;
+    }
+    return cached_mode.load(std::memory_order_relaxed);
 }
 
 /// Whether an image of width x height may stand for a render target of target_width x

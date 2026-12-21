@@ -19,6 +19,7 @@
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 
 namespace Kernel {
 
@@ -31,11 +32,8 @@ class KThread;
 // 2: both; a difference logs "EDEN_NX2_FAST_PRIORITY_SCAN: ..." (first 16) and the bit-by-bit
 // result is used.
 inline int FastPriorityScanMode() {
-    static const int mode = [] {
-        const char* const value = std::getenv("EDEN_NX2_FAST_PRIORITY_SCAN");
-        return value == nullptr ? 1 : value[0] == '0' ? 0 : value[0] == '2' ? 2 : 1;
-    }();
-    return mode;
+    static Common::Nx2Switch::Cache<s8> cache;
+    return Common::Nx2Switch::Mode012Cached(cache, "EDEN_NX2_FAST_PRIORITY_SCAN");
 }
 
 inline void ReportPriorityScanDifference(size_t from, size_t found, size_t scanned) {

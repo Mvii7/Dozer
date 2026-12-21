@@ -224,32 +224,15 @@ bool IsPrimitiveRestartSupported(const Device& device, VkPrimitiveTopology topol
 
 // EDEN_NX2_LIGHT_DRAW=0: every draw goes through the full setup (PrepareDraw).
 bool LightDrawEnabled() {
-    // Read at the first call, as a function-local static const is, without that static's
-    // thread-safe initialization check on every call (MSVC: a thread-local read; this runs
-    // several times per draw).
-    static std::atomic<s8> enabled{-1};
-    s8 value = enabled.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        const char* env = std::getenv("EDEN_NX2_LIGHT_DRAW");
-        value = static_cast<s8>(env == nullptr || env[0] != '0');
-        enabled.store(value, std::memory_order_relaxed);
-    }
-    return value != 0;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_LIGHT_DRAW");
 }
 
 // EDEN_NX2_LIGHT_UNIFORM_VALUES=0: a light draw with uniforms refuses any constant buffer write
 // over a descriptor word (or bind of its slot) instead of reading the word again and comparing.
 bool LightUniformValues() {
-    // Read at the first call, without a guarded static's check on every call (light draws with
-    // uniforms).
-    static std::atomic<s8> enabled{-1};
-    s8 value = enabled.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        const char* env = std::getenv("EDEN_NX2_LIGHT_UNIFORM_VALUES");
-        value = static_cast<s8>(env == nullptr || env[0] != '0');
-        enabled.store(value, std::memory_order_relaxed);
-    }
-    return value != 0;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_LIGHT_UNIFORM_VALUES");
 }
 
 // EDEN_NX2_LIGHT_STORAGE=0: a light draw with uniforms refuses storage buffer descriptors written
@@ -257,16 +240,8 @@ bool LightUniformValues() {
 // that bound them again up in full after all and compares, as EDEN_NX2_LIGHT_UNIFORM=2 does for
 // every light draw with uniforms.
 u32 LightStorageMode() {
-    // Read at the first call, without a guarded static's check on every call (light draws with
-    // uniforms).
-    static std::atomic<s8> mode{-1};
-    s8 value = mode.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        const char* env = std::getenv("EDEN_NX2_LIGHT_STORAGE");
-        value = static_cast<s8>(env == nullptr ? 1 : env[0] == '0' ? 0 : env[0] == '2' ? 2 : 1);
-        mode.store(value, std::memory_order_relaxed);
-    }
-    return static_cast<u32>(value);
+    static Common::Nx2Switch::Cache<s8> cache;
+    return static_cast<u32>(Common::Nx2Switch::Mode012Cached(cache, "EDEN_NX2_LIGHT_STORAGE"));
 }
 
 // Light draws bind index buffers as they are: no quad index pass (BindQuadIndexBuffer, quad
@@ -569,10 +544,9 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         // EDEN_NX2_RESET_LAST=0: the map is searched for every non-indexed draw set up in full.
         // Most come with the vertex program of the one before: its answer is kept (an entry is
         // decided when it is made and never changes, and none is removed).
-        static const bool reset_last = [] {
-            const char* value = std::getenv("EDEN_NX2_RESET_LAST");
-            return value == nullptr || value[0] != '0';
-        }();
+        static Common::Nx2Switch::Cache<bool> reset_last_cache;
+        const bool reset_last =
+            Common::Nx2Switch::DefaultOnCached(reset_last_cache, "EDEN_NX2_RESET_LAST");
         thread_local GPUVAddr last_program{};
         thread_local bool last_known{};
         thread_local bool last_is_reset{};
@@ -619,20 +593,18 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
                 // Records the list points at one after another within a 4 KiB page are reset
                 // with one inline write (the caches see the same bytes, in the same order).
                 // EDEN_NX2_RESET_RUNS=0: one write per record.
-                static const bool runs_enabled = [] {
-                    const char* value = std::getenv("EDEN_NX2_RESET_RUNS");
-                    return value == nullptr || value[0] != '0';
-                }();
+                static Common::Nx2Switch::Cache<bool> runs_enabled_cache;
+                const bool runs_enabled =
+                    Common::Nx2Switch::DefaultOnCached(runs_enabled_cache, "EDEN_NX2_RESET_RUNS");
                 // EDEN_NX2_RESET_SORT: the records are reset in address order, so records next to
                 // each other in memory make runs in whatever order the list names them. Every
                 // record gets the same 20 bytes and a pointer is skipped for its own address
                 // only, so when no two records share a byte (checked once sorted; otherwise the
                 // order of the list is kept) memory ends up the same, and each cache sees an
                 // invalidation of the same bytes. =0 keeps the order of the list.
-                static const bool sort_enabled = [] {
-                    const char* value = std::getenv("EDEN_NX2_RESET_SORT");
-                    return value == nullptr || value[0] != '0';
-                }();
+                static Common::Nx2Switch::Cache<bool> sort_enabled_cache;
+                const bool sort_enabled =
+                    Common::Nx2Switch::DefaultOnCached(sort_enabled_cache, "EDEN_NX2_RESET_SORT");
                 static constexpr u32 RecordSize = 5 * sizeof(u32);
                 static constexpr u32 MaxRun = 4096 / RecordSize;
                 static const auto run_words = [] {
@@ -699,10 +671,9 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
                 // uploads into GPU-written buffer data recorded as one copy per buffer instead of
                 // a staging buffer, two barriers and a copy each. Not with accurate GPU fences,
                 // where finding a buffer may wait for the host GPU. =0 writes each run on its own.
-                static const bool batch_enabled = [] {
-                    const char* value = std::getenv("EDEN_NX2_RESET_BATCH");
-                    return value == nullptr || value[0] != '0';
-                }();
+                static Common::Nx2Switch::Cache<bool> batch_enabled_cache;
+                const bool batch_enabled =
+                    Common::Nx2Switch::DefaultOnCached(batch_enabled_cache, "EDEN_NX2_RESET_BATCH");
                 const bool batch = batch_enabled && !Settings::IsGPUFenceBehaviorAccurate();
                 std::vector<std::pair<GPUVAddr, u32>> batch_runs;
                 if (batch) {
@@ -5797,10 +5768,9 @@ bool RasterizerVulkan::StageResetProgram(Tegra::Engines::Maxwell3D& mb, bool is_
     if (!reset_fix || is_indexed || !mb.GetNativeMacroEngine().native_turing) {
         return false;
     }
-    static const bool reset_last = [] {
-        const char* value = std::getenv("EDEN_NX2_RESET_LAST");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> reset_last_cache;
+    const bool reset_last =
+        Common::Nx2Switch::DefaultOnCached(reset_last_cache, "EDEN_NX2_RESET_LAST");
     const auto& regs = mb.regs;
     const GPUVAddr program =
         (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
@@ -5855,14 +5825,12 @@ void RasterizerVulkan::StageResetStores(Tegra::Engines::Maxwell3D& mb) {
     }
     std::vector<u64> pointers(count);
     gpu_memory->ReadBlockUnsafe(list_begin, pointers.data(), list_bytes);
-    static const bool runs_enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_RESET_RUNS");
-        return value == nullptr || value[0] != '0';
-    }();
-    static const bool sort_enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_RESET_SORT");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> runs_enabled_cache;
+    const bool runs_enabled =
+        Common::Nx2Switch::DefaultOnCached(runs_enabled_cache, "EDEN_NX2_RESET_RUNS");
+    static Common::Nx2Switch::Cache<bool> sort_enabled_cache;
+    const bool sort_enabled =
+        Common::Nx2Switch::DefaultOnCached(sort_enabled_cache, "EDEN_NX2_RESET_SORT");
     static constexpr u32 RecordSize = 5 * sizeof(u32);
     static constexpr u32 MaxRun = 4096 / RecordSize;
     static const auto run_words = [] {
@@ -5937,10 +5905,9 @@ void RasterizerVulkan::InlineRunsB(std::span<const std::pair<GPUVAddr, u32>> run
     // invalidations to C (stage_c_ranges, sent before the packet's records).
     namespace Profile = VideoCommon::Nx2Profile;
     const bool defer = InlineDeferEnabled();
-    static const bool batch_enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_RESET_BATCH");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> batch_enabled_cache;
+    const bool batch_enabled =
+        Common::Nx2Switch::DefaultOnCached(batch_enabled_cache, "EDEN_NX2_RESET_BATCH");
     const bool batched = batch_enabled && !Settings::IsGPUFenceBehaviorAccurate();
     BufferCache::InlineBatch batch;
     u64 uploads = 0;
