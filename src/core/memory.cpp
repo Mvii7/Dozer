@@ -569,9 +569,9 @@ struct Memory::Impl {
                 }
             }
         }
-        if (!cached) {
-            DisarmSoftwareReadTraps(vaddr, size);
-        }
+        // Software read traps stay armed on a page no longer cached: a CPU write to part of it
+        // uncaches it while other GPU data there (a query, a buffer's other bytes) has not
+        // landed, and once an upload caches it again its next read must still flush.
 
         // Iterate over a contiguous CPU address space, which corresponds to the specified GPU
         // address space, marking the region as un/cached. The region is marked un/cached at a
