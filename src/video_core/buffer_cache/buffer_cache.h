@@ -1698,75 +1698,52 @@ void BufferCache<P>::PopAsyncFlushes() {
 }
 
 template <class P>
-bool BufferCache<P>::PopAsyncFlushesBatch(size_t count) {
-    if (count == 0 || async_buffers.empty()) {
-        return false;
+void BufferCache<P>::PopAsyncBuffers() {
+    if (async_buffers.empty()) {
+        return;
+    }
+    if (!async_buffers.front().has_value()) {
+        async_buffers.pop_front();
+        return;
     }
     // EDEN_NX2_REACTIVE_STATS: the parts' times
     const bool stats = Common::Nx2Reactive::StatsEnabled();
-    const bool disarm_traps = ReadTrapsActive() && Nx2Reactive::TrapPopDisarm();
+    s64 part_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
+    const auto part = [&](Common::Nx2Reactive::Counter counter) {
+        if (stats) [[unlikely]] {
+            const s64 now = Common::Nx2Reactive::NowNs();
+            Common::Nx2Reactive::Add(counter, static_cast<u64>(now - part_ns));
+            part_ns = now;
+        }
+    };
+    // Read downloads recorded before this copy back are older: they land first. Its fence has
+    // signalled, so their copies have run.
+    WriteReadDownloads(pending_download_read_seqs.front(),
+                       VideoCommon::Nx2AsyncReadback::Landing::Fence);
+    pending_download_read_seqs.pop_front();
+    part(Common::Nx2Reactive::Counter::PopReadDownloadsNs);
+    auto& downloads = pending_downloads.front();
+    auto& async_buffer = async_buffers.front();
+    u8* base = async_buffer->mapped_span.data();
+    const size_t base_offset = async_buffer->offset;
     bool any_written = false;
     bool any_unmodified = false;
-    bool any_popped = false;
-    u64 total_copies = 0;
-    u64 read_downloads_ns = 0;
-    u64 write_ns = 0;
-    u64 disarm_ns = 0;
-
-    for (size_t i = 0; i < count && !async_buffers.empty(); ++i) {
-        if (!async_buffers.front().has_value()) {
-            async_buffers.pop_front();
-            continue;
-        }
-        any_popped = true;
-        s64 part_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
-        const auto add_part = [&](u64& acc) {
-            if (stats) {
-                const s64 now = Common::Nx2Reactive::NowNs();
-                acc += static_cast<u64>(now - part_ns);
-                part_ns = now;
-            }
-        };
-        // Read downloads recorded before this copy back are older: they land first. Its fence has
-        // signalled, so their copies have run.
-        const u64 read_seq = pending_download_read_seqs.front();
-        pending_download_read_seqs.pop_front();
-        if (!read_downloads.empty()) {
-            WriteReadDownloads(read_seq, VideoCommon::Nx2AsyncReadback::Landing::Fence);
-        }
-        add_part(read_downloads_ns);
-        auto& downloads = pending_downloads.front();
-        auto& async_buffer = async_buffers.front();
-        u8* base = async_buffer->mapped_span.data();
-        const size_t base_offset = async_buffer->offset;
-        for (const auto& copy : downloads) {
-            const DAddr device_addr = static_cast<DAddr>(copy.src_offset);
-            const u64 dst_offset = copy.dst_offset - base_offset;
-            const u8* read_mapped_memory = base + dst_offset;
-            async_downloads.ForEachInRangeAndSubtract(
-                device_addr, copy.size,
-                [&](DAddr start, DAddr end) {
-                    Tegra::Nx2MarkUntrackedWritePages(start, end - start);
-                    device_memory.WriteBlockUnsafe(start, &read_mapped_memory[start - device_addr],
-                                                   end - start);
-                    any_written = true;
-                },
-                [&](DAddr start, DAddr end) {
-                    gpu_modified_ranges.Subtract(start, end - start);
-                    any_unmodified = true;
-                });
-        }
-        total_copies += downloads.size();
-        add_part(write_ns);
-        if (disarm_traps) {
-            for (const auto& copy : downloads) {
-                DisarmCopiedReadTraps(static_cast<DAddr>(copy.src_offset), copy.size);
-            }
-            add_part(disarm_ns);
-        }
-        async_buffers_death_ring.emplace_back(*async_buffer);
-        async_buffers.pop_front();
-        pending_downloads.pop_front();
+    for (const auto& copy : downloads) {
+        const DAddr device_addr = static_cast<DAddr>(copy.src_offset);
+        const u64 dst_offset = copy.dst_offset - base_offset;
+        const u8* read_mapped_memory = base + dst_offset;
+        async_downloads.ForEachInRangeAndSubtract(
+            device_addr, copy.size,
+            [&](DAddr start, DAddr end) {
+                Tegra::Nx2MarkUntrackedWritePages(start, end - start);
+                device_memory.WriteBlockUnsafe(start, &read_mapped_memory[start - device_addr],
+                                               end - start);
+                any_written = true;
+            },
+            [&](DAddr start, DAddr end) {
+                gpu_modified_ranges.Subtract(start, end - start);
+                any_unmodified = true;
+            });
     }
     if (any_written) {
         Common::Nx2SyncSerial::Bump();
@@ -1774,22 +1751,21 @@ bool BufferCache<P>::PopAsyncFlushesBatch(size_t count) {
     if (any_unmodified) {
         ++written_state_epoch;
     }
-    if (stats && any_popped) {
-        using Common::Nx2Reactive::Counter;
-        Common::Nx2Reactive::Add(Counter::PopReadDownloadsNs, read_downloads_ns);
-        Common::Nx2Reactive::Add(Counter::PopWriteNs, write_ns);
-        Common::Nx2Reactive::Add(Counter::PopCopies, total_copies);
-        if (disarm_ns != 0) {
-            Common::Nx2Reactive::Add(Counter::PopDisarmNs, disarm_ns);
-        }
+    if (stats) [[unlikely]] {
+        Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::PopCopies, downloads.size());
     }
-    return any_popped && copy_back_waiters != 0;
-}
-
-template <class P>
-void BufferCache<P>::PopAsyncBuffers() {
-    if (PopAsyncFlushesBatch(1)) {
-        NotifyCopyBackWaiters();
+    part(Common::Nx2Reactive::Counter::PopWriteNs);
+    if (ReadTrapsActive() && Nx2Reactive::TrapPopDisarm()) {
+        for (const auto& copy : downloads) {
+            DisarmCopiedReadTraps(static_cast<DAddr>(copy.src_offset), copy.size);
+        }
+        part(Common::Nx2Reactive::Counter::PopDisarmNs);
+    }
+    async_buffers_death_ring.emplace_back(*async_buffer);
+    async_buffers.pop_front();
+    pending_downloads.pop_front();
+    if (copy_back_waiters != 0) {
+        copy_back_cv.notify_all();
     }
 }
 
