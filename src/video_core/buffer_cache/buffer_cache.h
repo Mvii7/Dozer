@@ -431,18 +431,23 @@ std::optional<VideoCore::ReadPoint> BufferCache<P>::DownloadMemoryForRead(
             }
             const auto [primary_begin, primary_size] = ranges[0];
             const DAddr primary_end = primary_begin + primary_size;
-            static constexpr size_t MaxBatchRanges = 16;
+            // One read brings every CPU-read page the GPU wrote, so the reads that follow it
+            // find nothing left to flush.
+            static constexpr size_t MaxBatchRanges = 1024;
+            static constexpr u64 MaxBatchBytes = 4ULL << 20;
+            u64 batch_bytes = primary_size;
             cpu_read_ranges.ForEach([&](DAddr lower, DAddr upper) {
-                if (ranges.size() >= MaxBatchRanges) {
+                if (ranges.size() >= MaxBatchRanges || batch_bytes >= MaxBatchBytes) {
                     return;
                 }
                 gpu_modified_ranges.ForEachInRange(
                     lower, upper - lower, [&](DAddr start, DAddr end) {
-                        if (ranges.size() >= MaxBatchRanges) {
+                        if (ranges.size() >= MaxBatchRanges || batch_bytes >= MaxBatchBytes) {
                             return;
                         }
                         if (end <= primary_begin || start >= primary_end) {
                             ranges.emplace_back(start, end - start);
+                            batch_bytes += end - start;
                         }
                     });
             });
@@ -536,22 +541,31 @@ bool BufferCache<P>::RecordReadDownload(std::span<const std::pair<DAddr, u64>> r
         download.staging = runtime.DownloadStagingBuffer(total_size_bytes, true);
         DAddr lowest = ~DAddr{0};
         DAddr highest = 0;
-        for (Copy& entry : copies) {
-            Buffer& buffer = slot_buffers[entry.buffer_id];
-            entry.copy.dst_offset += download.staging.offset;
-            buffer.MarkUsage(entry.copy.src_offset, entry.copy.size);
-            runtime.CopyBuffer(download.staging.buffer, buffer, std::span{&entry.copy, 1}, true);
-            const DAddr copy_addr = buffer.CpuAddr() + entry.copy.src_offset;
-            download.copies.push_back(BufferCopy{
-                .src_offset = copy_addr,
-                .dst_offset = entry.copy.dst_offset,
-                .size = entry.copy.size,
-            });
-            // An older copy back from a fence must not land over these.
-            async_downloads.DeleteAll(copy_addr, entry.copy.size);
-            lowest = (std::min)(lowest, copy_addr);
-            highest = (std::max)(highest, copy_addr + entry.copy.size);
+        boost::container::small_vector<BufferCopy, 16> batch_copies;
+        runtime.PreCopyBarrier();
+        for (size_t i = 0; i < copies.size();) {
+            const BufferId buffer_id = copies[i].buffer_id;
+            Buffer& buffer = slot_buffers[buffer_id];
+            batch_copies.clear();
+            for (; i < copies.size() && copies[i].buffer_id == buffer_id; ++i) {
+                BufferCopy copy = copies[i].copy;
+                copy.dst_offset += download.staging.offset;
+                buffer.MarkUsage(copy.src_offset, copy.size);
+                batch_copies.push_back(copy);
+                const DAddr copy_addr = buffer.CpuAddr() + copy.src_offset;
+                download.copies.push_back(BufferCopy{
+                    .src_offset = copy_addr,
+                    .dst_offset = copy.dst_offset,
+                    .size = copy.size,
+                });
+                // An older copy back from a fence must not land over these.
+                async_downloads.DeleteAll(copy_addr, copy.size);
+                lowest = (std::min)(lowest, copy_addr);
+                highest = (std::max)(highest, copy_addr + copy.size);
+            }
+            runtime.CopyBuffer(download.staging.buffer, buffer, batch_copies, false);
         }
+        runtime.PostCopyBarrier();
         download.tick = runtime.ReadTick();
         download.seq = ++read_download_seq;
         if (early) {
