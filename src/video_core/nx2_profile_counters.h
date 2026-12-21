@@ -234,7 +234,6 @@ enum class Counter : u32 {
     UniformKept,           ///< Streamed uniform binds kept without reading guest memory
     UniformReused,         ///< ... whose bytes matched an earlier slice
     UniformStreamed,       ///< ... copied into a new slice
-    UniformBackoffStreams, ///< ... copied without a comparison during the adaptive backoff
     Count,
 };
 

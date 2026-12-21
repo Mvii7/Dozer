@@ -633,9 +633,6 @@ void BufferCacheRuntime::BindKeptUniform(size_t stage, u32 index, const UniformS
     StageUniform& su = stage_uniforms[stage][index];
     su.keep_writes = writes;
     su.keep_cb_writes = cb_writes;
-    su.misses = 0;
-    su.direct = 0;
-    su.direct_cap = 128;
 }
 
 bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, DAddr device_addr,
@@ -645,29 +642,10 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, D
     if (staged) {
         return BindMappedUniformBufferReuseStaged(stage, index, device_addr, bytes, size, !guest);
     }
-    const bool has_slot = stage < UNIFORM_STAGES && index < UNIFORM_STAGE_SLOTS;
-    if (has_slot) {
-        StageUniform& su = stage_uniforms[stage][index];
-        if (su.direct > 0) {
-            const StagingBufferRef ref = staging_pool.Request(size, MemoryUsage::Upload);
-            guest_descriptor_queue.AddBuffer(ref.buffer, ref.device_address,
-                                             static_cast<u32>(ref.offset), size);
-            std::memcpy(ref.mapped_span.data(), bytes, size);
-            --su.direct;
-            su.serial = 0;
-            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformBackoffStreams, 1);
-            return false;
-        }
-    }
     const auto slot = ((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> (64 - UNIFORM_SLICE_BITS);
     UniformSlice& slice = uniform_slices[slot];
     const u64 tick = scheduler.CurrentTick();
     if (const auto* found = FindUniformSlice(stage, index, slice, device_addr, bytes, size, tick)) {
-        if (has_slot) {
-            StageUniform& su = stage_uniforms[stage][index];
-            su.misses = 0;
-            su.direct_cap = 128;
-        }
         guest_descriptor_queue.AddBuffer(found->buffer, found->buffer_address, found->offset, size);
         // A larger slice or one from another address may have supplied this binding.
         NoteStageUniform(stage, index, *found, device_addr, size, sync_serial, writes, cb_writes);
@@ -697,14 +675,6 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, D
     slice.serial = ++uniform_serial;
     NoteStageUniform(stage, index, slice, device_addr, size, sync_serial, writes, cb_writes);
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformStreamed, 1);
-    if (has_slot) {
-        StageUniform& su = stage_uniforms[stage][index];
-        if (++su.misses >= 3) {
-            su.direct = su.direct_cap;
-            su.direct_cap = static_cast<u16>((std::min<u32>)(u32{su.direct_cap} * 2U, 1024U));
-            su.misses = 0;
-        }
-    }
     return false;
 }
 

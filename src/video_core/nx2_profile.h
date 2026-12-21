@@ -974,12 +974,10 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::WrittenMemoHits),
                             counter(Counter::WrittenMemoMisses));
     }
-    if (any(Counter::UniformKept, Counter::UniformBackoffStreams)) {
-        line += fmt::format(" | uniform binds kept {:.0f}/s, reused {:.0f}/s, streamed {:.0f}/s, "
-                            "backoff {:.0f}/s",
+    if (any(Counter::UniformKept, Counter::UniformStreamed)) {
+        line += fmt::format(" | uniform binds kept {:.0f}/s, reused {:.0f}/s, streamed {:.0f}/s",
                             counter(Counter::UniformKept), counter(Counter::UniformReused),
-                            counter(Counter::UniformStreamed),
-                            counter(Counter::UniformBackoffStreams));
+                            counter(Counter::UniformStreamed));
     }
     if (counter(Counter::FastMethods) > 0) {
         line += fmt::format(" | direct 3D methods {:.0f}", counter(Counter::FastMethods));

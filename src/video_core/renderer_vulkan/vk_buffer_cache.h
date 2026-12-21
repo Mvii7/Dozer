@@ -588,10 +588,6 @@ private:
         u64 keep_sync{};
         u64 keep_writes{};
         u64 keep_cb_writes{};
-        // Adaptive backoff when a slot streams changing data every draw.
-        u16 misses{};
-        u16 direct{};
-        u16 direct_cap{128};
     };
     static constexpr size_t UNIFORM_STAGES = 5;
     static constexpr size_t UNIFORM_STAGE_SLOTS = 18;
