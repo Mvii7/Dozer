@@ -244,10 +244,9 @@ void BufferCache<P>::MarkCpuWritten(DAddr device_addr, u64 size, bool engine_wri
 template <class P>
 void BufferCache<P>::WriteMemoryRanges(std::span<const std::pair<DAddr, std::size_t>> ranges) {
     // EDEN_NX2_INVAL_HULL=0: one GPU-modified lookup per range, as WriteMemory does.
-    static const bool use_hull = [] {
-        const char* value = std::getenv("EDEN_NX2_INVAL_HULL");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> use_hull_cache;
+    const bool use_hull =
+        Common::Nx2Switch::DefaultOnCached(use_hull_cache, "EDEN_NX2_INVAL_HULL");
     if (use_hull && ranges.size() > 1) {
         // Nothing GPU-modified in the span of all the ranges: nothing in any of them, and
         // WriteMemory is then only the CPU-modified marking (nearly every pre-draw flush).
@@ -1421,7 +1420,7 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
     const auto& cbufs = maxwell3d->state.shader_stages[stage];
     const GPUVAddr ssbo_addr = cbufs.const_buffers[cbuf_index].address + cbuf_offset;
     channel_state->storage_buffers[stage][ssbo_index] =
-        g_nx2_ssbo_memo ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written)
+        Nx2SsboMemo() ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written)
                         : StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
     return (channel_state->storage_buffers[stage][ssbo_index].buffer_id != NULL_BUFFER_ID);
 }
@@ -1498,7 +1497,7 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
     const auto& cbufs = launch_desc.const_buffer_config;
     const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
     channel_state->compute_storage_buffers[ssbo_index] =
-        g_nx2_ssbo_memo ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written)
+        Nx2SsboMemo() ? MemoStorageBufferBinding(ssbo_addr, cbuf_index, is_written)
                         : StorageBufferBinding(ssbo_addr, cbuf_index, is_written);
 }
 
@@ -3361,10 +3360,9 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
             buffer.setWriteTick(runtime.CurrentTick());
         }
     }
-    static const bool written_memo_enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_WRITTEN_MEMO");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> written_memo_cache;
+    const bool written_memo_enabled =
+        Common::Nx2Switch::DefaultOnCached(written_memo_cache, "EDEN_NX2_WRITTEN_MEMO");
     const DAddr end = device_addr + size;
     const bool can_memo = written_memo_enabled && size != 0 && end > device_addr &&
                           read_downloads.empty() && early_landed_ranges.Empty() &&
@@ -3659,10 +3657,9 @@ void BufferCache<P>::TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
         // on title 1). The tick each slot was last touched in, kept in a flat array, skips that;
         // a slot reused within the tick holds a buffer inserted with this tick, which Touch
         // skips too. EDEN_NX2_TOUCH_SKIP=0 turns it off.
-        static const bool touch_skip = [] {
-            const char* value = std::getenv("EDEN_NX2_TOUCH_SKIP");
-            return value == nullptr || value[0] != '0';
-        }();
+        static Common::Nx2Switch::Cache<bool> touch_skip_cache;
+        const bool touch_skip =
+            Common::Nx2Switch::DefaultOnCached(touch_skip_cache, "EDEN_NX2_TOUCH_SKIP");
         if (touch_skip) {
             const size_t index = buffer_id.index;
             if (index < touch_ticks.size()) {
@@ -3723,7 +3720,7 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
                 if (SyncMemoSets::Find(*memo_set, first_page, end_page, query_holds) != nullptr) {
                     ++skipped;
                     Nx2Profile::Add(Nx2Profile::Counter::SyncMemoHits, 1);
-                    if (g_nx2_sync_skip_mode != 2 && sets_mode != 2) {
+                    if (Nx2SyncSkipMode() != 2 && sets_mode != 2) {
                         return true;
                     }
                     memo_hit = true;
@@ -3747,7 +3744,7 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
                     memory_tracker.UnsetSince(device_addr, size, memo->epoch)) {
                     ++skipped;
                     Nx2Profile::Add(Nx2Profile::Counter::SyncMemoHits, 1);
-                    if (g_nx2_sync_skip_mode != 2) {
+                    if (Nx2SyncSkipMode() != 2) {
                         return true;
                     }
                     memo_hit = true;

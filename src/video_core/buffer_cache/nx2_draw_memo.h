@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "common/common_types.h"
+#include "common/nx2_switch.h"
 #include "common/range_sets.h"
 #include "video_core/buffer_cache/nx2_page_ranges.h"
 
@@ -175,11 +176,8 @@ private:
 class PageOrTreeRangeSet {
 public:
     [[nodiscard]] static bool UsePages() {
-        static const bool use = [] {
-            const char* const value = std::getenv("EDEN_NX2_PAGE_RANGES");
-            return value == nullptr || value[0] != '0';
-        }();
-        return use;
+        static Common::Nx2Switch::Cache<bool> cache;
+        return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_PAGE_RANGES");
     }
 
     void Add(u64 addr, size_t size) {
@@ -273,10 +271,9 @@ public:
         // EDEN_NX2_ADD_MEMO (on unless =0): a range inside one added earlier, with no Subtract
         // or Clear reaching it since, is in the set already (each written storage binding adds
         // the same window every draw).
-        static const bool add_memo = [] {
-            const char* const value = std::getenv("EDEN_NX2_ADD_MEMO");
-            return value == nullptr || value[0] != '0';
-        }();
+        static Common::Nx2Switch::Cache<bool> add_memo_cache;
+        const bool add_memo =
+            Common::Nx2Switch::DefaultOnCached(add_memo_cache, "EDEN_NX2_ADD_MEMO");
         if (add_memo && size != 0) {
             const u64 end = addr + size;
             for (const Added& range : added) {

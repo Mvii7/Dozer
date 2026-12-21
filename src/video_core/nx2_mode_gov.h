@@ -209,7 +209,8 @@ struct ScaledClock {
 };
 
 inline bool Enabled() {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* text = std::getenv("EDEN_NX2_MODE_GOV");
         if (text == nullptr || text[0] == '0') {
             return false;
@@ -230,8 +231,7 @@ inline bool Enabled() {
             return false;
         }
         return true;
-    }();
-    return enabled;
+    });
 }
 
 /// EDEN_NX2_MODE_GOV_<NAME>=<value> overrides a parameter (ms, or frames for the counts).

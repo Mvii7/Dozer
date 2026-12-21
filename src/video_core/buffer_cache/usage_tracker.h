@@ -15,6 +15,7 @@
 
 #include "common/alignment.h"
 #include "common/common_types.h"
+#include "common/nx2_switch.h"
 
 namespace VideoCommon {
 
@@ -108,20 +109,14 @@ private:
 
     /// EDEN_NX2_USAGE_RESET_SKIP=0 clears the pages at every Reset, as before.
     static bool ResetSkipEnabled() {
-        static const bool enabled = [] {
-            const char* value = std::getenv("EDEN_NX2_USAGE_RESET_SKIP");
-            return value == nullptr || value[0] != '0';
-        }();
-        return enabled;
+        static Common::Nx2Switch::Cache<bool> cache;
+        return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_USAGE_RESET_SKIP");
     }
 
     /// EDEN_NX2_USAGE_SKIP=0 writes every whole page of a tracked range, as before.
     static bool FullPagesSkipEnabled() {
-        static const bool enabled = [] {
-            const char* value = std::getenv("EDEN_NX2_USAGE_SKIP");
-            return value == nullptr || value[0] != '0';
-        }();
-        return enabled;
+        static Common::Nx2Switch::Cache<bool> cache;
+        return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_USAGE_SKIP");
     }
 
     /// Sets pages [begin, end) to all ones. Indexed draws track their index buffer from its

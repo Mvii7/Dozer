@@ -278,17 +278,8 @@ ConfigureFuncs ConfigureFunc(const std::array<vk::ShaderModule, NUM_STAGES>& mod
 
 // EDEN_NX2_DESC_REUSE=0: every stage's image descriptors are made again each draw.
 bool DescriptorReuseEnabled() {
-    // Read at the first call, as a function-local static const is, without that static's
-    // thread-safe initialization check on every call (MSVC: a thread-local read; this runs
-    // for each draw set up).
-    static std::atomic<s8> reuse{-1};
-    s8 value = reuse.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        const char* env = std::getenv("EDEN_NX2_DESC_REUSE");
-        value = static_cast<s8>(env == nullptr || env[0] != '0');
-        reuse.store(value, std::memory_order_relaxed);
-    }
-    return value != 0;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_DESC_REUSE");
 }
 
 // How many graphics pipelines have secondary texture handles (EDEN_NX2_DESC_SECONDARY): a line
@@ -322,35 +313,19 @@ void NoteSecondaryHandleWords(u64 hash, u32 secondary_words, size_t words, bool 
 } // Anonymous namespace
 
 bool LightDrawOn() {
-    // Read at the first call, as a function-local static const is, without that static's
-    // thread-safe initialization check on every call (MSVC: a thread-local read; this runs
-    // for each draw set up).
-    static std::atomic<s8> enabled{-1};
-    s8 value = enabled.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        const char* env = std::getenv("EDEN_NX2_LIGHT_DRAW");
-        value = static_cast<s8>(env == nullptr || env[0] != '0');
-        enabled.store(value, std::memory_order_relaxed);
-    }
-    return value != 0;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_LIGHT_DRAW");
 }
 
 u32 LightUniformMode() {
-    // Read at the first call, as a function-local static const is, without that static's
-    // thread-safe initialization check on every call (several per draw).
-    static std::atomic<s8> mode{-1};
-    s8 value = mode.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
+    static Common::Nx2Switch::Cache<s8> cache;
+    return static_cast<u32>(cache.Get([] {
         // Image descriptors come from the last draw's (DescriptorReuseEnabled).
         if (!LightDrawOn() || !DescriptorReuseEnabled()) {
-            value = 0;
-        } else {
-            const char* env = std::getenv("EDEN_NX2_LIGHT_UNIFORM");
-            value = static_cast<s8>(env == nullptr ? 1 : env[0] == '0' ? 0 : env[0] == '2' ? 2 : 1);
+            return s8{0};
         }
-        mode.store(value, std::memory_order_relaxed);
-    }
-    return static_cast<u32>(value);
+        return static_cast<s8>(Common::Nx2Switch::Mode012("EDEN_NX2_LIGHT_UNIFORM"));
+    }));
 }
 
 // TODO(crueter): This is the worst-formatted code I have EVER seen
@@ -566,10 +541,9 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     if (capture) {
         used_tscs.clear();
     }
-    static const bool texture_memo_enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_TEXTURE_MEMO");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> texture_memo_cache;
+    const bool texture_memo_enabled =
+        Common::Nx2Switch::DefaultOnCached(texture_memo_cache, "EDEN_NX2_TEXTURE_MEMO");
     const bool use_memo = !Spec::has_texture_buffers && !Spec::has_image_buffers &&
                           !Spec::has_images && can_memo_textures && texture_memo_enabled;
     boost::container::small_vector<GPUVAddr, 32> handle_addresses;
@@ -1668,7 +1642,7 @@ GraphicsPipeline::LightWords GraphicsPipeline::CheckDescriptorWords(
     // the hull of their offsets) or whose slot moved; the others' words would all be skipped as
     // not rewritten. The same words in the same order: the same result. =0 every word as before;
     // =2 both ways, logging a different result.
-    static std::atomic<s8> hull_mode{-1};
+    static Common::Nx2Switch::Cache<s8> hull_mode;
     const int hull = VideoCommon::ReadNx2Mode(hull_mode, "EDEN_NX2_DESC_HULL");
     if (hull == 0) {
         scan_all();

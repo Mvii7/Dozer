@@ -12,6 +12,7 @@
 #include "common/alignment.h"
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_sync_serial.h"
 #include "common/nx2_zero_check.h"
 #include "core/core.h"
@@ -75,25 +76,18 @@ namespace {
 // logs "EDEN_NX2_DESC_XLAT: small read ... differs from the page walk", first 16). Read at the
 // first use, as BufferCache's ReadNx2Mode: after main loads nx2_switches.txt, and without a
 // function-local static's initialization check on every read.
-std::atomic<s8> g_nx2_desc_xlat_mode{-1};
-
 int DescXlatMode() {
-    s8 value = g_nx2_desc_xlat_mode.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        const char* env = std::getenv("EDEN_NX2_DESC_XLAT");
-        value = static_cast<s8>(env == nullptr ? 1 : env[0] == '0' ? 0 : env[0] == '2' ? 2 : 1);
-        g_nx2_desc_xlat_mode.store(value, std::memory_order_relaxed);
-    }
-    return value;
+    static Common::Nx2Switch::Cache<s8> cache;
+    return Common::Nx2Switch::Mode012Cached(cache, "EDEN_NX2_DESC_XLAT");
 }
 
 // Small writes within one 4 KiB page (macros' constant buffer words: four per draw in title 1,
 // ~2% of the split back thread walking the page tables in WriteBlockImpl for each; inline records)
 // go through the same remembered page pointers. EDEN_NX2_SMALL_WRITE=0 walks for every write.
-const bool g_nx2_small_write = [] {
-    const char* value = std::getenv("EDEN_NX2_SMALL_WRITE");
-    return value == nullptr || value[0] != '0';
-}();
+bool SmallWriteEnabled() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_SMALL_WRITE");
+}
 
 struct SmallReadCache {
     static constexpr std::size_t NumSlots = 64;
@@ -808,7 +802,7 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
 
 bool MemoryManager::WriteSmall(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size) {
     constexpr std::size_t SmallPage = std::size_t{1} << cpu_page_bits;
-    if (!g_nx2_small_write || size == 0 || page_bits < cpu_page_bits ||
+    if (!SmallWriteEnabled() || size == 0 || page_bits < cpu_page_bits ||
         big_page_bits < cpu_page_bits || (gpu_dest_addr & (SmallPage - 1)) + size > SmallPage ||
         !IsWithinGPUAddressRange(gpu_dest_addr)) {
         return false;
@@ -1215,10 +1209,9 @@ bool MemoryManager::FlushCaching() {
     Tegra::g_nx2_flushes.fetch_add(1, std::memory_order_relaxed);
     // EDEN_NX2_INVAL_SKIP=0: every accumulated range translated page by page and handed to the
     // caches as collected.
-    static const bool merge_ranges = [] {
-        const char* value = std::getenv("EDEN_NX2_INVAL_SKIP");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> merge_ranges_cache;
+    const bool merge_ranges =
+        Common::Nx2Switch::DefaultOnCached(merge_ranges_cache, "EDEN_NX2_INVAL_SKIP");
     if (!merge_ranges) {
         // Flush from the invalidate accumulator
         if (accumulator.InvalidateAll([this](GPUVAddr addr, size_t size) {

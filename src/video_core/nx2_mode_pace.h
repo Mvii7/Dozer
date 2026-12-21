@@ -54,7 +54,8 @@ inline bool On(const char* text) {
 }
 
 inline bool Enabled() {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         if (!On(std::getenv("EDEN_NX2_MODE_PACE"))) {
             return false;
         }
@@ -96,8 +97,7 @@ inline bool Enabled() {
                                 "GPU time and may drop its resolution");
         }
         return true;
-    }();
-    return enabled;
+    });
 }
 
 /// EDEN_NX2_PACE_SPIN_US: 0-3000, default 0.
@@ -134,7 +134,8 @@ inline u32 SpinUs() {
 // That thread is AM's on emulated core 3: a host sleep held the core for the whole wait, the
 // game's threads there ran only between presents.
 inline bool GuestSleepOn() {
-    static const bool on = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* text = std::getenv("EDEN_NX2_PACE_GUEST_SLEEP");
         if (text != nullptr && !On(text)) {
             return false;
@@ -144,8 +145,7 @@ inline bool GuestSleepOn() {
             return false;
         }
         return true;
-    }();
-    return on;
+    });
 }
 
 /// EDEN_NX2_PACE_GUEST_TAIL_US: 0-5000, default 1000.
@@ -355,9 +355,11 @@ inline bool SpeedOk() {
 // EDEN_NX2_MODE_PACE=2: v2.1 (nx2_mode_pace21_logic.h), the same conditions as =1. Its settings are
 // EDEN_NX2_MODE_PACE21_<NAME>; =1 and its EDEN_NX2_MODE_PACE_<NAME> stay as they were.
 inline bool V21() {
-    static const bool v21 =
-        Enabled() && std::strtol(std::getenv("EDEN_NX2_MODE_PACE"), nullptr, 10) == 2;
-    return v21;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* text = std::getenv("EDEN_NX2_MODE_PACE");
+        return Enabled() && text != nullptr && std::strtol(text, nullptr, 10) == 2;
+    });
 }
 
 /// EDEN_NX2_MODE_PACE21_<NAME>: a value out of its range is ignored (warning).

@@ -16,6 +16,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_sync_serial.h"
 #include "common/thread.h"
 
@@ -88,17 +89,15 @@ inline std::atomic<u32> g_nx2_aged_frame{};
 inline std::atomic<u64> g_nx2_aged_skip_pages{};
 inline std::atomic<u64> g_nx2_aged_rewrites{};
 
-/// EDEN_NX2_WRITTEN_AGE, read at the first call (after nx2_switches.txt is loaded).
+/// EDEN_NX2_WRITTEN_AGE, refreshed on generation change.
 inline u32 Nx2WrittenAge() {
-    static std::atomic<s64> age{-1};
-    s64 value = age.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
+    static Common::Nx2Switch::Cache<u32> cache;
+    return cache.Get([] {
         const char* env = std::getenv("EDEN_NX2_WRITTEN_AGE");
-        value = env == nullptr || env[0] == '\0' ? 600 : std::strtoll(env, nullptr, 10);
+        s64 value = env == nullptr || env[0] == '\0' ? 600 : std::strtoll(env, nullptr, 10);
         value = std::clamp<s64>(value, 0, 1 << 20);
-        age.store(value, std::memory_order_relaxed);
-    }
-    return static_cast<u32>(value);
+        return static_cast<u32>(value);
+    });
 }
 
 /// EDEN_NX2_MARK_WORDS=2 (Nx2MarkGpuWritten): `mask` is the bits word `index` gets 64 pages at a
@@ -116,18 +115,9 @@ inline void Nx2MarkGpuWritten(u64 device_address, u64 size) {
     // window of up to 8 MiB, 2,048 pages): a word of 64 pages at a time sets the same bits, each
     // word written only if one of them is still clear, as each page was. =2: each word's bits are
     // also worked out page by page as =0 sets them, those are set, and the two are compared
-    // (Nx2CheckMarkWord: the log names the first words that differ; none should). The switch is
-    // read at the first call, without a guarded static's check on every call.
-    static std::atomic<s8> mark_mode{-1};
-    s8 mode = mark_mode.load(std::memory_order_relaxed);
-    if (mode < 0) [[unlikely]] {
-        const char* value = std::getenv("EDEN_NX2_MARK_WORDS");
-        mode = static_cast<s8>(value == nullptr  ? 1
-                               : value[0] == '0' ? 0
-                               : value[0] == '2' ? 2
-                                                 : 1);
-        mark_mode.store(mode, std::memory_order_relaxed);
-    }
+    // (Nx2CheckMarkWord: the log names the first words that differ; none should).
+    static Common::Nx2Switch::Cache<s8> mark_mode_cache;
+    const s8 mode = Common::Nx2Switch::Mode012Cached(mark_mode_cache, "EDEN_NX2_MARK_WORDS");
     const u64 first = device_address >> Nx2WrittenPageBits;
     const u64 last = std::min<u64>((device_address + size - 1) >> Nx2WrittenPageBits,
                                    g_nx2_gpu_written_pages.size() * 64 - 1);

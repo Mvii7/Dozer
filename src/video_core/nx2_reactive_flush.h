@@ -189,16 +189,16 @@ private:
 /// =auto or unset: the number adapts per game (CoalesceTuner), where a read catches a copy back
 /// not landed yet (read traps or reactive flushing); else off. 0 / 1: off.
 [[nodiscard]] inline u64 CoalesceFences() noexcept {
-    static const u64 fences = ReadCount("EDEN_NX2_RX_COALESCE");
-    return fences;
+    static Common::Nx2Switch::Cache<u64> cache;
+    return cache.Get([] { return ReadCount("EDEN_NX2_RX_COALESCE"); });
 }
 
 [[nodiscard]] inline bool CoalesceAuto() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_RX_COALESCE");
         return value == nullptr || value[0] == '\0' || value[0] == 'a' || value[0] == 'A';
-    }();
-    return enabled;
+    });
 }
 
 /// EDEN_NX2_RX_COALESCE=auto: picks the number of fences a copy back may wait, every
@@ -312,11 +312,11 @@ template <typename Stubbed>
 /// flush: an empty submission (and state invalidation) per such fence. The second one is left
 /// out; nothing was recorded between the two. =0 submits it as before.
 [[nodiscard]] inline bool OneSubmit() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* const value = Common::Nx2Reactive::GetEnv("EDEN_NX2_RX_ONE_SUBMIT");
         return value == nullptr || value[0] == '\0' || Common::Nx2Reactive::ParseFlag(value);
-    }();
-    return enabled;
+    });
 }
 
 /// EDEN_NX2_RX_MASKED_TARGETS=1: a draw marks only the render targets it can write as modified

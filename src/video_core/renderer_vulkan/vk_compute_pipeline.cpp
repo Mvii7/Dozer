@@ -225,10 +225,9 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
         const auto& qmd{kepler_compute.launch_description};
         const auto& cbufs{qmd.const_buffer_config};
         const bool via_header_index{qmd.linked_tsc != 0};
-        static const bool texture_memo_enabled = [] {
-            const char* value = std::getenv("EDEN_NX2_TEXTURE_MEMO");
-            return value == nullptr || value[0] != '0';
-        }();
+        static Common::Nx2Switch::Cache<bool> texture_memo_cache;
+        const bool texture_memo_enabled =
+            Common::Nx2Switch::DefaultOnCached(texture_memo_cache, "EDEN_NX2_TEXTURE_MEMO");
         bool memo_hit = false;
         if (can_memo_textures && texture_memo_enabled) {
             boost::container::small_vector<GPUVAddr, 160> handle_addresses;

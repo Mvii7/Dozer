@@ -40,7 +40,8 @@ namespace VideoCommon::Nx2AsyncReadback {
 }
 
 [[nodiscard]] inline int Mode() noexcept {
-    static const int mode = [] {
+    static Common::Nx2Switch::Cache<int> cache;
+    return cache.Get([] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_ASYNC_READBACK");
         if (value == nullptr || value[0] == '\0') {
             return 1;
@@ -49,8 +50,7 @@ namespace VideoCommon::Nx2AsyncReadback {
             return 0;
         }
         return value[0] == '2' ? 2 : 1;
-    }();
-    return mode;
+    });
 }
 
 [[nodiscard]] inline bool Enabled() noexcept {
@@ -62,52 +62,44 @@ namespace VideoCommon::Nx2AsyncReadback {
 }
 
 [[nodiscard]] inline bool ReaderLanding() noexcept {
-    static const bool enabled = Enabled() && EnvOn("EDEN_NX2_READER_LANDING");
-    return enabled;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return Enabled() && EnvOn("EDEN_NX2_READER_LANDING"); });
 }
 
 [[nodiscard]] inline bool EarlyDownloads() noexcept {
-    static std::atomic<u32> cached_gen{0};
-    static std::atomic<bool> cached_enabled{false};
-    const u32 gen = Common::Nx2Switch::Generation();
-    if (cached_gen.load(std::memory_order_acquire) != gen) {
-        bool enabled = false;
-        if (Enabled()) {
-            const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_EARLY_DOWNLOADS");
-            if (value == nullptr || value[0] == '\0') {
-                const char* traps = Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_TRAPS");
-                const bool traps_disabled = traps != nullptr && traps[0] == '0';
-                enabled = traps_disabled && Settings::values.use_reactive_flushing.GetValue();
-            } else {
-                enabled = value[0] != '0';
-            }
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        if (!Enabled()) {
+            return false;
         }
-        cached_enabled.store(enabled, std::memory_order_relaxed);
-        cached_gen.store(gen, std::memory_order_release);
-        return enabled;
-    }
-    return cached_enabled.load(std::memory_order_relaxed);
+        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_EARLY_DOWNLOADS");
+        if (value == nullptr || value[0] == '\0') {
+            return Common::Nx2Reactive::ReadTrapsDisabled() &&
+                   Settings::values.use_reactive_flushing.GetValue();
+        }
+        return value[0] != '0';
+    });
 }
 
 [[nodiscard]] inline bool RxReadback() noexcept {
-    static const bool enabled = Enabled() && EnvOn("EDEN_NX2_RX_READBACK");
-    return enabled;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return Enabled() && EnvOn("EDEN_NX2_RX_READBACK"); });
 }
 
 /// EDEN_NX2_EARLY_SUBMIT=1: early downloads recorded after a dispatch are submitted at once,
 /// so the host GPU runs them before the read comes (more submissions). Off: they go with the
 /// next submission.
 [[nodiscard]] inline bool EarlySubmit() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_EARLY_SUBMIT");
         return EarlyDownloads() && value != nullptr && value[0] == '1';
-    }();
-    return enabled;
+    });
 }
 
 [[nodiscard]] inline bool EarlySkipCopyBack() noexcept {
-    static const bool enabled = EarlyDownloads() && EnvOn("EDEN_NX2_EARLY_SKIP_COPYBACK");
-    return enabled;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return EarlyDownloads() && EnvOn("EDEN_NX2_EARLY_SKIP_COPYBACK"); });
 }
 
 /// Who wrote a read download to guest memory.

@@ -56,14 +56,17 @@ using namespace Common::Literals;
 // SynchronizeAliases walks an image's aliases only when one of them may have a newer tick
 // (ImageBase::alias_check). EDEN_NX2_ALIAS_LAZY=0 walks them on every use (for comparisons),
 // EDEN_NX2_ALIAS_LAZY=2 also checks every skip against the full walk.
-inline const bool g_nx2_alias_lazy = [] {
-    const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
-    return value == nullptr || value[0] != '0';
-}();
-inline const bool g_nx2_alias_verify = [] {
-    const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
-    return value != nullptr && value[0] == '2';
-}();
+[[nodiscard]] inline bool Nx2AliasLazy() noexcept {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_ALIAS_LAZY");
+}
+[[nodiscard]] inline bool Nx2AliasVerify() noexcept {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_ALIAS_LAZY");
+        return value != nullptr && value[0] == '2';
+    });
+}
 // Back stages, cut c or STAGE_CHECK: the page summary B asks instead of this cache whether a page
 // holds GPU-written data (Nx2Stages::GpuPages, nx2_gpu_pages.h). The hooks keep a mark on every
 // page an image marked GPU-modified covers (ImageBase::nx2_pages_set: once until it is unmarked)
@@ -157,10 +160,10 @@ void Nx2UnmarkImagePages(ImageBase& image, ImageId image_id, const SparseViews& 
 // returns at once (its item's tick is not older), but finding the item costs two dependent loads
 // into the LRU's deque for every texture of every draw. EDEN_NX2_TEX_TOUCH_SKIP=0 touches on every
 // use.
-inline const bool g_nx2_tex_touch_skip = [] {
-    const char* value = std::getenv("EDEN_NX2_TEX_TOUCH_SKIP");
-    return value == nullptr || value[0] != '0';
-}();
+[[nodiscard]] inline bool Nx2TexTouchSkip() noexcept {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_TEX_TOUCH_SKIP");
+}
 
 template <class P>
 TextureCache<P>::TextureCache(Runtime& runtime_, Tegra::MaxwellDeviceMemoryManager& device_memory_)
@@ -185,9 +188,9 @@ TextureCache<P>::TextureCache(Runtime& runtime_, Tegra::MaxwellDeviceMemoryManag
     void(slot_samplers.insert(runtime, sampler_descriptor));
 
     LOG_INFO(HW_GPU, "Texture cache: alias checks {}",
-             !g_nx2_alias_lazy ? "full (EDEN_NX2_ALIAS_LAZY=0)"
-             : g_nx2_alias_verify ? "lazy, verified (EDEN_NX2_ALIAS_LAZY=2)"
-                                  : "lazy");
+             !Nx2AliasLazy() ? "full (EDEN_NX2_ALIAS_LAZY=0)"
+             : Nx2AliasVerify() ? "lazy, verified (EDEN_NX2_ALIAS_LAZY=2)"
+                                : "lazy");
 
     if constexpr (HAS_DEVICE_MEMORY_INFO) {
         const s64 device_local_memory = static_cast<s64>(runtime.GetDeviceLocalMemory());
@@ -761,7 +764,7 @@ bool TextureCache<P>::ResolveMemoizedTextures(SampledTextureMemo& memo,
                 Image& image = slot_images[image_view.image_id];
                 if (False(image.flags & ImageFlagBits::CpuModified) &&
                     image.aliased_images.empty()) {
-                    if (!g_nx2_tex_touch_skip || image.lru_tick < frame_tick) {
+                    if (!Nx2TexTouchSkip() || image.lru_tick < frame_tick) {
                         lru_cache.Touch(image.lru_index, frame_tick);
                         image.lru_tick = frame_tick;
                     }
@@ -4173,7 +4176,7 @@ void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     }
     // The aliases are now older than this image: flag them for SynchronizeAliases, once until one
     // of them walks again (ImageBase::aliases_flagged).
-    if (g_nx2_alias_lazy && !image.aliases_flagged && !image.aliased_images.empty()) {
+    if (Nx2AliasLazy() && !image.aliases_flagged && !image.aliased_images.empty()) {
         image.aliases_flagged = true;
         for (const AliasedImage& alias : image.aliased_images) {
             slot_images[alias.id].alias_check = true;
@@ -4185,11 +4188,12 @@ template <class P>
 void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     boost::container::small_vector<const AliasedImage*, 8> aliased_images;
     Image& image = slot_images[image_id];
-    if (g_nx2_alias_lazy) {
+    const bool alias_lazy = Nx2AliasLazy();
+    if (alias_lazy) {
         // No alias got a newer tick since the last walk (ImageBase::alias_check): the walk would
         // find nothing to copy. EDEN_NX2_ALIAS_LAZY=2 checks that (logs a miss and walks).
         if (!image.alias_check) {
-            const bool missed = g_nx2_alias_verify &&
+            const bool missed = Nx2AliasVerify() &&
                                 std::ranges::any_of(image.aliased_images, [&](const AliasedImage& aliased) {
                                     return image.modification_tick <
                                            slot_images[aliased.id].modification_tick;
@@ -4211,7 +4215,7 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     u64 most_recent_tick = image.modification_tick;
     for (const AliasedImage& aliased : image.aliased_images) {
         ImageBase& aliased_image = slot_images[aliased.id];
-        if (g_nx2_alias_lazy) {
+        if (alias_lazy) {
             // This image's check is clear again: the alias flags it on its next modification.
             aliased_image.aliases_flagged = false;
         }
@@ -4242,7 +4246,7 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     }
     image.modification_tick = most_recent_tick;
     ++alias_syncs;
-    if (g_nx2_alias_lazy) {
+    if (alias_lazy) {
         // This image is now newer than the aliases it did not copy from: they copy from it on
         // their next use, as their full walk would.
         for (const AliasedImage& aliased : image.aliased_images) {
@@ -4397,7 +4401,7 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
         }
         MarkModification(image);
     }
-    if (!g_nx2_tex_touch_skip || image.lru_tick < frame_tick) {
+    if (!Nx2TexTouchSkip() || image.lru_tick < frame_tick) {
         lru_cache.Touch(image.lru_index, frame_tick);
         image.lru_tick = frame_tick;
     }

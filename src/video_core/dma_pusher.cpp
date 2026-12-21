@@ -245,10 +245,9 @@ bool DmaPusher::Step() {
                     // Maxwell3D's current_dirty is read by ProcessMacro on the back only, which
                     // never sees these words; with the back stages or without them.
                     // EDEN_NX2_DIRTY_THUNK_SKIP=0 sends it all the same.
-                    static const bool skip_front_macros = [] {
-                        const char* value = std::getenv("EDEN_NX2_DIRTY_THUNK_SKIP");
-                        return value == nullptr || value[0] != '0';
-                    }();
+                    static Common::Nx2Switch::Cache<bool> skip_front_macros_cache;
+                    const bool skip_front_macros = Common::Nx2Switch::DefaultOnCached(
+                        skip_front_macros_cache, "EDEN_NX2_DIRTY_THUNK_SKIP");
                     if (skip_front_macros && macro_payload && split.FrontMacros() &&
                         static_cast<Engines::Maxwell3D*>(engine_state)
                             ->GetNativeMacroEngine()
@@ -594,11 +593,8 @@ void DmaPusher::WatchArgument(u32 method, u32 argument) const {
 // EDEN_NX2_FRONT_RUNS=0: increasing runs of 3D state methods go to the split front word by
 // word, as before (ProcessCommands). Read at the first call, after nx2_switches.txt is loaded.
 static bool FrontRunsEnabled() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_FRONT_RUNS");
-        return value == nullptr || value[0] != '0';
-    }();
-    return enabled;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_FRONT_RUNS");
 }
 
 Engines::Maxwell3D* DmaPusher::FrontRunTarget() {
@@ -782,11 +778,12 @@ void DmaPusher::FlushParameterWindow(GPUVAddr address, size_t size) {
     // flushing only the record made one full GPU wait per record (~1,000 a second in Donkey
     // Kong Bananza's open areas). Download the aligned window around it at once instead.
     // EDEN_NX2_PBFLUSH_WINDOW_KIB=0 flushes the record alone.
-    static const u64 window = [] {
+    static Common::Nx2Switch::Cache<u64> window_cache;
+    const u64 window = window_cache.Get([] {
         const char* value = std::getenv("EDEN_NX2_PBFLUSH_WINDOW_KIB");
         const u64 kib = value != nullptr ? std::strtoull(value, nullptr, 10) : 256;
         return kib == 0 ? u64{0} : std::bit_ceil(kib) * 1024;
-    }();
+    });
     VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::ParameterFlush};
     if (window == 0) {
         memory_manager.FlushRegion(address, size, VideoCommon::CacheType::BufferCache);

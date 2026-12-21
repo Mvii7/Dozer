@@ -18,6 +18,7 @@
 #include <boost/pool/pool.hpp>
 #include <boost/pool/poolfwd.hpp>
 
+#include "common/nx2_switch.h"
 #include "common/range_sets.h"
 
 namespace Common {
@@ -122,12 +123,11 @@ namespace {
 template <class T>
 using RangeSetsAllocator = RangeSetsDetail::Allocator<T>;
 
-/// EDEN_NX2_RANGE_SKIP=0: RangeSet::Add always inserts, as before. Read once (not a
-/// function-local static: Add runs several times per draw).
-const bool g_range_skip_covered_adds = [] {
-    const char* value = std::getenv("EDEN_NX2_RANGE_SKIP");
-    return value == nullptr || value[0] != '0';
-}();
+/// EDEN_NX2_RANGE_SKIP=0: RangeSet::Add always inserts, as before.
+inline bool RangeSkipCoveredAdds() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_RANGE_SKIP");
+}
 }
 
 namespace RangeSetsDetail {
@@ -160,7 +160,7 @@ struct RangeSet<AddressType>::RangeSetImpl {
         // it is. The stored ranges are disjoint and joined, so the first one not entirely below
         // the range is the only one that can cover it. Each draw adds the ranges of its written
         // storage buffers again (~3.5% of the split back on the wide view in joins and frees).
-        if (g_range_skip_covered_adds && !m_ranges_set.empty()) {
+        if (RangeSkipCoveredAdds() && !m_ranges_set.empty()) {
             const auto it = m_ranges_set.lower_bound(interval);
             if (it != m_ranges_set.end() && boost::icl::contains(*it, interval)) {
                 return;

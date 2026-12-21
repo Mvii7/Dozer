@@ -642,17 +642,7 @@ struct Memory::Impl {
     /// first read, which flushes it (EDEN_NX2_READ_TRAPS=0 turns them off). Under NCE every fault
     /// is taken as a write, so they are not used there.
     bool ReadTrapsEnabled() const {
-        static std::atomic<u32> cached_gen{0};
-        static std::atomic<bool> cached_disabled{false};
-        const u32 gen = Common::Nx2Switch::Generation();
-        bool disabled = cached_disabled.load(std::memory_order_relaxed);
-        if (cached_gen.load(std::memory_order_acquire) != gen) {
-            const char* value = std::getenv("EDEN_NX2_READ_TRAPS");
-            disabled = value != nullptr && value[0] == '0';
-            cached_disabled.store(disabled, std::memory_order_relaxed);
-            cached_gen.store(gen, std::memory_order_release);
-        }
-        return !disabled && current_page_table->fastmem_arena &&
+        return !Common::Nx2Reactive::ReadTrapsDisabled() && current_page_table->fastmem_arena &&
                !Settings::values.use_reactive_flushing.GetValue() &&
                Settings::values.cpu_backend.GetValue() != Settings::CpuBackend::Nce;
     }
