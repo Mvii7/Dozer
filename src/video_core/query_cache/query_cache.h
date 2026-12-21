@@ -17,6 +17,7 @@
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_reactive.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/engines/maxwell_3d.h"
@@ -344,7 +345,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             }
         };
     }
+    // Deferred results need a trap so a guest read reaches the query cache.
     if (is_fence) {
+        ArmReadTrap(cpu_addr, 2 * sizeof(u64));
         impl->rasterizer.SignalFence(std::move(operation));
     } else {
         if (!Settings::IsGPULevelHigh() && counter_type == QueryType::Payload) {
@@ -368,6 +371,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             streamer->Free(new_query_id);
             return;
         }
+        ArmReadTrap(cpu_addr, 2 * sizeof(u64));
         impl->rasterizer.SyncOperation(std::move(operation));
     }
     if (is_synced) {
@@ -674,6 +678,15 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
 template <typename Traits>
 void QueryCacheBase<Traits>::RequestGuestHostSync() {
     impl->rasterizer.ReleaseFences();
+}
+
+template <typename Traits>
+void QueryCacheBase<Traits>::ArmReadTrap(VAddr addr, std::size_t size) {
+    if (Common::Nx2Reactive::SoftwareReadTrapsEnabled(
+            Settings::values.use_reactive_flushing.GetValue(),
+            Settings::values.cpu_backend.GetValue() == Settings::CpuBackend::Nce)) {
+        impl->device_memory.ArmSoftwareReadTraps(addr, size);
+    }
 }
 
 } // namespace VideoCommon
