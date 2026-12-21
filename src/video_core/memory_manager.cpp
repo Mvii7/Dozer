@@ -1226,19 +1226,23 @@ void MemoryManager::WriteConstantBufferDevice(DAddr device_addr, std::size_t siz
     if (size == 0) {
         return;
     }
+    // Rounded out to 32 bytes as InvalidationAccumulator::Add does, so that words written with
+    // small gaps become one range. The write lies within one page, and so does this.
+    constexpr DAddr RoundMask = 31;
+    const DAddr begin = device_addr & ~RoundMask;
+    const DAddr end = (device_addr + size + RoundMask) & ~RoundMask;
     if (!cb_inval_ranges.empty()) {
         auto& [last_addr, last_size] = cb_inval_ranges.back();
         const DAddr last_end = last_addr + last_size;
-        const DAddr new_end = device_addr + size;
-        if (device_addr <= last_end && last_addr <= new_end) {
-            const DAddr merged_begin = (std::min)(last_addr, device_addr);
-            const DAddr merged_end = (std::max)(last_end, new_end);
+        if (begin <= last_end && last_addr <= end) {
+            const DAddr merged_begin = (std::min)(last_addr, begin);
+            const DAddr merged_end = (std::max)(last_end, end);
             last_addr = merged_begin;
             last_size = static_cast<std::size_t>(merged_end - merged_begin);
             return;
         }
     }
-    cb_inval_ranges.emplace_back(device_addr, size);
+    cb_inval_ranges.emplace_back(begin, static_cast<std::size_t>(end - begin));
 }
 
 namespace {
