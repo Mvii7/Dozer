@@ -1448,6 +1448,7 @@ void Maxwell3D::ProcessCBBind(size_t stage_index) {
     const u64 token = can_skip ? memory_manager.MappingEpoch() : ~u64{0};
     if (buffer.enabled == is_enabled && buffer.address == gpu_addr && buffer.size == size) {
         if (can_skip && const_buffer_bind_tokens[stage_index][slot] == token) {
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CbBindSkips, 1);
             return;
         }
     } else {
@@ -1602,10 +1603,13 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CbWriteImpl(GPUVAddr address, const u32* 
     const size_t copy_size = amount * sizeof(u32);
     VideoCommon::Nx2UniformCensus::Add(VideoCommon::Nx2UniformCensus::CbWrites, 1);
     VideoCommon::Nx2UniformCensus::Add(VideoCommon::Nx2UniformCensus::CbWriteBytes, copy_size);
-    if (fast_cb && !stage_capture && memory_manager.UsesNativeTiling() &&
-        TryFastCbWrite(address, start_base, amount)) {
-        regs.const_buffer.offset += static_cast<u32>(copy_size);
-        return;
+    if (fast_cb && !stage_capture && memory_manager.UsesNativeTiling()) {
+        if (TryFastCbWrite(address, start_base, amount)) {
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FastCbWrites, 1);
+            regs.const_buffer.offset += static_cast<u32>(copy_size);
+            return;
+        }
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FastCbDeclined, 1);
     }
     bool skip_write = false;
     if (LightTrackingEnabled()) {

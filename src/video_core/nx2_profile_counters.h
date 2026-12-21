@@ -224,6 +224,17 @@ enum class Counter : u32 {
     InactiveTargetsSkipped,
     ReadPageBackupHits,
     CleanBufferLockSkips,
+    FastCbWrites,          ///< CB writes through the bound CB cache (TryFastCbWrite)
+    FastCbDeclined,        ///< Eligible CB writes it left to the general path
+    CbBindSkips,           ///< CB binds skipped by their token
+    CbBufferLocks,         ///< CB-only invalidations that took the buffer cache lock
+    CbBufferLockSkips,     ///< CB-only invalidations that did not need it
+    WrittenMemoHits,
+    WrittenMemoMisses,     ///< Written buffers marked in full, memoizable or not
+    UniformKept,           ///< Streamed uniform binds kept without reading guest memory
+    UniformReused,         ///< ... whose bytes matched an earlier slice
+    UniformStreamed,       ///< ... copied into a new slice
+    UniformBackoffStreams, ///< ... copied without a comparison during the adaptive backoff
     Count,
 };
 

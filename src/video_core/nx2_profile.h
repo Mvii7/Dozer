@@ -962,6 +962,25 @@ inline void Report(const char* thread_name = "GPU thread") {
     if (counter(Counter::DirectCbWords) > 0) {
         line += fmt::format(" | direct CB run words {:.0f}/s", counter(Counter::DirectCbWords));
     }
+    if (any(Counter::FastCbWrites, Counter::FastCbDeclined)) {
+        line += fmt::format(" | CB writes fast {:.0f}/s, declined {:.0f}/s, binds skipped {:.0f}/s, "
+                            "invalidations without buffer lock {:.0f}/s, with {:.0f}/s",
+                            counter(Counter::FastCbWrites), counter(Counter::FastCbDeclined),
+                            counter(Counter::CbBindSkips), counter(Counter::CbBufferLockSkips),
+                            counter(Counter::CbBufferLocks));
+    }
+    if (any(Counter::WrittenMemoHits, Counter::WrittenMemoMisses)) {
+        line += fmt::format(" | written memo hits {:.0f}/s, misses {:.0f}/s",
+                            counter(Counter::WrittenMemoHits),
+                            counter(Counter::WrittenMemoMisses));
+    }
+    if (any(Counter::UniformKept, Counter::UniformBackoffStreams)) {
+        line += fmt::format(" | uniform binds kept {:.0f}/s, reused {:.0f}/s, streamed {:.0f}/s, "
+                            "backoff {:.0f}/s",
+                            counter(Counter::UniformKept), counter(Counter::UniformReused),
+                            counter(Counter::UniformStreamed),
+                            counter(Counter::UniformBackoffStreams));
+    }
     if (counter(Counter::FastMethods) > 0) {
         line += fmt::format(" | direct 3D methods {:.0f}", counter(Counter::FastMethods));
     }

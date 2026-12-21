@@ -655,6 +655,7 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, D
             std::memcpy(ref.mapped_span.data(), bytes, size);
             --su.direct;
             su.serial = 0;
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformBackoffStreams, 1);
             return false;
         }
     }
@@ -670,6 +671,7 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, D
         guest_descriptor_queue.AddBuffer(found->buffer, found->buffer_address, found->offset, size);
         // A larger slice or one from another address may have supplied this binding.
         NoteStageUniform(stage, index, *found, device_addr, size, sync_serial, writes, cb_writes);
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformReused, 1);
         return true;
     }
 
@@ -694,6 +696,7 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, D
     slice.size = size;
     slice.serial = ++uniform_serial;
     NoteStageUniform(stage, index, slice, device_addr, size, sync_serial, writes, cb_writes);
+    VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformStreamed, 1);
     if (has_slot) {
         StageUniform& su = stage_uniforms[stage][index];
         if (++su.misses >= 3) {

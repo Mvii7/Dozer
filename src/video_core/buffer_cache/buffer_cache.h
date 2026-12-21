@@ -2574,6 +2574,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                         if (keep_mode != 2) {
                             runtime.BindKeptUniform(stage, index, *kept, size, writes, cb_writes);
                             ++uniform_keeps;
+                            Nx2Profile::Add(Nx2Profile::Counter::UniformKept, 1);
                             return;
                         }
                         const std::span<u8> bytes = runtime.UniformReuseScratch(size);
@@ -3597,6 +3598,7 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
         memo_entry = &written_memo[slot];
         if (memo_entry->Covers(memory_tracker, device_addr, end, written_state_epoch, recent_set,
                                written_flush_epoch)) {
+            Nx2Profile::Add(Nx2Profile::Counter::WrittenMemoHits, 1);
             if (SoftwareReadTrapsActive()) {
                 ArmReadTraps(device_addr, size, "WrittenMemo");
             }
@@ -3604,6 +3606,7 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
             return;
         }
     }
+    Nx2Profile::Add(Nx2Profile::Counter::WrittenMemoMisses, 1);
     memory_tracker.MarkRegionAsGpuModified(device_addr, size);
     gpu_modified_ranges.Add(device_addr, size);
     if (!read_downloads.empty()) [[unlikely]] {

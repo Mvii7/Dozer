@@ -3158,10 +3158,12 @@ void RasterizerVulkan::InvalidateConstantBufferData(
         }
     }
     if (reaches_buffers) {
+        Profile::Add(Profile::Counter::CbBufferLocks, 1);
         CheckBufferLockOffB("RasterizerVulkan::InvalidateConstantBufferData");
         std::scoped_lock lock{buffer_cache.mutex};
         buffer_cache.WriteMemoryRanges(sequences);
     } else {
+        Profile::Add(Profile::Counter::CbBufferLockSkips, 1);
         buffer_cache.NoteCbUniformData(sequences);
     }
     for (const auto& [addr, size] : sequences) {
