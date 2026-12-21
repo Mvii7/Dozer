@@ -17,10 +17,20 @@ namespace Vulkan {
 
 /// EDEN_NX2_PIPELINE_BUILD_TRACE=<file>: a flushed line before and after each driver build of a
 /// guest pipeline, so a BEGIN without an END names shaders the driver was building when it died.
+/// EDEN_NX2_PIPELINE_BUILD_SERIAL=1: these builds run one at a time, so only one can be unfinished.
 class PipelineBuildTrace {
 public:
     explicit PipelineBuildTrace(const char* kind_, u64 hash_, std::span<const u64> stages_ = {})
-        : kind{kind_}, hash{hash_}, stages{stages_}, begin{std::chrono::steady_clock::now()} {
+        : kind{kind_}, hash{hash_}, stages{stages_} {
+        static const bool serial = [] {
+            const char* const value = std::getenv("EDEN_NX2_PIPELINE_BUILD_SERIAL");
+            return value != nullptr && value[0] == '1';
+        }();
+        if (serial) {
+            static std::mutex build_mutex;
+            serial_lock = std::unique_lock{build_mutex};
+        }
+        begin = std::chrono::steady_clock::now();
         Write("BEGIN");
     }
 
@@ -61,6 +71,7 @@ private:
     u64 hash;
     std::span<const u64> stages;
     std::chrono::steady_clock::time_point begin;
+    std::unique_lock<std::mutex> serial_lock;
 };
 
 } // namespace Vulkan
