@@ -5,6 +5,7 @@
 
 #include "common/nx2_reactive.h"
 #include "common/settings.h"
+#include "video_core/nx2.h"
 
 namespace VideoCommon::Nx2Reactive {
 
@@ -18,9 +19,17 @@ namespace VideoCommon::Nx2Reactive {
 }
 
 [[nodiscard]] inline bool PitchForcedSwitch() noexcept {
-    static const bool enabled =
-        Common::Nx2Reactive::ParseFlag(Common::Nx2Reactive::GetEnv("EDEN_NX2_RX_PITCH_FORCED"));
-    return enabled;
+    static const int env_override = [] {
+        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_RX_PITCH_FORCED");
+        if (value == nullptr || value[0] == '\0') {
+            return -1;
+        }
+        return Common::Nx2Reactive::ParseFlag(value) ? 1 : 0;
+    }();
+    if (env_override >= 0) {
+        return env_override != 0;
+    }
+    return Tegra::g_nx2_ampere.load(std::memory_order_relaxed);
 }
 
 /// Whether a pitch linear image is made forced_flushed (ImageInfo's constructors).
