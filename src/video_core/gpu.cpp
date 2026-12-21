@@ -514,7 +514,9 @@ struct GPU::Impl {
         // =0: the GPU thread does, in a second request).
         namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
         std::optional<VideoCore::ReadPoint> read_point;
-        if (raster_area.in_flight) {
+        // Ordered, the read still runs behind the queued work and flushes the page's queries: the
+        // download on its way brings neither, and the page's trap is gone.
+        if (raster_area.in_flight && !OrderedReads()) {
             read_point = raster_area.read_point;
         } else {
             RunReadFlush([this, &raster_area, area_size, &read_point]() {

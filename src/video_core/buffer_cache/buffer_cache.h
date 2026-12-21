@@ -374,7 +374,12 @@ void BufferCache<P>::DownloadMemory(DAddr device_addr, u64 size) {
         NoteDeferredRead(device_addr, size);
     }
     ForEachBufferInRange(device_addr, size, [&](BufferId, Buffer& buffer) {
-        DownloadBufferMemory(buffer, device_addr, size);
+        // Only this buffer's part: the rest would be copied from outside of it.
+        const DAddr begin = (std::max)(device_addr, buffer.CpuAddr());
+        const DAddr end = (std::min)(device_addr + size, buffer.CpuAddr() + buffer.SizeBytes());
+        if (begin < end) {
+            DownloadBufferMemory(buffer, begin, end - begin);
+        }
     });
 }
 
@@ -1152,6 +1157,9 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     for (const auto& pair : tmp_intervals) {
         gpu_modified_ranges.Add(pair.first, pair.second);
         NoteReadBackWrite(pair.first, pair.second);
+        // Again, now that the bytes are marked: a read since QueueDownload took the trap and
+        // found nothing to flush.
+        RearmReadTraps(pair.first, pair.second, "DMACopy");
         if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
             Tegra::Nx2MarkGpuWritten(pair.first, pair.second);
         }
@@ -3808,6 +3816,7 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
         u64 total_size_bytes = 0;
         u64 largest_copy = 0;
         const DAddr buffer_start = buffer.cpu_addr_cached;
+        boost::container::small_vector<std::pair<DAddr, u64>, 4> gpu_kept;
         const auto add_upload = [&](DAddr start, DAddr end) {
             if (start == end) return;
             const u64 range_size = end - start;
@@ -3824,9 +3833,15 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
             gpu_modified_ranges.ForEachInRange(device_addr_out, range_size, [&](DAddr gpu_start, DAddr gpu_end) {
                 add_upload(upload_start, gpu_start);
                 upload_start = gpu_end;
+                gpu_kept.emplace_back(gpu_start, gpu_end - gpu_start);
             });
             add_upload(upload_start, device_addr_out + range_size);
         });
+        // These pages were untracked and are tracked again: their traps went with the caching, or
+        // to a read that could not download from an untracked page. After the pages are cached.
+        for (const auto& [kept_addr, kept_size] : gpu_kept) {
+            RearmReadTraps(kept_addr, kept_size, "SynchronizeBuffer");
+        }
         if (memo_set != nullptr && memory_tracker.CpuSetEpoch() == sync_epoch) {
             // ForEachUploadRange cleared the CPU and untracked bits of every page the range
             // touches (whole-page masks) and nothing could set one since.
