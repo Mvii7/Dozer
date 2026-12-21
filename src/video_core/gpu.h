@@ -259,6 +259,8 @@ public:
     /// With ordered reads: whether the GPU thread may not have run all the work queued before
     /// now. Its writes arm no read trap until it does, so an unarmed page says nothing.
     [[nodiscard]] bool ReadsMustDrain() const;
+    /// The GPU thread is about to run the rest of a suspended channel's commands.
+    void NoteResumedWork();
 
     /// EDEN_NX2_TRAP_CHECK: whether guest memory may be older than the GPU's data here, without
     /// flushing: bit 0 the buffer cache holds newer bytes of the range, bit 1 its pages hold

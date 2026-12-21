@@ -902,6 +902,10 @@ bool GPU::ReadsMustDrain() const {
     return impl->ReadsMustDrain();
 }
 
+void GPU::NoteResumedWork() {
+    impl->gpu_thread.NoteResumedWork();
+}
+
 VideoCore::RasterizerDownloadArea GPU::OnCPURead(PAddr addr, u64 size) {
     return impl->OnCPURead(addr, size);
 }

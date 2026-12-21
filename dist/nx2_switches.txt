@@ -628,8 +628,8 @@
 #EDEN_NX2_RX_MASKED_TARGETS=1
 # Diagnostics (they defeat reactive flushing; for tests only):
 # REACTIVE_STATS=1: counters and one "nx2 reactive:" log line about every 10 s.
-# "stale pitch skipped" counts extra pitch-linear writebacks suppressed after CPU changes
-# or image retirement/remapping. The parenthesized count is the retired/remapped subset.
+# "stale images skipped" counts image writebacks suppressed after CPU changes or (pitch-linear
+# images) retirement/remapping. The parenthesized count is the retired/remapped subset.
 # "under pending cpu writes": image writebacks dropped for a CPU write not yet applied.
 #EDEN_NX2_REACTIVE_STATS=1
 # RX_NO_COPYBACK=1: CPU reads note no buffer page (nothing copied back at fences).

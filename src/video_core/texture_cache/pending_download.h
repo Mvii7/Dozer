@@ -19,9 +19,14 @@ struct PendingImageDownload {
     Common::SlotId object_id;
     u32 cpu_write_generation = 0;
     std::shared_ptr<Image> retired_image{};
+    u32 whole_upload_generation = 0;
 
-    // A retained image keeps the GPU resource alive, but no longer tracks guest writes.
-    [[nodiscard]] bool IsStalePitchDownload(const Image& image) const noexcept {
+    // A retained image keeps the GPU resource alive, but no longer tracks guest writes. Other
+    // layouts can be refreshed in part: only a whole upload supersedes their downloads.
+    [[nodiscard]] bool IsStaleDownload(const Image& image) const noexcept {
+        if (whole_upload_generation != image.whole_upload_generation) {
+            return true;
+        }
         return image.info.type == ImageType::Linear &&
                (retired_image || True(image.flags & ImageFlagBits::Remapped) ||
                 cpu_write_generation != image.cpu_write_generation);

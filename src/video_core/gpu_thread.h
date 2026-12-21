@@ -106,7 +106,8 @@ struct SynchState final {
     CommandQueue queue;
     u64 last_fence{};
     std::atomic<u64> signaled_fence{};
-    /// Moves with each command pushed other than ticks and reads: work that may write guest memory.
+    /// Moves with each command pushed other than ticks and reads, and with each suspended channel
+    /// resumed: work that may write guest memory.
     std::atomic<u64> work_pushed{};
     std::condition_variable_any cv;
 };
@@ -153,6 +154,12 @@ public:
     /// Whether work was queued that no RunOrdered has waited for yet.
     [[nodiscard]] bool MayHaveUndrainedWork() const {
         return work_drained.load(std::memory_order_acquire) < WorkPushed();
+    }
+
+    /// Counts a suspended channel about to go on as work queued now: a RunOrdered before it did
+    /// not wait for the rest of its commands. On the GPU thread, before they run.
+    void NoteResumedWork() {
+        state.work_pushed.fetch_add(1, std::memory_order_acq_rel);
     }
 
     [[nodiscard]] u64 WorkPushed() const {

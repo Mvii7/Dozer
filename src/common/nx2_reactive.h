@@ -98,8 +98,8 @@ enum class Counter : u32 {
     TextureLockUs,          ///< GetFlushArea's wait for TextureCache::mutex
     RtDownloadsForced,      ///< BindRenderTarget queued a download: pitch linear from the start
     RtDownloadBytesForced,  ///< Their unswizzled bytes
-    StalePitchDownloads,    ///< Pitch downloads superseded by CPU writes
-    DetachedPitchDownloads, ///< Retired or remapped pitch downloads
+    StaleDownloads,         ///< Image downloads superseded by CPU writes
+    DetachedDownloads,      ///< Downloads of retired or remapped images
     PendingWriteDownloads,  ///< Image downloads dropped for a collected CPU write
     RtDownloadsLatched,     ///< BindRenderTarget queued a download: latched by a CPU read
     RtDownloadBytesLatched, ///< Their unswizzled bytes
@@ -315,7 +315,7 @@ struct Window {
                        "barriers {} (light {}); fastmem read fallbacks {}, read faults kept {}; traps "
                        "disarmed at copy back {}; copy back waits {} ({} us, {} missed); coalesce limit {} ({} "
                        "reads of held back copies); copy back pops by part: read downloads {} us, "
-                       "{} copies {} us, disarm {} us ({} runs); stale pitch skipped {} "
+                       "{} copies {} us, disarm {} us ({} runs); stale images skipped {} "
                        "(retired or remapped {}), under pending cpu writes {}",
                        w.Get(C::Fences), w.Get(C::FencesSkipped), w.Get(C::FencesReal),
                        w.Get(C::FencesBufferCommit), w.Get(C::FencesTextureCommit),
@@ -333,9 +333,9 @@ struct Window {
                        w.Get(C::CopyBackWaitMisses), w.Get(Gauge::CoalesceLimit),
                        w.Get(C::CoalesceDeferredReads), us(C::PopReadDownloadsNs),
                        w.Get(C::PopCopies), us(C::PopWriteNs), us(C::PopDisarmNs),
-                       w.Get(C::PopDisarmRuns), w.Get(C::StalePitchDownloads) +
-                                                   w.Get(C::DetachedPitchDownloads),
-                       w.Get(C::DetachedPitchDownloads), w.Get(C::PendingWriteDownloads));
+                       w.Get(C::PopDisarmRuns), w.Get(C::StaleDownloads) +
+                                                   w.Get(C::DetachedDownloads),
+                       w.Get(C::DetachedDownloads), w.Get(C::PendingWriteDownloads));
 }
 
 [[nodiscard]] inline std::string FormatWindow(const Window& w) {

@@ -121,6 +121,8 @@ struct ImageBase {
     ImageFlagBits flags = ImageFlagBits::CpuModified;
     // Survives clearing CpuModified while older downloads are still in flight.
     u32 cpu_write_generation = 0;
+    /// As cpu_write_generation, but only where guest data replaced the whole image.
+    u32 whole_upload_generation = 0;
 
     GPUVAddr gpu_addr = 0;
     VAddr cpu_addr = 0;

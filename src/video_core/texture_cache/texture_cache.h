@@ -349,7 +349,9 @@ void TextureCache<P>::RunGarbageCollector() {
             const auto copies = FullDownloadCopies(image.info);
             image.DownloadMemory(map, copies);
             runtime.Finish();
-            LandDownload(image, copies, map.mapped_span);
+            if (!LandDownload(image, copies, map.mapped_span)) {
+                return false; // kept until the guest's write is applied
+            }
             ++gc_download_deletes;
         }
         if (True(image.flags & ImageFlagBits::Tracked)) {
@@ -1353,12 +1355,19 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
         const auto copies = FullDownloadCopies(image.info);
         image.DownloadMemory(map, copies);
         runtime.Finish();
-        LandDownload(image, copies, map.mapped_span);
+        if (!LandDownload(image, copies, map.mapped_span)) {
+            // Guest memory still lacks the GPU's data: as if CpuModified had been set already.
+            image.flags |= ImageFlagBits::GpuModified;
+            if (Nx2Stages::GpuPages().Live() && !image.nx2_pages_set) [[unlikely]] {
+                Nx2MarkImagePages(image,
+                                  [&](auto&& func) { ForEachSparseSegment(image, func); });
+            }
+        }
     }
 }
 
 template <class P>
-void TextureCache<P>::LandDownload(ImageBase& image, std::span<const BufferImageCopy> copies,
+bool TextureCache<P>::LandDownload(ImageBase& image, std::span<const BufferImageCopy> copies,
                                    std::span<const u8> memory) {
     boost::container::small_vector<std::pair<DAddr, DAddr>, 4> ranges;
     if (True(image.flags & ImageFlagBits::Sparse)) {
@@ -1395,9 +1404,10 @@ void TextureCache<P>::LandDownload(ImageBase& image, std::span<const BufferImage
         if (Common::Nx2Reactive::StatsEnabled()) {
             Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::PendingWriteDownloads, 1);
         }
-        return;
+        return false;
     }
     SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, memory, swizzle_data_buffer);
+    return true;
 }
 
 template <class P>
@@ -1745,6 +1755,7 @@ void TextureCache<P>::CommitAsyncFlushes() {
             if (download_info.is_swizzle) {
                 const Image& image = download_info.GetImage(slot_images);
                 download_info.cpu_write_generation = image.cpu_write_generation;
+                download_info.whole_upload_generation = image.whole_upload_generation;
                 total_size_bytes += Common::AlignUp(image.unswizzled_size_bytes, 64);
                 any_none_dma = true;
                 download_info.async_buffer_id = last_async_buffer_id;
@@ -1810,13 +1821,13 @@ void TextureCache<P>::PopAsyncFlushes() {
                 if (True(image.flags & ImageFlagBits::CpuModified)) {
                     continue;
                 }
-                if (download_info.IsStalePitchDownload(image)) {
+                if (download_info.IsStaleDownload(image)) {
                     if (Common::Nx2Reactive::StatsEnabled()) {
                         using Counter = Common::Nx2Reactive::Counter;
                         const bool detached = download_info.retired_image ||
                                               True(image.flags & ImageFlagBits::Remapped);
-                        Common::Nx2Reactive::Add(detached ? Counter::DetachedPitchDownloads
-                                                          : Counter::StalePitchDownloads, 1);
+                        Common::Nx2Reactive::Add(detached ? Counter::DetachedDownloads
+                                                          : Counter::StaleDownloads, 1);
                     }
                     continue;
                 }
@@ -2166,6 +2177,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         RestorePartialPages(image);
         if (uploaded) {
             image.flags &= ~ImageFlagBits::CpuModified;
+            RearmAfterPartialRefresh(image);
             return;
         }
         if (True(image.flags & ImageFlagBits::Tracked)) {
@@ -2186,9 +2198,11 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     }
     if (!image.dirty_layers.empty() && UploadWrittenLayers(image)) {
         runtime.InsertUploadMemoryBarrier();
+        RearmAfterPartialRefresh(image);
         return;
     }
     image.dirty_layers.clear();
+    ++image.whole_upload_generation;
 
     if (True(image.flags & ImageFlagBits::Unbacked)) {
         // Nothing to upload into (and staging it could take tens of GB).
@@ -4463,6 +4477,7 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
         RestorePartialPages(image);
         if (True(image.flags & ImageFlagBits::CpuModified)) {
             ++image.cpu_write_generation;
+            ++image.whole_upload_generation;
         }
         image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GpuModified);
         if (!is_modification && image.nx2_pages_set && Nx2Stages::GpuPages().Live())

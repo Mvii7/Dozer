@@ -310,8 +310,12 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         }
         {
             // Against SemiFlushQueryDirty: once written here, a read must not write it again over
-            // what the guest stored since.
+            // what the guest stored since. Against InvalidateRegion: no write once invalidated.
             std::scoped_lock lock(cache_mutex);
+            if (True(query_base->flags & QueryFlagBits::IsInvalidated)) {
+                impl->pending_unregister.push_back(query_location);
+                return;
+            }
             if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
                 u64 timestamp = impl->gpu.GetTicks();
                 std::memcpy(pointer_timestamp, &timestamp, sizeof(timestamp));
