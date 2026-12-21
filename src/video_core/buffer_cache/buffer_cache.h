@@ -238,9 +238,11 @@ void BufferCache<P>::MarkCpuWritten(DAddr device_addr, u64 size, bool engine_wri
         // Untracked pages stop being cached, which drops their read traps (Memory's
         // RasterizerMarkRegionCached): the next GPU write must arm them again.
         if (!read_trapped_ranges.Empty()) {
+            CheckTrapSetLock("MarkCpuWritten");
             const DAddr begin = Common::AlignDown(device_addr, DEVICE_PAGESIZE);
-            RemoveReadTraps(begin, Common::AlignUp(device_addr + size, DEVICE_PAGESIZE) - begin,
-                            "MarkCpuWritten");
+            read_trapped_ranges.Subtract(
+                begin, Common::AlignUp(device_addr + size, DEVICE_PAGESIZE) - begin);
+            ++written_state_epoch;
         }
     }
 }
@@ -340,6 +342,7 @@ void BufferCache<P>::DeferCopyBacks() {
         uncommitted_gpu_modified_ranges.ForEach(
             [&held](DAddr start, DAddr end) { held.Add(start, end - start); });
         uncommitted_gpu_modified_ranges.Clear();
+        ++written_flush_epoch;
         return;
     }
     AccumulateFlushes();
@@ -1132,19 +1135,10 @@ void BufferCache<P>::ClearDownload(DAddr device_addr, u64 size) {
         read_download_ranges.Subtract(device_addr, size);
     }
     NoteGuestChange(device_addr, size);
-    bool removed = false;
-    const auto remove = [&](SummarizedRangeSet<false>& ranges) {
-        if (ranges.Intersects(device_addr, size)) {
-            ranges.Subtract(device_addr, size);
-            removed = true;
-        }
-    };
-    remove(uncommitted_gpu_modified_ranges);
+    uncommitted_gpu_modified_ranges.Subtract(device_addr, size);
+    ++written_flush_epoch;
     for (auto& interval_set : committed_gpu_modified_ranges) {
-        remove(interval_set);
-    }
-    if (removed) {
-        ++written_flush_epoch;
+        interval_set.Subtract(device_addr, size);
     }
 }
 
@@ -1641,6 +1635,7 @@ void BufferCache<P>::AccumulateFlushes() {
         return;
     }
     committed_gpu_modified_ranges.emplace_back(std::move(uncommitted_gpu_modified_ranges));
+    ++written_flush_epoch;
 }
 
 template <class P>
@@ -1712,7 +1707,6 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
         });
     }
     committed_gpu_modified_ranges.clear();
-    ++written_flush_epoch;
     if (downloads.empty()) {
         async_buffers.emplace_back(std::optional<Async_Buffer>{});
         return;
@@ -3613,20 +3607,6 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
         }
     }
     Nx2Profile::Add(Nx2Profile::Counter::WrittenMemoMisses, 1);
-    if (Nx2Profile::Enabled()) {
-        using Nx2Profile::Counter;
-        Counter reason = Counter::WrittenMemoMissCpu;
-        if (memo_entry == nullptr) {
-            reason = Counter::WrittenMemoMissExcluded;
-        } else if (device_addr < memo_entry->begin || end > memo_entry->end) {
-            reason = Counter::WrittenMemoMissRange;
-        } else if (memo_entry->state_epoch != written_state_epoch) {
-            reason = Counter::WrittenMemoMissState;
-        } else if (memo_entry->has_cpu_read && memo_entry->flush_epoch != written_flush_epoch) {
-            reason = Counter::WrittenMemoMissFlush;
-        }
-        Nx2Profile::Add(reason, 1);
-    }
     memory_tracker.MarkRegionAsGpuModified(device_addr, size);
     gpu_modified_ranges.Add(device_addr, size);
     if (!read_downloads.empty()) [[unlikely]] {
@@ -4144,10 +4124,8 @@ template <class P>
 void BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                                 std::span<const u8> inlined_buffer) {
     ClearDownload(dest_address, copy_size);
-    if (IsRegionGpuModified(dest_address, copy_size)) {
-        gpu_modified_ranges.Subtract(dest_address, copy_size);
-        ++written_state_epoch;
-    }
+    gpu_modified_ranges.Subtract(dest_address, copy_size);
+    ++written_state_epoch;
 
     BufferId buffer_id = FindBuffer(dest_address, static_cast<u32>(copy_size), false);
     auto& buffer = slot_buffers[buffer_id];
@@ -4199,10 +4177,8 @@ bool BufferCache<P>::InlineMemoryBatched(DAddr dest_address, size_t copy_size,
     }
     Nx2UniformCensus::Add(Nx2UniformCensus::InlineGpuWritten, 1);
     ClearDownload(dest_address, copy_size);
-    if (IsRegionGpuModified(dest_address, copy_size)) {
-        gpu_modified_ranges.Subtract(dest_address, copy_size);
-        ++written_state_epoch;
-    }
+    gpu_modified_ranges.Subtract(dest_address, copy_size);
+    ++written_state_epoch;
 
     // FindBuffer's own test for a buffer holding the range (it makes one otherwise).
     const BufferId held = page_table[dest_address >> CACHING_PAGEBITS];

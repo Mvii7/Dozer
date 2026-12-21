@@ -698,8 +698,10 @@ public:
     /// arms them again, so a read after it flushes instead of finding data the fences have not
     /// copied back yet. EDEN_NX2_TRAP_REARM=0: they stay unarmed after their first read.
     void ForgetReadTraps(DAddr device_addr, u64 size) {
+        CheckTrapSetLock("ForgetReadTraps");
         if (Nx2Reactive::TrapRearm()) {
-            RemoveReadTraps(device_addr, size, "ForgetReadTraps");
+            read_trapped_ranges.Subtract(device_addr, size);
+            ++written_state_epoch;
         }
     }
 
@@ -1301,10 +1303,7 @@ private:
 
     static constexpr size_t WRITTEN_MEMO_SIZE = 128;
     std::array<WrittenMemoEntry, WRITTEN_MEMO_SIZE> written_memo{};
-    /// Advances when a written range may have left gpu_modified_ranges or lost its read traps.
     u64 written_state_epoch = 1;
-    /// Advances when a written range may no longer be in what the next commit copies back
-    /// (uncommitted_gpu_modified_ranges and committed_gpu_modified_ranges).
     u64 written_flush_epoch = 1;
 
     [[nodiscard]] bool SkipEarlyCopyBack() const {
@@ -1360,15 +1359,6 @@ private:
         }
         read_trapped_ranges.Add(begin, end - begin);
         device_memory.ArmReadTraps(begin, end - begin);
-    }
-
-    /// Takes [addr, addr + size) out of read_trapped_ranges: the next GPU write there arms again.
-    void RemoveReadTraps(DAddr addr, u64 size, const char* from) {
-        CheckTrapSetLock(from);
-        if (read_trapped_ranges.Intersects(addr, size)) {
-            read_trapped_ranges.Subtract(addr, size);
-            ++written_state_epoch;
-        }
     }
 
     /// EDEN_NX2_TRAP_SET_CHECK=1 (diagnostic): "Trap set check" lines name changes to
