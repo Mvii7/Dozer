@@ -141,8 +141,6 @@ Module::Module(Core::System& system)
     Tegra::g_nx2_ampere = false;
     Tegra::g_nx2_program_id = 0;
     Core::g_nx2_present_count = 0;
-    Core::g_nx2_dk_dyn_applied = false;
-    Core::g_nx2_mkw_dyn_applied = false;
     ++Core::g_nx2_session;
     nx2_stub_builder = [this, &system](DeviceFD fd, const std::string& name) {
         auto device = std::make_shared<Devices::nx2_stub_device>(system, name);
