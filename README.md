@@ -66,12 +66,15 @@ added later.
 
 ## Quick start
 
-Dozer is for Windows 10 or 11 (64-bit) with a Vulkan GPU (only NVIDIA was tried). You need your
-own **keys, firmware and game dumps**; Dozer provides none.
+Releases (https://github.com/Mvii7/Dozer/releases) include **Windows** (10 or 11, 64-bit; the
+main build), **Linux** (x86-64 AppImage) and **macOS** (arm64, experimental: it has never been
+run). You need a GPU with a current Vulkan driver (only NVIDIA was tried) and your own **keys,
+firmware and game dumps**; Dozer provides none. The steps below are for Windows; the guide and the
+launchers (`start-*.bat`) are Windows-only.
 
-1. Download the latest release from https://github.com/Mvii7/Dozer/releases and unzip it into a
-   new, empty folder. If it has no `user` folder, make an empty one next to `dozer.exe` (portable
-   mode). The build is not signed, so SmartScreen may warn.
+1. Download the latest release and unzip it into a new, empty folder. If it has no `user` folder,
+   make an empty one next to `dozer.exe` (portable mode). The build is not signed, so SmartScreen
+   may warn. On Linux, make the AppImage executable and run it.
 2. Run **`dozer.exe`**, install your keys and firmware, add your game folder ("Add New Game
    Directory") and start a game.
 3. Settings are in **Emulation > Configure... > Tuning**. The performance settings (**Default**)

@@ -81,7 +81,7 @@ Dozer runs on its own: unzip it into a new, empty folder (see "Install"). It shi
 
 ## What you need
 
-- Windows 10 or 11, 64-bit.
+- Windows 10 or 11, 64-bit (this guide is written for it). Releases also have a Linux x86-64 AppImage and an experimental macOS arm64 build (never run); the launchers are Windows-only.
 - Your own **keys, firmware and game dumps**. Dozer provides none of these and never will; only
   use what you legally own.
 - Nothing else to install: the zip carries the Qt 6.8.3 DLLs and plugins `dozer.exe` needs and
