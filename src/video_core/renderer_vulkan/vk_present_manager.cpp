@@ -4,6 +4,8 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdint>
+
 #include "common/display_hdr.h"
 #include "common/settings.h"
 #include "common/thread.h"
@@ -575,6 +577,18 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
 
     const VkImage image{swapchain.CurrentImage()};
     const VkExtent2D extent = swapchain.GetExtent();
+    const u64 present_index = ++present_count;
+    if (present_index <= 3) {
+        LOG_INFO(Render_Vulkan,
+                 "Present #{}: frame={}x{} swapchain={}x{} img_idx={} fmt={} cs={} mode={} "
+                 "hwnd={:#x}",
+                 present_index, frame->width, frame->height, extent.width, extent.height,
+                 swapchain.GetImageIndex(), static_cast<int>(frame->format),
+                 static_cast<int>(frame->color_space),
+                 transfer_mode == TransferMode::Blit ? "blit" : "copy",
+                 static_cast<u64>(
+                     reinterpret_cast<uintptr_t>(render_window.GetWindowInfo().render_surface)));
+    }
     const std::array pre_barriers{
         VkImageMemoryBarrier{
             .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
@@ -713,8 +727,29 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
         }
     }
 
+    if (present_index == 1) {
+        std::scoped_lock wait_lock{scheduler.submit_mutex};
+        const VkResult wait_res = device.GetLogical().WaitIdle();
+        LOG_INFO(Render_Vulkan, "Present #1 pre-present WaitIdle -> {}",
+                 static_cast<int>(wait_res));
+        if (wait_res == VK_ERROR_DEVICE_LOST) {
+            device.ReportLoss("PresentManager::PrePresentWaitIdle");
+            vk::Check(wait_res);
+        }
+    }
+
     // Present
     swapchain.Present(render_semaphore, frame->latency_id);
+    if (present_index == 1) {
+        std::scoped_lock wait_lock{scheduler.submit_mutex};
+        const VkResult wait_res = device.GetLogical().WaitIdle();
+        LOG_INFO(Render_Vulkan, "Present #1 post-present WaitIdle -> {}",
+                 static_cast<int>(wait_res));
+        if (wait_res == VK_ERROR_DEVICE_LOST) {
+            device.ReportLoss("PresentManager::PostPresentWaitIdle");
+            vk::Check(wait_res);
+        }
+    }
     Core::g_output_frames.fetch_add(1, std::memory_order_relaxed);
 }
 

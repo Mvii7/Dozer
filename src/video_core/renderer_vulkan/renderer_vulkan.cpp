@@ -161,14 +161,12 @@ try
     : RendererBase(emu_window, std::move(context_))
     , device_memory(device_memory_)
     , gpu(gpu_)
-    , library(OpenLibrary(context.get()))
-    , dld()
-    // Create raw Vulkan instance first
-    , instance(CreateInstance(*library,
-                            dld,
-                            VK_API_VERSION_1_1,
-                            render_window.GetWindowInfo().type,
-                            Settings::values.renderer_debug.GetValue()))
+    , shared_instance(GetOrCreateInstance(OpenLibrary(context.get()),
+                                          VK_API_VERSION_1_1,
+                                          render_window.GetWindowInfo().type,
+                                          Settings::values.renderer_debug.GetValue()))
+    , dld(shared_instance->dld)
+    , instance(shared_instance->instance)
     // Create debug messenger if debug is enabled
     , debug_messenger(Settings::values.renderer_debug ? CreateDebugUtilsCallback(instance)
                                                     : vk::DebugUtilsMessenger{})

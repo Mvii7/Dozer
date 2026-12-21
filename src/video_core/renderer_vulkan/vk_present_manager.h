@@ -138,6 +138,7 @@ private:
     VkFormat transfer_source_format{VK_FORMAT_UNDEFINED};
     TransferMode transfer_mode{TransferMode::Unsupported};
     u64 hdr_metadata_generation{}; ///< DisplayHdrMonitor generation of the metadata sent
+    u64 present_count{};
     bool storage_supported;
     bool use_present_thread;
     std::atomic<std::size_t> image_count{};
