@@ -1296,6 +1296,9 @@ private:
 
     // Async Buffers
     Common::OverlapRangeSet<DAddr> async_downloads;
+    /// Bytes of async_downloads the GPU wrote again after their newest copy was recorded: they
+    /// stay GPU-modified when it lands, or the newer data would never reach guest memory.
+    Common::RangeSet<DAddr> rewritten_downloads;
     std::deque<std::optional<Async_Buffer>> async_buffers;
     std::deque<boost::container::small_vector<BufferCopy, 16>> pending_downloads;
     std::optional<Async_Buffer> current_buffer;

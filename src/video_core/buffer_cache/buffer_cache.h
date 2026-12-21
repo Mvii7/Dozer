@@ -555,6 +555,7 @@ bool BufferCache<P>::RecordReadDownload(std::span<const std::pair<DAddr, u64>> r
             });
             // An older copy back from a fence must not land over these.
             async_downloads.DeleteAll(copy_addr, entry.copy.size);
+            rewritten_downloads.Subtract(copy_addr, entry.copy.size);
             lowest = (std::min)(lowest, copy_addr);
             highest = (std::max)(highest, copy_addr + entry.copy.size);
         }
@@ -1090,6 +1091,7 @@ bool BufferCache<P>::RecordEarlyDownloads() {
 template <class P>
 void BufferCache<P>::ClearDownload(DAddr device_addr, u64 size) {
     async_downloads.DeleteAll(device_addr, size);
+    rewritten_downloads.Subtract(device_addr, size);
     if (!read_downloads.empty()) [[unlikely]] {
         // Guest memory gets newer bytes there (a CPU write, a synchronous download, an inline
         // write), or the caller landed these first (FinishReadDownloads).
@@ -1681,6 +1683,7 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                 Nx2Profile::Add(Nx2Profile::Counter::DownloadBytesOnDmaPages, on_dma_pages);
             }
             async_downloads.Add(orig_device_addr, copy.size);
+            rewritten_downloads.Subtract(orig_device_addr, copy.size);
             buffer.MarkUsage(copy.src_offset, copy.size);
             batch_copies.push_back(copy);
             normalized_copies.push_back(second_copy);
@@ -1759,7 +1762,18 @@ bool BufferCache<P>::PopAsyncFlushesBatch(size_t count) {
                     any_written = true;
                 },
                 [&](DAddr start, DAddr end) {
-                    gpu_modified_ranges.Subtract(start, end - start);
+                    DAddr next = start;
+                    rewritten_downloads.ForEachInRange(
+                        start, end - start, [&](DAddr lower, DAddr upper) {
+                            if (lower > next) {
+                                gpu_modified_ranges.Subtract(next, lower - next);
+                            }
+                            next = (std::max)(next, upper);
+                        });
+                    if (next < end) {
+                        gpu_modified_ranges.Subtract(next, end - next);
+                    }
+                    rewritten_downloads.Subtract(start, end - start);
                     any_unmodified = true;
                 });
         }
@@ -3437,6 +3451,9 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     }
     memory_tracker.MarkRegionAsGpuModified(device_addr, size);
     gpu_modified_ranges.Add(device_addr, size);
+    async_downloads.ForEachInRange(device_addr, size, [this](DAddr start, DAddr end, s32) {
+        rewritten_downloads.Add(start, end - start);
+    });
     if (!read_downloads.empty()) [[unlikely]] {
         // The read downloads over it still land (their reads came before this write), but the
         // bytes stay GPU-modified, so a later read downloads them again.
