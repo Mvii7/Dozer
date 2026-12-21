@@ -230,6 +230,11 @@ enum class Counter : u32 {
     CbBufferLockSkips,     ///< CB-only invalidations that did not need it
     WrittenMemoHits,
     WrittenMemoMisses,     ///< Written buffers marked in full, memoizable or not
+    WrittenMemoMissState,  ///< ... written_state_epoch advanced
+    WrittenMemoMissFlush,  ///< ... written_flush_epoch advanced
+    WrittenMemoMissCpu,    ///< ... guest CPU write in its 4 MiB, or a new frame's page set
+    WrittenMemoMissRange,  ///< ... the slot held another range
+    WrittenMemoMissExcluded, ///< ... not memoizable
     UniformKept,           ///< Streamed uniform binds kept without reading guest memory
     UniformReused,         ///< ... whose bytes matched an earlier slice
     UniformStreamed,       ///< ... copied into a new slice
