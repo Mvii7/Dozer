@@ -76,14 +76,14 @@ public:
     enum class Cache : u8 { Buffer, Texture };
 
     explicit DownloadLanding(DAddr begin, DAddr end, Cache cache = Cache::Buffer) noexcept
-        : state{states[static_cast<size_t>(cache)]} {
-        state.begin.store(begin, std::memory_order_relaxed);
-        state.end.store(end, std::memory_order_relaxed);
-        state.sequence.fetch_add(1, std::memory_order_seq_cst);
+        : own{states[static_cast<size_t>(cache)]} {
+        own.begin.store(begin, std::memory_order_relaxed);
+        own.end.store(end, std::memory_order_relaxed);
+        own.sequence.fetch_add(1, std::memory_order_seq_cst);
         std::atomic_thread_fence(std::memory_order_seq_cst);
     }
     ~DownloadLanding() {
-        state.sequence.fetch_add(1, std::memory_order_release);
+        own.sequence.fetch_add(1, std::memory_order_release);
     }
     DownloadLanding(const DownloadLanding&) = delete;
     DownloadLanding& operator=(const DownloadLanding&) = delete;
@@ -134,7 +134,7 @@ private:
     static inline std::array<DownloadLandingState, 2> states;
     static inline std::atomic<bool> enabled{};
 
-    DownloadLandingState& state;
+    DownloadLandingState& own;
 };
 
 } // namespace VideoCore
