@@ -413,6 +413,10 @@ struct System::Impl {
 
         const auto file = GetGameFileFromPath(virtual_filesystem, filepath);
 
+        // Clear the previous session's flags before the NSO loader applies this game's patches.
+        g_nx2_dk_dyn_applied = false;
+        g_nx2_mkw_dyn_applied = false;
+
         // Create the application process
         Loader::ResultStatus load_result{};
         std::vector<u8> control;
