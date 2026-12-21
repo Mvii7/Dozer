@@ -22,6 +22,7 @@
 #include "common/bit_field.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/nx2_desc_secondary.h"
+#include "video_core/renderer_vulkan/pipeline_build_trace.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/pipeline_stats.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
@@ -2898,6 +2899,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
                                           info->uses_quad_shuffles || info->uses_fswzadd)};
             const bool force_warp{uses_warp && device.IsExtSubgroupSizeControlSupported() &&
                                   device.IsGuestWarpSizeSupported(VK_SHADER_STAGE_COMPUTE_BIT)};
+            const PipelineBuildTrace trace{"mesh-compute", key.Hash(), key.unique_hashes};
             return device.GetLogical().CreateComputePipeline(
                 {
                     .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -2979,6 +2981,7 @@ void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
         flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
     }
 
+    const PipelineBuildTrace trace{"graphics", key.Hash(), key.unique_hashes};
     pipeline = device.GetLogical().CreateGraphicsPipeline({
         .sType = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO,
         .pNext = nullptr,
