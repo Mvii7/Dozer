@@ -31,15 +31,30 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Mario Kart World</td>
 <td>60</td>
-<td>May dip to 50 in heavier scenes.</td>
+<td>May dip to 50 in heavier scenes. Multiplayer via rooms is working.</td>
 </tr>
 <tr>
 <td>Splatoon Raiders</td>
 <td>60</td>
-<td></td>
+<td>Multiplayer via rooms is working.</td>
 </tr>
 <tr>
 <td>Pokémon Pokopia</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Super Mario Bros. Wonder</td>
+<td>60</td>
+<td>Nintendo Switch 2 Edition</td>
+</tr>
+<tr>
+<td>Yoshi and the Mysterious Book</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Nintendo Switch Sports Resort</td>
 <td>60</td>
 <td></td>
 </tr>

@@ -93,6 +93,8 @@ and `=0` brings back the 2.0.0 code path.
   - Games: the Switch 2 Joy-Con pair style (`NpadStyleTag` bit 12) is served by the dual Joy-Con
     pad only to games that ask for it by name, and the Joy-Con mouse sensor (`hid` 3110-3113)
     is answered, driven from the sticks (stick click lifts that Joy-Con off the surface).
+- Fixed crash when stopping and starting a game in the same emulator session. Removed warning that a
+  restart is required.
 
 ## Dozer 0.2.9 (`v0.2.9`)
 
