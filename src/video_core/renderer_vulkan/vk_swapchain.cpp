@@ -182,6 +182,7 @@ Swapchain::Swapchain(
 }
 
 Swapchain::~Swapchain() {
+    Destroy();
     Common::DisplayHdrMonitor::Instance().SetPresentingHdr(false);
 }
 
@@ -213,7 +214,7 @@ bool Swapchain::Create(
         std::scoped_lock lock{scheduler.submit_mutex};
         const VkResult result = device.GetLogical().WaitIdle();
         if (result == VK_ERROR_DEVICE_LOST) {
-            device.ReportLoss();
+            device.ReportLoss("Swapchain::Create/WaitIdle");
         }
         vk::Check(result);
     }
@@ -318,6 +319,10 @@ void Swapchain::Present(VkSemaphore render_semaphore, u64 latency_id) {
         is_outdated = true;
         break;
     case VK_ERROR_SURFACE_LOST_KHR:
+        vk::Check(result);
+        break;
+    case VK_ERROR_DEVICE_LOST:
+        device.ReportLoss("Swapchain::Present");
         vk::Check(result);
         break;
     default:

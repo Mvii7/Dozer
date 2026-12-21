@@ -19,6 +19,7 @@
 #include "common/common_types.h"
 #include "common/div_ceil.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 
 namespace VideoCommon {
@@ -82,19 +83,16 @@ private:
 /// Set while the calling thread collects its page untracking instead of applying it.
 inline thread_local DeferredPageCaching* t_deferred_page_caching{};
 
-// EDEN_NX2_SYNC_SKIP (WordManager::SyncSkipMode) and EDEN_NX2_SYNC_EXACT (MayHaveCpuDirtyWords),
-// read once at startup (from the real environment only, as nx2_switches.txt is loaded later): as
-// function-local statics every query paid a thread-safe initialization check (SyncSkipMode alone
-// ~0.5% of the split back thread).
-inline const int g_nx2_sync_skip_mode = [] {
-    const char* value = std::getenv("EDEN_NX2_SYNC_SKIP");
-    return value == nullptr ? 1 : (value[0] == '0' ? 0 : (value[0] == '2' ? 2 : 1));
-}();
+// EDEN_NX2_SYNC_SKIP (WordManager::SyncSkipMode) and EDEN_NX2_SYNC_EXACT (MayHaveCpuDirtyWords).
+[[nodiscard]] inline int Nx2SyncSkipMode() noexcept {
+    static Common::Nx2Switch::Cache<s8> cache;
+    return Common::Nx2Switch::Mode012Cached(cache, "EDEN_NX2_SYNC_SKIP");
+}
 /// EDEN_NX2_SYNC_EXACT=0: MayHaveCpuDirtyWords tests whole words only, as before.
-inline const bool g_nx2_sync_exact = [] {
-    const char* value = std::getenv("EDEN_NX2_SYNC_EXACT");
-    return value == nullptr || value[0] != '0';
-}();
+[[nodiscard]] inline bool Nx2SyncExact() noexcept {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_SYNC_EXACT");
+}
 
 template <class DeviceTracker, size_t stack_words, size_t size_bytes>
 struct WordManager {
@@ -180,7 +178,7 @@ struct WordManager {
         if constexpr (num_words > 64) {
             return 0;
         } else {
-            return g_nx2_sync_skip_mode;
+            return Nx2SyncSkipMode();
         }
     }
 
@@ -235,7 +233,7 @@ struct WordManager {
         }
         const WordRange range = GetWordRange(offset, size);
         u64 candidates = cpu_dirty_words & WordRangeBits(range);
-        if (candidates == 0 || !g_nx2_sync_exact) {
+        if (candidates == 0 || !Nx2SyncExact()) {
             return candidates != 0;
         }
         const std::span<const u64> cpu_words = Span(Type::CPU);

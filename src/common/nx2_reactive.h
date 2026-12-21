@@ -14,6 +14,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 
 /// Reactive flushing (use_reactive_flushing: guest CPU reads of GPU-cached pages trap and ask the
 /// GPU for its data, GPU::OnCPURead) diagnostics and switches.
@@ -41,14 +42,7 @@ namespace Common::Nx2Reactive {
 
 /// std::getenv (dynarmic, which includes this, builds without _CRT_SECURE_NO_WARNINGS).
 [[nodiscard]] inline const char* GetEnv(const char* name) noexcept {
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996)
-#endif
-    return std::getenv(name);
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
+    return Common::Nx2Switch::GetEnv(name);
 }
 
 /// EDEN_NX2_REACTIVE_STATS
@@ -57,14 +51,20 @@ namespace Common::Nx2Reactive {
     return enabled;
 }
 
+/// Shared generation-checked reader for EDEN_NX2_READ_TRAPS=0 across memory.cpp, BufferCache,
+/// TextureCache, and Nx2AsyncReadback.
+[[nodiscard]] inline bool ReadTrapsDisabled() noexcept {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* value = GetEnv("EDEN_NX2_READ_TRAPS");
+        return value != nullptr && value[0] == '0';
+    });
+}
+
 /// Shared predicate for lock-free software read traps under reactive flushing (memory.cpp,
 /// BufferCache, TextureCache). Excludes NCE and respects EDEN_NX2_READ_TRAPS=0.
 [[nodiscard]] inline bool SoftwareReadTrapsEnabled(bool reactive_flushing, bool is_nce) noexcept {
-    static const bool disabled = [] {
-        const char* value = GetEnv("EDEN_NX2_READ_TRAPS");
-        return value != nullptr && value[0] == '0';
-    }();
-    return !disabled && reactive_flushing && !is_nce;
+    return !ReadTrapsDisabled() && reactive_flushing && !is_nce;
 }
 
 /// Per-16MiB virtual-address-bucket disarm generations (seq_cst), bumped before and after

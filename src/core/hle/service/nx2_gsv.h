@@ -1960,37 +1960,46 @@ private:
     };
 
     static const IntervalSource& PresentIntervalSource() {
-        static const IntervalSource source = [] {
-            using Source = IntervalSource;
-            Source s{};
-            if (const char* text = std::getenv("EDEN_NX2_PRESENT_INTERVAL")) {
-                s.minimum = static_cast<u32>(std::clamp(std::strtol(text, nullptr, 10), 1L, 4L));
-            }
-            if (const char* text = std::getenv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
-                char* end{};
-                const unsigned long word = std::strtoul(text, &end, 10);
-                unsigned long shift = 0;
-                unsigned long bits = 32;
-                if (*end == ':') {
-                    shift = std::strtoul(end + 1, &end, 10);
+        static std::mutex mutex;
+        static std::atomic<u32> cached_gen{0};
+        static IntervalSource source{};
+        const u32 gen = Common::Nx2Switch::Generation();
+        if (cached_gen.load(std::memory_order_acquire) != gen) {
+            std::scoped_lock lock{mutex};
+            if (cached_gen.load(std::memory_order_relaxed) != gen) {
+                IntervalSource s{};
+                if (const char* text = std::getenv("EDEN_NX2_PRESENT_INTERVAL")) {
+                    s.minimum =
+                        static_cast<u32>(std::clamp(std::strtol(text, nullptr, 10), 1L, 4L));
                 }
-                if (*end == ':') {
-                    bits = std::strtoul(end + 1, &end, 10);
+                if (const char* text = std::getenv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
+                    char* end{};
+                    const unsigned long word = std::strtoul(text, &end, 10);
+                    unsigned long shift = 0;
+                    unsigned long bits = 32;
+                    if (*end == ':') {
+                        shift = std::strtoul(end + 1, &end, 10);
+                    }
+                    if (*end == ':') {
+                        bits = std::strtoul(end + 1, &end, 10);
+                    }
+                    // Words 2-5 are the token, slot and image, 22 and 24 the fence.
+                    if (word >= 6 && word <= 25 && word != 22 && word != 24 && shift < 32 &&
+                        bits >= 1 && bits <= 32 - shift) {
+                        s.word = static_cast<u32>(word);
+                        s.shift = static_cast<u32>(shift);
+                        s.mask = bits == 32 ? ~0U : (1U << bits) - 1;
+                    }
                 }
-                // Words 2-5 are the token, slot and image, 22 and 24 the fence.
-                if (word >= 6 && word <= 25 && word != 22 && word != 24 && shift < 32 &&
-                    bits >= 1 && bits <= 32 - shift) {
-                    s.word = static_cast<u32>(word);
-                    s.shift = static_cast<u32>(shift);
-                    s.mask = bits == 32 ? ~0U : (1U << bits) - 1;
+                if (s.minimum != 1 || s.word != 0) {
+                    LOG_INFO(Service,
+                             "nx2:vi2 present interval: at least {} vblanks, word {} >> {} & {:#x}",
+                             s.minimum, s.word, s.shift, s.mask);
                 }
+                source = s;
+                cached_gen.store(gen, std::memory_order_release);
             }
-            if (s.minimum != 1 || s.word != 0) {
-                LOG_INFO(Service, "nx2:vi2 present interval: at least {} vblanks, word {} >> {} & {:#x}",
-                         s.minimum, s.word, s.shift, s.mask);
-            }
-            return s;
-        }();
+        }
         return source;
     }
 

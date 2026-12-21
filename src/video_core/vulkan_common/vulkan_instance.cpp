@@ -5,7 +5,10 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstddef>
+#include <cstdint>
 #include <future>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <vector>
@@ -167,6 +170,56 @@ vk::Instance CreateInstance(const Common::DynamicLibrary& library, vk::InstanceD
         throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
     }
     return instance;
+}
+
+std::shared_ptr<SharedInstance> GetOrCreateInstance(
+    std::shared_ptr<Common::DynamicLibrary> library, u32 required_version,
+    Core::Frontend::WindowSystemType window_type, bool enable_validation) {
+    if (!library || !library->IsOpen()) {
+        LOG_ERROR(Render_Vulkan, "Vulkan library not available");
+        throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
+    }
+#ifdef __ANDROID__
+    auto shared = std::make_shared<SharedInstance>();
+    shared->library = std::move(library);
+    shared->instance = CreateInstance(*shared->library, shared->dld, required_version, window_type,
+                                      enable_validation);
+    return shared;
+#else
+    struct Entry {
+        u32 required_version;
+        Core::Frontend::WindowSystemType window_type;
+        bool enable_validation;
+        std::shared_ptr<SharedInstance> shared;
+    };
+    struct InstanceCache {
+        std::mutex mutex;
+        std::vector<Entry> entries;
+    };
+    // Intentionally leaked so static destructors never call vkDestroyInstance during DLL teardown.
+    static auto* const cache = new InstanceCache{};
+    std::scoped_lock lock{cache->mutex};
+    for (const Entry& entry : cache->entries) {
+        if (entry.required_version == required_version && entry.window_type == window_type &&
+            entry.enable_validation == enable_validation && entry.shared &&
+            entry.shared->library == library) {
+            LOG_INFO(Render_Vulkan, "Reusing cached Vulkan instance ({:#x})",
+                     static_cast<u64>(reinterpret_cast<uintptr_t>(*entry.shared->instance)));
+            return entry.shared;
+        }
+    }
+    auto shared = std::make_shared<SharedInstance>();
+    shared->library = std::move(library);
+    shared->instance = CreateInstance(*shared->library, shared->dld, required_version, window_type,
+                                      enable_validation);
+    cache->entries.push_back(Entry{
+        .required_version = required_version,
+        .window_type = window_type,
+        .enable_validation = enable_validation,
+        .shared = shared,
+    });
+    return shared;
+#endif
 }
 
 } // namespace Vulkan

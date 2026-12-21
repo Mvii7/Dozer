@@ -41,6 +41,10 @@ public:
         return Enabled() ? Get().DumpRecent() : std::string{" (EDEN_NX2_WORK_RING=1 records it)"};
     }
 
+    void Reset() noexcept {
+        next.store(0, std::memory_order_relaxed);
+    }
+
     void Push(char kind, u64 tick, u64 a, u64 b, u32 c, u32 d, u32 e) noexcept {
         Entry& entry = entries[next.fetch_add(1, std::memory_order_relaxed) % entries.size()];
         entry = {kind, tick, a, b, c, d, e};

@@ -16,6 +16,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_sync_serial.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -74,8 +75,16 @@ namespace Peek = VideoCommon::Nx2AcquirePeek;
 // EDEN_NX2_ACQUIRE_PEEK (nx2_acquire_peek.h): =1 an acquire guest memory meets goes on without a
 // drain where Decide allows it; =2 drains as before and logs where =1 would have gone on early.
 Peek::Mode PeekMode() {
-    static const Peek::Mode mode = Peek::ParseMode(std::getenv("EDEN_NX2_ACQUIRE_PEEK"));
-    return mode;
+    static std::atomic<u32> cached_gen{0};
+    static std::atomic<u8> cached_mode{0};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        const Peek::Mode mode = Peek::ParseMode(std::getenv("EDEN_NX2_ACQUIRE_PEEK"));
+        cached_mode.store(static_cast<u8>(mode), std::memory_order_relaxed);
+        cached_gen.store(gen, std::memory_order_release);
+        return mode;
+    }
+    return static_cast<Peek::Mode>(cached_mode.load(std::memory_order_relaxed));
 }
 
 // EDEN_NX2_SEMEXEC_DEFER=1 (ProcessSemaphoreExecute): read once.
@@ -438,11 +447,8 @@ NoDrainMode NoDrain() {
 // run it yet. The word holds that release's payload once the back ran it, as a drain would have
 // left it. Donkey Kong Bananza's acquires are ~80% equal ones.
 bool NoDrainEqual() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_ACQUIRE_NODRAIN_EQUAL");
-        return value == nullptr || value[0] != '0';
-    }();
-    return enabled;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_ACQUIRE_NODRAIN_EQUAL");
 }
 
 // EDEN_NX2_ACQUIRE_SUSPEND (on unless =0): an equal acquire that needs a drain to decide and that
@@ -450,22 +456,16 @@ bool NoDrainEqual() {
 // Donkey Kong Bananza the release such an acquire waits for came from work sent after it (another
 // channel's) for ~85% of them, so the drain waited for the back for nothing.
 bool SuspendFirst() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_ACQUIRE_SUSPEND");
-        return value == nullptr || value[0] != '0';
-    }();
-    return enabled;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_ACQUIRE_SUSPEND");
 }
 
 // EDEN_NX2_ACQUIRE_SUSPEND_GEQ (on unless =0): also suspend a NotMet greater-or-equal acquire
 // without draining the back. With FrontQmd active, queued releases already satisfy intra-GPU
 // QMD waits; remaining NotMet acquires wait on another channel or the guest CPU.
 bool SuspendGequal() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_ACQUIRE_SUSPEND_GEQ");
-        return value == nullptr || value[0] != '0';
-    }();
-    return enabled;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_ACQUIRE_SUSPEND_GEQ");
 }
 
 // Whether the back writes a payload release to memory when it runs it: below High GPU accuracy,

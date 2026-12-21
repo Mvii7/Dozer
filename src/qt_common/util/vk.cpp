@@ -38,9 +38,9 @@ void PopulateRecords(std::vector<Record>& records, QWindow* window) try {
     test_window.create();
     auto wsi = QtCommon::GetWindowSystemInfo(&test_window);
 
-    vk::InstanceDispatch dld;
-    const auto library = OpenLibrary();
-    const vk::Instance instance = CreateInstance(*library, dld, VK_API_VERSION_1_1, wsi.type);
+    const auto shared_instance = GetOrCreateInstance(OpenLibrary(), VK_API_VERSION_1_1, wsi.type);
+    const vk::InstanceDispatch& dld = shared_instance->dld;
+    const vk::Instance& instance = shared_instance->instance;
     const std::vector<VkPhysicalDevice> physical_devices = instance.EnumeratePhysicalDevices();
     vk::SurfaceKHR surface = CreateSurface(instance, wsi);
 

@@ -19,6 +19,7 @@
 #include "common/common_types.h"
 #include "common/cpu_features.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/settings.h"
 #include "video_core/nx2_busy_clock.h"
 #include "video_core/nx2_mode_pace21_logic.h"
@@ -53,7 +54,8 @@ inline bool On(const char* text) {
 }
 
 inline bool Enabled() {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         if (!On(std::getenv("EDEN_NX2_MODE_PACE"))) {
             return false;
         }
@@ -95,30 +97,35 @@ inline bool Enabled() {
                                 "GPU time and may drop its resolution");
         }
         return true;
-    }();
-    return enabled;
+    });
 }
 
 /// EDEN_NX2_PACE_SPIN_US: 0-3000, default 0.
 inline u32 SpinUs() {
-    static const u32 spin = [] {
-        const char* text = std::getenv("EDEN_NX2_PACE_SPIN_US");
-        if (text == nullptr) {
-            return 0U;
-        }
-        const long value = std::strtol(text, nullptr, 10);
-        if (value < 0 || value > 3000) {
-            LOG_WARNING(HW_GPU, "EDEN_NX2_PACE_SPIN_US={} out of 0-3000: 0", text);
-            return 0U;
-        }
-        if (value > 0) {
-            LOG_INFO(HW_GPU, "vblank pacing wakes {} us early and yields to its target "
+    static std::atomic<u32> cached_gen{0};
+    static std::atomic<u32> cached_spin{0};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        u32 spin = 0;
+        if (const char* text = std::getenv("EDEN_NX2_PACE_SPIN_US")) {
+            const long value = std::strtol(text, nullptr, 10);
+            if (value < 0 || value > 3000) {
+                LOG_WARNING(HW_GPU, "EDEN_NX2_PACE_SPIN_US={} out of 0-3000: 0", text);
+            } else {
+                if (value > 0) {
+                    LOG_INFO(HW_GPU,
+                             "vblank pacing wakes {} us early and yields to its target "
                              "(EDEN_NX2_PACE_SPIN_US)",
-                     value);
+                             value);
+                }
+                spin = static_cast<u32>(value);
+            }
         }
-        return static_cast<u32>(value);
-    }();
-    return spin;
+        cached_spin.store(spin, std::memory_order_relaxed);
+        cached_gen.store(gen, std::memory_order_release);
+        return spin;
+    }
+    return cached_spin.load(std::memory_order_relaxed);
 }
 
 // EDEN_NX2_PACE_GUEST_SLEEP (multicore, on unless 0): the vblank pacing and the hold sleep
@@ -127,7 +134,8 @@ inline u32 SpinUs() {
 // That thread is AM's on emulated core 3: a host sleep held the core for the whole wait, the
 // game's threads there ran only between presents.
 inline bool GuestSleepOn() {
-    static const bool on = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* text = std::getenv("EDEN_NX2_PACE_GUEST_SLEEP");
         if (text != nullptr && !On(text)) {
             return false;
@@ -137,8 +145,7 @@ inline bool GuestSleepOn() {
             return false;
         }
         return true;
-    }();
-    return on;
+    });
 }
 
 /// EDEN_NX2_PACE_GUEST_TAIL_US: 0-5000, default 1000.
@@ -348,9 +355,11 @@ inline bool SpeedOk() {
 // EDEN_NX2_MODE_PACE=2: v2.1 (nx2_mode_pace21_logic.h), the same conditions as =1. Its settings are
 // EDEN_NX2_MODE_PACE21_<NAME>; =1 and its EDEN_NX2_MODE_PACE_<NAME> stay as they were.
 inline bool V21() {
-    static const bool v21 =
-        Enabled() && std::strtol(std::getenv("EDEN_NX2_MODE_PACE"), nullptr, 10) == 2;
-    return v21;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* text = std::getenv("EDEN_NX2_MODE_PACE");
+        return Enabled() && text != nullptr && std::strtol(text, nullptr, 10) == 2;
+    });
 }
 
 /// EDEN_NX2_MODE_PACE21_<NAME>: a value out of its range is ignored (warning).

@@ -3,12 +3,20 @@
 
 #pragma once
 
+#include <memory>
+
 #include "common/common_types.h"
 #include "common/dynamic_library.h"
 #include "core/frontend/emu_window.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
 namespace Vulkan {
+
+struct SharedInstance {
+    std::shared_ptr<Common::DynamicLibrary> library;
+    vk::InstanceDispatch dld{};
+    vk::Instance instance;
+};
 
 /**
  * Create a Vulkan instance
@@ -24,6 +32,12 @@ namespace Vulkan {
  */
 [[nodiscard]] vk::Instance CreateInstance(
     const Common::DynamicLibrary& library, vk::InstanceDispatch& dld, u32 required_version,
+    Core::Frontend::WindowSystemType window_type = Core::Frontend::WindowSystemType::Headless,
+    bool enable_validation = false);
+
+/// Returns a cached Vulkan instance matching the requested parameters (except on Android).
+[[nodiscard]] std::shared_ptr<SharedInstance> GetOrCreateInstance(
+    std::shared_ptr<Common::DynamicLibrary> library, u32 required_version,
     Core::Frontend::WindowSystemType window_type = Core::Frontend::WindowSystemType::Headless,
     bool enable_validation = false);
 

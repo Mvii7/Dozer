@@ -4,11 +4,13 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstdlib>
 #include <mutex>
 
 #include "common/common_types.h"
 #include "common/nx2_rtss_osd.h"
+#include "common/nx2_switch.h"
 #include "core/hle/service/nx2_dk_dyn_pace.h"
 
 // EDEN_NX2_OSD's speed (common/nx2_rtss_osd.h, yuzu_cmd/nx2_osd.cpp): the vi2 present thread adds
@@ -17,8 +19,16 @@
 namespace Service::Nx2OsdSpeed {
 
 inline bool Enabled() {
-    static const bool enabled = Common::Nx2RtssOsd::Enabled(std::getenv("EDEN_NX2_OSD"));
-    return enabled;
+    static std::atomic<u32> cached_gen{0};
+    static std::atomic<bool> cached_enabled{false};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        const bool enabled = Common::Nx2RtssOsd::Enabled(std::getenv("EDEN_NX2_OSD"));
+        cached_enabled.store(enabled, std::memory_order_relaxed);
+        cached_gen.store(gen, std::memory_order_release);
+        return enabled;
+    }
+    return cached_enabled.load(std::memory_order_relaxed);
 }
 
 /// The game time a present's interval `frame_us` stepped. DK-DYN applied (`dk_dyn`): the patched

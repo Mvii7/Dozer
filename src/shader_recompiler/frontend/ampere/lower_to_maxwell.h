@@ -14,6 +14,7 @@
 #include <string_view>
 #include <vector>
 #include "common/common_types.h"
+#include "common/nx2_switch.h"
 #include "shader_recompiler/frontend/ampere/instruction.h"
 #include "shader_recompiler/frontend/ampere/register_pressure.h"
 
@@ -2929,11 +2930,9 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
         }
         case 0x234: { // HSETP2 with a register B (32-39): as 0x434, B's swizzle 60-61, abs 62, neg 63.
             // EDEN_NX2_HSETP2_REG=0 rejects it as before.
-            static const bool lower_register = [] {
-                const char* const value = std::getenv("EDEN_NX2_HSETP2_REG");
-                return value == nullptr || value[0] != '0';
-            }();
-            if (!lower_register) return fail(index, "unsupported native opcode");
+            static Common::Nx2Switch::Cache<bool> lower_register_cache;
+            if (!Common::Nx2Switch::DefaultOnCached(lower_register_cache, "EDEN_NX2_HSETP2_REG"))
+                return fail(index, "unsupported native opcode");
             if (insn.Bits(40, 20) || insn.Bits(64, 5) || insn.Bits(69, 2) == 3 || insn.Bits(91, 1))
                 return fail(index, "native half comparison mode");
             const auto b = half_source(1);

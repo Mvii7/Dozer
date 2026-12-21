@@ -93,6 +93,39 @@ public:
         return registry;
     }
 
+    void Reset() {
+        std::scoped_lock report_lock{report_mutex};
+        std::scoped_lock sets_lock{sets_mutex};
+        for (auto& role_cells : cells) {
+            for (auto& cell : role_cells) {
+                cell.pipelines.store(0, std::memory_order_relaxed);
+                cell.repeat_combos.store(0, std::memory_order_relaxed);
+                cell.translations.store(0, std::memory_order_relaxed);
+                cell.new_programs.store(0, std::memory_order_relaxed);
+                cell.reused.store(0, std::memory_order_relaxed);
+                cell.reuse_rejects.store(0, std::memory_order_relaxed);
+                for (auto& v : cell.count) {
+                    v.store(0, std::memory_order_relaxed);
+                }
+                for (auto& v : cell.nanos) {
+                    v.store(0, std::memory_order_relaxed);
+                }
+            }
+        }
+        reported = {};
+        for (auto& boot_combos : combos) {
+            for (auto& s : boot_combos) {
+                s.clear();
+            }
+        }
+        for (auto& boot_programs : programs) {
+            for (auto& s : boot_programs) {
+                s.clear();
+            }
+        }
+        last_report.store(Now(), std::memory_order_relaxed);
+    }
+
     void AddTime(Role role, Kind kind, Stage stage, int64_t nanos) {
         Cell& c = CellOf(role, kind);
         c.count[static_cast<size_t>(stage)].fetch_add(1, std::memory_order_relaxed);
