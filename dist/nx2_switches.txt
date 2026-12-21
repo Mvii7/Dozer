@@ -619,8 +619,8 @@
 # (Safe).
 # The reactive stats line shows "coalesce limit N (M reads of held back copies)".
 #EDEN_NX2_RX_COALESCE=32
-# RX_PITCH_FORCED=1: with reactive flushing on, pitch linear images stay downloaded at every
-# bind (as with it off).
+# RX_PITCH_FORCED defaults to 0 for all games. Set to 1 to download pitch-linear render
+# targets on every bind even when Reactive Flushing is enabled.
 #EDEN_NX2_RX_PITCH_FORCED=1
 # RX_MASKED_TARGETS=1: a draw marks only the render targets its masks let it write.
 # KNOWN DEFECT (a texture blit ignores the mask): do not turn it on.
