@@ -339,9 +339,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             }
         };
     }
-    // Deferred results need a trap so a guest read reaches the query cache.
     if (is_fence) {
-        ArmReadTrap(cpu_addr, 2 * sizeof(u64));
         VideoCore::g_signaling_query_report_fence = true;
         impl->rasterizer.SignalFence(std::move(operation));
         VideoCore::g_signaling_query_report_fence = false;
@@ -367,7 +365,6 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             streamer->Free(new_query_id);
             return;
         }
-        ArmReadTrap(cpu_addr, 2 * sizeof(u64));
         impl->rasterizer.SyncOperation(std::move(operation));
     }
     auto [cont_addr, base] = gen_caching_indexing(cpu_addr);
@@ -382,14 +379,14 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         }
         auto& sub_container = it1.first->second;
         auto it_current = sub_container.find(base);
-        if (it_current == sub_container.end()) {
-            sub_container.insert_or_assign(base, query_location);
-            return;
+        if (it_current != sub_container.end()) {
+            auto* old_query = impl->ObtainQuery(it_current->second);
+            old_query->flags |= QueryFlagBits::IsRewritten;
         }
-        auto* old_query = impl->ObtainQuery(it_current->second);
-        old_query->flags |= QueryFlagBits::IsRewritten;
         sub_container.insert_or_assign(base, query_location);
     }
+    // Publish the query before a guest read can consume its trap.
+    ArmReadTrap(cpu_addr, 2 * sizeof(u64));
 }
 
 template <typename Traits>
