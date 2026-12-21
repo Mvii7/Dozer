@@ -293,3 +293,7 @@ TEST_CASE("S2UR reads the W scale factor", "[ampere][kirby]") {
 TEST_CASE("FSETP compares with a uniform register", "[ampere][kirby]") {
     REQUIRE(Emits(Lower({{0x00007c0b, 0x80000008, 0x0bf34000, 0x000fda00}}), "FSETP_reg"));
 }
+
+TEST_CASE("USHF.L.U32.HI shifts an immediate by a uniform register", "[ampere][kirby]") {
+    REQUIRE(Emits(Lower({{0x3f057499, 0x00000001, 0x08010e05, 0x000fe400}}), "SHL_reg"));
+}
