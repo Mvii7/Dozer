@@ -326,6 +326,8 @@ bool DmaPusher::Step() {
         // unflushed anyway).
         const bool submitted = command_resume_offset == 0 &&
                                dma_pushbuffer_subindex < command_list.submitted_offsets.size() &&
+                               command_list.submitted_offsets[dma_pushbuffer_subindex] !=
+                                   CommandList::UnsnapshottedOffset &&
                                !(use_safe && memory_manager.IsMemoryDirty(dma_state.dma_get,
                                                                           header.size * sizeof(u32))) &&
                                !(g_nx2_ampere && IsGpuWrittenRange(dma_state.dma_get,

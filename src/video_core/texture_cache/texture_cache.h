@@ -584,6 +584,17 @@ void TextureCache<P>::TickFrame() {
     sentenced_image_view.Tick();
     TickAsyncDecode();
     TickAsyncUnswizzle();
+    if (frame_tick % 600 == 0 && !uploaded_ranges.empty()) {
+        if constexpr (requires { device_memory.HintCold(DAddr{}, size_t{}); }) {
+            std::ranges::sort(uploaded_ranges);
+            uploaded_ranges.erase(std::unique(uploaded_ranges.begin(), uploaded_ranges.end()),
+                                  uploaded_ranges.end());
+            for (const auto& [address, size] : uploaded_ranges) {
+                device_memory.HintCold(address, size);
+            }
+        }
+        uploaded_ranges.clear();
+    }
 
     runtime.TickFrame();
     if (read_latch_age != 0 && frame_tick % Nx2Reactive::AgeStep(read_latch_age) == 0) [[unlikely]] {
@@ -1228,6 +1239,10 @@ typename P::Framebuffer* TextureCache<P>::GetFramebuffer() {
 template <class P>
 ImageViewId TextureCache<P>::VisitImageView(u32 index, bool compute) {
     auto& table = compute ? channel_state->compute_image_table : channel_state->graphics_image_table;
+    if (index > table.current_limit) {
+        index = Tegra::Texture::TextureHeaderIndex(index, table.current_limit,
+                                                   Settings::GetCurrentProgramID());
+    }
     if (index > table.current_limit) {
         LOG_TRACE(HW_GPU, "Invalid image view index={}", index);
         return NULL_IMAGE_VIEW_ID;
@@ -2165,6 +2180,17 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
                                        staging_start);
         UploadImageContents(image, staging);
         runtime.InsertUploadMemoryBarrier();
+    }
+    constexpr u64 ColdHintMinBytes = u64{64} << 10;
+    if (image.guest_size_bytes >= ColdHintMinBytes &&
+        False(image.flags & ImageFlagBits::GpuModified)) {
+        if (True(image.flags & ImageFlagBits::Sparse)) {
+            ForEachSparseSegment(image, [&](GPUVAddr, DAddr address, size_t size) {
+                uploaded_ranges.emplace_back(address, size);
+            });
+        } else {
+            uploaded_ranges.emplace_back(image.cpu_addr, image.guest_size_bytes);
+        }
     }
 }
 
@@ -3608,16 +3634,24 @@ void TextureCache<P>::RegisterImage(ImageId image_id) {
         auto map_id =
             slot_map_views.insert(image.gpu_addr, image.cpu_addr, image.guest_size_bytes, image_id);
         page_filter.Mark(image.cpu_addr, image.guest_size_bytes);
+        if (True(image.flags & ImageFlagBits::GpuModified)) {
+            gpu_modified_page_filter.Mark(image.cpu_addr, image.guest_size_bytes);
+        }
         ForEachCPUPage(image.cpu_addr, image.guest_size_bytes,
                        [this, map_id](u64 page) { page_table[page].push_back(map_id); });
         image.map_view_id = map_id;
         return;
     }
+    const bool gpu_mod = True(image.flags & ImageFlagBits::GpuModified);
     boost::container::small_vector<ImageViewId, 16> sparse_maps;
     ForEachSparseSegment(
-        image, [this, image_id, &sparse_maps](GPUVAddr gpu_addr, DAddr cpu_addr, size_t size) {
+        image, [this, image_id, gpu_mod, &sparse_maps](GPUVAddr gpu_addr, DAddr cpu_addr,
+                                                       size_t size) {
             auto map_id = slot_map_views.insert(gpu_addr, cpu_addr, size, image_id);
             page_filter.Mark(cpu_addr, size);
+            if (gpu_mod) {
+                gpu_modified_page_filter.Mark(cpu_addr, size);
+            }
             ForEachCPUPage(cpu_addr, size,
                            [this, map_id](u64 page) { page_table[page].push_back(map_id); });
             sparse_maps.push_back(map_id);
@@ -3743,6 +3777,7 @@ void TextureCache<P>::TrackImage(ImageBase& image, ImageId image_id) {
             page_filter.Mark(image.cpu_addr, image.guest_size_bytes);
             device_memory.UpdatePagesCachedCount(image.cpu_addr, image.guest_size_bytes, 1);
             if (True(image.flags & ImageFlagBits::GpuModified)) {
+                gpu_modified_page_filter.Mark(image.cpu_addr, image.guest_size_bytes);
                 ArmReadTraps(image.cpu_addr, image.guest_size_bytes);
             }
         }
@@ -3759,6 +3794,7 @@ void TextureCache<P>::TrackImage(ImageBase& image, ImageId image_id) {
             page_filter.Mark(cpu_addr, size);
             device_memory.UpdatePagesCachedCount(cpu_addr, size, 1);
             if (True(image.flags & ImageFlagBits::GpuModified)) {
+                gpu_modified_page_filter.Mark(cpu_addr, size);
                 ArmReadTraps(cpu_addr, size);
             }
         }
@@ -3770,6 +3806,7 @@ void TextureCache<P>::TrackImage(ImageBase& image, ImageId image_id) {
                              page_filter.Mark(cpu_addr, size);
                              device_memory.UpdatePagesCachedCount(cpu_addr, size, 1);
                              if (gpu_mod) {
+                                 gpu_modified_page_filter.Mark(cpu_addr, size);
                                  ArmReadTraps(cpu_addr, size);
                              }
                          });
@@ -4164,6 +4201,9 @@ template <class P>
 void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     const bool was_modified = True(image.flags & ImageFlagBits::GpuModified);
     image.flags |= ImageFlagBits::GpuModified;
+    if (!was_modified) {
+        MarkImageGpuModifiedPages(image);
+    }
     if (!was_modified || image.info.forced_flushed) {
         ArmImageReadTraps(image);
     }
@@ -4211,7 +4251,8 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     }
     ++alias_checks_walked;
     bool any_rescaled = True(image.flags & ImageFlagBits::Rescaled);
-    bool any_modified = True(image.flags & ImageFlagBits::GpuModified);
+    const bool was_modified = True(image.flags & ImageFlagBits::GpuModified);
+    bool any_modified = was_modified;
     u64 most_recent_tick = image.modification_tick;
     for (const AliasedImage& aliased : image.aliased_images) {
         ImageBase& aliased_image = slot_images[aliased.id];
@@ -4258,6 +4299,9 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     }
     if (any_modified) {
         image.flags |= ImageFlagBits::GpuModified;
+        if (!was_modified) {
+            MarkImageGpuModifiedPages(image);
+        }
         ArmImageReadTraps(image);
         if (Nx2Stages::GpuPages().Live() && !image.nx2_pages_set) [[unlikely]] {
             Nx2MarkImagePages(image, [&](auto&& func) { ForEachSparseSegment(image, func); });

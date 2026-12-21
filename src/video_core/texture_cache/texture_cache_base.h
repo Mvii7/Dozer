@@ -445,6 +445,14 @@ public:
     /// The pages an image was ever registered or tracked on: elsewhere the cache holds nothing,
     /// and guest accesses skip its lock (RasterizerVulkan::MayHoldImages).
     VideoCommon::PageFilter page_filter;
+    /// Subset of page_filter: pages an image marked ImageFlagBits::GpuModified has ever covered.
+    /// Flush/read-area paths that only inspect GPU-modified images skip texture_cache.mutex
+    /// elsewhere (RasterizerVulkan::MayHoldGpuModifiedImages).
+    VideoCommon::PageFilter gpu_modified_page_filter;
+
+    [[nodiscard]] bool HasReadLatchAge() const noexcept {
+        return read_latch_age != 0;
+    }
 
 private:
     /// Iterate over all page indices in a range
@@ -755,6 +763,19 @@ private:
         device_memory.ArmSoftwareReadTraps(begin, end - begin);
     }
 
+    void MarkImageGpuModifiedPages(ImageBase& image) {
+        if (False(image.flags & ImageFlagBits::Sparse)) {
+            if (image.cpu_addr < ~(1ULL << 40)) {
+                gpu_modified_page_filter.Mark(image.cpu_addr, image.guest_size_bytes);
+            }
+            return;
+        }
+        ForEachSparseSegment(image, [this]([[maybe_unused]] GPUVAddr gpu_addr, DAddr cpu_addr,
+                                           size_t size) {
+            gpu_modified_page_filter.Mark(cpu_addr, size);
+        });
+    }
+
     void ArmImageReadTraps(ImageBase& image) {
         if (!SoftwareReadTrapsActive() || False(image.flags & ImageFlagBits::Tracked)) {
             return;
@@ -812,6 +833,8 @@ private:
     Common::ThreadWorker texture_decode_worker{1, "TextureDecoder", {},
                                                Common::ThreadPlacement::Efficiency};
     std::vector<std::unique_ptr<AsyncDecodeContext>> async_decodes;
+    /// Guest memory images were uploaded from since the last cold hint (device address, size).
+    std::vector<std::pair<DAddr, u64>> uploaded_ranges;
 
     std::deque<PendingUnswizzle> unswizzle_queue;
     u8 current_unswizzle_frame{};

@@ -375,6 +375,7 @@ struct Nx2SparseRegionState {
     u64 size;
     u64 block_size;
     std::vector<bool> written;
+    bool gpu_only{};
 };
 inline std::mutex g_nx2_sparse_state_mutex;
 inline std::map<u64, Nx2SparseRegionState> g_nx2_sparse_state;
@@ -462,10 +463,12 @@ inline void Nx2PublishSparseRegions() {
     }
 }
 
-inline void Nx2SparseRegionCreated(u64 gpu_address, u64 size, u64 block_size) {
+inline void Nx2SparseRegionCreated(u64 gpu_address, u64 size, u64 block_size,
+                                   bool gpu_only = false) {
     std::scoped_lock lk{g_nx2_sparse_state_mutex};
     g_nx2_sparse_state[gpu_address] = {size, block_size,
-                                       std::vector<bool>((size + block_size - 1) / block_size)};
+                                       std::vector<bool>((size + block_size - 1) / block_size),
+                                       gpu_only};
     Nx2PublishSparseRegions();
 }
 
@@ -589,7 +592,7 @@ inline bool Nx2InSparseRegion(u64 gpu_address, u64 size) {
         return false;
     }
     --it;
-    return gpu_address + size <= it->first + it->second.size;
+    return !it->second.gpu_only && gpu_address + size <= it->first + it->second.size;
 }
 
 /// The GPU renders into [gpu_address, +size): count its blocks as written, so images made there
@@ -626,7 +629,7 @@ inline bool Nx2SparseUnwritten(u64 gpu_address, u64 size) {
     }
     --it;
     const auto& [start, region] = *it;
-    if (gpu_address + size > start + region.size) {
+    if (region.gpu_only || gpu_address + size > start + region.size) {
         return false;
     }
     const u64 last = (gpu_address + size - 1 - start) / region.block_size;

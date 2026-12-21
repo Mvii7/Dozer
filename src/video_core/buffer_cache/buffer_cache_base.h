@@ -502,7 +502,7 @@ public:
     void UnbindGraphicsStorageBuffers(size_t stage);
 
     bool BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                   bool is_written);
+                                   bool is_written, u32 indirect_offset = ~0U);
 
     void UnbindGraphicsTextureBuffers(size_t stage);
 
@@ -512,7 +512,7 @@ public:
     void UnbindComputeStorageBuffers();
 
     void BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                  bool is_written);
+                                  bool is_written, u32 indirect_offset = ~0U);
 
     void UnbindComputeTextureBuffers();
 
@@ -552,6 +552,13 @@ public:
 
     /// Pop asynchronous downloads
     void PopAsyncFlushes();
+    /// Pops up to `count` committed async buffer flushes in one pass under buffer_cache.mutex,
+    /// coalescing sync-serial/epoch bumps and returning whether copy-back waiters should be
+    /// notified after the caller releases buffer_cache.mutex.
+    [[nodiscard]] bool PopAsyncFlushesBatch(size_t count);
+    void NotifyCopyBackWaiters() {
+        copy_back_cv.notify_all();
+    }
     void PopAsyncBuffers();
 
     bool DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount);
@@ -872,12 +879,19 @@ private:
 
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
 
+    /// The binding of a storage buffer whose address is in a table at indirect_offset, the
+    /// table's address being at ssbo_addr (Shader::StorageBufferDescriptor::indirect_offset).
+    [[nodiscard]] Binding IndirectStorageBufferBinding(GPUVAddr ssbo_addr, u32 indirect_offset,
+                                                       u32 cbuf_index, bool is_written) const;
+
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
                                                bool is_written) const;
 
     /// StorageBufferBinding from the two words already read at ssbo_addr (gpu_addr non-zero).
+    /// Without a size word the binding spans the memory mapping, up to max_size.
     [[nodiscard]] Binding StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword,
-                                                 u32 cbuf_index, bool is_written) const;
+                                                 u32 cbuf_index, bool is_written,
+                                                 u32 max_size = 8U << 20) const;
 
     /// StorageBufferBinding through storage_binding_memo (EDEN_NX2_SSBO_MEMO).
     [[nodiscard]] Binding MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
@@ -1269,7 +1283,7 @@ private:
     /// A copy back landed in [addr, addr + size): disarms the read traps of its pages the GPU
     /// has not written since (EDEN_NX2_TRAP_POP_DISARM=1; unset: they stay armed until a read).
     void DisarmCopiedReadTraps(DAddr addr, u64 size);
-    /// Notified after each PopAsyncBuffers (WaitForCopyBack).
+    /// Notified after each PopAsyncFlushesBatch that landed a copy back (WaitForCopyBack).
     std::condition_variable_any copy_back_cv;
     u32 copy_back_waiters{};
 
@@ -1280,6 +1294,8 @@ private:
     std::optional<Async_Buffer> current_buffer;
 
     std::deque<Async_Buffer> async_buffers_death_ring;
+    /// Guest memory large uploads came from since the last cold hint (device address, size).
+    std::vector<std::pair<DAddr, u64>> uploaded_buffer_ranges;
 
     /// EDEN_NX2_ASYNC_READBACK: copies for guest CPU reads (and early ones, before them) not in
     /// guest memory yet

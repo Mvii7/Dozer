@@ -133,6 +133,8 @@ public:
     void FinishGpuSideWrite(DAddr addr, u64 size) override;
     /// Whether an image was ever registered on these pages (EDEN_NX2_TEX_PAGE_FILTER).
     [[nodiscard]] bool MayHoldImages(DAddr addr, u64 size) const;
+    /// Whether an image ever marked GpuModified covered these pages (EDEN_NX2_TEX_PAGE_FILTER).
+    [[nodiscard]] bool MayHoldGpuModifiedImages(DAddr addr, u64 size) const;
     void InvalidateRegion(DAddr addr, u64 size,
                           VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
@@ -508,6 +510,10 @@ private:
 
     void UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs);
 
+    /// Buffers for a mesh program running as compute. False skips the draw.
+    [[nodiscard]] bool PrepareMeshEmulation(GraphicsPipeline& pipeline, u32 groups);
+    void ReleaseMeshEmulationBuffers();
+
     Tegra::GPU& gpu;
     Tegra::MaxwellDeviceMemoryManager& device_memory;
 
@@ -517,6 +523,18 @@ private:
     Scheduler& scheduler;
 
     StagingBufferPool staging_pool;
+    /// Output of the mesh fallback, freed at the next frame. The arena is reused by each task
+    /// draw (each exits the render pass and barriers against the previous draw's vertex reads).
+    std::vector<StagingBufferRef> mesh_emulation_buffers;
+    StagingBufferRef mesh_arena{};
+    bool mesh_arena_ready{};
+    struct MeshEmulationDraw {
+        bool active{};
+        const GraphicsPipeline* pipeline{};
+        u32 vertices{};
+        VkBuffer indirect{};
+        VkDeviceSize indirect_offset{};
+    } mesh_emulation_draw{};
     DescriptorPool descriptor_pool;
     GuestDescriptorQueue guest_descriptor_queue;
     ComputePassDescriptorQueue compute_pass_descriptor_queue;

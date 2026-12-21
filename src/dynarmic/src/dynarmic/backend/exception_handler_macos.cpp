@@ -54,7 +54,7 @@ namespace {
 
 struct CodeBlockInfo {
     u64 code_begin, code_end;
-    std::function<FakeCall(u64)> cb;
+    FastmemCallbackType cb;
 };
 
 struct MachMessage {
@@ -140,7 +140,7 @@ kern_return_t MachHandler::HandleRequest(x86_thread_state64_t* ts) {
         return KERN_FAILURE;
     }
 
-    FakeCall fc = iter->cb(ts->__rip);
+    FakeCall fc = iter->cb(ts->__rip, ts->__r15);
 
     ts->__rsp -= sizeof(u64);
     *std::bit_cast<u64*>(ts->__rsp) = fc.ret_rip;
@@ -247,7 +247,7 @@ struct ExceptionHandler::Impl final {
         RegisterHandler();
     }
 
-    void SetCallback(std::function<FakeCall(u64)> cb) {
+    void SetCallback(FastmemCallbackType cb) {
         CodeBlockInfo cbi;
         cbi.code_begin = code_begin;
         cbi.code_end = code_end;
@@ -286,7 +286,7 @@ bool ExceptionHandler::SupportsFastmem() const noexcept {
     return static_cast<bool>(impl);
 }
 
-void ExceptionHandler::SetFastmemCallback(std::function<FakeCall(u64)> cb) {
+void ExceptionHandler::SetFastmemCallback(FastmemCallbackType cb) {
     impl->SetCallback(cb);
 }
 
