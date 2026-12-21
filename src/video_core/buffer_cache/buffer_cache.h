@@ -18,14 +18,12 @@
 #include "common/nx2_sync_serial.h"
 #include "common/range_sets.inc"
 #include "shader_recompiler/shader_info.h"
-#include "video_core/nx2_ab_experiments.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/buffer_cache/word_manager.h"
 #include "video_core/guest_memory.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_async_readback.h"
-#include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/nx2_uniform_census.h"
@@ -44,23 +42,8 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     reuse_storage_ranges = !ranges || *ranges != '0';
     const char* reads = std::getenv("EDEN_NX2_AB_BIND");
     reuse_compute_reads = !reads || *reads != '0';
-    const char* uniforms = std::getenv("EDEN_NX2_AB_UNIFORM");
-    reuse_compute_uniforms = !uniforms || *uniforms != '0';
     const char* ids = std::getenv("EDEN_NX2_AB_BUFFER_ID");
     reuse_compute_ids = !ids || *ids != '0';
-    const auto experiment = [](const char* name) {
-        return AbExperiments::Enabled(AbExperiments::Bindings, name);
-    };
-    reuse_graphics_reads = experiment("EDEN_NX2_AB_GRAPHICS_READ");
-    reuse_graphics_ids = experiment("EDEN_NX2_AB_GRAPHICS_ID");
-    mask_vertex_updates = experiment("EDEN_NX2_AB_VERTEX_MASK");
-    reuse_uniform_addresses = experiment("EDEN_NX2_AB_UNIFORM_ADDRESS");
-    if (Nx2Profile::Enabled()) {
-        LOG_INFO(HW_GPU, "AB experiments requested: tracked ranges {}, graphics read {}, graphics "
-                         "ID {}, vertex mask {}, uniform address {}",
-                 experiment("EDEN_NX2_AB_TRACKED_RANGES"), reuse_graphics_reads, reuse_graphics_ids,
-                 mask_vertex_updates, reuse_uniform_addresses);
-    }
     // Ensure the first slot is used for the null buffer
     void(slot_buffers.insert(runtime, NullBufferParams{}));
     gpu_modified_ranges.Clear();
@@ -134,7 +117,7 @@ void BufferCache<P>::RunGarbageCollector(bool aggressive_gc) {
 }
 
 template <class P>
-void BufferCache<P>::TickFrame(RetiredBuffers* retired) {
+void BufferCache<P>::TickFrame() {
     fence_accurate = Settings::IsGPUFenceBehaviorAccurate();
     // Homebrew console apps don't create or bind any channels, so this will be nullptr.
     if (!channel_state) {
@@ -206,7 +189,6 @@ void BufferCache<P>::TickFrame(RetiredBuffers* retired) {
     if (VideoCommon::Nx2AsyncReadback::Enabled()) [[unlikely]] {
         NoteReadBackPoint();
         early_bytes_this_frame = 0;
-        stage_predictions.Tick();
         if (frame_tick % 600 == 599) {
             VideoCommon::Nx2AsyncReadback::Report();
         }
@@ -219,11 +201,7 @@ void BufferCache<P>::TickFrame(RetiredBuffers* retired) {
     ++frame_tick;
     {
         Nx2Profile::Scope timer{Nx2Profile::Zone::BufferDestroy};
-        if (retired) {
-            delayed_destruction_ring.TakeExpired(*retired);
-        } else {
-            delayed_destruction_ring.Tick();
-        }
+        delayed_destruction_ring.Tick();
     }
 
     for (auto& buffer : async_buffers_death_ring) {
@@ -837,9 +815,6 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                 ++written_state_epoch;
             }
             for (const auto& [start, end] : landed) {
-                if (download.early) {
-                    stage_predictions.Landed(start);
-                }
                 gpu_modified_ranges.Subtract(start, end - start);
                 if (download.early && AsyncReadback::Verify()) [[unlikely]] {
                     early_landed_ranges.Add(start, end - start);
@@ -1226,7 +1201,6 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
         if (!grid_predictions.Empty()) {
             grid_predictions.Write(pair.first, pair.second, true);
         }
-        stage_predictions.Write(pair.first, pair.second, true);
         NoteReadBackWrite(pair.first, pair.second);
         if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
             Tegra::Nx2MarkGpuWritten(pair.first, pair.second);
@@ -2782,7 +2756,6 @@ bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_writt
 
 template <class P>
 void BufferCache<P>::BindHostGraphicsStorageBuffers(size_t stage) {
-    const bool reuse = reuse_graphics_reads && CanReuseBindingReads();
     u32 binding_index = 0;
     ForEachEnabledBit(channel_state->enabled_storage_buffers[stage], [&](u32 index) {
         const Binding& binding = channel_state->storage_buffers[stage][index];
@@ -2793,11 +2766,9 @@ void BufferCache<P>::BindHostGraphicsStorageBuffers(size_t stage) {
         Buffer& buffer = slot_buffers[binding.buffer_id];
         TouchBuffer(buffer, binding.buffer_id);
         const u32 size = binding.size;
+        SynchronizeBuffer(buffer, binding.device_addr, size);
         const u32 offset = buffer.Offset(binding.device_addr);
-        if (TrackBindingRead(buffer, binding, offset, size,
-                             reuse && !is_written ? &graphics_reads[stage][index] : nullptr)) {
-            Nx2Profile::Add(Nx2Profile::Counter::GraphicsReadHits, 1);
-        }
+        buffer.MarkUsage(offset, size);
 
         if (is_written) {
             MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size);
@@ -2916,7 +2887,6 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
         channel_state->dirty_uniform_buffers.fill(~u32{0});
         channel_state->fast_bound_uniform_buffers.fill(0);
     }
-    const bool reuse = reuse_compute_uniforms && CanReuseBindingReads();
     u32 binding_index = 0;
     const auto stream = [&](DAddr address, u32 size) {
         if constexpr (!IS_OPENGL) {
@@ -2980,10 +2950,8 @@ void BufferCache<P>::BindHostComputeUniformBuffers() {
             }
         }
 
-        if (TrackBindingRead(buffer, binding, offset, size,
-                             reuse ? &compute_uniform_reads[index] : nullptr)) {
-            Nx2Profile::Add(Nx2Profile::Counter::ComputeUniformHits, 1);
-        }
+        SynchronizeBuffer(buffer, binding.device_addr, size);
+        buffer.MarkUsage(offset, size);
         if constexpr (NEEDS_BIND_UNIFORM_INDEX) {
             runtime.BindComputeUniformBuffer(binding_index, buffer, offset, size);
             ++binding_index;
@@ -3228,21 +3196,15 @@ void BufferCache<P>::UpdateVertexBuffers() {
     // EDEN_NX2_GPU_PROFILE: the streams resolved again below (UpdateVertexBuffer passes clean
     // ones), and of them those that bind nothing after.
     u32 resolved_mask = 0;
-    if (mask_vertex_updates && vertex_skip && maxwell3d->GetNativeMacroEngine().native_turing) {
-        resolved_mask = VisitDirtyStreams<Dirty::VertexBuffer0, NUM_VERTEX_BUFFERS>(
-            flags, Dirty::VertexBuffers, [this](u32 index) { UpdateVertexBuffer(index); });
-        Nx2Profile::Add(Nx2Profile::Counter::MaskedVertexUpdates, 1);
-    } else {
-        if (Nx2Profile::Enabled()) {
-            for (u32 index = 0; index < NUM_VERTEX_BUFFERS; ++index) {
-                resolved_mask |= flags[Dirty::VertexBuffer0 + index] ? 1u << index : 0;
-            }
-        }
+    if (Nx2Profile::Enabled()) {
         for (u32 index = 0; index < NUM_VERTEX_BUFFERS; ++index) {
-            // Clean streams cost a flag test here instead of a call each.
-            if (!vertex_skip || flags[Dirty::VertexBuffer0 + index]) {
-                UpdateVertexBuffer(index);
-            }
+            resolved_mask |= flags[Dirty::VertexBuffer0 + index] ? 1u << index : 0;
+        }
+    }
+    for (u32 index = 0; index < NUM_VERTEX_BUFFERS; ++index) {
+        // Clean streams cost a flag test here instead of a call each.
+        if (!vertex_skip || flags[Dirty::VertexBuffer0 + index]) {
+            UpdateVertexBuffer(index);
         }
     }
     if (Nx2Profile::Enabled()) {
@@ -3467,7 +3429,7 @@ void BufferCache<P>::UpdateStorageBuffers(size_t stage) {
     ForEachEnabledBit(channel_state->enabled_storage_buffers[stage], [&](u32 index) {
         // Resolve buffer
         Binding& binding = channel_state->storage_buffers[stage][index];
-        if (reuse_graphics_ids && keep != 2 && !fence_accurate && binding.device_addr &&
+        if (keep != 2 && !fence_accurate && binding.device_addr &&
             binding.size && gpu_memory->UsesNativeTiling()) {
             if (ResolveStorageId(binding, graphics_ids[stage][index], owner, map_epoch)) {
                 Nx2Profile::Add(Nx2Profile::Counter::GraphicsIdHits, 1);
@@ -3546,7 +3508,7 @@ void BufferCache<P>::UpdateComputeUniformBuffers() {
         if (((launch_desc.const_buffer_enable_mask >> index) & 1) != 0) {
             const auto& cbuf = launch_desc.const_buffer_config[index];
             const auto address = cbuf.Address();
-            const bool reuse = reuse_uniform_addresses && gpu_memory->UsesNativeTiling();
+            const bool reuse = gpu_memory->UsesNativeTiling();
             auto& entry = uniform_addresses[index];
             const u64 epoch = reuse ? gpu_memory->MappingEpoch() : 0;
             if (reuse && entry.Matches(address, gpu_memory->GetID(), epoch)) {
@@ -3619,7 +3581,6 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     if (!grid_predictions.Empty()) {
         grid_predictions.Write(device_addr, size, true);
     }
-    stage_predictions.Write(device_addr, size, true);
     static const bool written_memo_enabled = [] {
         const char* value = std::getenv("EDEN_NX2_WRITTEN_MEMO");
         return value == nullptr || value[0] != '0';
@@ -3636,19 +3597,8 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
         recent_set = Tegra::g_nx2_recent_set.load(std::memory_order_acquire);
         const size_t slot = ((device_addr >> 6) ^ (device_addr >> 14)) & (WRITTEN_MEMO_SIZE - 1);
         memo_entry = &written_memo[slot];
-        bool hit = memo_entry->Covers(device_addr, end, written_state_epoch, cpu_set_epoch,
-                                      recent_set, written_flush_epoch);
-        if (!hit && Nx2DrawOptions::Get().written_pair && Nx2Stages::OnDirectAB()) {
-            auto& previous = previous_writes[slot];
-            hit = previous.MatchesPrevious(device_addr, end, written_state_epoch, cpu_set_epoch,
-                                           recent_set, written_flush_epoch);
-            if (hit) {
-                Nx2Profile::Add(Nx2Profile::Counter::WrittenPairHits, 1);
-            } else {
-                previous = *memo_entry;
-            }
-        }
-        if (hit) {
+        if (memo_entry->Covers(device_addr, end, written_state_epoch, cpu_set_epoch,
+                               recent_set, written_flush_epoch)) {
             if (SoftwareReadTrapsActive()) {
                 ArmReadTraps(device_addr, size, "WrittenMemo");
             }

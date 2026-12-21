@@ -17,12 +17,6 @@ namespace VideoCommon {
 template <typename T, size_t TICKS_TO_DESTROY>
 class DelayedDestructionRing {
 public:
-    // The caller supplies an empty bucket and owns it through destruction.
-    void TakeExpired(std::vector<T>& expired) {
-        index = (index + 1) % TICKS_TO_DESTROY;
-        elements[index].swap(expired);
-    }
-
     void Tick() {
         index = (index + 1) % TICKS_TO_DESTROY;
         elements[index].clear();

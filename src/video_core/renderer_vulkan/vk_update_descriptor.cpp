@@ -44,7 +44,6 @@ void UpdateDescriptorQueue::TickFrame(Scheduler* recorder) {
         recorder->WaitForRecording();
     }
     payload_start = payload.data() + frame_index * frame_payload_size;
-    ++payload_generation;
     payload_cursor = payload_start;
 }
 
@@ -60,7 +59,6 @@ void UpdateDescriptorQueue::Acquire(Scheduler& scheduler, size_t required_entrie
         LOG_WARNING(Render_Vulkan, "Payload overflow (used={}, reserve={}, capacity={})",
                     used, reserve, frame_payload_size);
         scheduler.WaitForRecording();
-        ++payload_generation;
         payload_cursor = payload_start;
     }
     upload_start = payload_cursor;
@@ -68,7 +66,6 @@ void UpdateDescriptorQueue::Acquire(Scheduler& scheduler, size_t required_entrie
 
 void UpdateDescriptorQueue::Restart(bool use_descriptor_buffer_) {
     use_descriptor_buffer = supports_descriptor_buffer && use_descriptor_buffer_;
-    ++payload_generation;
     payload_cursor = payload_start;
     upload_start = payload_start;
 }

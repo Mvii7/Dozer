@@ -143,8 +143,9 @@ public:
     /// EDEN_NX2_ASYNC_READBACK: FlushRegion for a guest CPU read, on the GPU thread. Buffer data
     /// may be submitted without waiting for the host GPU: returns where it is, to wait for (any
     /// thread, WaitForRead) before FinishRead writes it to guest memory.
-    virtual std::optional<ReadPoint> FlushRegionForRead(DAddr addr, u64 size) {
-        FlushRegion(addr, size);
+    virtual std::optional<ReadPoint> FlushRegionForRead(
+        DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) {
+        FlushRegion(addr, size, which);
         return std::nullopt;
     }
 

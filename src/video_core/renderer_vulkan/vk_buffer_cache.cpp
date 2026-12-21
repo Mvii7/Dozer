@@ -23,7 +23,6 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
-#include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
@@ -641,30 +640,15 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, D
         return BindMappedUniformBufferReuseStaged(stage, index, device_addr, bytes, size, !guest);
     }
     const auto slot = ((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> (64 - UNIFORM_SLICE_BITS);
-    auto* write_slice = &uniform_slices[slot];
+    UniformSlice& slice = uniform_slices[slot];
     const u64 tick = scheduler.CurrentTick();
-    const auto* found = FindUniformSlice(stage, index, *write_slice, device_addr, bytes, size, tick);
-    if (!found && VideoCommon::Nx2DrawOptions::Get().uniform_pair &&
-        VideoCommon::Nx2Stages::OnDirectAB() && size != 0) {
-        // Two neighbouring slots share capacity without moving a live slice.
-        // Stage references continue to validate the original slot and serial.
-        auto& other = uniform_slices[slot ^ 1];
-        if (VideoCommon::MatchesUniformSnapshot(other, tick, device_addr, bytes, size)) {
-            found = &other;
-            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformPairHits, 1);
-        } else if (write_slice->tick == tick &&
-                   (other.tick != tick || other.serial < write_slice->serial)) {
-            write_slice = &other;
-        }
-    }
-    if (found) {
+    if (const auto* found = FindUniformSlice(stage, index, slice, device_addr, bytes, size, tick)) {
         guest_descriptor_queue.AddBuffer(found->buffer, found->buffer_address, found->offset, size);
         // A larger slice or one from another address may have supplied this binding.
         NoteStageUniform(stage, index, *found, device_addr, size, sync_serial, writes);
         return true;
     }
 
-    UniformSlice& slice = *write_slice;
     // Stream the exact snapshot that subsequent binds compare, even if the guest writes again.
     if (guest) {
         if (slice.bytes.size() < size) {

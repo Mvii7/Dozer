@@ -130,12 +130,13 @@ public:
         if (split_draws && VideoCommon::Nx2Stages::OnStage(VideoCommon::Nx2Stages::Stage::B))
             [[unlikely]] {
             // Cut c: B's copy (S12), what B's own events moved, in B's order.
-            return light_epoch_b.load(std::memory_order_seq_cst);
+            return light_epoch_b.load(std::memory_order_acquire);
         }
-        return light_epoch.load(std::memory_order_seq_cst);
+        return light_epoch.load(std::memory_order_acquire);
     }
     VideoCore::RasterizerDownloadArea GetFlushArea(DAddr addr, u64 size) override;
-    std::optional<VideoCore::ReadPoint> FlushRegionForRead(DAddr addr, u64 size) override;
+    std::optional<VideoCore::ReadPoint> FlushRegionForRead(
+        DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     ListPoll SnapshotList(DAddr addr, u32 size, bool& prefetched, u64* grid_ticket) override;
     void WaitForRead(u64 tick) override;
     void FinishRead(DAddr addr, u64 size, u64 seq, bool on_gpu_thread) override;
@@ -273,12 +274,12 @@ private:
                            bool invalidated);
     /// Work outside draws that may change what the next draw would bind (any thread).
     void NoteLightWork() noexcept {
-        light_epoch.fetch_add(1, std::memory_order_seq_cst);
+        light_epoch.fetch_add(1, std::memory_order_acq_rel);
         if (split_draws && !VideoCommon::Nx2Stages::OnStage(VideoCommon::Nx2Stages::Stage::C))
             [[unlikely]] {
             // S12: every event C will run that notes work passes B first and moves B's copy
             // there; C's own notes (its half of the same event) move only the shared one.
-            light_epoch_b.fetch_add(1, std::memory_order_seq_cst);
+            light_epoch_b.fetch_add(1, std::memory_order_acq_rel);
         }
     }
 
@@ -495,10 +496,11 @@ private:
     void UpdateStencilFaces(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateLineWidth(Tegra::Engines::Maxwell3D::Regs& regs);
 
-    void UpdateRasterState(const Tegra::Engines::Maxwell3D::Regs& regs);
+    void UpdateCullMode(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateDepthBoundsTestEnable(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateDepthTestEnable(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateDepthWriteEnable(Tegra::Engines::Maxwell3D::Regs& regs);
+    void UpdateDepthCompareOp(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdatePrimitiveRestartEnable(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateRasterizerDiscardEnable(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateConservativeRasterizationMode(Tegra::Engines::Maxwell3D::Regs& regs);
@@ -510,6 +512,7 @@ private:
     void UpdateDepthClampEnable(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateAlphaToCoverageEnable(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateAlphaToOneEnable(Tegra::Engines::Maxwell3D::Regs& regs);
+    void UpdateFrontFace(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateStencilOp(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateStencilTestEnable(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateLogicOp(Tegra::Engines::Maxwell3D::Regs& regs);

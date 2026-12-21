@@ -688,39 +688,20 @@ inline void Report(const char* thread_name = "GPU thread") {
                            rate(static_cast<size_t>(Counter::DrawChangeDirect) + index),
                            rate(static_cast<size_t>(Counter::DrawChangeIndirect) + index));
     };
-    if (counter(Counter::DescriptorBytesRetained) || counter(Counter::ComputeDescriptorHits) ||
-        counter(Counter::WrittenPairHits) || counter(Counter::SetPayloadsRetained)) {
-        line += fmt::format(" | graphics descriptor copies saved {:.2f} MiB/s, retained set "
-                            "payloads {:.0f}/s, compute descriptor hits {:.0f}/s, paired GPU "
-                            "write hits {:.0f}/s",
-                            counter(Counter::DescriptorBytesRetained) / (1024 * 1024),
-                            counter(Counter::SetPayloadsRetained), counter(Counter::ComputeDescriptorHits),
-                            counter(Counter::WrittenPairHits));
-    }
     if (counter(Counter::InactiveTargetsSkipped) || counter(Counter::ReadPageBackupHits) ||
-        counter(Counter::CleanBufferLockSkips) || counter(Counter::UniformPairHits) ||
-        counter(Counter::RasterRecordsSaved)) {
+        counter(Counter::CleanBufferLockSkips)) {
         line += fmt::format(" | inactive targets skipped {:.0f}/s, backup page hits {:.0f}/s, "
-                            "clean buffer lock skips {:.0f}/s, paired uniform hits {:.0f}/s, "
-                            "raster records saved {:.0f}/s", counter(Counter::InactiveTargetsSkipped),
-                            counter(Counter::ReadPageBackupHits), counter(Counter::CleanBufferLockSkips),
-                            counter(Counter::UniformPairHits), counter(Counter::RasterRecordsSaved));
+                            "clean buffer lock skips {:.0f}/s",
+                            counter(Counter::InactiveTargetsSkipped),
+                            counter(Counter::ReadPageBackupHits),
+                            counter(Counter::CleanBufferLockSkips));
     }
-    if (counter(Counter::QueryPageSkips) || counter(Counter::TextureWriteSkips) ||
-        counter(Counter::DetachedTextures) || counter(Counter::DetachedBuffers) ||
-        counter(Counter::DynamicRecordsSaved)) {
-        line += fmt::format(" | query lock skips {:.0f}/s, texture writes skipped {:.0f}/s, "
-                            "unlocked texture/buffer releases {:.0f}/{:.0f}/s, dynamic records "
-                            "saved {:.0f}/s", counter(Counter::QueryPageSkips),
-                            counter(Counter::TextureWriteSkips), counter(Counter::DetachedTextures),
-                            counter(Counter::DetachedBuffers), counter(Counter::DynamicRecordsSaved));
-    }
-    if (counter(Counter::GraphicsReadHits) || counter(Counter::GraphicsIdHits) ||
-        counter(Counter::MaskedVertexUpdates) || counter(Counter::UniformAddressHits)) {
-        line += fmt::format(" | graphics read reuse {:.0f}/s, ID reuse {:.0f}/s, masked vertex "
-                            "updates {:.0f}/s, compute uniform translation reuse {:.0f}/s",
-                            counter(Counter::GraphicsReadHits), counter(Counter::GraphicsIdHits),
-                            counter(Counter::MaskedVertexUpdates), counter(Counter::UniformAddressHits));
+    if (counter(Counter::TextureWriteSkips) || counter(Counter::GraphicsIdHits) ||
+        counter(Counter::UniformAddressHits)) {
+        line += fmt::format(" | texture writes skipped {:.0f}/s, ID reuse {:.0f}/s, "
+                            "compute uniform translation reuse {:.0f}/s",
+                            counter(Counter::TextureWriteSkips), counter(Counter::GraphicsIdHits),
+                            counter(Counter::UniformAddressHits));
     }
     const auto method = [](s64 value) { return fmt::format("{:#x}", value); };
     // Cut c: B decides light draws without classifying them (PrepareDrawB): its light counters
@@ -963,8 +944,8 @@ inline void Report(const char* thread_name = "GPU thread") {
                             " | compute read reuse {:.0f}/s | single storage ranges reused {:.0f}/s",
                             buffer_ns * 1000.0 / window, counter(Counter::ComputeReadHits),
                             counter(Counter::SingleStorageHits));
-        line += fmt::format(" | compute buffer ID reuse {:.0f}/s | compute uniform reuse {:.0f}/s",
-                            counter(Counter::ComputeIdHits), counter(Counter::ComputeUniformHits));
+        line += fmt::format(" | compute buffer ID reuse {:.0f}/s",
+                            counter(Counter::ComputeIdHits));
         line += fmt::format(" | compute total {:.1f} ms/s ({:.0f}/s prepared layouts)",
                             compute_ns * 1000.0 / window, counter(Counter::ComputeLayouts));
     }

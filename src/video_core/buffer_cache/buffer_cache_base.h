@@ -39,7 +39,6 @@
 #include "video_core/buffer_cache/nx2_draw_memo.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
-#include "video_core/buffer_cache/vertex_stream_mask.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
@@ -375,8 +374,7 @@ public:
 
     ~BufferCache();
 
-    using RetiredBuffers = std::vector<Buffer>;
-    void TickFrame(RetiredBuffers* retired = nullptr);
+    void TickFrame();
 
     bool BindMultiRangeStorage(const Binding& binding, bool is_written,
                                std::span<const MultiRangeSegment> pool);
@@ -425,7 +423,6 @@ public:
     /// guest memory gets the value when the query cache writes it): read downloads taken before
     /// it no longer bring the newest bytes, nor are early-landed ones the GPU's any more.
     void OutdateReadDownloads(DAddr device_addr, u64 size) {
-        stage_predictions.Write(device_addr, size, false);
         if (!read_downloads.empty()) [[unlikely]] {
             for (ReadDownload& download : read_downloads) {
                 download.clean_ranges.Subtract(device_addr, size);
@@ -472,66 +469,9 @@ public:
     /// EDEN_NX2_EARLY_DOWNLOADS: records the early downloads due and lands those the host GPU
     /// ran (after a dispatch, at fences and frames). dispatch: EDEN_NX2_EARLY_SUBMIT may submit.
     void NoteReadBackPoint(bool dispatch = false);
-    void ObserveStageRead(DAddr page, bool dirty, bool covered) {
-        namespace Rx = VideoCommon::Nx2AsyncReadback;
-        using Result = StageReadPredictions::Result;
-        switch (stage_predictions.Read(page, dirty, covered)) {
-        case Result::Ready:
-            Rx::Add(Rx::g_stats.ready, 1);
-            break;
-        case Result::Pending:
-            Rx::Add(Rx::g_stats.pending, 1);
-            break;
-        case Result::Miss:
-            Rx::Add(Rx::g_stats.missed, 1);
-            break;
-        case Result::None:
-            break;
-        }
-    }
-
-    // The fused recording owner calls this under the buffer lock at a joined dispatch.
-    template <typename Eligible>
-    [[nodiscard]] bool RecordStageReads(Eligible eligible) {
-        namespace Rx = VideoCommon::Nx2AsyncReadback;
-        constexpr u64 bytes = StageReadPredictions::PageSize;
-        static_assert(bytes == Core::DEVICE_PAGESIZE);
-        if (!stage_predictions.Due()) {
-            return false;
-        }
-        WriteRunReadDownloads();
-        CollectStageWrites();
-        if (pending_early_downloads >= MaxPendingEarlyDownloads ||
-            early_bytes_this_frame >= EarlyBytesPerFrame) {
-            Rx::Add(Rx::g_stats.early_capped, 1);
-            return false;
-        }
-        std::array<std::pair<DAddr, u64>, 8> pages;
-        size_t count = 0;
-        stage_predictions.Drain([&](DAddr page) {
-            Rx::Add(Rx::g_stats.candidates, 1);
-            if (count < pages.size() && IsRegionGpuModified(page, bytes) &&
-                !IsRegionCpuModified(page, bytes) && !read_download_ranges.Intersects(page, bytes) &&
-                !CopyBackCovers(page, bytes) && eligible(page, bytes)) {
-                pages[count++] = {page, bytes};
-            }
-        });
-        if (!count || !RecordReadDownload(std::span{pages}.first(count), true)) {
-            return false;
-        }
-        stage_predictions.Submitted();
-        for (size_t i = 0; i < count; ++i) {
-            if (read_download_ranges.Intersects(pages[i].first, bytes)) {
-                stage_predictions.Sent(pages[i].first);
-                Rx::Add(Rx::g_stats.sent, 1);
-            }
-        }
-        return true;
-    }
 
     void ResetGridPredictions() {
         grid_predictions.Reset();
-        stage_predictions = {};
     }
     u64 ReadGridTicket(DAddr addr) {
         return grid_predictions.Read(addr);
@@ -1169,14 +1109,8 @@ private:
     bool fast_storage{};
     bool reuse_storage_ranges{};
     bool reuse_compute_reads{};
-    bool reuse_compute_uniforms{};
     bool reuse_compute_ids{};
-    bool reuse_graphics_reads{};
-    bool reuse_graphics_ids{};
-    bool mask_vertex_updates{};
-    bool reuse_uniform_addresses{};
     std::array<UniformTranslation, NUM_COMPUTE_UNIFORM_BUFFERS> uniform_addresses{};
-    std::array<std::array<BindingReadMemo, NUM_STORAGE_BUFFERS>, NUM_STAGES> graphics_reads{};
     struct StorageBufferEntry {
         StorageBufferKey key{};
         BufferId id{};
@@ -1184,7 +1118,6 @@ private:
     bool ResolveStorageId(Binding& binding, StorageBufferEntry& entry, size_t owner, u64 mapping);
     std::array<StorageBufferEntry, NUM_STORAGE_BUFFERS> compute_ids{};
     std::array<std::array<StorageBufferEntry, NUM_STORAGE_BUFFERS>, NUM_STAGES> graphics_ids{};
-    std::array<BindingReadMemo, NUM_COMPUTE_UNIFORM_BUFFERS> compute_uniform_reads{};
     std::array<BindingReadMemo, NUM_STORAGE_BUFFERS> compute_reads{};
     /// EDEN_NX2_SSBO_FAST: GetMemoryLayoutSize answers (StorageBufferBindingAt).
     mutable LayoutRunMemo layout_runs;
@@ -1323,7 +1256,6 @@ private:
 
     static constexpr size_t WRITTEN_MEMO_SIZE = 128;
     std::array<WrittenMemoEntry, WRITTEN_MEMO_SIZE> written_memo{};
-    std::array<WrittenMemoEntry, WRITTEN_MEMO_SIZE> previous_writes{};
     u64 written_state_epoch = 1;
     u64 written_flush_epoch = 1;
 
@@ -1483,11 +1415,9 @@ private:
     /// Bytes early downloads landed that no write changed since (=2 only)
     Common::RangeSet<DAddr> early_landed_ranges;
     void RecordReadCheck(DAddr device_addr, u64 size);
-    StageReadPredictions stage_predictions;
     GridPredictions grid_predictions{VideoCommon::Nx2AsyncReadback::WideGrids()};
     /// A guest write also invalidates speculative grid copies.
     void NoteGuestChange(DAddr device_addr, u64 size) {
-        stage_predictions.Write(device_addr, size, false);
         if (!grid_predictions.Empty()) {
             grid_predictions.Write(device_addr, size, false);
         }

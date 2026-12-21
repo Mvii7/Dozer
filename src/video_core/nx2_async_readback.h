@@ -159,21 +159,6 @@ namespace VideoCommon::Nx2AsyncReadback {
     return enabled;
 }
 
-// Separate from legacy early downloads, which also change fence and trap policy.
-[[nodiscard]] inline bool StagePrefetch() noexcept {
-    static const bool enabled = Nx2Stages::Get().fused && StagedReads() && RxReadback() &&
-                                !EarlyDownloads() && Nx2Stages::PipelineOption(
-                                    true, Common::Nx2Reactive::GetEnv("EDEN_NX2_STAGE_PREFETCH"));
-    return enabled;
-}
-
-// Opt in to waiting for a grid submission. Many predictions expire before one arrives.
-[[nodiscard]] inline bool ShareStagePrefetch() noexcept {
-    static const bool enabled = Nx2Stages::PipelineOption(
-        false, Common::Nx2Reactive::GetEnv("EDEN_NX2_STAGE_PREFETCH_SHARED"));
-    return enabled;
-}
-
 /// EDEN_NX2_EARLY_SUBMIT=1: early downloads recorded after a dispatch are submitted at once,
 /// so the host GPU runs them before the read comes (more submissions). Off: they go with the
 /// next submission.
@@ -203,13 +188,7 @@ struct Stats {
     std::atomic<u64> lock_us{};
     std::atomic<u64> lock_10{};
     std::atomic<u64> lock_100{};
-    std::atomic<u64> candidates{};
-    std::atomic<u64> sent{};
-    std::atomic<u64> ready{};
-    std::atomic<u64> pending{};
-    std::atomic<u64> missed{};
     std::atomic<u64> early_checks{};
-    std::atomic<u64> shared_batches{};
     std::atomic<u64> staged_requests{};
     std::atomic<u64> staged_points{};
     std::atomic<u64> staged_fallbacks{};
@@ -264,14 +243,6 @@ inline void Report() noexcept {
     if (locks) {
         LOG_INFO(HW_GPU, "Flush-area buffer lock: {} acquisitions, {} us, {} >=10 us, {} >=100 us",
                  locks, take(g_stats.lock_us), take(g_stats.lock_10), take(g_stats.lock_100));
-    }
-    if (StagePrefetch()) {
-        LOG_INFO(HW_GPU, "Staged prefetch: {} candidates, {} pages sent, {} ready, {} pending, "
-                         "{} other reads of sent pages, {} checks including early landings, "
-                         "{} batches shared with grids",
-                 take(g_stats.candidates), take(g_stats.sent), take(g_stats.ready),
-                 take(g_stats.pending), take(g_stats.missed), take(g_stats.early_checks),
-                 take(g_stats.shared_batches));
     }
     const u64 requests = take(g_stats.staged_requests);
     if (requests != 0) {

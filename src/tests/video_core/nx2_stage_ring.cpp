@@ -20,18 +20,14 @@
 #include "common/nx2_slow_frame.h"
 #include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
-#include "video_core/buffer_cache/vertex_stream_mask.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/delayed_destruction_ring.h"
 #include "video_core/gpu_command_completion.h"
-#include "video_core/nx2_ab_experiments.h"
 #include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile_counters.h"
 #include "video_core/page_filter.h"
-#include "video_core/renderer_vulkan/descriptor_snapshot.h"
-#include "video_core/renderer_vulkan/dynamic_enables.h"
 #include "video_core/nx2_list_read.h"
 #include "video_core/nx2_resident_grid.h"
 #include "video_core/nx2_stage_ring.h"
@@ -307,10 +303,10 @@ TEST_CASE("GPU profile draw categories occupy distinct counter slots", "[video_c
     STATIC_REQUIRE(std::tuple_size_v<Profile::CounterValues> == static_cast<size_t>(Counter::Count));
     counters.at(direct + width - 1) = 1;
     counters.at(indirect + width - 1) = 2;
-    counters.at(static_cast<size_t>(Counter::SetPayloadsRetained)) = 3;
+    counters.at(static_cast<size_t>(Counter::CleanBufferLockSkips)) = 3;
     CHECK(counters.at(indirect) == 0);
     CHECK(counters.at(static_cast<size_t>(Counter::LightDraws)) == 0);
-    CHECK(counters.at(static_cast<size_t>(Counter::SetPayloadsRetained)) == 3);
+    CHECK(counters.at(static_cast<size_t>(Counter::CleanBufferLockSkips)) == 3);
 }
 
 TEST_CASE("List capture keeps Vulkan snapshots within one page and 64 words", "[video_core]") {
@@ -526,50 +522,12 @@ TEST_CASE("A light draw cannot reuse a pass after descriptor exhaustion", "[vide
     }));
 }
 
-TEST_CASE("Tracked writes stamp both sides of a slice boundary", "[video_core]") {
-    VideoCommon::TrackedWriteStamps writes;
-    constexpr auto slice = VideoCommon::TrackedWriteStamps::Slice;
-    constexpr auto region = VideoCommon::TrackedWriteStamps::Region;
-    writes.Mark(slice - 1, 2, 5);
-    CHECK_FALSE(writes.Clean(0, 0, 4));
-    CHECK_FALSE(writes.Clean(slice, slice, 4));
-    CHECK(writes.Clean(slice * 2, region - 1, 4));
-    writes.Mark(region - 1, 1, 6);
-    CHECK_FALSE(writes.Clean(0, region - 1, 5));
-    CHECK(writes.Clean(0, region - slice - 1, 5));
-    CHECK(writes.Clean(0, region - 1, 6));
-}
-
-TEST_CASE("Descriptor snapshots expire on payload reuse and mode changes", "[video_core]") {
-    Vulkan::DescriptorSnapshot<u32> snapshot;
-    std::array<u32, 3> first{1, 2, 3};
-    auto next = first;
-    CHECK_FALSE(snapshot.Matches(next.data(), 3, 1));
-    snapshot.Remember(first.data(), 3, 1);
-    CHECK(snapshot.Matches(next.data(), 3, 1));
-    CHECK_FALSE(snapshot.Matches(next.data(), 2, 1));
-    CHECK_FALSE(snapshot.Matches(next.data(), 3, 0));
-    next[2] = 4;
-    CHECK_FALSE(snapshot.Matches(next.data(), 3, 1));
-    first = next; // Same storage after queue wrap.
-    CHECK_FALSE(snapshot.Matches(next.data(), 3, 2));
-    snapshot.Remember(first.data(), 3, 0);
-    first[0] = 42;
-    CHECK(snapshot.Matches(next.data(), 3, 0));
-    CHECK_FALSE(snapshot.Matches(first.data(), 3, 0));
-    CHECK_FALSE(snapshot.Matches(next.data(), 3, 2));
-}
-
 TEST_CASE("GPU write collisions require matching ownership and tracking epochs", "[video_core]") {
     VideoCommon::WrittenMemoEntry entry{100, 200, 1, 2, 3, 4, false};
     CHECK(entry.Covers(101, 190, 1, 3, 4, 5));
-    CHECK(entry.MatchesPrevious(100, 200, 1, 3, 4, 2));
-    CHECK_FALSE(entry.MatchesPrevious(101, 200, 1, 3, 4, 2));
-    CHECK_FALSE(entry.MatchesPrevious(100, 201, 1, 3, 4, 2));
-    CHECK_FALSE(entry.MatchesPrevious(100, 200, 2, 3, 4, 2));
-    CHECK_FALSE(entry.MatchesPrevious(100, 200, 1, 4, 4, 2));
-    CHECK_FALSE(entry.MatchesPrevious(100, 200, 1, 3, 5, 2));
-    CHECK_FALSE(entry.MatchesPrevious(100, 200, 1, 3, 4, 3));
+    CHECK_FALSE(entry.Covers(100, 200, 2, 3, 4, 2));
+    CHECK_FALSE(entry.Covers(100, 200, 1, 4, 4, 2));
+    CHECK_FALSE(entry.Covers(100, 200, 1, 3, 5, 2));
     entry.has_cpu_read = true;
     CHECK_FALSE(entry.Covers(100, 200, 1, 3, 4, 3));
 }
@@ -589,18 +547,6 @@ TEST_CASE("Active render targets preserve color then depth order", "[video_core]
     }
 }
 
-TEST_CASE("Raster changes replay only touched commands in order", "[video_core]") {
-    for (u32 mask = 0; mask < 8; ++mask) {
-        const Vulkan::RasterChanges changes{bool(mask & 1), bool(mask & 2), bool(mask & 4)};
-        u32 result = 0;
-        changes.Apply(result, [](u32& n) { n = 10 * n + 1; }, [](u32& n) { n = 10 * n + 2; },
-                      [](u32& n) { n = 10 * n + 3; });
-        constexpr std::array<u32, 8> expected{0, 1, 2, 12, 3, 13, 23, 123};
-        CHECK(result == expected[mask]);
-        CHECK(changes.Count() == std::popcount(mask));
-    }
-}
-
 TEST_CASE("Read page backups require the exact page and expire on reset", "[video_core]") {
     std::array<u8, 4096> bytes{};
     VideoCommon::ReadPageBackup entry{65, bytes.data()};
@@ -610,56 +556,6 @@ TEST_CASE("Read page backups require the exact page and expire on reset", "[vide
     CHECK_FALSE(entry.Lookup(65, 0));
 }
 
-TEST_CASE("Paired uniforms only reuse live byte-identical snapshots", "[video_core]") {
-    struct Slice {
-        u64 tick, serial;
-        DAddr device_addr;
-        u32 size;
-        std::array<u8, 4> bytes;
-    } slice{5, 1, 4096, 4, {1, 2, 3, 4}};
-    auto bytes = slice.bytes;
-    using VideoCommon::MatchesUniformSnapshot;
-    CHECK(MatchesUniformSnapshot(slice, 5, 4096, bytes.data(), 4));
-    CHECK_FALSE(MatchesUniformSnapshot(slice, 6, 4096, bytes.data(), 4));
-    CHECK_FALSE(MatchesUniformSnapshot(slice, 5, 8192, bytes.data(), 4));
-    CHECK_FALSE(MatchesUniformSnapshot(slice, 5, 4096, bytes.data(), 3));
-    bytes[3] = 0;
-    CHECK_FALSE(MatchesUniformSnapshot(slice, 5, 4096, bytes.data(), 4));
-    slice.serial = 0;
-    CHECK_FALSE(MatchesUniformSnapshot(slice, 5, 4096, slice.bytes.data(), 4));
-}
-
-TEST_CASE("AB experiment groups allow individual overrides", "[video_core]") {
-    using namespace VideoCommon::AbExperiments;
-    CHECK_FALSE(Select(Bindings, nullptr, nullptr));
-    CHECK(Select(Bindings, nullptr, "1"));
-    CHECK_FALSE(Select(Frame, nullptr, "1"));
-    CHECK_FALSE(Select(Bindings, nullptr, "2"));
-    CHECK(Select(Frame, nullptr, "2"));
-    CHECK(Select(Bindings, nullptr, "3"));
-    CHECK(Select(Frame, nullptr, "3"));
-    CHECK_FALSE(Select(Frame, "0", "3"));
-    CHECK(Select(Bindings, "1", "2"));
-    CHECK_FALSE(Select(Frame, nullptr, "30"));
-}
-
-TEST_CASE("Detached destruction retains ownership through the original expiry tick", "[video_core]") {
-    VideoCommon::DelayedDestructionRing<std::shared_ptr<int>, 3> ring;
-    auto first = std::make_shared<int>(1);
-    std::weak_ptr<int> weak = first;
-    ring.Push(std::move(first));
-    std::vector<std::shared_ptr<int>> expired;
-    ring.TakeExpired(expired);
-    CHECK(expired.empty());
-    ring.Tick();
-    CHECK_FALSE(weak.expired());
-    ring.TakeExpired(expired);
-    REQUIRE(expired.size() == 1);
-    CHECK_FALSE(weak.expired());
-    expired.clear();
-    CHECK(weak.expired());
-}
-
 TEST_CASE("Query page negatives preserve overlapping and out-of-domain ranges", "[video_core]") {
     VideoCommon::PageFilter pages;
     pages.Mark(0x3fffe, 4);
@@ -667,53 +563,6 @@ TEST_CASE("Query page negatives preserve overlapping and out-of-domain ranges", 
     CHECK(pages.Any(0x40000, 1));
     CHECK_FALSE(pages.Any(0x41000, 4096));
     CHECK(pages.Any(1ULL << 36, 4));
-}
-
-TEST_CASE("Dynamic batches preserve enable values and command order", "[video_core]") {
-    using Packet = Vulkan::DynamicEnables<u32>;
-    struct Commands {
-        std::vector<u32> values;
-        void SetDepthBoundsTestEnableEXT(bool on) { values.push_back(on ? 1 : 0); }
-        void SetDepthTestEnableEXT(bool on) { values.push_back(on ? 3 : 2); }
-        void SetDepthWriteEnableEXT(bool on) { values.push_back(on ? 5 : 4); }
-        void SetStencilTestEnableEXT(bool on) { values.push_back(on ? 7 : 6); }
-        void SetPrimitiveTopologyEXT(u32 topology) { values.push_back(topology); }
-    };
-    for (u32 mask = 0; mask < 32; ++mask) {
-        for (u32 values = 0; values < 16; ++values) {
-            Packet packet;
-            Commands commands;
-            std::vector<u32> expected;
-            for (u32 i = 0; i < 5; ++i) {
-                if (mask & (1U << i)) {
-                    const u32 value = (values >> i) & 1U;
-                    packet.Set(static_cast<Packet::Bit>(1U << i), value != 0);
-                    expected.push_back(i == 4 ? 13U : 2 * i + value);
-                }
-            }
-            packet.topology = 13;
-            packet.Apply(commands);
-            CHECK(commands.values == expected);
-        }
-    }
-}
-
-TEST_CASE("Vertex stream scans follow invalidations across flag words", "[video_core]") {
-    std::bitset<256> flags;
-    flags.set(60).set(91).set(92);
-    std::vector<u32> visited;
-    const auto initial = VideoCommon::VisitDirtyStreams<60, 32>(flags, 59, [&](u32 index) {
-        visited.push_back(index);
-        if (index == 0) {
-            flags.set(59).set(66);
-        }
-    });
-    CHECK(initial == 0x80000001U);
-    CHECK((visited == std::vector<u32>{0, 6, 31}));
-    flags.reset(59);
-    visited.clear();
-    VideoCommon::VisitDirtyStreams<60, 16>(flags, 59, [&](u32 i) { visited.push_back(i); });
-    CHECK((visited == std::vector<u32>{0, 6}));
 }
 
 TEST_CASE("Uniform translations expire on address or mapping changes", "[video_core]") {
@@ -3519,100 +3368,6 @@ TEST_CASE("Nx2StagePipeline: =2 checks no Target record, the record after it (R1
         // 100 calls and the drain's join; C (cut c) its join alone.
         REQUIRE(handler.logs[StageIdB].verifies == 101);
         REQUIRE(handler.logs[StageIdC].verifies == (cut_c ? 1U : 0U));
-    }
-}
-
-TEST_CASE("Staged read prediction requires distinct writes and consumes a prediction once") {
-    using Table = VideoCommon::StageReadPredictions;
-    using Result = Table::Result;
-    constexpr DAddr page = 7 * Table::PageSize;
-    Table table;
-    table.Read(page, true, false);
-    table.Read(page, true, false);
-    table.Write(page + 8, 4, true);
-    REQUIRE_FALSE(table.Due());
-    table.Read(page, true, false);
-    table.Write(page - 1, 2, true);
-    table.Write(page + 8, 4, true);
-    REQUIRE(table.Due());
-    u32 count = 0;
-    table.Drain([&](DAddr candidate) {
-        REQUIRE(candidate == page);
-        ++count;
-        table.Sent(candidate);
-    });
-    REQUIRE(count == 1);
-    SECTION("Landed bytes") {
-        table.Landed(page + 8);
-        REQUIRE(table.Read(page, false, false) == Result::Ready);
-        REQUIRE(table.Read(page, false, false) == Result::None);
-    }
-    SECTION("Submitted but still pending") {
-        REQUIRE(table.Read(page, true, true) == Result::Pending);
-    }
-    SECTION("A newer GPU generation supersedes the copy without resubmitting") {
-        table.Write(0, 512 * Table::PageSize, true);
-        REQUIRE_FALSE(table.Due());
-        table.Landed(page);
-        REQUIRE(table.Read(page, false, false) == Result::None);
-    }
-    SECTION("Guest overwrite") {
-        table.Write(page, 1, false);
-        table.Landed(page);
-        REQUIRE(table.Read(page, false, false) == Result::None);
-    }
-}
-
-TEST_CASE("Staged read prediction bounds work and forgets stale addresses") {
-    using Table = VideoCommon::StageReadPredictions;
-    Table table;
-    constexpr DAddr page = Table::PageSize;
-    table.Read(page, true, false);
-    table.Write(page, 4, true);
-    table.Read(page, true, false);
-    table.Write(page, 4, true);
-    for (u32 i = 0; i < Table::FrameLimit; ++i) {
-        table.Submitted();
-    }
-    REQUIRE_FALSE(table.Due());
-    table.Tick();
-    REQUIRE(table.Due());
-    SECTION("Slot replacement") {
-        table.Read(page + 256 * Table::PageSize, true, false);
-    }
-    SECTION("Age out") {
-        for (u32 i = 0; i < 120; ++i) {
-            table.Tick();
-        }
-    }
-    table.Drain([](DAddr) { FAIL("stale candidate"); });
-}
-
-TEST_CASE("Dispatch readback shares only an already due grid submission") {
-    for (bool shared : {false, true}) {
-        for (bool grid_due : {false, true}) {
-            for (bool eligible : {false, true}) {
-                CAPTURE(shared, grid_due, eligible);
-                u32 submits = 0;
-                u32 attempts = 0;
-                bool pending = false;
-                const auto record = [&] {
-                    ++attempts;
-                    REQUIRE(submits == static_cast<u32>(grid_due && !shared));
-                    pending = eligible;
-                    return eligible;
-                };
-                const auto submit = [&] {
-                    ++submits;
-                    pending = false;
-                };
-                const bool copied = VideoCommon::SubmitDispatchReads(grid_due, shared, record, submit);
-                REQUIRE_FALSE(pending);
-                REQUIRE(attempts == static_cast<u32>(grid_due || !shared));
-                REQUIRE(copied == (eligible && (grid_due || !shared)));
-                REQUIRE(submits == static_cast<u32>(grid_due) + static_cast<u32>(eligible && !shared));
-            }
-        }
     }
 }
 

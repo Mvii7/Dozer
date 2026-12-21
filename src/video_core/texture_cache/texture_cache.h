@@ -417,7 +417,7 @@ void TextureCache<P>::ApplyThresholdOverrides(bool log) {
 }
 
 template <class P>
-void TextureCache<P>::TickFrame(RetiredTextures* retired) {
+void TextureCache<P>::TickFrame() {
     if (Nx2Stages::GpuPages().Live()) [[unlikely]] {
         // Between cache operations: the page summary's queued clean-ups are made.
         Nx2Stages::GpuPages().Settle();
@@ -580,20 +580,9 @@ void TextureCache<P>::TickFrame(RetiredTextures* retired) {
     }
     {
         Nx2Profile::Scope timer{Nx2Profile::Zone::TextureDestroy};
-        if (retired) {
-            sentenced_images.TakeExpired(retired->images);
-            sentenced_framebuffers.TakeExpired(retired->framebuffers);
-            sentenced_image_view.TakeExpired(retired->views);
-            if constexpr (requires(Image& image) { image.DetachResolveShadows(); }) {
-                for (auto& image : retired->images) {
-                    image.DetachResolveShadows();
-                }
-            }
-        } else {
-            sentenced_images.Tick();
-            sentenced_framebuffers.Tick();
-            sentenced_image_view.Tick();
-        }
+        sentenced_images.Tick();
+        sentenced_framebuffers.Tick();
+        sentenced_image_view.Tick();
     }
     {
         Nx2Profile::Scope timer{Nx2Profile::Zone::TextureDecode};
@@ -821,7 +810,7 @@ void TextureCache<P>::MemoizeTextures(SampledTextureMemo& memo,
         if ((address & (Core::DEVICE_PAGESIZE - 1)) + size > Core::DEVICE_PAGESIZE) {
             return nullptr;
         }
-        if (Nx2DrawOptions::Get().read_pages && gpu_memory->UsesNativeTiling()) {
+        if (gpu_memory->UsesNativeTiling()) {
             return gpu_memory->TryReadPage(address, size);
         }
         return gpu_memory->GetPointer(address);
@@ -1172,7 +1161,7 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
         return marked;
     };
     if (!flags[Dirty::RenderTargets]) {
-        if (Nx2DrawOptions::Get().active_targets && !is_clear && gpu_memory->UsesNativeTiling()) {
+        if (!is_clear && gpu_memory->UsesNativeTiling()) {
             // Reuse the mask built when these bindings changed. Active views still
             // need synchronization and the draw's current color/depth write masks.
             VisitActiveTargets<NUM_RT>(

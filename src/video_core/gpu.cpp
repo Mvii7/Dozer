@@ -431,13 +431,17 @@ struct GPU::Impl {
         if (raster_area.in_flight) {
             read_point = raster_area.read_point;
         } else {
-            const u64 fence = RequestSyncOperation([this, &raster_area, area_size, &read_point]() {
+            const VideoCommon::CacheType which =
+                raster_area.skip_texture ? VideoCommon::CacheType::NoTextureCache
+                                         : VideoCommon::CacheType::All;
+            const u64 fence = RequestSyncOperation([this, &raster_area, area_size, which, &read_point]() {
                 VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkFlushes, 1);
                 if (AsyncReadback::Enabled()) {
                     read_point = renderer->ReadRasterizer()->FlushRegionForRead(
-                        raster_area.start_address, area_size);
+                        raster_area.start_address, area_size, which);
                 } else {
-                    renderer->ReadRasterizer()->FlushRegion(raster_area.start_address, area_size);
+                    renderer->ReadRasterizer()->FlushRegion(raster_area.start_address, area_size,
+                                                            which);
                 }
             });
             gpu_thread.TickGPU(is_async);

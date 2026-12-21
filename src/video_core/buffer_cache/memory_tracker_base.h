@@ -17,7 +17,6 @@
 
 #include "common/alignment.h"
 #include "common/common_types.h"
-#include "video_core/nx2_ab_experiments.h"
 #include "video_core/buffer_cache/word_manager.h"
 
 namespace VideoCommon {
@@ -34,12 +33,8 @@ class MemoryTrackerBase {
     using Manager = WordManager<DeviceTracker, WORDS_STACK_NEEDED, HIGHER_PAGE_SIZE>;
 
 public:
-    static bool FineWritesEnabled() {
-        return AbExperiments::Enabled(AbExperiments::Bindings, "EDEN_NX2_AB_TRACKED_RANGES");
-    }
-
-    MemoryTrackerBase(DeviceTracker& device_tracker_, bool fine = FineWritesEnabled())
-        : device_tracker{&device_tracker_}, fine_writes{fine} {}
+    explicit MemoryTrackerBase(DeviceTracker& device_tracker_)
+        : device_tracker{&device_tracker_} {}
     ~MemoryTrackerBase() = default;
 
     /// Returns the inclusive CPU modified range in a begin end pair
@@ -105,15 +100,6 @@ public:
             if (manager == nullptr || manager->cpu_set_stamp > epoch) {
                 return false;
             }
-            if (fine_writes && manager->tracked_writes.latest > epoch) {
-                const u64 begin = page_index == first ? query_cpu_addr & HIGHER_PAGE_MASK : 0;
-                const u64 end = page_index == last
-                                    ? (query_cpu_addr + query_size - 1) & HIGHER_PAGE_MASK
-                                    : HIGHER_PAGE_MASK;
-                if (!manager->tracked_writes.Clean(begin, end, epoch)) {
-                    return false;
-                }
-            }
         }
         return true;
     }
@@ -133,11 +119,7 @@ public:
     void MarkRegionAsWrittenTracked(VAddr dirty_cpu_addr, u64 query_size) {
         ++cpu_set_epoch;
         IteratePages<true>(dirty_cpu_addr, query_size, [this](Manager* manager, u64 offset, size_t size) {
-            if (fine_writes) {
-                manager->tracked_writes.Mark(offset, size, cpu_set_epoch);
-            } else {
-                manager->cpu_set_stamp = cpu_set_epoch;
-            }
+            manager->cpu_set_stamp = cpu_set_epoch;
             manager->MarkWrittenTracked(manager->cpu_addr + offset, size);
         });
     }
@@ -337,9 +319,6 @@ private:
     DeviceTracker* device_tracker = nullptr;
     /// See CpuSetEpoch; starts at 1 so that 0 never matches.
     u64 cpu_set_epoch = 1;
-    static_assert(TrackedWriteStamps::Region == HIGHER_PAGE_SIZE);
-    static_assert(TrackedWriteStamps::Slice % BYTES_PER_PAGE == 0);
-    bool fine_writes{};
 };
 
 } // namespace VideoCommon

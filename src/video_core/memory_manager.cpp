@@ -382,9 +382,7 @@ const u8* MemoryManager::SmallReadPointer(GPUVAddr gpu_addr) const {
         cache.mapping_epoch = epoch;
         cache.device_generation = generation;
         cache.pages.fill(0);
-        if (VideoCommon::Nx2DrawOptions::Get().read_pages) {
-            cache.backup.fill({});
-        }
+        cache.backup.fill({});
     }
     const u64 page = (gpu_addr >> cpu_page_bits) + 1;
     const std::size_t slot = static_cast<std::size_t>(page) & (SmallReadCache::NumSlots - 1);
@@ -392,7 +390,7 @@ const u8* MemoryManager::SmallReadPointer(GPUVAddr gpu_addr) const {
     if (cache.pages[slot] == page) {
         return cache.pointers[slot] + offset;
     }
-    const bool second = VideoCommon::Nx2DrawOptions::Get().read_pages && UsesNativeTiling();
+    const bool second = UsesNativeTiling();
     if (second) {
         if (const auto* hit = cache.backup[slot].Lookup(page, offset)) {
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ReadPageBackupHits, 1);
@@ -435,9 +433,7 @@ u8* MemoryManager::SmallWritePointer(GPUVAddr gpu_addr) const {
         cache.mapping_epoch = epoch;
         cache.device_generation = generation;
         cache.pages.fill(0);
-        if (VideoCommon::Nx2DrawOptions::Get().read_pages) {
-            cache.backup.fill({});
-        }
+        cache.backup.fill({});
     }
     const u64 page = (gpu_addr >> cpu_page_bits) + 1;
     const std::size_t slot = static_cast<std::size_t>(page) & (SmallReadCache::NumSlots - 1);

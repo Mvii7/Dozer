@@ -20,7 +20,6 @@ add_library(video_core STATIC
     buffer_cache/buffer_cache.h
     buffer_cache/memory_tracker_base.h
     buffer_cache/storage_descriptor.h
-    buffer_cache/vertex_stream_mask.h
     buffer_cache/tracked_write_stamps.h
     buffer_cache/usage_tracker.h
     buffer_cache/virtual_range_cache.h
@@ -133,7 +132,6 @@ add_library(video_core STATIC
     nx2_hle_direct.h
     nx2_list_read.h
     nx2_macro_dump.h
-    nx2_ab_experiments.h
     nx2_draw_options.h
     nx2_profile.h
     nx2_profile_counters.h
@@ -240,8 +238,6 @@ add_library(video_core STATIC
     renderer_vulkan/vk_rasterizer.h
     renderer_vulkan/rescaling_mask.h
     renderer_vulkan/stage_image_layout.h
-    renderer_vulkan/descriptor_snapshot.h
-    renderer_vulkan/dynamic_enables.h
     renderer_vulkan/vertex_input_key.h
     renderer_vulkan/vk_render_pass_cache.cpp
     renderer_vulkan/vk_render_pass_cache.h

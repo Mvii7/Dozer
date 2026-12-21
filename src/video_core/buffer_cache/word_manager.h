@@ -19,7 +19,6 @@
 #include "common/common_types.h"
 #include "common/div_ceil.h"
 #include "common/logging.h"
-#include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 
 namespace VideoCommon {
@@ -565,9 +564,7 @@ struct WordManager {
     u64 cpu_dirty_words = 0;
     /// MemoryTrackerBase's CPU-set epoch when a call that may set a CPU, CachedCPU or Untracked bit
     /// here last ran, or when the region was made with all of them set (EDEN_NX2_SYNC_MEMO).
-    /// In fine mode, tracked engine writes go to tracked_writes instead.
     u64 cpu_set_stamp = 0;
-    TrackedWriteStamps tracked_writes{};
 };
 
 } // namespace VideoCommon

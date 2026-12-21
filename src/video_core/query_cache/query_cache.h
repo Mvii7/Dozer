@@ -19,7 +19,6 @@
 #include "common/logging.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
-#include "video_core/nx2_ab_experiments.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
@@ -184,11 +183,6 @@ QueryCacheBase<Traits>::QueryCacheBase(Tegra::GPU& gpu_,
                                        Tegra::MaxwellDeviceMemoryManager& device_memory_,
                                        RuntimeType& runtime_)
     : cached_queries{} {
-    if (VideoCommon::AbExperiments::Enabled(VideoCommon::AbExperiments::Frame,
-                                            "EDEN_NX2_AB_QUERY_PAGES")) {
-        static_assert(Core::DEVICE_PAGEBITS == 12);
-        query_pages.emplace();
-    }
     impl = std::make_unique<QueryCacheBase<Traits>::QueryCacheBaseImpl>(
         this, rasterizer_, device_memory_, runtime_, gpu_);
 }
@@ -387,9 +381,6 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     auto [cont_addr, base] = gen_caching_indexing(cpu_addr);
     {
         std::scoped_lock lock(cache_mutex);
-        if (query_pages) {
-            query_pages->Mark(cpu_addr, sizeof(u32));
-        }
         auto it1 = cached_queries.try_emplace(cont_addr);
         if (cont_addr < lowest_query_page.load(std::memory_order_relaxed)) {
             lowest_query_page.store(cont_addr, std::memory_order_release);

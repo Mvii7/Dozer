@@ -466,17 +466,16 @@ private:
     /// EDEN_NX2_RX_COALESCE: whether this fence commits the buffer cache's copy backs, else it
     /// leaves them for a later one (nx2_reactive_flush.h). A fence made anyway takes them along:
     /// real for another cache's downloads or query flushes, or stubbed for query fence work,
-    /// queued operations or the skip limit (not with EDEN_NX2_RX_COALESCE_LOOSE).
+    /// queued operations or the skip limit.
     bool CommitBufferNow(bool delay_fence, CacheFlushes& flushes) {
-        // A fence real without the copy back, or one made stubbed (asked only when it counts:
-        // EDEN_NX2_RX_COALESCE_LOOSE leaves the copy back off the latter, nx2_reactive_flush.h).
+        // A fence real without the copy back, or one made stubbed.
         using Counter = Common::Nx2Reactive::Counter;
         const bool texture = flushes.should_flush || flushes.committed != 0;
         const bool real_work = texture || query_cache.HasUncommittedFlushes();
         Counter reason = texture ? Counter::CommitTexture : Counter::CommitQueryFlush;
         bool state_only = false;
         const bool made_anyway = Nx2Reactive::CoalesceMadeAnyway(
-            coalesce_loose, real_work, [&] { return MadeStubbedAnyway(reason, state_only); });
+            real_work, [&] { return MadeStubbedAnyway(reason, state_only); });
         const bool force = coalesce_force.exchange(false, std::memory_order_relaxed);
         u64 limit = coalesce_fences;
         if (coalesce_auto) {
@@ -614,8 +613,6 @@ private:
     const bool coalesce_auto = Nx2Reactive::CoalesceAuto();
     const bool coalesce_on = coalesce_auto || coalesce_fences > 1;
     Nx2Reactive::CoalesceTuner coalesce_tuner;
-    /// EDEN_NX2_RX_COALESCE_LOOSE (diagnostic): only a fence real anyway takes the copy backs
-    const bool coalesce_loose = Nx2Reactive::CoalesceLoose();
     u64 deferred_fences{}; ///< Fences that left them since the last commit (GPU thread only)
     std::atomic<bool> coalesce_force{}; ///< A frame ended since (TickFrame): the next one commits
 
