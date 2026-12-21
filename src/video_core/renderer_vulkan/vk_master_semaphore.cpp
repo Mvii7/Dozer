@@ -128,9 +128,8 @@ void MasterSemaphore::Wait(u64 tick) {
             if (stuck != dumped && stuck <= submitted_tick.load()) {
                 dumped = stuck;
                 LOG_WARNING(Render_Vulkan,
-                            "Work recorded on stuck tick {} (D draw vs ps w h fmt, C dispatch "
-                            "key 0 grid):{}",
-                            stuck, GpuWorkRing::DumpTickIfEnabled(stuck));
+                            "Work recorded on stuck tick {} ({}):{}", stuck, GpuWorkRing::Legend,
+                            GpuWorkRing::DumpTickIfEnabled(stuck));
             }
         }
     } catch (const vk::Exception& exception) {
@@ -141,9 +140,8 @@ void MasterSemaphore::Wait(u64 tick) {
                      "Waiting for GPU tick {} failed: {} (last completed {}, submitted {})", tick,
                      exception.what(), stuck - 1, submitted_tick.load(std::memory_order_relaxed));
         LOG_CRITICAL(Render_Vulkan,
-                     "Work recorded on stuck tick {} (D draw vs ps w h fmt, C dispatch "
-                     "key 0 grid):{}",
-                     stuck, GpuWorkRing::DumpTickIfEnabled(stuck));
+                     "Work recorded on stuck tick {} ({}):{}", stuck, GpuWorkRing::Legend,
+                     GpuWorkRing::DumpTickIfEnabled(stuck));
         throw;
     }
 

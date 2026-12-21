@@ -1005,7 +1005,7 @@ void Device::ReportLoss(const char* caller) const {
     }
     ReportDeviceFault();
     LOG_CRITICAL(Render_Vulkan,
-                 "Last recorded GPU work (t=tick D draw vs ps w h fmt, C dispatch key 0 grid):{}",
+                 "Last recorded GPU work (t=tick {}):{}", GpuWorkRing::Legend,
                  GpuWorkRing::DumpRecentIfEnabled());
 
     // Wait for the log to flush and for Nsight Aftermath to dump the results

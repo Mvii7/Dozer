@@ -22,6 +22,7 @@
 #include <unordered_map>
 #include <utility>
 
+#include <boost/container/small_vector.hpp>
 #include <fmt/format.h>
 
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
@@ -404,6 +405,24 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
       fence_manager(*this, gpu, texture_cache, buffer_cache, query_cache, device, scheduler),
       wfi_event(device.GetLogical().CreateEvent()) {
     scheduler.SetQueryCache(query_cache);
+    if (GpuWorkRing::Enabled()) {
+        const VkBufferCreateInfo records_ci{
+            .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+            .pNext = nullptr,
+            .flags = 0,
+            .size = GpuWorkRing::RecordsBytes,
+            .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT,
+            .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+            .queueFamilyIndexCount = 0,
+            .pQueueFamilyIndices = nullptr,
+        };
+        work_records = memory_allocator.CreateBuffer(records_ci, MemoryUsage::Download);
+        if (work_records.IsHostVisible() && work_records.IsHostCoherent()) {
+            GpuWorkRing::Get().SetRecords(work_records.Mapped().data());
+        } else {
+            work_records.reset();
+        }
+    }
     // Back stages, cut c (T7): the buffer cache and the pipeline lookup are B's (its replica),
     // the rest C's (Role::Record, the default).
     const VideoCommon::Nx2Stages::Config& stages = VideoCommon::Nx2Stages::Get();
@@ -423,6 +442,7 @@ RasterizerVulkan::~RasterizerVulkan() {
     }
     scheduler.WaitWorker();
     scheduler.Finish();
+    GpuWorkRing::Get().SetRecords(nullptr);
 }
 
 template <typename Func>
@@ -1577,7 +1597,10 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
         const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
         GpuWorkRing::Get().Push('D', scheduler.CurrentTick(), vs, ps, regs.rt[0].width,
-                                regs.rt[0].height, static_cast<u32>(regs.rt[0].format));
+                                regs.rt[0].height, static_cast<u32>(regs.rt[0].format),
+                                is_indexed ? maxwell3d->draw_manager.draw_state.index_buffer.count
+                                           : maxwell3d->draw_manager.draw_state.vertex_buffer.count,
+                                instance_count);
     }
     // EDEN_NX2_RT_TRACE: log the first draw to every distinct colour target (debug aid).
     if (static const bool trace = std::getenv("EDEN_NX2_RT_TRACE") != nullptr; trace) {
@@ -1673,6 +1696,9 @@ void RasterizerVulkan::DrawIndirect() {
     }
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
     const auto& params = maxwell3d->draw_manager.indirect_state;
+    if (GpuWorkRing::Enabled()) [[unlikely]] {
+        NoteIndirectWork(params);
+    }
     // Light indirect draws take indexed records from memory (no count buffer, no byte count).
     BeginLightDraw(true, params.is_indexed && !params.include_count && !params.is_byte_count &&
                              LightDrawShape(maxwell3d->draw_manager.draw_state, true));
@@ -1746,6 +1772,64 @@ void RasterizerVulkan::DrawIndirect() {
         }
     });
     buffer_cache.SetDrawIndirect(nullptr);
+}
+
+void RasterizerVulkan::NoteIndirectWork(
+    const Tegra::Engines::Maxwell3D::DrawManager::IndirectParams& params) {
+    const auto& regs = maxwell3d->regs;
+    const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
+    const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
+    const u64 tick = scheduler.CurrentTick();
+    const auto push = [&](GPUVAddr address) {
+        return GpuWorkRing::Get().PushIndirect(tick, vs, ps, regs.rt[0].width, regs.rt[0].height,
+                                               static_cast<u32>(regs.rt[0].format), address);
+    };
+    if (!work_records || !params.is_indexed || params.include_count || params.is_byte_count ||
+        !gpu_memory->GpuToCpuAddress(params.indirect_start_address)) {
+        push(params.indirect_start_address);
+        return;
+    }
+    // The copies below are work a light draw cannot follow.
+    NoteLightWork();
+    gpu_memory->FlushCaching();
+    std::scoped_lock lock{buffer_cache.mutex};
+    const auto [buffer, buffer_offset] = buffer_cache.ObtainBuffer(
+        params.indirect_start_address, static_cast<u32>(params.buffer_size),
+        VideoCommon::ObtainBufferSynchronize::FullSynchronize,
+        VideoCommon::ObtainBufferOperation::DoNothing);
+    boost::container::small_vector<VkBufferCopy, 16> copies;
+    for (size_t i = 0; i < params.max_draw_counts; ++i) {
+        const u64 offset = i * params.stride;
+        copies.push_back({
+            .srcOffset = buffer_offset + offset,
+            .dstOffset = push(params.indirect_start_address + offset),
+            .size = sizeof(GpuWorkRing::Record),
+        });
+    }
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.Record([src = buffer->Handle(), dst = *work_records,
+                      copies = std::move(copies)](vk::CommandBuffer cmdbuf) {
+        static constexpr VkMemoryBarrier before{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        };
+        static constexpr VkMemoryBarrier after{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        };
+        // Waiting for all earlier work shows how far the GPU got: a record is copied only once
+        // the draws before it are done.
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               0, before);
+        cmdbuf.CopyBuffer(src, dst, copies);
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               VK_PIPELINE_STAGE_HOST_BIT | VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT, 0,
+                               after);
+    });
 }
 
 void RasterizerVulkan::DrawTexture() {

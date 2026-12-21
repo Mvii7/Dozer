@@ -2517,8 +2517,13 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
         }
         if (!result.success) {
             engine.native_execution_failed = true;
-            LOG_ERROR(HW_GPU, "Native MME (JIT, split front) failed: start={:#x}, consumed={}/{}, error={}",
-                      start, result.consumed, parameter_count, result.error);
+            const std::span<const u32> shown{
+                fs.parameters.data(), (std::min)(fs.parameters.size(), size_t{8})};
+            LOG_ERROR(HW_GPU,
+                      "Native MME (JIT, split front) failed: start={:#x}, consumed={}/{}, "
+                      "error={}, parameters {:#x}",
+                      start, result.consumed, parameter_count, result.error,
+                      fmt::join(shown, " "));
         }
         if (check != nullptr) {
             const auto expected = IndirectDrawWrites(fs.parameters);

@@ -44,7 +44,8 @@
 #EDEN_NX2_FLUSH_COALESCE=0
 # Diagnostics. SYNC_DISPATCH=1: each compute dispatch is submitted on its own GPU tick.
 # WORK_RING=1: the last draws and dispatches are recorded, and a stalled GPU tick or a device
-# loss logs them.
+# loss logs them, with the counts the GPU read for indexed indirect draws (slower: each copies
+# its arguments first).
 #EDEN_NX2_SYNC_DISPATCH=1
 #EDEN_NX2_WORK_RING=1
 # UNDEF_ZERO: shader registers read before any write are zero instead of OpUndef (zero is what

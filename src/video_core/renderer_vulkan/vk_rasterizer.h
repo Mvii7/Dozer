@@ -272,6 +272,9 @@ private:
         }
     }
 
+    /// EDEN_NX2_WORK_RING: notes an indirect draw, with a copy of the arguments the GPU reads.
+    void NoteIndirectWork(const Tegra::Engines::Maxwell3D::DrawManager::IndirectParams& params);
+
     // Back stages, cut c (Kesim-2, EDEN_NX2_BACK_STAGES with 'c'; PLAN.md §4.3 T7). On B the
     // draws and the two-part events split themselves: B does the memory half (FlushCaching, the
     // buffer cache, the pipeline lookup, the light decision; its Vulkan commands into a record
@@ -553,6 +556,7 @@ private:
     FenceManager fence_manager;
 
     vk::Event wfi_event;
+    vk::Buffer work_records; ///< GpuWorkRing's records (EDEN_NX2_WORK_RING)
 
     boost::container::static_vector<u32, MAX_IMAGE_VIEWS> image_view_indices;
     std::array<VideoCommon::ImageViewId, MAX_IMAGE_VIEWS> image_view_ids;
