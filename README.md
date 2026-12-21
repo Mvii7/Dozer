@@ -123,8 +123,8 @@ saves (`user\nand`), shader caches and log (`user\log\eden_log.txt`) in it, and 
 program" under "The Tuning tab").
 
 Settings: **Emulation > Configure... > Tuning**. On the first start the settings are the
-performance ones (**Default** below), and Dozer also turns *Enable Reactive Flushing* off in
-its `qt-config.ini` (Graphics > Advanced).
+performance ones (**Default** below), and Dozer also turns *Enable Reactive Flushing* and
+*Barrier Feedback Loops* on in its `qt-config.ini` (Graphics > Advanced).
 
 GPU Mode (GPU accuracy) starts at **Fast** (Low), as in newer Eden versions (2.0.0 started at
 Accurate, High, on desktop). If a game shows image errors, set
@@ -322,9 +322,9 @@ error. Take the launchers from the release zip: they need Windows line endings (
   they act with `DK_DYN=0` or when the patch does not apply); timed Optical Flow generated frames
   (`FG_TIMED=1`, only does something with frame generation on); the RTSS display (`OSD`, off here: set it to `1`). The
   Bananza-specific lines are marked; for other games use the safe launcher, or remove them. It
-  is meant for reactive flushing **off**: it turns it off in an `sdl2-config.ini` it makes,
-  and only prints a note when an existing one has it on. Read traps stay
-  on: the launcher clears `EDEN_NX2_READ_TRAPS`, and unset means on. For Bananza, low foliage,
+  turns reactive flushing and barrier feedback loops on in an `sdl2-config.ini` it makes,
+  and never changes an existing one. The launcher clears `EDEN_NX2_READ_TRAPS` (unset means on;
+  they do nothing while reactive flushing is on). For Bananza, low foliage,
   very low reflection updates and medium shadows (`DK_FOLIAGE_DENSITY=10`,
   `DK_FOLIAGE_THORN_DENSITY=50`, `DK_FOLIAGE_DISTANCE=200`, `DK_CUBEMAP_INTERVAL=240`,
   `DK_SHADOW_CASCADES=2`).
