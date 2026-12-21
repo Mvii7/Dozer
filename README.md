@@ -56,7 +56,7 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Nintendo Switch Sports Resort</td>
 <td>60</td>
-<td>Not fully tested.</td>
+<td></td>
 </tr>
 </tbody>
 </table>
