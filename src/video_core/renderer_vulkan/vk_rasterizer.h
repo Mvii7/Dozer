@@ -265,7 +265,6 @@ private:
     /// (EDEN_NX2_LIGHT_STORAGE).
     [[nodiscard]] bool LightUniformOk(const LightAnchor& anchor, GraphicsPipeline& pipeline,
                                       bool invalidated, bool& rebind_storage);
-    void UpdateLightDynamicStates(u32 dynamic_changes);
     [[nodiscard]] bool LightFeedbackOff() const;
     /// What may follow this fully set up draw (counts why not a plain light draw, profiling).
     [[nodiscard]] LightLevel LightFollowable(const GraphicsPipeline& pipeline);

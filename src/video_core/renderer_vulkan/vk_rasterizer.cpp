@@ -897,8 +897,7 @@ void RasterizerVulkan::BeginLightDraw(bool indirect, bool shape_ok) {
     Profile::DrawChange change = Profile::DrawChange::Nothing;
     if (other_work || (changes & LightChange::Command) != 0) {
         change = Profile::DrawChange::OtherWork;
-    } else if ((changes & (LightChange::State | LightChange::VertexFormat |
-                           LightChange::Dynamic)) != 0) {
+    } else if ((changes & (LightChange::State | LightChange::VertexFormat)) != 0) {
         change = Profile::DrawChange::State;
     } else if ((changes & LightChange::Textures) != 0) {
         change = Profile::DrawChange::Textures;
@@ -1176,7 +1175,7 @@ void RasterizerVulkan::NoteLightPipeline(const GraphicsPipeline& pipeline, bool 
     using LightChange = Tegra::Engines::Maxwell3D::LightChange;
     const LightAnchor& last = light_anchor;
     const auto& light = maxwell3d->light;
-    constexpr u32 state = LightChange::State | LightChange::VertexFormat | LightChange::Dynamic;
+    constexpr u32 state = LightChange::State | LightChange::VertexFormat;
     if (LightUniformMode() == 0 || last.level == LightLevel::None || last.pipeline == nullptr ||
         (light.changes & state) == 0 || (light.changes & ~(LightChange::Uniform | state)) != 0 ||
         last.maxwell3d != maxwell3d || last.gpu_memory != gpu_memory ||
@@ -1282,22 +1281,9 @@ bool RasterizerVulkan::TryLightDraw(const LightAnchor& anchor, bool is_indexed, 
         return false;
     }
     const u32 uniform_mode = LightUniformMode();
-    const bool direct_native =
-        VideoCommon::Nx2Stages::OnDirectAB() && gpu_memory->UsesNativeTiling();
-    u32 dynamic_allowed = 0;
-    if (direct_native) {
-        dynamic_allowed = LightChange::DynamicCore |
-                          (device.IsExtExtendedDynamicStateSupported() ? LightChange::DynamicExt1
-                                                                       : 0U) |
-                          (device.IsExtExtendedDynamicState2Supported() ? LightChange::DynamicExt2
-                                                                        : 0U);
-    }
-    const u32 dynamic_changes = light.changes & dynamic_allowed;
     const bool vertex = (light.changes & LightChange::VertexFormat) != 0;
-    const u32 allowed =
-        (uniform_mode != 0 ? (LightChange::Uniform | LightChange::VertexFormat)
-                           : LightChange::Light) |
-        dynamic_allowed;
+    const u32 allowed = uniform_mode != 0 ? (LightChange::Uniform | LightChange::VertexFormat)
+                                          : LightChange::Light;
     if ((light.changes & ~allowed) != 0) {
         Profile::Add((light.changes & LightChange::Command) != 0 ? Profile::Counter::LightOtherWork
                                                                  : Profile::Counter::LightStateChanged,
@@ -1324,7 +1310,7 @@ bool RasterizerVulkan::TryLightDraw(const LightAnchor& anchor, bool is_indexed, 
     const u64 cached_writes = anchor.cached_writes - last.cached_writes;
     const u64 same_writes = light.same_writes - last.same_writes;
     const bool plain = last.level == LightLevel::Full &&
-                       (light.changes & ~(LightChange::Light | dynamic_allowed)) == 0 &&
+                       (light.changes & ~LightChange::Light) == 0 &&
                        cached_writes == same_writes && !(invalidated && cached_writes == 0);
     if (!plain) {
         if (uniform_mode == 0) {
@@ -1333,8 +1319,8 @@ bool RasterizerVulkan::TryLightDraw(const LightAnchor& anchor, bool is_indexed, 
         }
         // Attribute changes always take the uniform path, including all its memory checks.
         // Leave logic ops to full setup (driver workarounds inspect the exact format).
-        if (vertex && (!direct_native || !last.pipeline ||
-                       !device.IsExtVertexInputDynamicStateSupported() ||
+        if (vertex && (!VideoCommon::Nx2Stages::OnDirectAB() || !gpu_memory->UsesNativeTiling() ||
+                       !last.pipeline || !device.IsExtVertexInputDynamicStateSupported() ||
                        maxwell3d->regs.logic_op.enable ||
                        !maxwell3d->dirty.flags[Dirty::VertexInput] ||
                        !last.pipeline->MatchesDynamicVertexTypes(
@@ -1377,10 +1363,6 @@ bool RasterizerVulkan::TryLightDraw(const LightAnchor& anchor, bool is_indexed, 
             // Record the new layout only after all fallback and verification exits.
             UpdateVertexInput(maxwell3d->regs);
             Profile::Add(Profile::Counter::LightVertexDraws, 1);
-        }
-        if (dynamic_changes != 0) {
-            UpdateLightDynamicStates(dynamic_changes);
-            Profile::Add(Profile::Counter::LightDynamicDraws, 1);
         }
         query_cache.NotifySegment(true);
         HandleTransformFeedback();
@@ -1444,10 +1426,6 @@ bool RasterizerVulkan::TryLightDraw(const LightAnchor& anchor, bool is_indexed, 
     if (!scheduler.IsRenderPassActive()) {
         Profile::Add(Profile::Counter::LightFellBack, 1);
         return false;
-    }
-    if (dynamic_changes != 0) {
-        UpdateLightDynamicStates(dynamic_changes);
-        Profile::Add(Profile::Counter::LightDynamicDraws, 1);
     }
     {
         Profile::FineScope queries_scope{Profile::Zone::LightQueries};
@@ -4184,64 +4162,6 @@ void RasterizerVulkan::UpdateDynamicStates() {
             if (auto* gp = DynamicStatePipeline(); gp && gp->HasDynamicVertexInput()) {
                 UpdateVertexInput(regs);
             }
-        }
-    }
-}
-
-void RasterizerVulkan::UpdateLightDynamicStates(u32 dynamic_changes) {
-    using LightChange = Tegra::Engines::Maxwell3D::LightChange;
-    auto& regs = maxwell3d->regs;
-    auto& flags = maxwell3d->dirty.flags;
-    if ((dynamic_changes & LightChange::DynamicCore) != 0) {
-        if (flags[Dirty::Scissors] || flags[VideoCommon::Dirty::RescaleScissors]) {
-            UpdateScissorsState(regs);
-        }
-        if (flags[Dirty::DepthBias] || flags[VideoCommon::Dirty::DepthBiasGlobal]) {
-            UpdateDepthBias(regs);
-        }
-        if (flags[Dirty::BlendConstants]) {
-            UpdateBlendConstants(regs);
-        }
-        if (flags[Dirty::StencilProperties]) {
-            UpdateStencilFaces(regs);
-        }
-        if (flags[Dirty::LineWidth]) {
-            UpdateLineWidth(regs);
-        }
-    }
-    if ((dynamic_changes & LightChange::DynamicExt1) != 0) {
-        if (flags[Dirty::CullMode]) {
-            UpdateCullMode(regs);
-        }
-        if (flags[Dirty::DepthCompareOp]) {
-            UpdateDepthCompareOp(regs);
-        }
-        if (flags[Dirty::FrontFace]) {
-            UpdateFrontFace(regs);
-        }
-        if (flags[Dirty::StencilOp]) {
-            UpdateStencilOp(regs);
-        }
-        if (flags[Dirty::StencilProperties]) {
-            UpdateStencilFaces(regs);
-        }
-        if (flags[Dirty::DepthBoundsEnable] || flags[Dirty::DepthTestEnable]) {
-            if (state_tracker.TouchStateEnable()) {
-                if (flags[Dirty::DepthBoundsEnable]) {
-                    UpdateDepthBoundsTestEnable(regs);
-                }
-                if (flags[Dirty::DepthTestEnable]) {
-                    UpdateDepthTestEnable(regs);
-                }
-            }
-        }
-    }
-    if ((dynamic_changes & LightChange::DynamicExt2) != 0) {
-        if (flags[Dirty::PrimitiveRestartEnable]) {
-            UpdatePrimitiveRestartEnable(regs);
-        }
-        if (flags[Dirty::DepthBiasEnable]) {
-            UpdateDepthBiasEnable(regs);
         }
     }
 }

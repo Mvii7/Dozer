@@ -3286,10 +3286,6 @@ public:
             State = 1 << 8,         ///< Any other register: pipeline, fixed function state
             Command = 1 << 9,       ///< Memory writes (inline, DMA, semaphores), clears, barriers
             VertexFormat = 1 << 10, ///< Attribute words only. Requires a dynamic pipeline check.
-            DynamicCore = 1 << 11,  ///< Pure Vulkan 1.0 dynamic state
-            DynamicExt1 = 1 << 12,  ///< VK_EXT_extended_dynamic_state pure dynamic state
-            DynamicExt2 = 1 << 13,  ///< VK_EXT_extended_dynamic_state2 pure dynamic state
-            Dynamic = DynamicCore | DynamicExt1 | DynamicExt2,
             /// What a light draw sets up again or no draw reads.
             Light = VertexStreams | IndexBuffer | DrawParams | UniformSelect | UniformSame,
             /// What a light draw with uniform buffers (EDEN_NX2_LIGHT_UNIFORM) sets up again.

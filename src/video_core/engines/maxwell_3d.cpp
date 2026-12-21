@@ -206,43 +206,6 @@ const std::array<u16, Maxwell3D::Regs::NUM_REGS>& LightClasses() {
             classes[MAXWELL3D_REG_INDEX(clear_report_value)] = 0;
             classes[MAXWELL3D_REG_INDEX(render_enable.mode)] = 0;
         }
-        // Pure dynamic state registers that do not affect the pipeline key, shader environment,
-        // or render target write masks.
-        fill(MAXWELL3D_REG_INDEX(scissor_test),
-             sizeof(Maxwell3D::Regs::scissor_test) / sizeof(u32), LightChange::DynamicCore);
-        fill(MAXWELL3D_REG_INDEX(blend_color),
-             sizeof(Maxwell3D::Regs::blend_color) / sizeof(u32), LightChange::DynamicCore);
-        for (const size_t method :
-             {MAXWELL3D_REG_INDEX(depth_bias), MAXWELL3D_REG_INDEX(depth_bias_clamp),
-              MAXWELL3D_REG_INDEX(slope_scale_depth_bias), MAXWELL3D_REG_INDEX(stencil_front_ref),
-              MAXWELL3D_REG_INDEX(stencil_front_mask), MAXWELL3D_REG_INDEX(stencil_front_func_mask),
-              MAXWELL3D_REG_INDEX(stencil_back_ref), MAXWELL3D_REG_INDEX(stencil_back_mask),
-              MAXWELL3D_REG_INDEX(stencil_back_func_mask), MAXWELL3D_REG_INDEX(line_width_smooth),
-              MAXWELL3D_REG_INDEX(line_width_aliased)}) {
-            classes[method] = LightChange::DynamicCore;
-        }
-        for (const size_t method :
-             {MAXWELL3D_REG_INDEX(gl_cull_face), MAXWELL3D_REG_INDEX(gl_cull_test_enabled),
-              MAXWELL3D_REG_INDEX(depth_test_func), MAXWELL3D_REG_INDEX(gl_front_face),
-              MAXWELL3D_REG_INDEX(stencil_front_op.fail),
-              MAXWELL3D_REG_INDEX(stencil_front_op.zfail),
-              MAXWELL3D_REG_INDEX(stencil_front_op.zpass),
-              MAXWELL3D_REG_INDEX(stencil_front_op.func),
-              MAXWELL3D_REG_INDEX(stencil_back_op.fail),
-              MAXWELL3D_REG_INDEX(stencil_back_op.zfail),
-              MAXWELL3D_REG_INDEX(stencil_back_op.zpass),
-              MAXWELL3D_REG_INDEX(stencil_back_op.func),
-              MAXWELL3D_REG_INDEX(stencil_two_side_enable),
-              MAXWELL3D_REG_INDEX(depth_bounds_enable), MAXWELL3D_REG_INDEX(depth_test_enable)}) {
-            classes[method] = LightChange::DynamicExt1;
-        }
-        for (const size_t method :
-             {MAXWELL3D_REG_INDEX(primitive_restart.enabled),
-              MAXWELL3D_REG_INDEX(polygon_offset_point_enable),
-              MAXWELL3D_REG_INDEX(polygon_offset_line_enable),
-              MAXWELL3D_REG_INDEX(polygon_offset_fill_enable)}) {
-            classes[method] = LightChange::DynamicExt2;
-        }
         return classes;
     }();
     return table;
