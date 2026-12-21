@@ -483,12 +483,17 @@ struct GPU::Impl {
         }
         if (raster_area.preemtive) {
             if (OrderedReads()) {
+                // Images too: a forced_flushed one (pitch linear, or read before) is only copied
+                // back when bound as a render target, so what a dispatch, a blit or a copy wrote
+                // to it, or the work queued before this read, would never reach guest memory.
                 RunReadFlush([this, raster_area]() {
                     InvalidateGPUCache();
                     renderer->ReadRasterizer()->FlushRegion(
                         raster_area.start_address,
                         raster_area.end_address - raster_area.start_address,
-                        VideoCommon::CacheType::BufferCache | VideoCommon::CacheType::QueryCache);
+                        VideoCommon::CacheType::TextureCache |
+                            VideoCommon::CacheType::BufferCache |
+                            VideoCommon::CacheType::QueryCache);
                 });
             }
             return raster_area;
