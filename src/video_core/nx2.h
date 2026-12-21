@@ -250,6 +250,23 @@ inline void Nx2ClearGpuWrittenPages() {
     return (g_nx2_gpu_written_pages[page / 64].load(std::memory_order_relaxed) >> (page % 64)) & 1;
 }
 
+[[nodiscard]] inline bool Nx2MayBeGpuWritten(u64 device_address, u64 size) noexcept {
+    if (size == 0) {
+        return false;
+    }
+    const u64 first = device_address >> Nx2WrittenPageBits;
+    const u64 last = (device_address + size - 1) >> Nx2WrittenPageBits;
+    for (u64 page = first; page <= last; ++page) {
+        if (page >= g_nx2_gpu_written_pages.size() * 64) {
+            return true;
+        }
+        if ((g_nx2_gpu_written_pages[page / 64].load(std::memory_order_relaxed) >> (page % 64)) & 1) {
+            return true;
+        }
+    }
+    return false;
+}
+
 /// Whether the GPU wrote the page within the last EDEN_NX2_WRITTEN_AGE to twice that many frames
 /// (ever, with the age 0).
 [[nodiscard]] inline bool Nx2RecentlyGpuWritten(u64 device_address) {

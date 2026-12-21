@@ -1501,8 +1501,8 @@ private:
         if (read_back_pages.empty() || size == 0) {
             return false;
         }
-        const DAddr begin = Common::AlignDown(addr, DEVICE_PAGESIZE);
-        const DAddr end = Common::AlignUp(addr + size, DEVICE_PAGESIZE);
+        const DAddr begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
+        const DAddr end = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE);
         const auto it = std::ranges::lower_bound(read_back_pages, begin, {}, &ReadBackPage::page);
         return it != read_back_pages.end() && it->page < end;
     }

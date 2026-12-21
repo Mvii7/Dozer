@@ -197,10 +197,6 @@ public:
 
     [[nodiscard]] u8* GetDevicePointer(DAddr device_addr) const noexcept;
 
-    [[nodiscard]] bool HasPendingWrites() const noexcept {
-        return pending_write_count.load(std::memory_order_acquire) != 0;
-    }
-
     [[nodiscard]] bool IsDeviceRangeWritable(GPUVAddr gpu_addr, std::size_t size) const;
 
     /// Records a constant buffer write already made directly to guest memory at `device_addr`.
