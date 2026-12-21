@@ -173,6 +173,9 @@ enum class Gauge : u32 {
     StagingDownloadBytes,  ///< Of them, download (host memory) buffers
     LatchedImages,         ///< Images latched by a CPU read (tracked by EDEN_NX2_READ_LATCH_AGE)
     CoalesceLimit,         ///< EDEN_NX2_RX_COALESCE: fences a copy back may wait, at report time
+    ReadPages60,           ///< CPU-read pages last read within 60 frames (while they age)
+    ReadPages120,          ///< Within 120 frames
+    ReadPages300,          ///< Within 300 frames
     Count,
 };
 
@@ -383,7 +386,8 @@ struct Window {
         "wait {} us max {} us; flush area {} calls {} us, buffer lock {} us, texture lock {} us; "
         "rt downloads forced {} ({} KiB) latched {} ({} KiB); buffer copy back {} ({} KiB); read "
         "pages {}; staging {:.1f} MiB download {:.1f} MiB; fastmem fallbacks {} (total {}); first "
-        "read flushes {}; latch age dropped {} pages {} images, latched images {}",
+        "read flushes {}; latch age dropped {} pages {} images, latched images {}; pages read within "
+        "60/120/300 frames {}/{}/{}",
         w.seconds, w.Get(C::Frames), slow_reads, per_slot, w.Get(C::CpuReads),
         w.Get(C::SyncFlushes), w.Get(C::SyncFlushUs), w.Get(C::SyncFlushMaxUs),
         w.Get(C::FlushAreaCalls), w.Get(C::FlushAreaUs), w.Get(C::BufferLockUs),
@@ -392,7 +396,8 @@ struct Window {
         w.Get(C::BufferDownloads), kib(w.Get(C::BufferDownloadBytes)), w.Get(G::ReadPages),
         mib(w.Get(G::StagingBytes)), mib(w.Get(G::StagingDownloadBytes)), w.fastmem_fallbacks,
         w.fastmem_fallbacks_total, w.Get(C::FirstReadFlushes), w.Get(C::LatchPagesDropped),
-        w.Get(C::LatchImagesCleared), w.Get(G::LatchedImages)) +
+        w.Get(C::LatchImagesCleared), w.Get(G::LatchedImages), w.Get(G::ReadPages60),
+        w.Get(G::ReadPages120), w.Get(G::ReadPages300)) +
            FormatFences(w);
 }
 

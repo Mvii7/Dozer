@@ -561,7 +561,8 @@
 #EDEN_NX2_FLUSH_FIRST_READ=1
 # READ_LATCH_AGE=<frames>: what a guest CPU read latched (buffer pages copied back at
 # every fence, images downloaded at every bind) is dropped when not read again for that
-# many frames. 0 / unset: kept for good.
+# many frames. 0: kept for good. Unset: kept for good, but Switch 2 titles with software read
+# traps drop buffer pages after 600 frames.
 #EDEN_NX2_READ_LATCH_AGE=60
 # RX_ONE_SUBMIT=0: a second, empty submission after a fence's own one, as before (default: left
 # out, in every game).

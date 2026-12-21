@@ -667,9 +667,42 @@ public:
         return true;
     }
 
+    /// Marks set pages as used; any thread.
+    void TouchLockFree(u64 page_start, u64 page_end) noexcept {
+        page_end = (std::min)(page_end, u64{1} << SPACE_BITS);
+        for (u64 page = page_start >> PAGE_BITS; (page << PAGE_BITS) < page_end; ++page) {
+            Block* const block = l1[page >> L2_SHIFT].load(std::memory_order_acquire);
+            if (block == nullptr) {
+                continue;
+            }
+            auto& word = block->touched[(page >> 6) & (L2_WORDS - 1)];
+            const u64 mask = u64{1} << (page & 63);
+            if ((word.load(std::memory_order_relaxed) & mask) == 0) {
+                word.fetch_or(mask, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    /// Whether the page was used since the last call for it.
+    bool TakeTouched(u64 addr) noexcept {
+        const u64 page = addr >> PAGE_BITS;
+        if (page >= u64{1} << (SPACE_BITS - PAGE_BITS)) {
+            return false;
+        }
+        Block* const block = l1[page >> L2_SHIFT].load(std::memory_order_acquire);
+        if (block == nullptr) {
+            return false;
+        }
+        auto& word = block->touched[(page >> 6) & (L2_WORDS - 1)];
+        const u64 mask = u64{1} << (page & 63);
+        return (word.load(std::memory_order_relaxed) & mask) != 0 &&
+               (word.fetch_and(~mask, std::memory_order_relaxed) & mask) != 0;
+    }
+
 private:
     struct Block {
         std::array<std::atomic<u64>, L2_WORDS> words{};
+        std::array<std::atomic<u64>, L2_WORDS> touched{};
     };
     std::array<std::atomic<Block*>, L1_COUNT> l1{};
     std::vector<std::unique_ptr<Block>> blocks;

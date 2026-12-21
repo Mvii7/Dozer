@@ -2877,7 +2877,9 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
     bool flush_buffer = false;
     bool read_trap = false;
     std::optional<VideoCore::ReadPoint> in_flight_point;
-    if (!buffer_cache.CanSkipFlushAreaLockFree(page_start, page_end)) {
+    if (buffer_cache.CanSkipFlushAreaLockFree(page_start, page_end)) {
+        buffer_cache.TouchCpuReadLockFree(page_start, page_end);
+    } else {
         // Guest CPU reads of buffer memory decide which GPU-written buffer data is copied back.
         CheckBufferLockOffB("RasterizerVulkan::GetFlushArea");
         const s64 lock_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
@@ -3566,6 +3568,9 @@ void RasterizerVulkan::ReportReactiveStats() {
         CheckBufferLockOffB("RasterizerVulkan::ReportReactiveStats");
         std::scoped_lock lock{buffer_cache.mutex};
         Reactive::SetGauge(Reactive::Gauge::ReadPages, buffer_cache.CpuReadPages());
+        Reactive::SetGauge(Reactive::Gauge::ReadPages60, buffer_cache.CpuReadPagesWithin(60));
+        Reactive::SetGauge(Reactive::Gauge::ReadPages120, buffer_cache.CpuReadPagesWithin(120));
+        Reactive::SetGauge(Reactive::Gauge::ReadPages300, buffer_cache.CpuReadPagesWithin(300));
     }
     {
         std::scoped_lock lock{texture_cache.mutex};

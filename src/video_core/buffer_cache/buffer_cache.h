@@ -183,7 +183,7 @@ void BufferCache<P>::TickFrame() {
         gpu_modified_ranges.Rebuild();
     }
     if (const u64 age = EffectiveReadLatchAge();
-        age != 0 && frame_tick % Nx2Reactive::AgeStep(age) == 0) {
+        age != 0 && frame_tick % (std::min)(Nx2Reactive::AgeStep(age), u64{30}) == 0) {
         AgeCpuReads();
     }
     if (VideoCommon::Nx2AsyncReadback::Enabled()) [[unlikely]] {
@@ -2091,6 +2091,8 @@ void BufferCache<P>::AgeCpuReads() {
         return;
     }
     const bool sw_skip = SkipFenceCopyBackForSwTraps();
+    read_page_ages.Refresh(frame_tick,
+                           [this](DAddr page) { return cpu_read_bitmap.TakeTouched(page); });
     const u64 dropped = read_page_ages.Expire(frame_tick, age, [this, sw_skip](DAddr page) {
         cpu_read_bitmap.ClearPages(page, DEVICE_PAGESIZE);
         cpu_read_ranges.Subtract(page, DEVICE_PAGESIZE);

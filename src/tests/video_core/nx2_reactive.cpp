@@ -353,6 +353,15 @@ TEST_CASE("Reactive read page ages", "[video_core][nx2_reactive]") {
     REQUIRE(ages.Expire(24, 3, drop) == 1);
     REQUIRE(dropped == std::vector<u64>{0x20000});
     REQUIRE(ages.Size() == 0);
+
+    // A page read without Note stays while it is reported as touched.
+    ages.Note(0x10000, 0x2000, 30);
+    ages.Refresh(33, [](u64 page) { return page == 0x11000; });
+    REQUIRE(ages.CountWithin(34, 3) == 1);
+    REQUIRE(ages.CountWithin(34, 4) == 2);
+    dropped.clear();
+    REQUIRE(ages.Expire(34, 3, drop) == 1);
+    REQUIRE(dropped == std::vector<u64>{0x10000});
 }
 
 TEST_CASE("Reactive read latch list", "[video_core][nx2_reactive]") {

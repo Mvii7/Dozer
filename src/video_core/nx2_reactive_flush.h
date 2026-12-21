@@ -78,10 +78,20 @@ namespace VideoCommon::Nx2Reactive {
 /// read of GPU-cached memory reaches GetFlushArea again and refreshes the age. A page or image
 /// read again after it was dropped is latched again; until then the first-read gap is back
 /// (EDEN_NX2_FLUSH_FIRST_READ closes it for buffers; a dropped image's next read downloads it).
+/// Unset, buffer pages of Switch 2 titles still age where software read traps catch that next
+/// read (BufferCache::EffectiveReadLatchAge); =0 keeps them for good.
 [[nodiscard]] inline u64 ReadLatchAge() noexcept {
     static const u64 frames =
         Common::Nx2Reactive::ParseFrames(Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_LATCH_AGE"));
     return frames;
+}
+
+[[nodiscard]] inline bool ReadLatchAgeSet() noexcept {
+    static const bool set = [] {
+        const char* const value = Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_LATCH_AGE");
+        return value != nullptr && value[0] != '\0';
+    }();
+    return set;
 }
 
 /// Frames between aging steps: a quarter of the age, so a latch read at least that often stays.
@@ -108,6 +118,25 @@ public:
         for (u64 page = addr >> PAGE_BITS; page <= last; ++page) {
             frames[page] = frame;
         }
+    }
+
+    /// Notes at `frame` every page touched(page address) is true for.
+    template <typename Func>
+    void Refresh(u64 frame, Func&& touched) {
+        for (auto& [page, last] : frames) {
+            if (touched(page << PAGE_BITS)) {
+                last = frame;
+            }
+        }
+    }
+
+    /// How many pages were last read at most `age` frames before `frame`.
+    [[nodiscard]] u64 CountWithin(u64 frame, u64 age) const {
+        u64 count = 0;
+        for (const auto& [page, last] : frames) {
+            count += Expired(frame, last, age) ? 0 : 1;
+        }
+        return count;
     }
 
     /// Forgets the pages older than `age` at `frame`, calling drop(page address) for each;

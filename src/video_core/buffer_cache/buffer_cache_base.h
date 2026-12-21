@@ -633,6 +633,11 @@ public:
     /// Whether all of [addr, addr + size) holds GPU writes.
     [[nodiscard]] bool IsRegionFullyGpuModified(DAddr addr, size_t size) const;
 
+    /// CPU-read pages last read within `age` frames.
+    [[nodiscard]] u64 CpuReadPagesWithin(u64 age) const {
+        return read_page_ages.CountWithin(frame_tick, age);
+    }
+
     /// Whether every buffer the bound compute program writes already holds GPU writes in full
     /// (after UpdateComputeBuffers, before BindHostComputeBuffers marks them written).
     [[nodiscard]] bool ComputeWritesHoldGpuData() const;
@@ -1187,13 +1192,20 @@ private:
     std::atomic<u32> sync_downloads_in_flight{0};
     /// EDEN_NX2_READ_LATCH_AGE (0: off): the frame each of cpu_read_ranges' pages was last read in
     const u64 read_latch_age = Nx2Reactive::ReadLatchAge();
-    /// Under software read traps without fence copy-backs, expire pages not read for 120 frames
-    /// so batched on-demand read-backs stay small instead of accumulating stale pages.
+    /// Under software read traps, expire pages the guest stopped reading, so they are not copied
+    /// back at every fence for good: a later read traps and downloads them once. Without fence
+    /// copy-backs the age is shorter, to keep batched on-demand read-backs small.
     [[nodiscard]] u64 EffectiveReadLatchAge() const noexcept {
-        if (read_latch_age != 0) {
+        if (Nx2Reactive::ReadLatchAgeSet()) {
             return read_latch_age;
         }
-        return SkipFenceCopyBackForSwTraps() ? u64{120} : u64{0};
+        if (SkipFenceCopyBackForSwTraps()) {
+            return 120;
+        }
+        return SoftwareReadTrapsActive() && Nx2AsyncReadback::RxReadback() &&
+                       Tegra::g_nx2_ampere.load(std::memory_order_relaxed)
+                   ? u64{600}
+                   : u64{0};
     }
 
 public:
@@ -1244,6 +1256,11 @@ public:
             return false;
         }
         return sync_downloads_in_flight.load(std::memory_order_acquire) == 0;
+    }
+
+    /// A read CanSkipFlushAreaLockFree let through keeps its pages from aging.
+    void TouchCpuReadLockFree(DAddr page_start, DAddr page_end) noexcept {
+        cpu_read_bitmap.TouchLockFree(page_start, page_end);
     }
 
 private:
