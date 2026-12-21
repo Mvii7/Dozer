@@ -44,9 +44,9 @@ repository's Issues, not to them.</p>
 <td></td>
 </tr>
 <tr>
-<td>Super Mario Bros. Wonder (Switch 2)</td>
+<td>Super Mario Bros. Wonder</td>
 <td>60</td>
-<td></td>
+<td>Nintendo Switch 2 Edition</td>
 </tr>
 <tr>
 <td>Yoshi and the Mysterious Book</td>
