@@ -31,6 +31,7 @@
 #include "shader_recompiler/exception.h"
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_slow_frame.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/buffer_cache/buffer_cache.h"
@@ -1554,6 +1555,7 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
         ForceGeometryForJoin();
     }
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
+    Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Draws, 1);
     {
         // Light draws record this call's parameters. Inline indexes stay on the full setup.
         const auto& draw_state = maxwell3d->draw_manager.draw_state;
@@ -1737,6 +1739,7 @@ void RasterizerVulkan::DrawIndirect() {
         ForceGeometryForJoin();
     }
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
+    Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Draws, 1);
     const auto& params = maxwell3d->draw_manager.indirect_state;
     // Light indirect draws take indexed records from memory (no count buffer, no byte count).
     BeginLightDraw(true, params.is_indexed && !params.include_count && !params.is_byte_count &&
@@ -2156,6 +2159,7 @@ void RasterizerVulkan::DispatchCompute() {
     NoteLightWork();
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Compute};
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ComputeDispatches, 1);
+    Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Dispatches, 1);
     FlushWork(true);
     gpu_memory->FlushCaching();
 
@@ -5747,6 +5751,7 @@ void RasterizerVulkan::SaveAnchorC(const StageDrawReader& in, std::span<const u3
 
 void RasterizerVulkan::DrawB(bool is_indexed, u32 instance_count) {
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
+    Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Draws, 1);
     Tegra::Engines::Maxwell3D& mb = EngineB();
     // B's replica holds the draw's side state (the proxy's event record).
     const auto& draw_state = mb.draw_manager.draw_state;
@@ -5767,6 +5772,7 @@ void RasterizerVulkan::DrawB(bool is_indexed, u32 instance_count) {
 
 void RasterizerVulkan::DrawIndirectB() {
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
+    Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Draws, 1);
     Tegra::Engines::Maxwell3D& mb = EngineB();
     if (mb.GetNativeMacroEngine().native_turing && mb.regs.IsMeshEnabled()) {
         static bool logged = false;

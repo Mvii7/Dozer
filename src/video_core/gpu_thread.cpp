@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "common/assert.h"
+#include "common/nx2_slow_frame.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/thread.h"
@@ -111,6 +112,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                     // words, then block in the OS for 500 us at a time. A full poll every 20 us
                     // catches what sends no wake and changes no word.
                     Profile::Scope scope{Profile::Zone::PendingSleep};
+                    Common::Nx2SlowFrame::Timer held{Common::Nx2SlowFrame::Counter::FrontHeldNs};
                     const auto now = std::chrono::steady_clock::now();
                     // Keep checking a submitted snapshot for up to 2 ms after recording.
                     // Without this, a late submission can immediately hit the 500 us sleep.
@@ -150,6 +152,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                     // millisecond before sleeping, or every wait also waits out a host sleep
                     // (title 1 waits ~25 times a second).
                     Profile::Scope scope{Profile::Zone::PendingSleep};
+                    Common::Nx2SlowFrame::Timer held{Common::Nx2SlowFrame::Counter::FrontHeldNs};
                     if (std::chrono::steady_clock::now() - last_progress <
                         std::chrono::microseconds{500}) {
                         std::this_thread::yield();
@@ -160,6 +163,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                 }
             } else {
                 Profile::Scope scope{Profile::Zone::Idle};
+                Common::Nx2SlowFrame::Timer idle{Common::Nx2SlowFrame::Counter::FrontIdleNs};
                 if (busy_clock) {
                     // EDEN_NX2_GPU_BUSY_CLOCK: idle from here if the back caught up too.
                     VideoCommon::Nx2BusyClock::FrontWaits(true);

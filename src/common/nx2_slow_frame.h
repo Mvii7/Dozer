@@ -61,6 +61,12 @@ enum class Counter : size_t {
     WorkerWaits, ///< Vulkan Scheduler::WaitWorker
     WorkerWaitNs,
     WorkerWaitMaxNs,
+    Draws,
+    Dispatches,
+    BackIdleNs,  ///< Split GPU thread: the back waits for the front
+    FrontIdleNs, ///< The front waits for the guest's next command list
+    FrontHeldNs, ///< The front waits on a suspended channel (acquires, GPU-written lists)
+    ReflexNs,    ///< The driver's Reflex sleep, on the back
     Count,
 };
 

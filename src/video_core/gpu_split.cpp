@@ -633,6 +633,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
         u64 available = published.load(std::memory_order_acquire);
         if (available == read_position) {
             Nx2Profile::Scope scope{Nx2Profile::Zone::SplitWait};
+            Common::Nx2SlowFrame::Timer idle{Common::Nx2SlowFrame::Counter::BackIdleNs};
             // The front publishes what it holds after a few more words from now on (Commit).
             back_idle_at.store(read_position, std::memory_order_relaxed);
             // The front usually sends more within microseconds: spin briefly before sleeping.
@@ -858,6 +859,7 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
         u64 available = published.load(std::memory_order_acquire);
         if (available == read_position) {
             Nx2Profile::Scope scope{Nx2Profile::Zone::SplitWait};
+            Common::Nx2SlowFrame::Timer idle{Common::Nx2SlowFrame::Counter::BackIdleNs};
             // The front publishes what it holds after a few more words from now on (Commit).
             back_idle_at.store(read_position, std::memory_order_relaxed);
             // The front usually sends more within microseconds: spin briefly before sleeping.

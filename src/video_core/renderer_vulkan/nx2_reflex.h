@@ -13,6 +13,7 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/nx2_reflex_active.h"
+#include "common/nx2_slow_frame.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -171,6 +172,8 @@ public:
 private:
     /// The driver's sleep per frame, logged every 600 frames: average and longest, in us.
     void NoteSleep(s64 us) {
+        Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::ReflexNs,
+                                  static_cast<u64>(us) * 1000);
         sleep_total_us += us;
         sleep_max_us = (std::max)(sleep_max_us, us);
         if (++sleep_frames == 600) {
