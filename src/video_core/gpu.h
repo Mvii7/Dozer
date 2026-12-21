@@ -256,6 +256,10 @@ public:
     /// area.
     [[nodiscard]] u64 ReadAreaEpoch() const;
 
+    /// With ordered reads: whether the GPU thread may not have run all the work queued before
+    /// now. Its writes arm no read trap until it does, so an unarmed page says nothing.
+    [[nodiscard]] bool ReadsMustDrain() const;
+
     /// EDEN_NX2_TRAP_CHECK: whether guest memory may be older than the GPU's data here, without
     /// flushing: bit 0 the buffer cache holds newer bytes of the range, bit 1 its pages hold
     /// GPU-written data (HoldsGpuWrittenData: images, queries, or buffer bytes elsewhere), bit 2

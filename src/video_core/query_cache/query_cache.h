@@ -308,17 +308,23 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             VideoCore::g_read_checks.load(std::memory_order_relaxed)) [[unlikely]] {
             impl->rasterizer.FinishGpuSideWrite(cpu_addr, 2 * sizeof(u64));
         }
-        if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
-            u64 timestamp = impl->gpu.GetTicks();
-            std::memcpy(pointer_timestamp, &timestamp, sizeof(timestamp));
-            std::memcpy(pointer, &query_base->value, sizeof(query_base->value));
-            if (diag_issued != 0) [[unlikely]] {
-                Nx2ModeDiag::Timestamp(addr, timestamp, static_cast<u32>(query_base->value),
-                                       is_fence, diag_source, diag_issued);
+        {
+            // Against SemiFlushQueryDirty: once written here, a read must not write it again over
+            // what the guest stored since.
+            std::scoped_lock lock(cache_mutex);
+            if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
+                u64 timestamp = impl->gpu.GetTicks();
+                std::memcpy(pointer_timestamp, &timestamp, sizeof(timestamp));
+                std::memcpy(pointer, &query_base->value, sizeof(query_base->value));
+                if (diag_issued != 0) [[unlikely]] {
+                    Nx2ModeDiag::Timestamp(addr, timestamp, static_cast<u32>(query_base->value),
+                                           is_fence, diag_source, diag_issued);
+                }
+            } else {
+                u32 value = static_cast<u32>(query_base->value);
+                std::memcpy(pointer, &value, sizeof(value));
             }
-        } else {
-            u32 value = static_cast<u32>(query_base->value);
-            std::memcpy(pointer, &value, sizeof(value));
+            query_base->flags |= QueryFlagBits::IsGuestSynced;
         }
         Tegra::Nx2SemaphoreWaiters::Get().OnWrite(cpu_addr, static_cast<u32>(query_base->value),
                                                   Tegra::Nx2LatchSource::QueryFence);
@@ -649,8 +655,9 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
     if (!query_base) {
         return false;
     }
+    // A fence's value tells the guest that the work before it is done: only its fence writes it.
     if (True(query_base->flags & QueryFlagBits::IsFinalValueSynced) &&
-        False(query_base->flags & QueryFlagBits::IsGuestSynced)) {
+        False(query_base->flags & (QueryFlagBits::IsGuestSynced | QueryFlagBits::IsFence))) {
         auto* ptr = impl->device_memory.template GetPointer<u8>(query_base->guest_address);
         if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
             std::memcpy(ptr, &query_base->value, sizeof(query_base->value));

@@ -341,6 +341,11 @@ public:
     /// Download contents of host images to guest memory in a region
     void DownloadMemory(DAddr cpu_addr, size_t size);
 
+    /// Writes a downloaded image to guest memory, unless a guest CPU write to it is collected
+    /// and not applied yet (its CpuModified flag is not set then).
+    void LandDownload(ImageBase& image, std::span<const BufferImageCopy> copies,
+                      std::span<const u8> memory);
+
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr cpu_addr, u64 size);
 
     /// Images a guest CPU read latched forced_flushed and still has (EDEN_NX2_READ_LATCH_AGE or

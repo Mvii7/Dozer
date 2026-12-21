@@ -23,7 +23,8 @@
 #EDEN_NX2_SPLIT_SKIP=1
 #EDEN_NX2_AUTO_STUB=1
 # ORDERED_READS: a guest CPU read flushes only after the GPU work queued before it. On for Yoshi
-# and the Mysterious Book only; =1 on for every title, =0 off.
+# and the Mysterious Book only; =1 on for every title, =0 off. With software read traps, a read
+# of an unarmed page still waits while GPU work queued before it has not run.
 #EDEN_NX2_ORDERED_READS=0
 # SYNC_MOVIE_SUBMITS (on; =0 off): while a video plays, Yoshi and the Mysterious Book's GPU
 # submissions run synchronously (Eglantine #976).
@@ -629,6 +630,7 @@
 # REACTIVE_STATS=1: counters and one "nx2 reactive:" log line about every 10 s.
 # "stale pitch skipped" counts extra pitch-linear writebacks suppressed after CPU changes
 # or image retirement/remapping. The parenthesized count is the retired/remapped subset.
+# "under pending cpu writes": image writebacks dropped for a CPU write not yet applied.
 #EDEN_NX2_REACTIVE_STATS=1
 # RX_NO_COPYBACK=1: CPU reads note no buffer page (nothing copied back at fences).
 #EDEN_NX2_RX_NO_COPYBACK=1

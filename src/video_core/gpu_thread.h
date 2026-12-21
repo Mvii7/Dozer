@@ -141,7 +141,18 @@ public:
     /// Runs `func` on the GPU thread after every command queued before it, and waits for it.
     /// It doesn't count as work (WorkPushed): reads only write back what queued work wrote.
     void RunOrdered(std::function<void()>&& func, bool is_async) {
+        const u64 epoch = WorkPushed();
         PushCommand(RunCommand{std::move(func)}, true, is_async, false);
+        u64 drained = work_drained.load(std::memory_order_relaxed);
+        while (drained < epoch && !work_drained.compare_exchange_weak(
+                                      drained, epoch, std::memory_order_release,
+                                      std::memory_order_relaxed)) {
+        }
+    }
+
+    /// Whether work was queued that no RunOrdered has waited for yet.
+    [[nodiscard]] bool MayHaveUndrainedWork() const {
+        return work_drained.load(std::memory_order_acquire) < WorkPushed();
     }
 
     [[nodiscard]] u64 WorkPushed() const {
@@ -161,6 +172,8 @@ private:
     Core::System& system;
     VideoCore::RasterizerInterface* rasterizer = nullptr;
     SynchState state;
+    /// The newest WorkPushed() a RunOrdered waited for.
+    std::atomic<u64> work_drained{};
     std::jthread thread;
 };
 

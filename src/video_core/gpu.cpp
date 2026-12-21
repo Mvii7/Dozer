@@ -158,15 +158,9 @@ struct GPU::Impl {
                                  &Core::GPUDirtyMemoryManager::MayHavePending)) {
             return;
         }
-        if (!VideoCommon::Nx2AsyncReadback::ReaderLanding()) {
-            std::function<void(PAddr, size_t)> callback_writes([this](PAddr address, size_t size) {
-                renderer->ReadRasterizer()->OnCachedWrite(address, size);
-            });
-            system.GatherGPUDirtyMemory(callback_writes);
-            return;
-        }
-        // EDEN_NX2_READER_LANDING: gathered writes stay visible (PendingCpuWrites) until they
-        // are applied, so a download landing meanwhile on another thread keeps their bytes.
+        // Gathered writes stay visible (PendingCpuWrites) until they are applied, so a download
+        // landing meanwhile on another thread keeps their bytes. No gather lock is held while
+        // they are applied: landings look at them under the caches' locks.
         std::vector<std::pair<DAddr, u64>> writes;
         {
             std::scoped_lock lock{applying_writes_mutex};
@@ -468,6 +462,10 @@ struct GPU::Impl {
         return OrderedReads() ? gpu_thread.WorkPushed() : 0;
     }
 
+    bool ReadsMustDrain() const {
+        return OrderedReads() && gpu_thread.MayHaveUndrainedWork();
+    }
+
     VideoCore::RasterizerDownloadArea OnCPURead(DAddr addr, u64 size) {
         // EDEN_NX2_REACTIVE_STATS (common/nx2_reactive.h)
         const bool stats = Common::Nx2Reactive::StatsEnabled();
@@ -521,6 +519,10 @@ struct GPU::Impl {
         } else {
             RunReadFlush([this, &raster_area, area_size, &read_point]() {
                 VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkFlushes, 1);
+                if (OrderedReads()) {
+                    // Collected guest writes first: a flushed image would land over them.
+                    InvalidateGPUCache();
+                }
                 if (AsyncReadback::Enabled()) {
                     read_point = renderer->ReadRasterizer()->FlushRegionForRead(
                         raster_area.start_address, area_size);
@@ -894,6 +896,10 @@ void GPU::PushGPUEntries(s32 channel, Tegra::CommandList&& entries) {
 
 u64 GPU::ReadAreaEpoch() const {
     return impl->ReadAreaEpoch();
+}
+
+bool GPU::ReadsMustDrain() const {
+    return impl->ReadsMustDrain();
 }
 
 VideoCore::RasterizerDownloadArea GPU::OnCPURead(PAddr addr, u64 size) {

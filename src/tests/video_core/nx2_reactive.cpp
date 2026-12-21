@@ -577,6 +577,7 @@ TEST_CASE("Reactive fence line", "[video_core][nx2_reactive]") {
     set(Reactive::Counter::FitInPassLightBarriers, 24);
     set(Reactive::Counter::StalePitchDownloads, 2);
     set(Reactive::Counter::DetachedPitchDownloads, 3);
+    set(Reactive::Counter::PendingWriteDownloads, 4);
     const std::string line = Reactive::FormatWindow(window);
     REQUIRE(Contains(line, "; fences 101 (skipped 2, real 3, buffer commits 4, texture commits 5, "
                            "buffer deferred 6, extra flushes 7) 8 us (commit 9 us, submit 10 us); "
@@ -584,7 +585,8 @@ TEST_CASE("Reactive fence line", "[video_core][nx2_reactive]") {
                            "feedback 14, target cpu modified 15 sparse 16 alias 17, image cpu "
                            "modified 18 alias 19; masked targets color 20 depth 21; draws 22; "
                            "rt fit in pass barriers 23 (light 24)"));
-    REQUIRE(line.ends_with("; stale pitch skipped 5 (retired or remapped 3)"));
+    REQUIRE(line.ends_with("; stale pitch skipped 5 (retired or remapped 3), "
+                           "under pending cpu writes 4"));
     // Appended: the older part ends as before.
     REQUIRE(Contains(line, "latched images 0; fences 101"));
     // The first MAX_IMAGE_LOGS images keeping draws off the light way get a line, no more.
