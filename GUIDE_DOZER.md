@@ -290,7 +290,6 @@ The game starts in full screen; dozer-cli has no menu. **Quit with Alt+F4.**
 | Launcher | When to use it |
 |---|---|
 | `start-default.bat` | **Default.** The fastest settings, read traps and render target fit (`RX_RT_FIT=3`) on, reactive flushing on in a new `sdl2-config.ini`. Bananza with low foliage, medium shadows and very low reflection updates. |
-| `start-reactive-experimental.bat` | The default settings with read traps off, in its own `sdl2-config-reactive.ini`. |
 | `start-safe.bat` | The GPU shortcuts Dozer keeps on by default off, read traps off, the opt-in switches that change play cleared; Dozer's fixes and its changes without a switch stay in: for troubleshooting and for games other than Bananza. |
 
 A launcher starts, in this order: a game file dragged onto it, the `GAME=` line, or the game in
@@ -301,13 +300,13 @@ changed:
 | Line | Meaning |
 |---|---|
 | `GAME=` | the game to start (a dragged file wins; this line wins over `Games`) |
-| `CONFIG=` | another `sdl2-config` .ini for this launcher; empty = automatic (above; the reactive launcher uses `sdl2-config-reactive.ini`) |
+| `CONFIG=` | another `sdl2-config` .ini for this launcher; empty = automatic (above) |
 | `FULLSCREEN=-f` | full screen; empty = window |
 | `DK_DYN=1` | Bananza dynamic frame rate patch (below); `0` = off |
 | `MKW_DYN=1` | Mario Kart World dynamic frame rate patch (below); `0` = off |
 | `OSD=1` | FPS / speed display through RTSS; `0` = off (the launchers set `0`) |
 
-(`DK_DYN=` and `OSD=` are in the default and reactive launchers only.) If the path of your
+(`DK_DYN=` and `OSD=` are in the default launcher only.) If the path of your
 game contains `&`, `^`, `,`, `;` or `=` but no space, Windows passes a dragged file badly: put
 the game in `Games` or write it in the `GAME=` line instead.
 A launcher stops with a message when its `CONFIG=` file does not exist (dozer-cli would quietly
@@ -334,15 +333,6 @@ error. Take the launchers from the release zip: they need Windows line endings (
   your system environment). Use it to see whether a problem comes from these switches. Dozer's
   fixes and its changes without a switch (the accuracy fixes and upstream picks in the
   changelog) stay in. Read traps are off (`EDEN_NX2_READ_TRAPS=0`).
-- **`start-reactive-experimental.bat`** - EXPERIMENTAL: the performance settings with Reactive
-  Flushing instead of read traps (`EDEN_NX2_READ_TRAPS=0`, reactive flushing on), plus `RX_RT_FIT=3` (one
-  image for Bananza's opening render target instead of a copy per draw). In earlier
-  tests it trades the opening for open areas: slower at the game's opening, faster in open areas,
-  against the same build with reactive flushing off. Not checked yet: together with frame generation, and the
-  image with `RX_RT_FIT=3`. Reactive flushing is a config setting, not a switch: with `CONFIG=`
-  empty this launcher uses `config\sdl2-config-reactive.ini`, which it makes once as a copy of
-  `sdl2-config.ini` with reactive flushing and `barrier_feedback_loops` on. With a `CONFIG=` file that has reactive flushing off, `RX_RT_FIT=3` still acts, a
-  combination that was not tested.
 
 dozer-cli reads the switches only from its environment (the launchers); it does not read the
 Tuning tab. `nx2_switches_DOZER.txt` lists every switch with its default and what it does. Under
@@ -357,7 +347,7 @@ without a launcher; the menu program sets the recommended ones from its Tuning t
 
 | Switch | Default | What it does |
 |---|---|---|
-| `READ_TRAPS=0` | **on** (unset; `0` from the Safe preset, `start-safe.bat` and `start-reactive-experimental.bat`) | read traps: a buffer page the GPU writes stays protected until the game's first read. Foliage is rendered at a performance cost. `=0` turns them off; with reactive flushing off as well, foliage is not rendered. With reactive flushing on they do nothing. Default leaves this unset; Safe sets `0` |
+| `READ_TRAPS=0` | **on** (unset; `0` from the Safe preset and `start-safe.bat`) | read traps: a buffer page the GPU writes stays protected until the game's first read. Foliage is rendered at a performance cost. `=0` turns them off; with reactive flushing off as well, foliage is not rendered. With reactive flushing on they do nothing. Default leaves this unset; Safe sets `0` |
 | `BACK_STAGES=1`, `BACK_CUTS=a` | off | the split GPU thread's back runs as a pipeline of stages |
 | `ACQUIRE_PEEK=1` | off | a GPU semaphore wait already met goes on without draining the back |
 | `JIT_SAME=1`, `FRONT_MACRO_LEAN=1` | off | the front's macro JIT drops writes that change nothing |
@@ -388,8 +378,7 @@ changed, and with the switch unset no module is touched. It only applies to Bana
 040074A01BF12000) and only if the expected instructions are found. `DK_DYN_MIN_FPS=<1-60>`
 moves the 40 fps limit.
 
-It is off by default in dozer-cli; `start-default.bat` and
-`start-reactive-experimental.bat` turn it on (`DK_DYN=1` at the top), and so does the menu
+It is off by default in dozer-cli; `start-default.bat` turns it on (`DK_DYN=1` at the top), and so does the menu
 program's Tuning tab (the Dynamic frame rate box in Bananza's Properties, on until unticked, no
 preset changes it). With it the game's frame time varies by design (any rate between 40 and 60, in
 steps of 2); below 40 fps its target is 30 fps, and its speed stays right down to 24 fps. While it is applied,
@@ -421,7 +410,7 @@ the same way (foliage off wins over both):
   take the code's default of 100, which a distance under 100 brings down too (in the code, only
   when nothing else there reads that value).
 
-`start-default.bat` and `start-reactive-experimental.bat` set the Low level (10% kept, 50% of
+`start-default.bat` sets the Low level (10% kept, 50% of
 the thorns, drawn up to 200 units); `start-safe.bat` leaves the foliage as the game makes it. In
 the menu program it is the **Foliage** dropdown in Bananza's Properties > Tuning: Off, Low,
 Medium (50%, thorns 75%, 400 units) and High. Bananza's Performance preset chooses Low, Quality and
@@ -454,8 +443,7 @@ game starts.
 
 ## Mario Kart World dynamic frame rate (MKW-DYN)
 
-`EDEN_NX2_MKW_DYN=1` (`MKW_DYN=1` in `start-default.bat` and
-`start-reactive-experimental.bat`, and the Dynamic frame rate box in the game's Properties > Tuning) applies a game-specific patch: when Mario Kart World's main
+`EDEN_NX2_MKW_DYN=1` (`MKW_DYN=1` in `start-default.bat`, and the Dynamic frame rate box in the game's Properties > Tuning) applies a game-specific patch: when Mario Kart World's main
 module is loaded, three instructions of its frame mode choice are rewritten **in memory** so that
 the game picks 1 or 2 vblanks a frame from its real frame time instead of staying at 30 fps, and
 presents are paced to every vblank (`PACE_ONE=0` keeps the interval). It follows the Lichii
