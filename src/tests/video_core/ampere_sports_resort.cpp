@@ -284,3 +284,16 @@ TEST_CASE("STL.128 through a register address lowers to Maxwell STL", "[ampere][
     const std::array misaligned{Instruction{0x32007387, 0x00000039, 0x00100c00, 0x0087e400}, EXIT};
     REQUIRE(!LowerToMaxwell(misaligned));
 }
+
+// Kirby and the Forgotten Land.
+TEST_CASE("S2UR reads the W scale factor", "[ampere][kirby]") {
+    REQUIRE(Emits(Lower({{0x000479c3, 0x00000000, 0x00001e00, 0x000e2200}}), "S2R"));
+}
+
+TEST_CASE("FSETP compares with a uniform register", "[ampere][kirby]") {
+    REQUIRE(Emits(Lower({{0x00007c0b, 0x80000008, 0x0bf34000, 0x000fda00}}), "FSETP_reg"));
+}
+
+TEST_CASE("USHF.L.U32.HI shifts an immediate by a uniform register", "[ampere][kirby]") {
+    REQUIRE(Emits(Lower({{0x3f057499, 0x00000001, 0x08010e05, 0x000fe400}}), "SHL_reg"));
+}
