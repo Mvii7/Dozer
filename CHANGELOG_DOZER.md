@@ -6,6 +6,16 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Dozer 0.3.1 (`v0.3.1`)
+
+- **Fixed a regression from 0.3.0's restart-free game switching** (`#285`): the Dynamic FPS flags were
+  cleared after NVDRV started, which is after the loader had applied the patches. VI2 then missed
+  Donkey Kong Bananza's VRR handler, and frame pacing was off for both games. The flags are now reset
+  before the next game's patches are applied (`#297`).
+- **Docs**: the README is compact again, and the full manual is in `GUIDE_DOZER.md` (`#295`). The
+  experimental `start-reactive-experimental.bat` launcher is removed, and the README and guide cover
+  the Linux and macOS builds (`#296`). The uninstaller removes `GUIDE_DOZER.md`.
+
 ## Dozer 0.3.0 (`v0.3.0`)
 
 - **Defaults**: the Default preset now enables Reactive Flushing, software read traps, Render target fit
