@@ -1743,11 +1743,7 @@ private:
                 // unpatched, by the interval its word asks for (not EDEN_NX2_PRESENT_INTERVAL's
                 // minimum, which only holds the presents).
                 if (Nx2OsdSpeed::Enabled()) [[unlikely]] {
-                    const IntervalSource& source = PresentIntervalSource();
-                    const u32 interval =
-                        !m_dk_dyn_applied && source.word != 0
-                            ? std::clamp((w[source.word] >> source.shift) & source.mask, 1U, 4U)
-                            : 0;
+                    const u32 interval = !m_dk_dyn_applied ? RequestedInterval(w) : 0;
                     Nx2OsdSpeed::g_counter.Add(
                         frame, Nx2OsdSpeed::GameUs(m_dk_dyn_applied, interval, frame));
                 }
@@ -1759,6 +1755,7 @@ private:
                 m_stats.output_frames = Core::g_output_frames.load(std::memory_order_relaxed);
             }
             m_stats.last_present = entered;
+            m_stats.long_intervals += RequestedInterval(w) > 1 ? 1 : 0;
             if (++m_stats.presents == 600) {
                 // EDEN_NX2_PACE_GUEST_SLEEP: of the pacing, the guest kernel sleeps (the core free)
                 // and how late they woke; EDEN_NX2_PRESENT_RATE: presents paced at another rate.
@@ -1803,6 +1800,9 @@ private:
                                      static_cast<double>(shown) / 600);
                 // Presents whose frame was still unfinished at the reply (EDEN_NX2_FRAMES_AHEAD).
                 extra += fmt::format(", ran ahead {}", m_stats.ran_ahead);
+                if (m_stats.long_intervals != 0) {
+                    extra += fmt::format(", {} asked for more than one vblank", m_stats.long_intervals);
+                }
                 LOG_INFO(Service,
                          "nx2:vi2 last 600 presents: frame {} us (max {}, {} over 100 ms), "
                          "blocked on the GPU fence {} us (max {}), composite {} us, vblank "
@@ -1828,6 +1828,7 @@ private:
         long long frame_us{}, fence_us{}, composite_us{}, pace_us{}, max_fence_us{};
         long long max_frame_us{}, hitches{};
         u32 presents{}, ran_ahead{};
+        u32 long_intervals{}; // presents that asked for more than one vblank
         u32 rate_presents{}; // EDEN_NX2_PRESENT_RATE: paced at a rate other than 60 Hz
         std::chrono::steady_clock::time_point last_present{};
         Nx2DkDynPace::StepEstimate dyn_step{}; // EDEN_NX2_DK_DYN applied
@@ -1957,6 +1958,7 @@ private:
         u32 word{}; // 0: none
         u32 shift{};
         u32 mask{};
+        bool word_set{}; // EDEN_NX2_PRESENT_INTERVAL_WORD given: no per-title default
     };
 
     static const IntervalSource& PresentIntervalSource() {
@@ -1973,6 +1975,7 @@ private:
                         static_cast<u32>(std::clamp(std::strtol(text, nullptr, 10), 1L, 4L));
                 }
                 if (const char* text = std::getenv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
+                    s.word_set = true;
                     char* end{};
                     const unsigned long word = std::strtoul(text, &end, 10);
                     unsigned long shift = 0;
@@ -2043,14 +2046,23 @@ private:
         return PresentRateOn() ? Nx2PresentRate::Rate(w[PresentIntervalSource().word]) : 0;
     }
 
-    static u32 PresentInterval(const u32* w) {
+    // The swap interval the present asks for, 0 when nothing says which word holds it. Tears of the
+    // Kingdom steps its world by this interval (word 12's high half): paced to every vblank
+    // regardless, it ran at twice the speed whenever it asked for two.
+    // EDEN_NX2_PRESENT_INTERVAL_WORD=0 turns that default off.
+    static u32 RequestedInterval(const u32* w) {
         const IntervalSource& source = PresentIntervalSource();
-        u32 vblanks = source.minimum;
         if (source.word != 0) {
-            const u32 value = (w[source.word] >> source.shift) & source.mask;
-            vblanks = (std::max)(vblanks, std::clamp(value, 1U, 4U));
+            return std::clamp((w[source.word] >> source.shift) & source.mask, 1U, 4U);
         }
-        return vblanks;
+        if (!source.word_set && Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == 0x0400F2C0115B6001ULL) {
+            return std::clamp((w[12] >> 16) & 0xf, 1U, 4U);
+        }
+        return 0;
+    }
+
+    static u32 PresentInterval(const u32* w) {
+        return (std::max)(PresentIntervalSource().minimum, RequestedInterval(w));
     }
 
     // EDEN_NX2_VBLANK_GRID=1: flip on a 60 Hz vblank grid like the console's double-buffered vsync:
