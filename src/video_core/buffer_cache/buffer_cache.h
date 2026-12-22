@@ -7,6 +7,8 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cstring>
 #include <memory>
 #include <numeric>
@@ -14,6 +16,7 @@
 #include <vector>
 #include <fmt/ranges.h>
 
+#include "common/nx2_page_trail.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_sync_serial.h"
 #include "common/range_sets.inc"
@@ -740,6 +743,7 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                     const DAddr copy_addr = static_cast<DAddr>(copy.src_offset);
                     const u8* const bytes = mapped + (copy.dst_offset - download.staging.offset);
                     const auto write = [&](DAddr start, DAddr end) {
+                        const Common::Nx2PageTrail::ReadBackScope read_back;
                         Tegra::Nx2MarkUntrackedWrite(start, end - start);
                         device_memory.WriteBlockUnsafe(start, bytes + (start - copy_addr),
                                                        end - start);
@@ -1116,6 +1120,16 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     if (!cpu_src_address || !cpu_dest_address) {
         return false;
     }
+    // Separately mapped memory is not adjacent here: the caller copies page by page then.
+    if (!gpu_memory->IsContinuousRange(src_address, amount) ||
+        !gpu_memory->IsContinuousRange(dest_address, amount)) {
+        static std::atomic<u32> split_copies{};
+        if (const u32 count = ++split_copies; std::has_single_bit(count)) {
+            LOG_INFO(HW_GPU, "DMA copy {:#x} -> {:#x}+{:#x} spans separate mappings ({} so far)",
+                     src_address, dest_address, amount, count);
+        }
+        return false;
+    }
     NoteUniformWrite(*cpu_dest_address, amount);
     const bool source_dirty = IsRegionRegistered(*cpu_src_address, amount);
     const bool dest_dirty = IsRegionRegistered(*cpu_dest_address, amount);
@@ -1194,6 +1208,13 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
         return false;
     }
     const size_t size = amount * sizeof(u32);
+    // As in DMACopy; the caller only writes guest memory, so clear each part here.
+    if (const u64 part = gpu_memory->MaxContinuousRange(dst_address, size) / sizeof(u32);
+        part != 0 && part < amount) {
+        const bool first = DMAClear(dst_address, part, value);
+        const bool rest = DMAClear(dst_address + part * sizeof(u32), amount - part, value);
+        return first || rest;
+    }
     NoteUniformWrite(*cpu_dst_address, size);
     const bool dest_dirty = IsRegionRegistered(*cpu_dst_address, size);
     if (!dest_dirty) {
@@ -1741,6 +1762,7 @@ void BufferCache<P>::ForEachOutside(const Common::RangeSet<DAddr>& excluded, DAd
 template <class P>
 void BufferCache<P>::LandBytes(const Common::RangeSet<DAddr>& cpu_written, DAddr start, DAddr end,
                                const u8* bytes) {
+    const Common::Nx2PageTrail::ReadBackScope read_back;
     u64 kept = end - start;
     ForEachOutside(cpu_written, start, end, [&](DAddr lower, DAddr upper) {
         device_memory.WriteBlockUnsafe(lower, bytes + (lower - start), upper - lower);

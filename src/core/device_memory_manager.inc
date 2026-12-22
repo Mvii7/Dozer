@@ -17,6 +17,7 @@
 #include "common/address_space.h"
 #include "common/address_space.inc"
 #include "common/alignment.h"
+#include "common/nx2_page_trail.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_sync_serial.h"
 #include "common/assert.h"
@@ -555,6 +556,7 @@ void DeviceMemoryManager<Traits>::WriteBlock(DAddr address, const void* src_poin
         },
         [&](size_t copy_amount, u8* const dst_ptr) {
             std::memcpy(dst_ptr, src_pointer, copy_amount);
+            Common::Nx2PageTrail::NoteDevice(dst_ptr, copy_amount);
         },
         [&](const std::size_t copy_amount) {
             src_pointer = static_cast<const u8*>(src_pointer) + copy_amount;
@@ -616,6 +618,7 @@ void DeviceMemoryManager<Traits>::WriteBlockUnsafe(DAddr address, const void* sr
             auto* const mem_ptr = GetPointerFromRaw<u8>(
                 (PAddr(phys_addr - 1) << Memory::YUZU_PAGEBITS) + page_offset);
             std::memcpy(mem_ptr, src_pointer, size);
+            Common::Nx2PageTrail::NoteDevice(mem_ptr, size);
             return;
         }
     }
@@ -632,6 +635,7 @@ void DeviceMemoryManager<Traits>::WriteBlockUnsafe(DAddr address, const void* sr
         },
         [&](size_t copy_amount, u8* const dst_ptr) {
             std::memcpy(dst_ptr, src_pointer, copy_amount);
+            Common::Nx2PageTrail::NoteDevice(dst_ptr, copy_amount);
         },
         [&](const std::size_t copy_amount) {
             src_pointer = static_cast<const u8*>(src_pointer) + copy_amount;
