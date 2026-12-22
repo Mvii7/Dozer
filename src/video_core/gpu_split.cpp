@@ -17,6 +17,7 @@
 #include <cstdio>
 
 #include "common/logging.h"
+#include "common/nx2_cpu_load.h"
 #include "common/nx2_slow_frame.h"
 #include "common/settings.h"
 #include "common/thread.h"
@@ -622,10 +623,12 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
         }
     };
     const Nx2ThreadSampler::ThreadSampler sampler{"back"};
+    Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Back);
     u64 read_position = 0;
     const bool busy_clock = Nx2BusyClock::Tracked();
     while (!stop_token.stop_requested()) {
         Nx2Profile::Report("GPU back thread");
+        Common::Nx2CpuLoad::ProbeIfDue();
         u64 available = published.load(std::memory_order_acquire);
         if (available == read_position) {
             Nx2Profile::Scope scope{Nx2Profile::Zone::SplitWait};
@@ -644,6 +647,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 const u32 seen = wake.load(std::memory_order_seq_cst);
                 available = published.load(std::memory_order_seq_cst);
                 if (available == read_position && !stop_token.stop_requested()) {
+                    Common::Nx2SlowFrame::Timer sleep{Common::Nx2SlowFrame::Counter::BackSleepNs};
                     wake.wait(seen, std::memory_order_seq_cst);
                 }
                 back_waiting.store(false, std::memory_order_relaxed);
@@ -847,12 +851,14 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
         }
     }
     const Nx2ThreadSampler::ThreadSampler sampler{"back"};
+    Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Back);
     u64 read_position = 0;
     while (!stop_token.stop_requested()) {
         if (service_c) {
             Nx2Stages::Detail::ServiceFusedPark();
         }
         Nx2Profile::Report(Nx2Profile::stage_report_names[0]);
+        Common::Nx2CpuLoad::ProbeIfDue();
         u64 available = published.load(std::memory_order_acquire);
         if (available == read_position) {
             Nx2Profile::Scope scope{Nx2Profile::Zone::SplitWait};
@@ -873,6 +879,7 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
                 // Sample wake before checking for C's request to avoid a lost wakeup.
                 if (available == read_position && !stop_token.stop_requested() &&
                     !(service_c && Nx2Stages::Detail::ServiceFusedPark())) {
+                    Common::Nx2SlowFrame::Timer sleep{Common::Nx2SlowFrame::Counter::BackSleepNs};
                     wake.wait(seen, std::memory_order_seq_cst);
                 }
                 back_waiting.store(false, std::memory_order_relaxed);

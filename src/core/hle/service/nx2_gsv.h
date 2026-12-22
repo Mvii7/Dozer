@@ -29,6 +29,7 @@
 #include "common/display_hdr.h"
 #include "common/div_ceil.h"
 #include "common/memory_detect.h"
+#include "common/nx2_cpu_load.h"
 #include "common/nx2_slow_frame.h"
 #include "common/nx2_sync_diag.h"
 #include "common/nx2_vdec_recorder.h"
@@ -2188,6 +2189,7 @@ private:
         namespace Slow = Common::Nx2SlowFrame;
         const auto [c, gpu_waits] = Slow::Take();
         const auto by_format = Slow::TakeCpuUnswizzleByFormat();
+        const auto cpu = Common::Nx2CpuLoad::Take();
         const Slow::JitCounts jit = Slow::g_take_jit ? Slow::g_take_jit() : Slow::JitCounts{};
         if (static_cast<u64>(frame_us) <= Slow::ThresholdUs()) {
             return;
@@ -2245,7 +2247,10 @@ private:
                  " | accelerated reads >=1 MiB {:.1f} MiB in {:.2f} ms"
                  " | {} draws {} dispatches {} render passes, uploads {} ahead, {} copies in order "
                  "({} ended a pass) | back idle {:.1f} ms, Reflex {:.1f} ms, FPS limit "
-                 "{:.1f} ms | front idle {:.1f} ms, held {:.1f} ms",
+                 "{:.1f} ms | front idle {:.1f} ms, held {:.1f} ms"
+                 " | CPU time of {:.0f} ms: Dozer {:.1f}, others {:.1f}; front on a core {:.1f}, "
+                 "back {:.1f} (slept {:.1f} for the front); clock probe {:.2f} us, cache probe "
+                 "{:.2f} us | write traps set {} {:.2f} ms, taken off {} {:.2f} ms",
                  static_cast<double>(frame_us) / 1e3, m_presents,
                  static_cast<double>(fence_us) / 1e3, static_cast<double>(composite_us) / 1e3,
                  get(Slow::Counter::ImagesCreated), ms(Slow::Counter::ImageCreateNs),
@@ -2279,7 +2284,11 @@ private:
                  get(Slow::Counter::UploadsAhead), get(Slow::Counter::CopiesInOrder),
                  get(Slow::Counter::CopyPassEnds), ms(Slow::Counter::BackIdleNs),
                  ms(Slow::Counter::ReflexNs), ms(Slow::Counter::LimiterNs),
-                 ms(Slow::Counter::FrontIdleNs), ms(Slow::Counter::FrontHeldNs));
+                 ms(Slow::Counter::FrontIdleNs), ms(Slow::Counter::FrontHeldNs),
+                 cpu.capacity_ms, cpu.process_ms, cpu.other_ms, cpu.front_ms, cpu.back_ms,
+                 ms(Slow::Counter::BackSleepNs), cpu.clock_us, cpu.cache_us,
+                 get(Slow::Counter::ProtectClose), ms(Slow::Counter::ProtectCloseNs),
+                 get(Slow::Counter::ProtectOpen), ms(Slow::Counter::ProtectOpenNs));
     }
 
     void DiagPresent(const u32* w, std::chrono::steady_clock::time_point entered,

@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "common/assert.h"
+#include "common/nx2_cpu_load.h"
 #include "common/nx2_slow_frame.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -46,6 +47,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
         system.RegisterHostThread();
 
         const Nx2ThreadSampler::ThreadSampler sampler{"front"};
+        Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Front);
         auto current_context = context.Acquire();
         CommandDataContainer next;
         // When a pending channel last moved or a command arrived (see the waits below).

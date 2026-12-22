@@ -72,6 +72,11 @@ enum class Counter : size_t {
     FrontHeldNs, ///< The front waits on a suspended channel (acquires, GPU-written lists)
     ReflexNs,    ///< The driver's Reflex sleep, on the back
     LimiterNs,   ///< The FPS limit's sleep, on the back
+    BackSleepNs, ///< Of BackIdleNs: blocked in the OS
+    ProtectClose,   ///< Page protection calls that take write access away (the GPU caches pages)
+    ProtectCloseNs,
+    ProtectOpen,    ///< Ones that give it back (mostly the game's first write to such a page)
+    ProtectOpenNs,
     Count,
 };
 

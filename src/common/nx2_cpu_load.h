@@ -1,0 +1,44 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <atomic>
+
+#include "common/common_types.h"
+
+/// For EDEN_NX2_SLOW_FRAME_MS: whether a slow frame's threads were short of CPU. The CPU time of
+/// this process and of everything else, the time the split's threads were on a core, and two
+/// fixed pieces of work timed on the back once a frame.
+namespace Common::Nx2CpuLoad {
+
+enum class Thread : u8 { Front, Back, Count };
+
+/// The calling thread is `thread` from now on.
+void Register(Thread thread);
+
+struct Frame {
+    double wall_ms;
+    double process_ms; ///< CPU time of this process, all threads
+    double other_ms;   ///< CPU time of everything else
+    double capacity_ms; ///< wall_ms on every logical processor
+    double front_ms;   ///< Front on a core
+    double back_ms;    ///< Back on a core
+    double clock_us;   ///< A fixed chain of multiplications: longer at a lower clock
+    double cache_us;   ///< 512 cache lines read once a frame: longer when they left the caches
+};
+
+/// The time since the last call. All zero on hosts that cannot tell.
+[[nodiscard]] Frame Take();
+
+inline std::atomic<bool> g_probe_due{};
+void Probe();
+
+/// Back, outside any entry: runs the fixed work once a frame.
+inline void ProbeIfDue() {
+    if (g_probe_due.load(std::memory_order_relaxed)) {
+        Probe();
+    }
+}
+
+} // namespace Common::Nx2CpuLoad

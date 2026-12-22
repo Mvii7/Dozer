@@ -429,7 +429,9 @@
 # the same core or another core compiled before, the code ranges invalidated and the fastmem
 # faults that recompiled a block; none on NCE builds, which have no JIT). Also its draws and
 # dispatches, how long each half of the split GPU thread had nothing to do, and the FPS Limit's
-# sleep.
+# sleep. Last, whether the CPU was short (Windows): CPU time of Dozer and of everything else, how
+# long the two GPU threads were on a core, a fixed calculation (longer at a lower clock) and a
+# fixed set of cache lines (longer when the caches are crowded), and the page protection calls.
 #EDEN_NX2_SLOW_FRAME_MS=100
 # FS_READ_MBPS=<MB/s>: the rate game data (IStorage) reads are held to, 40 unless set; =0 no
 # limit (each read is charged at most 64 KiB).
