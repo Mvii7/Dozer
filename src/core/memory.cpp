@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "common/alignment.h"
 #include "common/assert.h"
 #include "common/atomic_ops.h"
 #include "common/common_types.h"
@@ -205,8 +206,7 @@ struct Memory::Impl {
             return false;
         }
         auto* pointer = GetPointerImpl(GetInteger(addr), [] {}, [&] {
-            if (!SoftwareReadTrapsEnabled() ||
-                SoftwareReadTrapArmed(GetInteger(addr), sizeof(u32))) {
+            if (CachedReadMustFlush(GetInteger(addr), sizeof(u32))) {
                 HandleRasterizerDownload(GetInteger(addr), sizeof(u32));
             }
         });
@@ -351,8 +351,7 @@ struct Memory::Impl {
             std::memcpy(reinterpret_cast<u8*>(buffer) + offset, ptr, copy_amount);
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, const u8* const ptr) {
-            if (!unsafe && (!SoftwareReadTrapsEnabled() ||
-                            SoftwareReadTrapArmed(GetInteger(current_vaddr), copy_amount))) {
+            if (!unsafe && CachedReadMustFlush(GetInteger(current_vaddr), copy_amount)) {
                 HandleRasterizerDownload(GetInteger(current_vaddr), copy_amount);
             }
             std::memcpy(reinterpret_cast<u8*>(buffer) + offset, ptr, copy_amount);
@@ -428,8 +427,7 @@ struct Memory::Impl {
             WriteBlockImpl(dest_addr + offset, ptr, copy_amount, false);
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
-            if (!SoftwareReadTrapsEnabled() ||
-                SoftwareReadTrapArmed(GetInteger(current_vaddr), copy_amount)) {
+            if (CachedReadMustFlush(GetInteger(current_vaddr), copy_amount)) {
                 HandleRasterizerDownload(GetInteger(current_vaddr), copy_amount);
             }
             WriteBlockImpl(dest_addr + offset, ptr, copy_amount, false);
@@ -812,6 +810,42 @@ struct Memory::Impl {
         return false;
     }
 
+    /// Whether a read that disarmed a page of [vaddr, vaddr + size) is still flushing it. Asked
+    /// after SoftwareReadTrapArmed said no: having seen the bit cleared, it sees the flush too.
+    [[nodiscard]] bool SoftwareReadTrapFlushing(u64 vaddr, size_t size) const {
+        if (sw_trap_flushing.load(std::memory_order_acquire) == 0) [[likely]] {
+            return false;
+        }
+        vaddr &= 0xffffffffffffULL;
+        const u64 page_begin = vaddr >> YUZU_PAGEBITS;
+        const u64 page_end = ((vaddr + size - 1) >> YUZU_PAGEBITS) + 1;
+        return std::ranges::any_of(sw_trap_flushes, [&](const SwTrapFlush& flush) {
+            return flush.page_begin.load(std::memory_order_acquire) < page_end &&
+                   page_begin < flush.page_end.load(std::memory_order_acquire);
+        });
+    }
+
+    void BeginSoftwareTrapFlush(size_t core, u64 vaddr, size_t size) {
+        vaddr &= 0xffffffffffffULL;
+        sw_trap_flushes[core].page_begin.store(vaddr >> YUZU_PAGEBITS, std::memory_order_release);
+        sw_trap_flushes[core].page_end.store(((vaddr + size - 1) >> YUZU_PAGEBITS) + 1,
+                                             std::memory_order_release);
+        sw_trap_flushing.fetch_add(1, std::memory_order_seq_cst);
+    }
+
+    void EndSoftwareTrapFlush(size_t core) {
+        sw_trap_flushes[core].page_end.store(0, std::memory_order_release);
+        sw_trap_flushing.fetch_sub(1, std::memory_order_release);
+    }
+
+    /// Whether a read of rasterizer cached memory has to ask the GPU for its data. Without
+    /// software read traps every one does. The order matters: a disarmed trap has published its
+    /// flush.
+    [[nodiscard]] bool CachedReadMustFlush(u64 vaddr, size_t size) const {
+        return !SoftwareReadTrapsEnabled() || SoftwareReadTrapArmed(vaddr, size) ||
+               SoftwareReadTrapFlushing(vaddr, size);
+    }
+
     void DisarmSoftwareReadTraps(u64 vaddr, size_t size) {
         if (size == 0 || !sw_trap_any.load(std::memory_order_acquire)) {
             return;
@@ -1096,7 +1130,7 @@ struct Memory::Impl {
             }
             ++UnmappedReadFlag();
         }, [&]() {
-            if (!SoftwareReadTrapsEnabled() || SoftwareReadTrapArmed(addr, sizeof(T))) {
+            if (CachedReadMustFlush(addr, sizeof(T))) {
                 HandleRasterizerDownload(addr, sizeof(T));
             }
         }); ptr) [[likely]] {
@@ -1116,37 +1150,63 @@ struct Memory::Impl {
     template <typename T>
     inline void Write(Common::ProcessAddress vaddr, const T data) noexcept requires(std::is_trivially_copyable_v<T>) {
         const u64 addr = GetInteger(vaddr);
+        bool cached = false;
         if (auto const ptr = GetPointerImpl(addr, [addr, data]() {
             LOG_ERROR(HW_Memory, "Unmapped Write{} @ {:#016x} = {:#016x}", sizeof(T) * 8, addr, u64(data));
-        }, [&]() { HandleRasterizerWrite(addr, sizeof(T)); }); ptr) [[likely]]
+        }, [&]() {
+            cached = true;
+            HandleRasterizerWrite(addr, sizeof(T));
+        }); ptr) [[likely]] {
             std::memcpy(ptr, &data, sizeof(T));
+            if (cached && BlockWriteAfter()) {
+                HandleCachedDuringWrite(addr, sizeof(T));
+            }
+        }
     }
 
     template <typename T>
     bool WriteExclusive(Common::ProcessAddress vaddr, const T data, const T expected) {
+        bool cached = false;
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
                 LOG_ERROR(HW_Memory, "Unmapped WriteExclusive{} @ {:#016x} = {:#016x}",
                           sizeof(T) * 8, GetInteger(vaddr), static_cast<u64>(data));
             },
-            [&]() { HandleRasterizerWrite(GetInteger(vaddr), sizeof(T)); });
+            [&]() {
+                cached = true;
+                HandleRasterizerWrite(GetInteger(vaddr), sizeof(T));
+            });
         if (ptr) {
-            return Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
+            const bool stored =
+                Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
+            if (stored && cached && BlockWriteAfter()) {
+                HandleCachedDuringWrite(GetInteger(vaddr), sizeof(T));
+            }
+            return stored;
         }
         return true;
     }
 
     bool WriteExclusive128(Common::ProcessAddress vaddr, const u128 data, const u128 expected) {
+        bool cached = false;
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
                 LOG_ERROR(HW_Memory, "Unmapped WriteExclusive128 @ {:#016x} = {:#016x}{:016X}",
                           GetInteger(vaddr), static_cast<u64>(data[1]), static_cast<u64>(data[0]));
             },
-            [&]() { HandleRasterizerWrite(GetInteger(vaddr), sizeof(u128)); });
+            [&]() {
+                cached = true;
+                HandleRasterizerWrite(GetInteger(vaddr), sizeof(u128));
+            });
         if (ptr) {
-            return Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
+            const bool stored =
+                Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
+            if (stored && cached && BlockWriteAfter()) {
+                HandleCachedDuringWrite(GetInteger(vaddr), sizeof(u128));
+            }
+            return stored;
         }
         return true;
     }
@@ -1195,10 +1255,22 @@ struct Memory::Impl {
         // there would never trap again.
         const bool sw_trapped =
             SoftwareReadTrapsEnabled() && SoftwareReadTrapArmed(v_address, size);
-        const bool trapped = sw_trapped || (!read_traps.Empty() && ReadTrapArmed(v_address, size));
+        // Another core disarmed the page and its flush has not ended: this read flushes too.
+        const bool sw_flushing =
+            !sw_trapped && SoftwareReadTrapsEnabled() && SoftwareReadTrapFlushing(v_address, size);
+        const bool trapped = sw_trapped || sw_flushing ||
+                             (!read_traps.Empty() && ReadTrapArmed(v_address, size));
         if (sw_trapped) {
+            // Disarmed before the flush, so a GPU write during it arms the page again. Published
+            // first: until the flush ends the page's memory is still old for the other cores.
+            BeginSoftwareTrapFlush(core, v_address, size);
             DisarmSoftwareReadTraps(v_address, size);
         }
+        SCOPE_EXIT {
+            if (sw_trapped) {
+                EndSoftwareTrapFlush(core);
+            }
+        };
         const u32 check = TrapCheckMode();
         const bool check_open = check != 0 && TrapCheckOpen(v_address, size);
         if (check_open && !trapped) [[unlikely]] {
@@ -1217,6 +1289,14 @@ struct Memory::Impl {
             }
             if (current_area.start_address <= address && end_address <= current_area.end_address)
                 [[likely]] {
+                return;
+            }
+            if (sw_trapped || sw_flushing) {
+                // The trap goes for the whole page: flush all of it, or an image or query
+                // elsewhere on the page would be read stale.
+                const DAddr page_begin = Common::AlignDown(address, YUZU_PAGESIZE);
+                current_area = system.GPU().OnCPURead(
+                    page_begin, Common::AlignUp(end_address, YUZU_PAGESIZE) - page_begin);
                 return;
             }
             current_area = system.GPU().OnCPURead(address, size);
@@ -1338,6 +1418,13 @@ struct Memory::Impl {
     std::vector<std::unique_ptr<SwTrapBlock>> sw_trap_blocks;
     std::atomic<bool> sw_trap_any{};
     std::mutex sw_trap_alloc_mutex;
+    /// The pages each core's read disarmed and is flushing (empty with page_end 0).
+    struct alignas(64) SwTrapFlush {
+        std::atomic<u64> page_begin{};
+        std::atomic<u64> page_end{};
+    };
+    std::array<SwTrapFlush, Core::Hardware::NUM_CPU_CORES> sw_trap_flushes{};
+    std::atomic<u32> sw_trap_flushing{};
     /// EDEN_NX2_TRAP_CHECK: pages a read would have disarmed and left readable, and no GPU write
     /// armed again since. They stay unreadable, so their reads come here to be checked.
     std::set<u64> trap_check_open;

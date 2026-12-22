@@ -18,6 +18,7 @@
 #include "common/logging.h"
 #include "common/nx2_switch.h"
 #include "common/nx2_sync_serial.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "video_core/nx2_profile.h"
@@ -1088,7 +1089,15 @@ bool Puller::ResumeAcquire(DmaPusher& dma_pusher) {
     pending_acquire.reset();
     Nx2SemaphoreWaiters::Get().Remove(this);
     Common::Nx2SyncSerial::Bump();
+    ApplyGuestWrites(dma_pusher);
     return true;
+}
+
+// Guest CPU writes to GPU-written memory are held back until the GPU applies them, which a
+// submission does as it starts. What the guest wrote after submitting it, before releasing the
+// semaphore it waits on, would otherwise be missing from the draws after the acquire.
+void Puller::ApplyGuestWrites(DmaPusher& dma_pusher) {
+    OnBack([gpu = &dma_pusher.system.GPU()] { gpu->InvalidateGPUCache(); });
 }
 
 void Puller::ProcessBindMethod(DmaPusher& dma_pusher, const MethodCall& method_call) {
@@ -1233,6 +1242,12 @@ void Puller::ProcessSemaphoreTriggerMethod(DmaPusher& dma_pusher) {
         const PeekRead peek =
             PeekBefore(dma_pusher, acquire.address, acquire.operation, acquire.value,
                        PeekSite::Acquire);
+        SCOPE_EXIT {
+            // Met: a wait does this once it ends (ResumeAcquire).
+            if (!pending_acquire) {
+                ApplyGuestWrites(dma_pusher);
+            }
+        };
         const bool sync_diag = SyncDiag::On();
         if (peek.verdict == Peek::Verdict::Skip && PeekMode() == Peek::Mode::Skip) {
             CountPeek(&PeekStats::skipped);

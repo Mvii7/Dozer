@@ -104,7 +104,7 @@
 # BLOCK_WRITE_AFTER=0: block writes (WriteBlock, ZeroBlock, so memset and memcpy as host code)
 # tell the GPU about rasterizer-cached pages only before the write, as before. Default: again
 # once the bytes land, whatever their size, and also for pages the GPU started caching during
-# the write.
+# the write. Single stores to rasterizer-cached pages follow it too.
 #EDEN_NX2_BLOCK_WRITE_AFTER=0
 
 # --- GPU thread shortcuts (on by default; =0 as before; added by Dozer) ---

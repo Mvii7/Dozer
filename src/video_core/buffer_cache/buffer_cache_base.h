@@ -914,6 +914,19 @@ private:
 
     void ClearDownload(DAddr base_addr, u64 size);
 
+    /// Guest CPU writes to [begin, end) collected and not applied yet: a download landing there
+    /// keeps their bytes. Asked inside the landing's DownloadLanding.
+    [[nodiscard]] static Common::RangeSet<DAddr> PendingCpuWrites(DAddr begin, DAddr end);
+
+    /// Calls func(start, end) for the parts of [start, end) outside `excluded`.
+    template <typename Func>
+    static void ForEachOutside(const Common::RangeSet<DAddr>& excluded, DAddr start, DAddr end,
+                               Func&& func);
+
+    /// Writes downloaded bytes to [start, end), but not over `cpu_written`.
+    void LandBytes(const Common::RangeSet<DAddr>& cpu_written, DAddr start, DAddr end,
+                   const u8* bytes);
+
     void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                     std::span<const u8> inlined_buffer);
 
@@ -1289,6 +1302,9 @@ private:
 
     // Async Buffers
     Common::OverlapRangeSet<DAddr> async_downloads;
+    /// Bytes of async_downloads the GPU wrote again after their newest copy was recorded: they
+    /// stay GPU-modified when it lands, or the newer data would never reach guest memory.
+    Common::RangeSet<DAddr> rewritten_downloads;
     std::deque<std::optional<Async_Buffer>> async_buffers;
     std::deque<boost::container::small_vector<BufferCopy, 16>> pending_downloads;
     std::optional<Async_Buffer> current_buffer;
