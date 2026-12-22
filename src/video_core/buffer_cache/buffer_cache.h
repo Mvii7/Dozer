@@ -16,6 +16,7 @@
 #include <vector>
 #include <fmt/ranges.h>
 
+#include "common/nx2_page_trail.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_sync_serial.h"
 #include "common/range_sets.inc"
@@ -742,6 +743,7 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                     const DAddr copy_addr = static_cast<DAddr>(copy.src_offset);
                     const u8* const bytes = mapped + (copy.dst_offset - download.staging.offset);
                     const auto write = [&](DAddr start, DAddr end) {
+                        const Common::Nx2PageTrail::ReadBackScope read_back;
                         Tegra::Nx2MarkUntrackedWrite(start, end - start);
                         device_memory.WriteBlockUnsafe(start, bytes + (start - copy_addr),
                                                        end - start);
@@ -1760,6 +1762,7 @@ void BufferCache<P>::ForEachOutside(const Common::RangeSet<DAddr>& excluded, DAd
 template <class P>
 void BufferCache<P>::LandBytes(const Common::RangeSet<DAddr>& cpu_written, DAddr start, DAddr end,
                                const u8* bytes) {
+    const Common::Nx2PageTrail::ReadBackScope read_back;
     u64 kept = end - start;
     ForEachOutside(cpu_written, start, end, [&](DAddr lower, DAddr upper) {
         device_memory.WriteBlockUnsafe(lower, bytes + (lower - start), upper - lower);
