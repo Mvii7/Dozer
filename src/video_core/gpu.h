@@ -148,6 +148,9 @@ public:
     void FlushCommands();
     /// Synchronizes CPU writes with Host GPU memory.
     void InvalidateGPUCache();
+    /// The same once a channel's semaphore acquire was met: the guest may have written what the
+    /// channel runs next after submitting it, before it released the semaphore.
+    void ApplyWritesAtAcquire();
     /// Signal the ending of command list.
     void OnCommandListEnd();
 

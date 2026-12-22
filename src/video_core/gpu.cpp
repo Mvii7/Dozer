@@ -143,8 +143,8 @@ struct GPU::Impl {
         renderer->ReadRasterizer()->FlushCommands();
     }
 
-    /// Synchronizes CPU writes with Host GPU memory.
-    void InvalidateGPUCache() {
+    /// Synchronizes CPU writes with Host GPU memory. Returns how many there were.
+    size_t InvalidateGPUCache() {
         // ~900 calls a frame, most with nothing collected: gather (a lock per core's manager)
         // only when a manager shows a write. One collected after this check is gathered by the
         // next call, as one collected just after the gather would be. EDEN_NX2_GATHER_SKIP=0:
@@ -156,7 +156,7 @@ struct GPU::Impl {
         if (skip_empty &&
             std::ranges::none_of(system.GetGPUDirtyMemoryManager(),
                                  &Core::GPUDirtyMemoryManager::MayHavePending)) {
-            return;
+            return 0;
         }
         // Gathered writes stay visible (PendingCpuWrites) until they are applied, so a download
         // landing meanwhile on another thread keeps their bytes. No gather lock is held while
@@ -168,7 +168,7 @@ struct GPU::Impl {
                 [&writes](PAddr address, size_t size) { writes.emplace_back(address, size); });
             system.GatherGPUDirtyMemory(callback_writes);
             if (writes.empty()) {
-                return;
+                return 0;
             }
             applying_writes.push_back(&writes);
         }
@@ -179,6 +179,7 @@ struct GPU::Impl {
         for (const auto& [address, size] : writes) {
             renderer->ReadRasterizer()->OnCachedWrite(address, size);
         }
+        return writes.size();
     }
 
     /// VideoCore::g_pending_cpu_writes: the writes collected or being applied.
@@ -761,6 +762,13 @@ void GPU::FlushCommands() {
 
 void GPU::InvalidateGPUCache() {
     impl->InvalidateGPUCache();
+}
+
+void GPU::ApplyWritesAtAcquire() {
+    const size_t writes = impl->InvalidateGPUCache();
+    if (writes != 0 && Common::Nx2Reactive::StatsEnabled()) [[unlikely]] {
+        Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::AcquireWrites, writes);
+    }
 }
 
 void GPU::OnCommandListEnd() {

@@ -149,6 +149,7 @@ enum class Counter : u32 {
     PopDisarmNs,            ///< Read traps disarmed (EDEN_NX2_TRAP_POP_DISARM)
     PopDisarmRuns,          ///< Runs of pages disarmed (one page protection change each)
     PopCopies,              ///< Copies landed
+    AcquireWrites,          ///< Held back guest CPU writes applied once an acquire was met
     Count,
 };
 
@@ -316,7 +317,8 @@ struct Window {
                        "disarmed at copy back {}; copy back waits {} ({} us, {} missed); coalesce limit {} ({} "
                        "reads of held back copies); copy back pops by part: read downloads {} us, "
                        "{} copies {} us, disarm {} us ({} runs); stale images skipped {} "
-                       "(retired or remapped {}), under pending cpu writes {}",
+                       "(retired or remapped {}), under pending cpu writes {}; guest writes "
+                       "applied at an acquire {}",
                        w.Get(C::Fences), w.Get(C::FencesSkipped), w.Get(C::FencesReal),
                        w.Get(C::FencesBufferCommit), w.Get(C::FencesTextureCommit),
                        w.Get(C::FencesBufferDeferred), w.Get(C::FenceExtraFlushes),
@@ -335,7 +337,8 @@ struct Window {
                        w.Get(C::PopCopies), us(C::PopWriteNs), us(C::PopDisarmNs),
                        w.Get(C::PopDisarmRuns), w.Get(C::StaleDownloads) +
                                                    w.Get(C::DetachedDownloads),
-                       w.Get(C::DetachedDownloads), w.Get(C::PendingWriteDownloads));
+                       w.Get(C::DetachedDownloads), w.Get(C::PendingWriteDownloads),
+                       w.Get(C::AcquireWrites));
 }
 
 [[nodiscard]] inline std::string FormatWindow(const Window& w) {
