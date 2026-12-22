@@ -16,6 +16,7 @@ on:
       - 'src/common/nx2_switch.h'
       - 'src/video_core/nx2_list_read.h'
       - 'src/video_core/nx2_stage_ring.h'
+      - 'src/video_core/nx2_target_ranges.h'
       - 'src/video_core/renderer_vulkan/vertex_input_key.h'
       - 'src/video_core/renderer_vulkan/stage_image_layout.h'
       - 'src/tests/video_core/nx2_stage_ring.cpp'

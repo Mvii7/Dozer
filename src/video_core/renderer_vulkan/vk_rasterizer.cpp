@@ -3632,12 +3632,9 @@ void RasterizerVulkan::TickFrame() {
         }
         // Both stages at one point of the stream: the buffer cache's half here too (its garbage
         // collector's downloads never inside B's packet). B's next draw is set up in full and
-        // finds the targets' device ranges again; nothing repairs with C's anchor.
+        // looks its targets up again; nothing repairs with C's anchor.
         light_epoch_b.fetch_add(1, std::memory_order_acq_rel);
-        stage_targets.valid = false;
-        for (auto& cached : recent_targets) {
-            cached.valid = false;
-        }
+        bound_targets = nullptr;
         ReleaseAnchorC();
     }
     NoteLightWork();
@@ -5443,11 +5440,9 @@ void RasterizerVulkan::BeginStagesHook(void* context) {
     // B's next draw is set up in full and finds the targets' device ranges again; the first
     // WaitForIdle joins (query writes may be pending from before).
     rasterizer->light_epoch_b.fetch_add(1, std::memory_order_acq_rel);
-    rasterizer->stage_targets.valid = false;
+    rasterizer->bound_targets = nullptr;
+    rasterizer->target_ranges.Clear();
     rasterizer->buffer_cache.ResetGridPredictions();
-    for (auto& cached : rasterizer->recent_targets) {
-        cached.valid = false;
-    }
     rasterizer->stage_query_since_wfi = true;
     // Nothing in flight from a run before.
     rasterizer->stage_pools.Clear();
@@ -5664,25 +5659,24 @@ void RasterizerVulkan::PreSetTargets(Tegra::Engines::Maxwell3D& mb, u64 seq, boo
         // Off: Holds says every page may hold data.
         return;
     }
-    StageTargets& targets = stage_targets;
     const auto preset_ranges = [&] {
-        for (const auto& [begin, size] : targets.ranges) {
+        for (const auto& [begin, size] : bound_targets->ranges) {
             pages.PreSet(begin, size, seq);
         }
-        if (targets.ranges.empty()) {
+        if (bound_targets->ranges.empty()) {
             // No target: only B's position (b_next, STAGE_CHECK's) moves; no page is held.
             pages.PreSet(0, 0, seq);
         }
     };
+    // Read before a walk: a mapping changed meanwhile walks again at the next packet.
+    const size_t memory_id = gpu_memory->GetID();
+    const u64 mapping_epoch = gpu_memory->MappingEpoch();
     // A light draw: its render target registers are the packet before's (they are
     // LightChange::State, which keeps a draw off the light way; a clear or a texture draw in
-    // between is a Command), whose call found `key` for them (`current`) and its ranges; they
-    // stand while the memory manager and its mappings do. ~30-90 ns a draw of building the key and
-    // comparing it (k2hiz). STAGE_CHECK and =2 build it all the same and compare (below).
-    const bool keep = light && targets.valid && targets.current &&
-                      targets.gpu_memory == gpu_memory &&
-                      targets.memory_id == gpu_memory->GetID() &&
-                      targets.mapping_epoch == gpu_memory->MappingEpoch();
+    // between is a Command), whose call found `bound_targets` for them; it stands while the memory
+    // manager and its mappings do. ~30-90 ns a draw of building the key and comparing it (k2hiz).
+    // STAGE_CHECK and =2 build it all the same and compare (below).
+    const bool keep = light && bound_targets && bound_targets->Stands(memory_id, mapping_epoch);
     if (keep && !pages.Checking()) {
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::PresetsKept, 1);
         preset_ranges();
@@ -5710,7 +5704,8 @@ void RasterizerVulkan::PreSetTargets(Tegra::Engines::Maxwell3D& mb, u64 seq, boo
         oversized |= bytes > MaxTargetBytes;
         return (std::min)(bytes, MaxTargetBytes);
     };
-    decltype(StageTargets::key) key{};
+    Stages::TargetRanges::Key key{};
+    static_assert(Stages::TargetRanges::MaxTargets == Regs::NumRenderTargets + 1);
     const u32 count = (std::min)(static_cast<u32>(regs.rt_control.count),
                                  static_cast<u32>(Regs::NumRenderTargets));
     for (u32 index = 0; index < count; ++index) {
@@ -5735,74 +5730,21 @@ void RasterizerVulkan::PreSetTargets(Tegra::Engines::Maxwell3D& mb, u64 seq, boo
                                               layers, 8)};
     }
     if (oversized) [[unlikely]] {
-        targets.current = false;
+        bound_targets = nullptr;
         pages.PreSetAll(seq);
         return;
     }
-    if (keep && targets.key != key) [[unlikely]] {
+    if (keep && bound_targets->key != key) [[unlikely]] {
         Stages::ReportStageHazard("a light draw's render targets differ from the packet before's");
     }
-    // Read before the walk: a mapping changed meanwhile walks again at the next packet.
-    const u64 mapping_epoch = gpu_memory->MappingEpoch();
-    if (!targets.valid || targets.gpu_memory != gpu_memory ||
-        targets.memory_id != gpu_memory->GetID() || targets.mapping_epoch != mapping_epoch ||
-        targets.key != key) {
-        static const bool cache_targets = [] {
-            const char* value = std::getenv("EDEN_NX2_FUSED_TARGETS");
-            return Stages::Get().fused && Stages::PipelineOption(true, value);
-        }();
-        if (cache_targets) {
-            for (auto& cached : recent_targets) {
-                if (cached.valid && cached.gpu_memory == gpu_memory &&
-                    cached.memory_id == gpu_memory->GetID() &&
-                    cached.mapping_epoch == mapping_epoch && cached.key == key) {
-                    std::swap(targets, cached);
-                    targets.current = true;
-                    if (VideoCommon::Nx2Profile::Enabled()) {
-                        ++VideoCommon::Nx2Profile::t_data.target_reuses;
-                    }
-                    preset_ranges();
-                    return;
-                }
-            }
-            if (targets.valid) {
-                std::swap(targets, recent_targets[next_target]);
-                next_target = (next_target + 1) % recent_targets.size();
-            }
-            if (VideoCommon::Nx2Profile::Enabled()) {
-                ++VideoCommon::Nx2Profile::t_data.target_walks;
-            }
-        }
-        // Device pages found page by page, contiguous ones as one range (PreSetGpu's walk, kept
-        // for the packets after while the registers stay).
-        targets.ranges.clear();
-        for (const auto& [address, size] : key) {
-            DAddr run_begin = 0;
-            DAddr run_end = 0;
-            for (GPUVAddr page = address & ~GPUVAddr{0xfff}; size != 0 && page < address + size;
-                 page += 0x1000) {
-                const std::optional<DAddr> device_page = gpu_memory->GpuToCpuAddress(page);
-                if (device_page && *device_page == run_end && run_end != run_begin) {
-                    run_end += 0x1000;
-                    continue;
-                }
-                if (run_end != run_begin) {
-                    targets.ranges.emplace_back(run_begin, run_end - run_begin);
-                }
-                run_begin = device_page ? *device_page : 0;
-                run_end = device_page ? *device_page + 0x1000 : 0;
-            }
-            if (run_end != run_begin) {
-                targets.ranges.emplace_back(run_begin, run_end - run_begin);
-            }
-        }
-        targets.key = key;
-        targets.gpu_memory = gpu_memory;
-        targets.memory_id = gpu_memory->GetID();
-        targets.mapping_epoch = mapping_epoch;
-        targets.valid = true;
+    bool walked = false;
+    bound_targets = &target_ranges.Get(
+        key, memory_id, mapping_epoch,
+        [this](GPUVAddr page) { return gpu_memory->GpuToCpuAddress(page); }, walked);
+    if (VideoCommon::Nx2Profile::Enabled()) {
+        auto& data = VideoCommon::Nx2Profile::t_data;
+        ++(walked ? data.target_walks : data.target_reuses);
     }
-    targets.current = true;
     preset_ranges();
 }
 

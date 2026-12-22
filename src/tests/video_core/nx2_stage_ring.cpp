@@ -10,6 +10,7 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <thread>
 #include <utility>
@@ -31,6 +32,7 @@
 #include "video_core/nx2_list_read.h"
 #include "video_core/nx2_resident_grid.h"
 #include "video_core/nx2_stage_ring.h"
+#include "video_core/nx2_target_ranges.h"
 #include "video_core/query_cache/fence_operations.h"
 #include "video_core/renderer_vulkan/nx2_submission_queue.h"
 #include "video_core/renderer_vulkan/recording_queue.h"
@@ -3632,4 +3634,53 @@ TEST_CASE("UsageWindows answers as trackers made anew for each frame", "[video_c
             break;
         }
     }
+}
+
+TEST_CASE("Nx2TargetRanges: walks a set again only when its pages may have moved",
+          "[video_core]") {
+    using Ranges = std::vector<std::pair<u64, u64>>;
+    auto cache = std::make_unique<TargetRanges>();
+    u64 offset = 0x100000;
+    const auto translate = [&](u64 page) -> std::optional<u64> {
+        // Page 3 is not mapped, page 5 and up lie elsewhere.
+        const u64 index = page / TargetRanges::PageSize;
+        if (index == 3) {
+            return std::nullopt;
+        }
+        return page + offset + (index >= 5 ? 0x800000 : 0);
+    };
+    TargetRanges::Key key{};
+    key[0] = {0x1000, 0x6000};
+    key[8] = {0x20000, 0x800};
+    const Ranges expected{
+        {0x101000, 0x2000}, {0x104000, 0x1000}, {0x905000, 0x2000}, {0x920000, 0x1000}};
+
+    bool walked = false;
+    REQUIRE(cache->Get(key, 1, 7, translate, walked).ranges == expected);
+    REQUIRE(walked);
+    REQUIRE(cache->Get(key, 1, 7, translate, walked).ranges == expected);
+    REQUIRE(!walked);
+
+    // A new mapping, another memory manager and a cleared cache walk again.
+    offset = 0x200000;
+    REQUIRE(cache->Get(key, 1, 8, translate, walked).ranges[0].first == 0x201000);
+    REQUIRE(walked);
+    static_cast<void>(cache->Get(key, 2, 8, translate, walked));
+    REQUIRE(walked);
+    cache->Clear();
+    static_cast<void>(cache->Get(key, 2, 8, translate, walked));
+    REQUIRE(walked);
+
+    // The size is part of the set, and more sets than slots never give each other's ranges.
+    key[8].second = 0x1800;
+    REQUIRE(cache->Get(key, 2, 8, translate, walked).ranges.back().second == 0x2000);
+    for (u32 pass = 0; pass < 2; ++pass) {
+        for (u64 index = 16; index < 16 + 4 * TargetRanges::NumSets; ++index) {
+            const u64 address = index * TargetRanges::PageSize;
+            const TargetRanges::Set& set =
+                cache->Get({{{address, 0x1000}}}, 2, 8, translate, walked);
+            REQUIRE(set.ranges == Ranges{{address + 0xa00000, 0x1000}});
+        }
+    }
+    REQUIRE(cache->Get({}, 2, 8, translate, walked).ranges.empty());
 }

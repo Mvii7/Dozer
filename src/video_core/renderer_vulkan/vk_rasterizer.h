@@ -24,6 +24,7 @@
 #include "video_core/nx2_stage_draw.h"
 #include "video_core/nx2_stage_split.h"
 #include "video_core/nx2_stages.h"
+#include "video_core/nx2_target_ranges.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
@@ -665,23 +666,11 @@ private:
         GraphicsPipeline* pipeline{};
     };
     alignas(64) StageDynamicPipeline stage_dynamic; ///< Draw owner
-    /// B: the device ranges of the bound render targets and depth (T8's PreSet for each packet),
-    /// found again when the registers, the memory manager (GetID) or its page table
-    /// (MappingEpoch) change; TickFrame and Start drop them too.
-    struct StageTargets {
-        Tegra::MemoryManager* gpu_memory{};
-        size_t memory_id{};
-        u64 mapping_epoch{};
-        std::array<std::pair<GPUVAddr, u64>, Tegra::Engines::Maxwell3D::Regs::NumRenderTargets + 1>
-            key{};
-        bool valid{};
-        /// The last call's registers gave `key` (not a target too large to walk).
-        bool current{};
-        std::vector<std::pair<DAddr, u64>> ranges;
-    };
-    std::array<StageTargets, 8> recent_targets{};
-    size_t next_target{};
-    alignas(64) StageTargets stage_targets;
+    /// B: the device ranges of render targets and depth (T8's PreSet for each packet), and the
+    /// bound ones: what the last PreSetTargets' registers gave, null for a target too large to
+    /// walk. TickFrame drops the bound ones, Start all.
+    VideoCommon::Nx2Stages::TargetRanges target_ranges;
+    alignas(64) const VideoCommon::Nx2Stages::TargetRanges::Set* bound_targets{};
     /// B (omur-1): the pool ranges (GPU addresses) of work C may not have run yet, each with the
     /// last seq that reads it; dropped once C ran that seq (Nx2GpuPages::RanSeq) and at B's joins.
     VideoCommon::Nx2Stages::InFlightRanges stage_pools;
