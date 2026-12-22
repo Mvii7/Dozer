@@ -270,6 +270,8 @@ public:
     /// GPU-written data (HoldsGpuWrittenData: images, queries, or buffer bytes elsewhere), bit 2
     /// the buffer cache holds newer bytes elsewhere on them.
     [[nodiscard]] u32 Nx2NewerDataHeld(DAddr addr, u64 size);
+    /// The same as a lock-free look first: false when it surely holds none (queries left out).
+    [[nodiscard]] bool Nx2MayHoldNewerData(DAddr addr, u64 size);
 
     /// Notify rasterizer that any caches of the specified region should be flushed to Switch memory
     void FlushRegion(DAddr addr, u64 size);

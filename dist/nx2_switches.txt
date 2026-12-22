@@ -557,6 +557,9 @@
 # or the page holds an image or a query; the summary lines count each kind. =1: those reads are
 # flushed as trapped ones; =2: none is, they read what memory holds as without the check (it shows
 # what reads were stale when something looks wrong); =3: only those that may find older data are.
+# With software read traps (reactive flushing) every read they let through is looked at, without a
+# lock unless a buffer or an image there may hold newer data (queries alone are not looked for);
+# =1 is then as =3.
 #EDEN_NX2_TRAP_CHECK=1
 # COPYBACK_WAIT=0: a read trap that finds GPU writes not in guest memory yet always sync flushes
 # (the CPU waits for the GPU thread to reach it and for a new download). Unset (on): when all of

@@ -2448,6 +2448,12 @@ bool TexPageFilterEnabled() {
 }
 } // Anonymous namespace
 
+bool RasterizerVulkan::MayHoldNewerData(DAddr addr, u64 size) {
+    const DAddr begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
+    const u64 span = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE) - begin;
+    return !buffer_cache.IsCleanLockFree(begin, span) || MayHoldGpuModifiedImages(begin, span);
+}
+
 bool RasterizerVulkan::MayHoldImages(DAddr addr, u64 size) const {
     return !TexPageFilterEnabled() || texture_cache.page_filter.Any(addr, size);
 }
