@@ -561,6 +561,10 @@
 # lock unless a buffer or an image there may hold newer data (queries alone are not looked for);
 # =1 is then as =3.
 #EDEN_NX2_TRAP_CHECK=1
+# SHARED_PAGE_TRACK=0: a write to part of a page stops watching the whole page for CPU writes, even
+# with GPU-written bytes left in it. On (unset): the page stays watched, so a later CPU write to
+# those bytes is not overwritten by the GPU's older ones.
+#EDEN_NX2_SHARED_PAGE_TRACK=0
 # PAGE_TRAIL=1 (diagnostic, slow, ~170 MB of RAM): remembers the last four writers of each page of
 # guest memory. "Rejected program ..., its pages" lines then name who wrote the pages of a shader
 # that could not be translated (one whose code reads as zeros, say) and how long before.
