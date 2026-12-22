@@ -32,7 +32,8 @@ inline std::atomic<bool> g_nx2_host_nvidia{false};
 // EDEN_NX2_MEMBAR: the Ampere puller's MEM_OP_D MEMBAR (operation 5) records a real memory barrier
 // (RasterizerInterface::Nx2Membar) and so does WaitForIdle, instead of an event wait without one:
 // draws after it must see GPU-written vertex, index and indirect data (without it Yoshi and the
-// Mysterious Book drew objects with each other's data). Default: Switch 2 titles on NVIDIA. =1: every title and vendor, =0: off.
+// Mysterious Book drew objects with each other's data). Default: Switch 2 titles on NVIDIA.
+// =1: every title and vendor, =0: off.
 inline bool Nx2MembarEnabled() {
     static const int forced = [] {
         const char* text = std::getenv("EDEN_NX2_MEMBAR");

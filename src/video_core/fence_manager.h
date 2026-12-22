@@ -93,13 +93,7 @@ public:
         // EDEN_NX2_REACTIVE_STATS: the fence's count and time, by part (common/nx2_reactive.h).
         const bool stats = Common::Nx2Reactive::StatsEnabled();
         const s64 start_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
-        // Keep fence-flagged query reports queued even at Low accuracy. Publishing them
-        // early can make the guest reuse data still needed by an earlier draw.
-        const bool delay_fence = VideoCore::g_signaling_query_report_fence ||
-                                 (Settings::IsGPUFenceBehaviorDefault()
-                                      ? Settings::IsGPULevelHigh()
-                                      : Settings::IsGPUFenceBehaviorBalanced() ||
-                                            Settings::IsGPUFenceBehaviorAccurate());
+        const bool delay_fence = Settings::IsGPUFenceBehaviorDefault() ? Settings::IsGPULevelHigh() : Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate();
         if constexpr (!can_async_check) {
             TryReleasePendingFences<false>();
         }
