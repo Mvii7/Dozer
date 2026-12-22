@@ -515,7 +515,11 @@ private:
     /// EDEN_NX2_UBO_REUSE while staged: a slice of B's stream buffer is reused within the stream
     /// epoch it was handed out in, its regions held until the reuse is done (§3.6/2).
     bool BindMappedUniformBufferReuseStaged(size_t stage, u32 index, DAddr device_addr,
-                                            const u8* bytes, u32 size, bool from_scratch);
+                                            const u8* bytes, u32 size, bool from_scratch,
+                                            u64 sync_serial, u64 writes, u64 cb_writes);
+
+    /// What a uniform slice streamed while staged has as its tick: the stream epoch.
+    [[nodiscard]] u64 StagedUniformTick() const noexcept;
 
     void BindBuffer(const Buffer& buffer, u32 offset, u32 size) {
         const VkBuffer handle = buffer.Handle();
@@ -587,7 +591,7 @@ private:
 public:
     /// EDEN_NX2_UBO_KEEP: the slice this stage slot's last bind used, when that bind read
     /// [device_addr, device_addr + size) while the sync serial was `sync_serial` and the slice
-    /// still holds what it streamed then in this tick. Null otherwise (and while staged).
+    /// still holds what it streamed then in this tick (while staged, epoch). Null otherwise.
     [[nodiscard]] const UniformSlice* KeptUniform(size_t stage, u32 index, DAddr device_addr,
                                                   u32 size, u64 sync_serial) const;
     /// The buffer cache's write count when the slot's last bind read guest memory.

@@ -5471,11 +5471,11 @@ void RasterizerVulkan::MarkStreamsB() {
 }
 
 void RasterizerVulkan::NotePoolsB(const Tegra::Engines::Maxwell3D& mb, u64 seq) {
-    // The same two pools draw after draw: InFlightRanges looks at its last entries first.
-    const u64 ran = VideoCommon::Nx2Stages::GpuPages().RanSeq();
+    // The same two pools draw after draw: C's position is only read for others.
     const auto note = [&](GPUVAddr pool, u32 limit) {
-        if (pool != 0) {
-            stage_pools.Note(pool, VideoCommon::Nx2Stages::PoolEnd(pool, limit), seq, ran);
+        const u64 end = VideoCommon::Nx2Stages::PoolEnd(pool, limit);
+        if (pool != 0 && !stage_pools.Renew(pool, end, seq)) {
+            stage_pools.Note(pool, end, seq, VideoCommon::Nx2Stages::GpuPages().RanSeq());
         }
     };
     const auto& regs = mb.regs;
@@ -5544,9 +5544,7 @@ void RasterizerVulkan::PreSetTargets(Tegra::Engines::Maxwell3D& mb, u64 seq, boo
         return;
     }
     const auto preset_ranges = [&] {
-        for (const auto& [begin, size] : bound_targets->ranges) {
-            pages.PreSet(begin, size, seq);
-        }
+        pages.PreSetRanges(bound_targets->ranges, seq);
         if (bound_targets->ranges.empty()) {
             // No target: only B's position (b_next, STAGE_CHECK's) moves; no page is held.
             pages.PreSet(0, 0, seq);

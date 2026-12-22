@@ -11,6 +11,8 @@
 #include <optional>
 #include <random>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -214,6 +216,35 @@ TEST_CASE("Nx2GpuPages: B's ranges in flight", "[video_core]") {
     }
     REQUIRE(!pages->Holds(Base + 0x4000'0000, 4));
     REQUIRE(pages->Holds(Base, 4));
+}
+
+TEST_CASE("Nx2GpuPages: a draw's targets set together", "[video_core]") {
+    auto pages = Started();
+    const std::vector<std::pair<u64, u64>> targets{{Base, 8 * Page},
+                                                   {Base + 0x10'0000, 8 * Page}};
+    const std::vector<std::pair<u64, u64>> other{{Base + 0x20'0000, Page}};
+    for (u64 seq = 1; seq <= 1000; ++seq) {
+        pages->PreSetRanges(targets, seq);
+    }
+    // C is behind, whatever B read of it before.
+    pages->Ran(999);
+    REQUIRE(pages->Holds(Base, 4));
+    REQUIRE(pages->Holds(Base + 0x10'0000, 4));
+    REQUIRE(!pages->Holds(Base + 8 * Page, 4));
+    // Another draw's targets in between, then the first again.
+    pages->PreSetRanges(other, 1001);
+    pages->PreSetRanges(targets, 1002);
+    pages->Ran(1001);
+    REQUIRE(!pages->Holds(Base + 0x20'0000, 4));
+    REQUIRE(pages->Holds(Base, 4));
+    REQUIRE(pages->Holds(Base + 0x10'0000, 4));
+    // A lower seq counts as B's last.
+    pages->PreSetRanges(targets, 1);
+    pages->Ran(1001);
+    REQUIRE(pages->Holds(Base, 4));
+    pages->Ran(1002);
+    REQUIRE(!pages->Holds(Base, 4));
+    REQUIRE(!pages->Holds(Base + 0x10'0000, 4));
 }
 
 TEST_CASE("Nx2GpuPages: work B cannot place, and GPU ranges", "[video_core]") {

@@ -959,9 +959,11 @@ inline void Report(const char* thread_name = "GPU thread") {
         line += fmt::format(" | direct CB run words {:.0f}/s", counter(Counter::DirectCbWords));
     }
     if (any(Counter::FastCbWrites, Counter::FastCbDeclined)) {
-        line += fmt::format(" | CB writes fast {:.0f}/s, declined {:.0f}/s, binds skipped {:.0f}/s, "
+        line += fmt::format(" | CB writes fast {:.0f}/s, buffers looked up {:.0f}/s, "
+                            "declined {:.0f}/s, binds skipped {:.0f}/s, "
                             "invalidations without buffer lock {:.0f}/s, with {:.0f}/s",
-                            counter(Counter::FastCbWrites), counter(Counter::FastCbDeclined),
+                            counter(Counter::FastCbWrites), counter(Counter::FastCbLookups),
+                            counter(Counter::FastCbDeclined),
                             counter(Counter::CbBindSkips), counter(Counter::CbBufferLockSkips),
                             counter(Counter::CbBufferLocks));
     }

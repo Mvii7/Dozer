@@ -89,6 +89,10 @@ and `=0` brings back the 2.0.0 code path.
   (`EDEN_NX2_AB_PRIMARY=0`: on a copy of them), and render target page ranges are kept across frames.
   Longer GPU-written command lists no longer make the front wait there, and
   `EDEN_NX2_RENDER_CPU=1` gives the recording thread a physical core of its own (Windows, 8 cores).
+  `EDEN_NX2_UBO_KEEP` works there now (it never kept a uniform buffer before), and a draw no longer
+  reads the recording thread's position to note its render targets and texture pools.
+- `EDEN_NX2_CB_SLOTS=1` and `EDEN_NX2_WRITTEN_WIDE=1` (off by default): larger tables for the fast
+  constant buffer writes and for the ranges the GPU wrote.
 - The storage range cache checks a range against new unmaps when it is next used, not all of its up
   to 65,536 ranges at each unmap, and its entries are about a third of the size.
 - Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory

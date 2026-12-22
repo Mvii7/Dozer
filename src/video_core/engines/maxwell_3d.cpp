@@ -1466,18 +1466,30 @@ MAXWELL3D_FORCE_INLINE bool Maxwell3D::TryFastCbWrite(GPUVAddr address, const u3
         return false;
     }
     const u64 map_epoch = memory_manager.MappingEpoch();
+    const auto matches = [&](const BoundConstantBuffer& entry) {
+        return entry.map_epoch == map_epoch && entry.gpu_base == cb_base && entry.size == cb_size;
+    };
     BoundConstantBuffer* slot = nullptr;
     BoundConstantBuffer* lru = &bound_cb_cache[0];
-    for (auto& entry : bound_cb_cache) {
-        if (entry.map_epoch == map_epoch && entry.gpu_base == cb_base && entry.size == cb_size) {
-            slot = &entry;
-            break;
+    if (cb_slots) {
+        lru = &bound_cb_cache[((cb_base >> 8) ^ (cb_base >> 14)) % bound_cb_cache.size()];
+        if (matches(*lru)) {
+            slot = lru;
         }
-        if (entry.last_use < lru->last_use) {
-            lru = &entry;
+    } else {
+        for (size_t i = 0; i < BoundCbRecent; ++i) {
+            auto& entry = bound_cb_cache[i];
+            if (matches(entry)) {
+                slot = &entry;
+                break;
+            }
+            if (entry.last_use < lru->last_use) {
+                lru = &entry;
+            }
         }
     }
     if (!slot) {
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FastCbLookups, 1);
         if (!memory_manager.IsDeviceRangeWritable(cb_base, cb_size)) {
             return false;
         }

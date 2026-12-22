@@ -226,6 +226,7 @@ enum class Counter : u32 {
     CleanBufferLockSkips,
     FastCbWrites,          ///< CB writes through the bound CB cache (TryFastCbWrite)
     FastCbDeclined,        ///< Eligible CB writes it left to the general path
+    FastCbLookups,         ///< ... whose buffer the cache did not hold
     CbBindSkips,           ///< CB binds skipped by their token
     CbBufferLocks,         ///< CB-only invalidations that took the buffer cache lock
     CbBufferLockSkips,     ///< CB-only invalidations that did not need it

@@ -118,17 +118,25 @@ struct CacheHalves {
 /// parked having run everything): Clear.
 class InFlightRanges {
 public:
-    void Note(u64 begin, u64 end, u64 seq, u64 ran) {
-        // The same ranges come again and again (a draw's pools, a semaphore): the last ones.
+    /// Moves the seq of one of the last ranges, if [begin, end) is one: the same ranges come again
+    /// and again (a draw's pools, a semaphore).
+    [[nodiscard]] bool Renew(u64 begin, u64 end, u64 seq) {
         const size_t count = ranges.size();
         for (size_t i = count; i-- > 0 && i + RecentLooks >= count;) {
             Range& range = ranges[i];
             if (range.begin == begin && range.end == end) {
                 range.seq = (std::max)(range.seq, seq);
-                return;
+                return true;
             }
         }
-        if (count >= prune_at) {
+        return false;
+    }
+
+    void Note(u64 begin, u64 end, u64 seq, u64 ran) {
+        if (Renew(begin, end, seq)) {
+            return;
+        }
+        if (ranges.size() >= prune_at) {
             Drop(ran);
             prune_at = (std::max)(MinPrune, ranges.size() * 2);
         }

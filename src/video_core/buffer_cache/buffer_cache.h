@@ -3638,7 +3638,10 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     if (can_memo) {
         external_cpu_epoch = memory_tracker.ExternalCpuEpoch();
         recent_set = Tegra::g_nx2_recent_set.load(std::memory_order_acquire);
-        const size_t slot = ((device_addr >> 6) ^ (device_addr >> 14)) & (WRITTEN_MEMO_SIZE - 1);
+        static const bool wide = std::getenv("EDEN_NX2_WRITTEN_WIDE") != nullptr &&
+                                 *std::getenv("EDEN_NX2_WRITTEN_WIDE") == '1';
+        const size_t slots = wide ? WRITTEN_MEMO_WIDE_SIZE : WRITTEN_MEMO_SIZE;
+        const size_t slot = ((device_addr >> 6) ^ (device_addr >> 14)) & (slots - 1);
         memo_entry = &written_memo[slot];
         if (memo_entry->Covers(memory_tracker, device_addr, end, written_state_epoch, recent_set,
                                written_flush_epoch)) {
