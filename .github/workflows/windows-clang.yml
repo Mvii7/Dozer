@@ -25,15 +25,28 @@ jobs:
         uses: actions/checkout@v4
 
       # clang-cl uses the MSVC headers, libraries and SDK; the compiler, linker and archiver are
-      # the runner image's LLVM.
+      # the LLVM installed below.
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
 
-      - name: Show the LLVM version
-        shell: bash
+      - name: Install LLVM
+        shell: pwsh
+        env:
+          LLVM_VERSION: '22.1.8'
+          LLVM_SHA256: '16e5709785fef73c854646241c4a92c5cd574318d1b33c63330dd7721903e55c'
         run: |
-          '/c/Program Files/LLVM/bin/clang-cl.exe' --version
-          '/c/Program Files/LLVM/bin/lld-link.exe' --version
+          $ErrorActionPreference = 'Stop'
+          $installer = "$env:RUNNER_TEMP/llvm.exe"
+          curl.exe -fsSL --retry 3 -o $installer "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/LLVM-$env:LLVM_VERSION-win64.exe"
+          if ((Get-FileHash -Algorithm SHA256 $installer).Hash -ne $env:LLVM_SHA256) {
+            throw 'LLVM installer checksum mismatch'
+          }
+          Start-Process -Wait -FilePath $installer -ArgumentList '/S', "/D=$env:RUNNER_TEMP\llvm"
+          Remove-Item $installer
+          $root = "$env:RUNNER_TEMP/llvm".Replace('\', '/')
+          & "$root/bin/clang-cl.exe" --version
+          & "$root/bin/lld-link.exe" --version
+          "LLVM_ROOT=$root" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       - name: Install Qt on Windows
         uses: jurplel/install-qt-action@v4
@@ -69,7 +82,7 @@ jobs:
           SCCACHE_GHA_ENABLED: 'true'
           MSYS_NO_PATHCONV: '1'
         run: |
-          llvm='C:/Program Files/LLVM/bin'
+          llvm="$LLVM_ROOT/bin"
           cmake -S . -B build/release -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
             "-DCMAKE_C_COMPILER=$llvm/clang-cl.exe" \

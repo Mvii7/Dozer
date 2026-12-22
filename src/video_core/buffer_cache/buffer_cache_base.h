@@ -1279,8 +1279,7 @@ private:
     }
 
     static constexpr size_t WRITTEN_MEMO_SIZE = 128;
-    static constexpr size_t WRITTEN_MEMO_WIDE_SIZE = 2048; ///< EDEN_NX2_WRITTEN_WIDE=1
-    std::array<WrittenMemoEntry, WRITTEN_MEMO_WIDE_SIZE> written_memo{};
+    std::array<WrittenMemoEntry, WRITTEN_MEMO_SIZE> written_memo{};
     u64 written_state_epoch = 1;
     u64 written_flush_epoch = 1;
 

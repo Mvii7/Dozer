@@ -3190,8 +3190,6 @@ public:
         fast_methods = enabled && (!fast || *fast != '0');
         const char* cb = std::getenv("EDEN_NX2_AB_CB");
         fast_cb = enabled && (!cb || *cb != '0');
-        const char* const slots = std::getenv("EDEN_NX2_CB_SLOTS");
-        cb_slots = slots && *slots == '1';
     }
     void SetNativeMacroContext(std::shared_ptr<NativeMacroContext> context) {
         native_macro_context = std::move(context);
@@ -3551,9 +3549,7 @@ private:
         u8* last_ptr{};
         u64 last_use{};
     };
-    static constexpr size_t BoundCbRecent = 4;
-    /// The last BoundCbRecent buffers written, or with EDEN_NX2_CB_SLOTS=1 all of it by address.
-    std::array<BoundConstantBuffer, 64> bound_cb_cache{};
+    std::array<BoundConstantBuffer, 4> bound_cb_cache{};
     u64 bound_cb_use{};
     std::array<std::array<u64, Regs::MaxConstBuffers>, Regs::MaxShaderStage>
         const_buffer_bind_tokens{};
@@ -3573,7 +3569,6 @@ private:
     std::array<RecentWrite, 48> recent_writes{};
     bool fast_methods{};
     bool fast_cb{};
-    bool cb_slots{}; ///< EDEN_NX2_CB_SLOTS=1
     size_t recent_write_index = 0;
     const bool record_write_history{
 #ifdef NDEBUG

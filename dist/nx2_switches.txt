@@ -312,12 +312,6 @@
 #EDEN_NX2_UBO_DIRECT=0
 #EDEN_NX2_UBO_STAGE=0
 #EDEN_NX2_UBO_BIND_SKIP=0
-# CB_SLOTS=1: the fast constant buffer writes remember where 64 buffers are, by address, instead
-# of the last 4 (default). The profile's "buffers looked up" counts writes to one not remembered.
-#EDEN_NX2_CB_SLOTS=1
-# WRITTEN_WIDE=1: remember 2048 ranges the GPU wrote instead of 128 (default), so a range written
-# again needs no full marking ("written memo" in the profile).
-#EDEN_NX2_WRITTEN_WIDE=1
 # UBO_KEEP: a uniform buffer bound to the same slot and range as last time is bound again without
 # reading guest memory while no write notice reached the range and nothing let the guest CPU
 # change it (a submission, a semaphore or syncpoint, a write around the caches, a mapping).
