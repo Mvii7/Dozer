@@ -830,7 +830,8 @@ void ASTCDecoderPass::AssembleInto(const VideoCommon::ImageInfo& info, u32 skip,
     // draws, and each wait (20-50 ms) stalled the frame. The decoded image is used after the
     // barrier above on the same queue either way, as the BCn transcode path does without waiting.
     static const char* const flush_setting = std::getenv("EDEN_NX2_ASTC_FLUSH");
-    const bool flush_only = flush_setting != nullptr ? flush_setting[0] == '1' : info.native_tiling;
+    const bool flush_only = flush_setting != nullptr ? flush_setting[0] == '1'
+                                                       : info.native_tiling || info.maxwell_gobs;
     if (!target.wait) {
         return;
     }
