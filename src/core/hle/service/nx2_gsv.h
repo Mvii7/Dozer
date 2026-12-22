@@ -2563,7 +2563,7 @@ private:
 
     // Shows a presented native image: word 5 is the image id, ~word 22 / word 24 the GPU fence
     // (syncpoint, value) to wait for (layout from changes.patch), words 6 and 7 the crop corners
-    // and word 8 its flags (bit 1: the crop is set; Nx2PresentCrop). The image is a block-linear
+    // and word 8 its flags (bit 1: the crop is set, Nx2PresentCrop; bit 18: vertical flip). The image is a block-linear
     // surface in the console's native GOB layout at GPU address == CPU address.
     // Whether a composite was requested; on_composited then runs once the renderer has done it.
     bool Composite(u32 image_id, u32 fence_id, u32 fence_value, u32 crop_origin, u32 crop_end,
@@ -2652,7 +2652,7 @@ private:
                             : image_format == Nx2NativeImageFormat::Rgb10A2
                                 ? android::PixelFormat::Rgba1010102
                                 : android::PixelFormat::Rgba8888,
-            .transform_flags = android::BufferTransformFlags::Unset,
+            .transform_flags = Nx2PresentTransform(flags),
             .crop_rect = crop,
             .blending = Tegra::BlendMode::Opaque,
             .native_tiling = true,
