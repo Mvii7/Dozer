@@ -147,7 +147,7 @@ private:
             entries = 0;
         };
         for (const auto& [address, count] : counts) {
-            fmt::format_to(std::back_inserter(line), " {}{:x}", (address & CallerBit) != 0 ? "c" : "",
+            fmt::format_to(std::back_inserter(line), " {}{:x}", (address & CallerBit) != 0 ? "@" : "",
                            address & ~CallerBit);
             if (count != 1) {
                 fmt::format_to(std::back_inserter(line), ":{}", count);

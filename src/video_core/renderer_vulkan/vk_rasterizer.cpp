@@ -5619,6 +5619,15 @@ void RasterizerVulkan::PreSetTargets(Tegra::Engines::Maxwell3D& mb, u64 seq, boo
     if (keep && bound_targets->key != key) {
         Stages::ReportStageHazard("a light draw's render targets differ from the packet before's");
     }
+    if (bound_targets && bound_targets->Stands(memory_id, mapping_epoch) &&
+        bound_targets->key == key) {
+        // The packet before's targets, bound again.
+        if (VideoCommon::Nx2Profile::Enabled()) {
+            ++VideoCommon::Nx2Profile::t_data.target_reuses;
+        }
+        preset_ranges();
+        return;
+    }
     bool walked = false;
     bound_targets = &target_ranges.Get(
         key, memory_id, mapping_epoch,

@@ -145,10 +145,15 @@ public:
 
     /// Whether [begin, end) meets a range C may not have run yet.
     [[nodiscard]] bool Overlaps(u64 begin, u64 end, u64 ran) {
-        Drop(ran);
-        return std::ranges::any_of(ranges, [begin, end](const Range& range) {
+        const auto meets = [begin, end](const Range& range) {
             return begin < range.end && range.begin < end;
-        });
+        };
+        // Asked for every constant buffer write, which nearly never meets one: no Drop then.
+        if (!std::ranges::any_of(ranges, meets)) {
+            return false;
+        }
+        Drop(ran);
+        return std::ranges::any_of(ranges, meets);
     }
 
     /// Whether any range may be in flight.

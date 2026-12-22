@@ -654,7 +654,9 @@ size_t Maxwell3D::EstimateIndexBufferSize() {
             u64 epoch{};
             size_t size{};
         };
-        thread_local LayoutMemo memo;
+        // Several: a frame's draws go through many index buffers.
+        thread_local std::array<LayoutMemo, 64> memos;
+        LayoutMemo& memo = memos[((start_address >> 8) ^ (start_address >> 20)) % memos.size()];
         const u64 epoch = memory_manager.MappingEpoch();
         if (memo.owner != memory_manager.GetID() || memo.address != start_address ||
             memo.epoch != epoch) {
@@ -714,7 +716,6 @@ void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
     if (draw_manager.HasDeferredDraw() && !DrawManager::IsInstanceLoopMethod(method)) [[unlikely]] {
         draw_manager.DrawDeferred(*this, true);
     }
-    if (stage_capture) [[unlikely]] StageNoteWrite(method, argument);
     // A state register written with the value it holds changes nothing a draw reads (its dirty
     // flags only make the next full setup redo the same); executable methods act whatever their
     // value. With EDEN_NX2_SKIP_SAME such writes do not get here (CallMethod, ConsumeSinkImpl).
@@ -724,9 +725,12 @@ void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
             NoteRootWrite(method, argument);
         }
     }
-    const bool changed = regs.reg_array[method] != argument;
+    const bool light_change = regs.reg_array[method] != argument || execution_mask[method];
+    if (stage_capture) {
+        stage_capture->Note(*this, method, argument, true, light_change);
+    }
     StoreRegister(method, argument);
-    if (LightTrackingEnabled() && (changed || execution_mask[method])) {
+    if (light_change && LightTrackingEnabled()) {
         NoteLightChange(g_light_classes[method], method);
     }
 }
@@ -3338,14 +3342,12 @@ void Maxwell3D::FinishFrontMacro(Core::System& system) {
 static_assert(VideoCommon::Nx2RegReplica::NumRegs == Maxwell3D::Regs::NUM_REGS);
 static_assert(VideoCommon::Nx2RegReplica::CbDataMethod == MAXWELL3D_REG_INDEX(const_buffer.buffer));
 static_assert(VideoCommon::Nx2RegReplica::CbDataCount == Maxwell3D::Regs::NumCBData);
+static_assert(VideoCommon::Nx2RegReplica::CbMethod == MAXWELL3D_REG_INDEX(const_buffer));
+static_assert(VideoCommon::Nx2RegReplica::CbMethod + VideoCommon::Nx2RegReplica::CbMethodCount ==
+              MAXWELL3D_REG_INDEX(bind_groups) +
+                  sizeof(Maxwell3D::Regs::bind_groups) / sizeof(u32));
 static_assert(std::is_same_v<VideoCommon::Nx2RegReplica::DirtyFlags, Maxwell3D::DirtyState::Flags>);
 static_assert(std::is_same_v<VideoCommon::Nx2RegReplica::DirtyTables, Maxwell3D::DirtyState::Tables>);
-
-MAXWELL3D_NOINLINE void Maxwell3D::StageNoteWrite(u32 method, u32 argument) {
-    // ProcessDirtyRegisters' write: its dirty flags always, a light change as it notes one.
-    stage_capture->Note(*this, method, argument, true,
-                        regs.reg_array[method] != argument || execution_mask[method]);
-}
 
 MAXWELL3D_NOINLINE void Maxwell3D::StageNoteDirect(u32 method, bool note_primary_light) {
     // A write ProcessDirtyRegisters does not make (the register holds it already), or a light

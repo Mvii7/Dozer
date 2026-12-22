@@ -3523,7 +3523,6 @@ private:
     }
 
     // Back stages, the primary on A while staged (T2): the paths the old functions take there.
-    void StageNoteWrite(u32 method, u32 argument);
     void StageNoteDirect(u32 method, bool note_primary_light);
     void StageCbForward(const u32* start_base, u32 amount);
     void StageCbAsB(GPUVAddr address, const u32* start_base, u32 amount);

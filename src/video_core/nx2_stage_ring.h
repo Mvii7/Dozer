@@ -902,6 +902,10 @@ public:
         options.set_role(StageIdB);
         op();
         options.set_role(StageIdA);
+        ServeParkAsA();
+    }
+    /// The end of RunAsB.
+    void ServeParkAsA() {
         if (to_c && ParkRequested()) {
             // Served with the deltas passed on, so that C's registers are where B's are.
             static_cast<void>(TryRunB([] {}));

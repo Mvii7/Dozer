@@ -40,6 +40,11 @@ inline constexpr u64 DeltaChanged = u64{1} << 17;
 /// (asserted in maxwell_3d.cpp).
 inline constexpr u32 CbDataMethod = 0x8e4;
 inline constexpr u32 CbDataCount = 16;
+/// The constant buffer registers and the bind groups after them (asserted in maxwell_3d.cpp):
+/// the select (size, address, offset), its data, the binds. Only the engine that owns the
+/// constant buffers reads them; the binds themselves go as side state.
+inline constexpr u32 CbMethod = 0x8e0;
+inline constexpr u32 CbMethodCount = 0x48;
 
 constexpr u64 MakeDelta(u32 method, u32 value, bool dirty, bool changed) {
     return (method & 0xffff) | (dirty ? DeltaDirty : 0) | (changed ? DeltaChanged : 0) |
@@ -79,6 +84,9 @@ public:
                 std::abort();
             }
             SelectTarget(engine);
+        }
+        if (method - CbMethod < CbMethodCount && !keep_cb_select) {
+            return;
         }
         const u64 bits = (dirty ? DeltaDirty : 0) | (changed ? DeltaChanged : 0);
         u16& slot = slots[method];
@@ -128,6 +136,7 @@ public:
         count = 0;
         source = nullptr;
         keep_cb_data = Nx2Stages::Get().mode == 2;
+        keep_cb_select = keep_cb_data || !Nx2Stages::Get().ab_primary;
     }
 
 private:
@@ -138,6 +147,9 @@ private:
     u32 count{};
     Tegra::Engines::Maxwell3D* source{};
     bool keep_cb_data{}; ///< =2: the constant buffer data registers too (VerifyReplica)
+    /// Unless the primary writes the constant buffers itself (ab_primary), then only C's replica
+    /// follows and nothing there reads the CbMethod registers.
+    bool keep_cb_select{true};
 };
 
 /// Applies delta words to a replica's registers (B and C; T2): writes each value, sets the

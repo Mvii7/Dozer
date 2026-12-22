@@ -573,13 +573,16 @@ void RunAsB(FunctionRef op) {
 }
 
 void RunCbData(Tegra::Engines::Maxwell3D& primary, GPUVAddr address, u32 count, FunctionRef write) {
-    RunAsB([&] {
-        if (g_cb_write_check != nullptr && CbWriteJoins(primary, address, count)) {
-            JoinFromB(write);
-            return;
-        }
+    // RunAsB, with the role set in place: up to a million of these a second.
+    CheckRecord(0);
+    Detail::t_stage = StageIdB;
+    if (g_cb_write_check != nullptr && CbWriteJoins(primary, address, count)) {
+        JoinFromB(write);
+    } else {
         write();
-    });
+    }
+    Detail::t_stage = StageIdA;
+    g_pipeline.ServeParkAsA();
 }
 
 void PostTarget(Ring ring, Tegra::Engines::Maxwell3D* primary) {
