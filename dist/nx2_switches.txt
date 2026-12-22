@@ -33,6 +33,9 @@
 # stand-in in every title; =stub and =unguarded are the lowering's other modes; any other value
 # emulates them in Yoshi too.
 #EDEN_NX2_TENSOR=off
+# TENSOR_SKIP_UNBUILT=1: skip a tensor program while the driver still compiles it instead of waiting.
+# Tears of the Kingdom's first movie otherwise stands still for up to 40 s while its sound goes on.
+#EDEN_NX2_TENSOR_SKIP_UNBUILT=1
 # REJECT_RECHECK (on; =0 off): a rejected native shader is looked at again when its bytes change
 # (Yoshi binds programs before it has finished writing them).
 #EDEN_NX2_REJECT_RECHECK=0
