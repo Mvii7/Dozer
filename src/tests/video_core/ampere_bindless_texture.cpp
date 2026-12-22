@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <string_view>
 #include <vector>
@@ -158,4 +159,22 @@ TEST_CASE("Ampere: a texture size query of the third component lowers to TXQ", "
     const auto lowered = Lower({{0x23237b6f, 0x00800800, 0x000004ff, 0x000f4400}});
     REQUIRE(lowered);
     REQUIRE(Contains(lowered.instructions, "TXQ"));
+}
+
+TEST_CASE("Ampere TEX with five values keeps only the coordinates in Ra", "[video_core]") {
+    // TEX.LL.AOFFI.3D R0, (R16, R17, R18), (R20 LOD, R21 offsets), as Tears of the Kingdom's block
+    // compression shader reads its 16 texels. R19 holds something else.
+    const auto lowered = Lower({{0x10007b60, 0x40801014 | (2U << 29), 0x018e11ff, 0x001fc200}});
+    REQUIRE(lowered);
+    const auto copies = [&](u32 target, u32 source) {
+        const u64 mov = 0x5c98000000000000ULL | (u64{7} << 16) | target | (u64{15} << 39) |
+                        (u64{source} << 20);
+        return std::ranges::find(lowered.instructions, mov) != lowered.instructions.end();
+    };
+    CHECK(copies(250, 16));
+    CHECK(copies(251, 17));
+    CHECK(copies(252, 18));
+    CHECK(copies(246, 20));
+    CHECK(copies(247, 21));
+    CHECK_FALSE(copies(246, 19));
 }

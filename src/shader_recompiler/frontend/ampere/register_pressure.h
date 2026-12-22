@@ -337,8 +337,16 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         const u32 channels = static_cast<u32>(std::popcount(input.Bits(72, 4)));
         const bool lod = input.Bits(87, 3) >= 2, planar = input.Bits(61, 3) == 1;
         operand(16, std::min(channels, 2U)); // without a second destination channels 3-4 drop
-        operand(24, !planar || lod || input.Bits(78, 1) ? 2 : 1);
-        operand(32, !planar && lod ? 2 : 1);
+        constexpr std::array<u32, 8> coordinate_count{1, 2, 3, 3, 2, 3, 0, 4};
+        const u32 coordinates = coordinate_count[input.Bits(61, 3)];
+        const u32 count = coordinates + (lod ? 1 : 0) + input.Bits(76, 1) + input.Bits(78, 1);
+        if (count > 4) { // not halved: the coordinates in Ra, the rest in Rb
+            operand(24, coordinates);
+            operand(32, count - coordinates);
+        } else {
+            operand(24, !planar || lod || input.Bits(78, 1) ? 2 : 1);
+            operand(32, !planar && lod ? 2 : 1);
+        }
         if (channels > 2)
             operand(64, channels - 2);
         break;
