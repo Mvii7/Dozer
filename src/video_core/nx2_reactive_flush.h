@@ -80,20 +80,10 @@ namespace VideoCommon::Nx2Reactive {
 /// read of GPU-cached memory reaches GetFlushArea again and refreshes the age. A page or image
 /// read again after it was dropped is latched again; until then the first-read gap is back
 /// (EDEN_NX2_FLUSH_FIRST_READ closes it for buffers; a dropped image's next read downloads it).
-/// Unset, buffer pages of Switch 2 titles still age where software read traps catch that next
-/// read (BufferCache::EffectiveReadLatchAge); =0 keeps them for good.
 [[nodiscard]] inline u64 ReadLatchAge() noexcept {
     static const u64 frames =
         Common::Nx2Reactive::ParseFrames(Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_LATCH_AGE"));
     return frames;
-}
-
-[[nodiscard]] inline bool ReadLatchAgeSet() noexcept {
-    static const bool set = [] {
-        const char* const value = Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_LATCH_AGE");
-        return value != nullptr && value[0] != '\0';
-    }();
-    return set;
 }
 
 /// Frames between aging steps: a quarter of the age, so a latch read at least that often stays.
