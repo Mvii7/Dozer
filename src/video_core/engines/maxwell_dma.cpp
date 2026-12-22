@@ -315,8 +315,7 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     GPUVAddr src_addr = regs.offset_in;
     GPUVAddr dst_addr = regs.offset_out;
     const bool dst_native =
-        UsesNativeGobsAt(memory_manager, *rasterizer, dst_addr, dst_size,
-                         true, "DMA write");
+        UsesNativeGobsForUpload(memory_manager, *rasterizer, dst_addr, dst_size, "DMA write");
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, src_addr, src_size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>

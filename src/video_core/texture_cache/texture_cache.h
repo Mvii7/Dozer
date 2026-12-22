@@ -27,6 +27,7 @@
 #include "core/nx2_vp9_playing.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/dirty_flags.h"
+#include "video_core/engines/gob_writes.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/guest_memory.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
@@ -2503,6 +2504,14 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config) {
     return image_view_id;
 }
 
+/// Whether an image without the Switch 1 GOB order hint decodes the guest's data wrongly for a
+/// header that has it. What the GPU drew is already decoded, and stays usable. Not the reverse: an
+/// unhinted render target inside a hinted texture must not take the texture over.
+inline bool MissesMaxwellGobs(const ImageInfo& info, const ImageBase& existing) {
+    return info.maxwell_gobs && !existing.info.maxwell_gobs && !existing.IsSafeGpuCopy() &&
+           existing.partial_dirty_pages.empty() && existing.partial_remapped.empty();
+}
+
 template <class P>
 ImageId TextureCache<P>::FindOrInsertImage(const ImageInfo& info, GPUVAddr gpu_addr,
                                            RelaxedOptions options) {
@@ -2527,6 +2536,9 @@ ImageId TextureCache<P>::FindImage(const ImageInfo& info, GPUVAddr gpu_addr,
     boost::container::small_vector<ImageId, 8> image_ids;
     const auto lambda = [&](ImageId existing_image_id, ImageBase& existing_image) {
         if (True(existing_image.flags & ImageFlagBits::Remapped)) {
+            return false;
+        }
+        if (existing_image.gpu_addr == gpu_addr && MissesMaxwellGobs(info, existing_image)) {
             return false;
         }
         if (info.type == ImageType::Linear || existing_image.info.type == ImageType::Linear)
@@ -2880,6 +2892,18 @@ ImageId TextureCache<P>::InsertImage(const ImageInfo& info, GPUVAddr gpu_addr,
     ASSERT_MSG(cpu_addr, "Tried to insert an image to an invalid gpu_addr={:#x}", gpu_addr);
     ImageInfo storage_info = info;
     storage_info.native_tiling = UsesNativeGobs(*gpu_memory, info);
+    if (info.maxwell_gobs) {
+        static u32 logged{};
+        const size_t guest_size = CalculateGuestSizeInBytes(info);
+        if (logged < 16 && Tegra::Engines::Nx2GobWrites::Contains(gpu_addr, guest_size)) {
+            ++logged;
+            LOG_WARNING(HW_GPU,
+                        "nx2 texture at {:#x} ({}x{} format {}) is read in the Switch 1 block "
+                        "order but was copied in the Switch 2 one",
+                        gpu_addr, info.size.width, info.size.height,
+                        static_cast<u32>(info.format));
+        }
+    }
     if (gpu_memory->UsesNativeTiling() && info.type == ImageType::e3D) {
         // Switch 2 3D images (lighting/fog volumes) are rare: log each one's shape.
         LOG_DEBUG(HW_GPU, "3D image at {:#x}: {}x{}x{} levels {} format {} block {}x{}x{}",
@@ -3112,7 +3136,9 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             new_image.modification_tick = overlap.modification_tick;
             continue;
         }
-        if (True(overlap.flags & ImageFlagBits::GpuModified)) {
+        // Newer guest data replaced what the GPU drew in an image MissesMaxwellGobs is true for.
+        if (True(overlap.flags & ImageFlagBits::GpuModified) &&
+            !MissesMaxwellGobs(new_info, overlap)) {
             new_image.flags |= ImageFlagBits::GpuModified;
             ArmImageReadTraps(new_image);
             const auto& resolution = Settings::values.resolution_info;

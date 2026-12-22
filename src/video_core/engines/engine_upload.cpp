@@ -113,7 +113,7 @@ void State::ProcessData(std::span<const u8> read_buffer) {
             regs.dest.BlockHeight(), regs.dest.BlockDepth());
 
         const bool native_gobs =
-            UsesNativeGobsAt(memory_manager, *rasterizer, address, dst_size, true, "inline upload");
+            UsesNativeGobsForUpload(memory_manager, *rasterizer, address, dst_size, "inline upload");
         Tegra::Memory::GpuGuestMemoryScoped<u8,
                                             Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
             tmp(memory_manager, address, dst_size, &tmp_buffer);

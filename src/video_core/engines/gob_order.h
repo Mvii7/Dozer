@@ -8,6 +8,7 @@
 
 #include "common/logging.h"
 #include "core/nx2_vp9_playing.h"
+#include "video_core/engines/gob_writes.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2.h"
@@ -28,6 +29,9 @@ inline bool UsesNativeGobsAt(MemoryManager& memory_manager,
     if (!Nx2HonorsGobHint()) {
         return true;
     }
+    if (is_write) {
+        Nx2GobWrites::Forget(address, size);
+    }
     const bool native = !rasterizer.AccessAccelerateDMA().UsesMaxwellGobs(address, size, is_write);
     // The first Switch 1 order copies, and the first large copies of a movie in either order.
     static std::atomic<u32> logged_maxwell{};
@@ -37,6 +41,17 @@ inline bool UsesNativeGobsAt(MemoryManager& memory_manager,
         (movie && logged_movie.fetch_add(1, std::memory_order_relaxed) < 16)) {
         LOG_INFO(HW_GPU, "nx2 {} at {:#x} ({:#x} bytes) in the Switch {} block order", copy, address,
                  size, native ? 2 : 1);
+    }
+    return native;
+}
+
+/// UsesNativeGobsAt for a write of linear data, remembered when it takes the Switch 2 order.
+inline bool UsesNativeGobsForUpload(MemoryManager& memory_manager,
+                                    VideoCore::RasterizerInterface& rasterizer, GPUVAddr address,
+                                    size_t size, std::string_view copy) {
+    const bool native = UsesNativeGobsAt(memory_manager, rasterizer, address, size, true, copy);
+    if (native && Nx2HonorsGobHint()) {
+        Nx2GobWrites::Note(address, size);
     }
     return native;
 }
