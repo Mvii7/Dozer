@@ -2944,9 +2944,9 @@ void RasterizerVulkan::Nx2MembarRecord() {
     Nx2Barrier(flags, true);
 }
 
-// The event wait with `flags` as both source and destination and a memory barrier (writes made
-// available to all reads and writes). Counted, a line every 10 s (GPU back thread, or the GPU
-// thread without the split: one thread).
+// Later work waits for the earlier work in `flags` and sees its writes, as WaitForIdle's barrier on
+// AMD. Not with wfi_event: nothing resets it, and setting a signaled event orders nothing. Counted,
+// a line every 10 s (GPU back thread, or the GPU thread without the split: one thread).
 void RasterizerVulkan::Nx2Barrier(VkPipelineStageFlags flags, bool membar) {
     static bool logged = false;
     static u64 membars = 0;
@@ -2955,7 +2955,7 @@ void RasterizerVulkan::Nx2Barrier(VkPipelineStageFlags flags, bool membar) {
     if (!logged) {
         logged = true;
         LOG_INFO(Render_Vulkan, "nx2 membar (EDEN_NX2_MEMBAR): MEM_OP_D MEMBAR and WaitForIdle "
-                                "record a memory barrier to all their stages");
+                                "record a pipeline barrier");
     }
     ++(membar ? membars : idles);
     if (const auto now = std::chrono::steady_clock::now(); now - since >= std::chrono::seconds{10}) {
@@ -2966,15 +2966,14 @@ void RasterizerVulkan::Nx2Barrier(VkPipelineStageFlags flags, bool membar) {
         since = now;
     }
     scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Record([event = *wfi_event, flags](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([flags](vk::CommandBuffer cmdbuf) {
         static constexpr VkMemoryBarrier memory_barrier{
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
             .pNext = nullptr,
             .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
             .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
         };
-        cmdbuf.SetEvent(event, flags);
-        cmdbuf.WaitEvents(event, flags, flags, memory_barrier, {}, {});
+        cmdbuf.PipelineBarrier(flags, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, memory_barrier);
     });
 }
 
