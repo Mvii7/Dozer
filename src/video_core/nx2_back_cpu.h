@@ -6,10 +6,8 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
-#include <chrono>
 #include <cstdlib>
 #include <string>
-#include <thread>
 #include <vector>
 
 #ifdef _WIN32
@@ -20,12 +18,8 @@
 #endif
 
 #include "common/common_types.h"
-#ifdef ARCHITECTURE_x86_64
-#include "common/cpu_features.h"
-#endif
 #include "common/logging.h"
 #include "common/nx2_cpu_load.h"
-#include "common/thread.h"
 
 // EDEN_NX2_BACK_CPU: a physical core of its own for the split GPU thread's back (gpu_split.h).
 namespace VideoCommon::Nx2BackCpu {
@@ -143,84 +137,7 @@ struct Placement {
 };
 inline Placement g_placement; ///< Back thread only
 
-/// EDEN_NX2_CORE_GUARD=1: CPU Sets keep only this process's threads off the front's and the back's
-/// cores, and another program on such a core's second logical processor slows the thread on the
-/// first. A guard occupies the second one: it waits in hardware (MWAITX, UMWAIT), which leaves the
-/// core's resources to the first, and its priority keeps other programs' threads off. It runs no
-/// GPU work.
-class CoreGuards {
-public:
-    CoreGuards() = default;
-    ~CoreGuards() {
-        Stop();
-    }
-    CoreGuards(const CoreGuards&) = delete;
-    CoreGuards& operator=(const CoreGuards&) = delete;
-
-    static bool Wanted() {
-#ifdef ARCHITECTURE_x86_64
-        static const bool wanted = [] {
-            const char* value = std::getenv("EDEN_NX2_CORE_GUARD");
-            if (value == nullptr || value[0] != '1') {
-                return false;
-            }
-            if (!Common::g_cpu_caps.monitorx && !Common::g_cpu_caps.waitpkg) {
-                LOG_WARNING(HW_GPU, "EDEN_NX2_CORE_GUARD=1: this CPU has no MWAITX or UMWAIT");
-                return false;
-            }
-            return true;
-        }();
-        return wanted;
-#else
-        return false;
-#endif
-    }
-
-    void Start(Common::Nx2CpuLoad::Thread role, BYTE logical) {
-        stop.store(false, std::memory_order_relaxed);
-        std::thread& thread = role == Common::Nx2CpuLoad::Thread::FrontGuard ? front : back;
-        if (thread.joinable()) {
-            return;
-        }
-        thread = std::thread([this, role, logical] { Run(role, logical); });
-    }
-
-    void Stop() {
-        stop.store(true, std::memory_order_release);
-        for (std::thread* const thread : {&front, &back}) {
-            if (thread->joinable()) {
-                thread->join();
-            }
-        }
-    }
-
-private:
-    void Run(Common::Nx2CpuLoad::Thread role, BYTE logical) {
-        Common::SetCurrentThreadName("CoreGuard");
-        if (SetThreadAffinityMask(GetCurrentThread(), DWORD_PTR{1} << logical) == 0) {
-            LOG_WARNING(HW_GPU, "EDEN_NX2_CORE_GUARD: logical processor {} refused (error {})",
-                        u32{logical}, GetLastError());
-            return;
-        }
-        Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
-        Common::Nx2CpuLoad::Register(role);
-        LOG_INFO(HW_GPU, "EDEN_NX2_CORE_GUARD: other programs are kept off logical processor {}",
-                 u32{logical});
-        // Now and then it lets go, for a thread that can run nowhere else.
-        while (!Common::WaitForFlag(stop, std::chrono::steady_clock::now() +
-                                              std::chrono::milliseconds{50})) {
-            std::this_thread::sleep_for(std::chrono::milliseconds{1});
-        }
-    }
-
-    alignas(64) std::atomic<bool> stop{};
-    alignas(64) std::thread front;
-    std::thread back;
-};
-inline CoreGuards g_core_guards;
-
-/// Of a core's logical processors, in order: the CPU Sets its thread runs on. With a guard only the
-/// first, and the guard starts on the second.
+/// The CPU Sets of a core, which its thread runs on.
 inline std::vector<ULONG> TakeCore(const std::vector<CpuSet>& core,
                                    Common::Nx2CpuLoad::Thread thread) {
     std::vector<ULONG> ids;
@@ -230,13 +147,6 @@ inline std::vector<ULONG> TakeCore(const std::vector<CpuSet>& core,
         logicals |= u64{1} << (set.logical & 63);
     }
     Common::Nx2CpuLoad::SetCore(thread, logicals);
-    if (core.size() == 2 && CoreGuards::Wanted()) {
-        g_core_guards.Start(thread == Common::Nx2CpuLoad::Thread::Front
-                                ? Common::Nx2CpuLoad::Thread::FrontGuard
-                                : Common::Nx2CpuLoad::Thread::BackGuard,
-                            core[1].logical);
-        ids.resize(1);
-    }
     return ids;
 }
 
@@ -383,7 +293,6 @@ inline void StartFront() {
 
 /// Front, once the back thread ended (GpuSplit::Stop): every core is the process's again.
 inline void StopBack() {
-    g_core_guards.Stop();
     if (g_pinned) {
         SetProcessDefaultCpuSets(GetCurrentProcess(), nullptr, 0);
         g_pinned = false;

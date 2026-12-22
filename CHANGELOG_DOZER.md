@@ -95,9 +95,8 @@ and `=0` brings back the 2.0.0 code path.
 - `EDEN_NX2_TRANSCODE_REUSE=1` (off by default): ASTC textures recompressed on the GPU share a few
   larger temporary images instead of needing one of their exact size, which each new size had to
   make on the GPU thread while a course streamed in.
-- `EDEN_NX2_CORE_GUARD=1` (Windows, off by default) keeps other programs off the two cores the split
-  GPU threads run on. In a Mario Kart World race both threads slowed down with the CPU use of other
-  programs. `EDEN_NX2_SLOW_FRAME_MS` now logs those programs once a second.
+- `EDEN_NX2_SLOW_FRAME_MS` logs once a second which other programs use the CPU (Windows). In a Mario
+  Kart World race both split GPU threads slowed down with it.
 - Switch 2 movies: the next frame is converted before the game gives an image back. Mario Kart World
   could miss it by a fraction of a millisecond, and its race intro then stuttered.
 - An indirect draw record with an impossible instance count is read again, and not drawn if it stays

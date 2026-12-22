@@ -12,9 +12,7 @@
 /// fixed pieces of work timed on the back once a frame.
 namespace Common::Nx2CpuLoad {
 
-/// The guards are the threads that keep the other half of the front's and the back's cores idle
-/// (EDEN_NX2_CORE_GUARD).
-enum class Thread : u8 { Front, Back, FrontGuard, BackGuard, Count };
+enum class Thread : u8 { Front, Back, Count };
 
 /// The calling thread is `thread` from now on.
 void Register(Thread thread);

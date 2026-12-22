@@ -46,7 +46,6 @@ struct Cycles {
     u64 idle{};
     u64 front{};
     u64 back{};
-    std::array<u64, 2> guards{};
     std::array<u64, 2> cores{};
     std::array<u64, 2> core_idle{};
     u32 processors{};
@@ -82,7 +81,6 @@ Cycles Read() {
     }
     now.front = ThreadCycles(Thread::Front);
     now.back = ThreadCycles(Thread::Back);
-    now.guards = {ThreadCycles(Thread::FrontGuard), ThreadCycles(Thread::BackGuard)};
     now.stamp = ReadTimeStampCounter();
     now.wall_ns = Nx2SlowFrame::NowNs();
     return now;
@@ -300,7 +298,7 @@ Frame Take() {
             }
             const double busy = frame.wall_ms * std::popcount(now.cores[core]) -
                                 ms(now.core_idle[core], last.core_idle[core]);
-            return (std::max)(busy - thread_ms - ms(now.guards[core], last.guards[core]), 0.0);
+            return (std::max)(busy - thread_ms, 0.0);
         };
         frame.front_core_other_ms = core_other(0, frame.front_ms);
         frame.back_core_other_ms = core_other(1, frame.back_ms);
