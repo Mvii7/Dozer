@@ -93,6 +93,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
     std::vector<u32> call_links;
     bool main_exited = false;
     bool computed_branch = false; // a jump table: the program ends at its self-branch, not an EXIT
+    s64 last_reconvergence_target = 0;
     bool uses_uniform_bank = false;
     const bool uses_async_copy = std::any_of(code.begin(), code.end(), [](const auto& instruction) {
         return instruction.Bits(0, 12) == 0xfae;
@@ -3564,6 +3565,11 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             // threads and falls through, BREAK drops the thread from that wait. Eden runs threads
             // independently, so all three are no-ops (a SYNC would wrongly jump, and a branch
             // out of a lowered SSY region would leave its token on Eden's flow stack).
+            if (opcode == 0x945) {
+                last_reconvergence_target =
+                    (std::max)(last_reconvergence_target,
+                               s64{index} + 1 + static_cast<s32>(insn.words[1]) / 16);
+            }
             break;
         case 0x947: { // BRA
             // .DIV (mode 2) branches when the warp has diverged; threads run converged here.
@@ -3584,8 +3590,16 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             if (target < 0 || target % 16) return fail(index, "native branch destination alignment");
             relocations.push_back({static_cast<u32>(result.instructions.size()), target / 16});
             emit(0xe24000000000000fULL | branch_predicate);
-            if (computed_branch && target == s64{index} * 16 && branch_predicate == (u64{7} << 16))
-                return finish(index); // the closing self-branch
+            if (target == s64{index} * 16 && branch_predicate == (u64{7} << 16)) {
+                // The closing self-branch, as ProgramCaptureState takes it.
+                const bool complete =
+                    last_reconvergence_target <= index &&
+                    std::ranges::none_of(call_targets, [&](u32 call) { return call > index; }) &&
+                    std::ranges::none_of(relocations, [&](const Relocation& relocation) {
+                        return relocation.target > index;
+                    });
+                if (computed_branch || complete) return finish(index);
+            }
             break;
         }
         case 0x94d: { // EXIT
