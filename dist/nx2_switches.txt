@@ -258,6 +258,10 @@
 # SAME_SKIP=0: constant buffer writes of bytes memory already holds are still made (default:
 # skipped).
 #EDEN_NX2_SAME_SKIP=0
+# COMPUTE_ARGS=0: a compute macro's parameters in a block of their own (an indirect dispatch's
+# size) are read without waiting for queued work that may still write them, as before. Default:
+# they get the wait the 3D macros' parameters get.
+#EDEN_NX2_COMPUTE_ARGS=0
 # PBFLUSH_WINDOW_KIB=<n>: a GPU-written pushbuffer record is flushed with the n KiB window
 # around it (default 256); 0 flushes the record alone.
 #EDEN_NX2_PBFLUSH_WINDOW_KIB=0
