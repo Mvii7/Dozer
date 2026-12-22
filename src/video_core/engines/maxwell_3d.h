@@ -3239,6 +3239,10 @@ public:
     /// the GPU reads the record itself (BackDrawIndexedIndirect) and nothing waits for it.
     [[nodiscard]] bool FrontTakeIndirectRecord(Core::System& system, VideoCommon::GpuSplit& split,
                                                u32 method, GPUVAddr record);
+    /// DmaPusher: the macro being called continues with the five words at `record`.
+    void NoteFrontRecord(GPUVAddr record) {
+        front_record = record;
+    }
 
     bool ShouldExecute() const {
         return execute_on;
@@ -3567,6 +3571,12 @@ private:
     /// NVN's render enable macro's read and mode (EDEN_NX2_HLE_RENDER_ENABLE); `expected` the
     /// macro's mode to compare with (=2), ~0 to set it.
     void BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr address, u32 expected);
+    /// NVN's indexed indirect draw is about to run with an instance count no record has: reads
+    /// the record at `record` again behind the back's queued work, and draws nothing if the
+    /// count stays that high.
+    void FrontRereadRecord(VideoCommon::GpuSplit& split, FrontState& state, u32 start,
+                           GPUVAddr record);
+    GPUVAddr front_record{}; ///< NoteFrontRecord, for the next macro run
     void FrontIndirectDraw(Core::System& system, VideoCommon::GpuSplit& split, FrontState& state,
                            GPUVAddr record);
     /// `count` records `stride` bytes apart from `record` (FrontIndirectDraw merges calls).
