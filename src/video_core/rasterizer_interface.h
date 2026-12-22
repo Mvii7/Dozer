@@ -136,7 +136,7 @@ public:
         return false;
     }
 
-    virtual ListPoll SnapshotList(DAddr, u32, bool& /*prefetched*/, u64* /*grid_ticket*/) {
+    virtual ListPoll SnapshotList(DAddr, u32, u64* /*grid_ticket*/) {
         return {};
     }
 

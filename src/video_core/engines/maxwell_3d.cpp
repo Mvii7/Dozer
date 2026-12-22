@@ -1614,7 +1614,9 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CbWriteImpl(GPUVAddr address, const u32* 
 }
 
 void Maxwell3D::ProcessCBMultiData(const u32* start_base, u32 amount) {
-    if (!OwnsCbData()) [[unlikely]] return StageCbForward(start_base, amount);
+    if (!OwnsCbData()) {
+        return StageCbForward(start_base, amount);
+    }
     // Write the input value to the current const buffer at the current position.
     const GPUVAddr buffer_address = regs.const_buffer.Address();
     ASSERT(buffer_address != 0);

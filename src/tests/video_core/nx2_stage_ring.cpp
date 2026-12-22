@@ -19,7 +19,6 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/nx2_slow_frame.h"
-#include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/usage_tracker.h"
@@ -542,19 +541,6 @@ TEST_CASE("GPU write collisions require matching ownership and tracking epochs",
     entry.has_cpu_read = true;
     CHECK_FALSE(entry.Covers(tracker, 100, 200, 1, 4, 3));
     CHECK(entry.Covers(tracker, 100, 200, 1, 4, 2));
-}
-
-TEST_CASE("GridPredictions::MayOverlap tracks pages lock-free and clears on reset", "[video_core]") {
-    VideoCommon::GridPredictions grids;
-    CHECK_FALSE(grids.MayOverlap(0x1000, 64));
-    grids.Read(0x5000);
-    CHECK(grids.MayOverlap(0x5000, 16));
-    CHECK(grids.MayOverlap(0x5100, 32));
-    CHECK_FALSE(grids.MayOverlap(0x6000, 32));
-    CHECK(grids.MayOverlap(0x6ff0, 32)); // Cross-page is conservative
-    CHECK_FALSE(grids.MayOverlap(0x5000, 0));
-    grids.Reset();
-    CHECK_FALSE(grids.MayOverlap(0x5000, 16));
 }
 
 TEST_CASE("Active render targets preserve color then depth order", "[video_core]") {
@@ -1298,7 +1284,7 @@ TEST_CASE("Fused pipeline defaults respect stage modes and environment overrides
     REQUIRE(PipelineOption(false, "1"));
 }
 
-TEST_CASE("Direct AB requires a single cache owner and retains dispatch prefetch",
+TEST_CASE("Direct AB requires a single cache owner",
           "[video_core][fused]") {
     using namespace VideoCommon::Nx2Stages;
     const auto direct = [](u8 mode, const char* buffers, const char* caches, const char* executor) {
@@ -1317,13 +1303,6 @@ TEST_CASE("Direct AB requires a single cache owner and retains dispatch prefetch
     REQUIRE_FALSE(UseAbPrimary(true, true, "0"));
     REQUIRE_FALSE(UseAbPrimary(true, false, "1"));
     REQUIRE_FALSE(UseAbPrimary(false, true, "1"));
-
-    REQUIRE(CanPrefetchDispatch(true, false, true, false));
-    REQUIRE(CanPrefetchDispatch(true, true, false, false));
-    REQUIRE_FALSE(CanPrefetchDispatch(true, false, false, false));
-    REQUIRE_FALSE(CanPrefetchDispatch(true, false, true, true));
-    REQUIRE_FALSE(CanPrefetchDispatch(true, true, false, true));
-    REQUIRE_FALSE(CanPrefetchDispatch(false, true, false, false));
 }
 
 TEST_CASE("Only independent no-op macro paths can leave unused grid arguments",
@@ -1487,119 +1466,6 @@ TEST_CASE("Front and owner share one concrete grid snapshot", "[video_core][grid
     REQUIRE(back.ticket == front.ticket);
     REQUIRE(back.words == front.words);
     REQUIRE_FALSE(handoff.resolve);
-}
-
-TEST_CASE("Grid predictions expire on writes and are consumed once", "[video_core][fused]") {
-    VideoCommon::GridPredictions grids;
-    constexpr u64 addr = 0x1000;
-    u64 copied = 0;
-    const auto record = [&](u64 source, u64 ticket) {
-        REQUIRE(source == addr);
-        copied = ticket;
-        return true;
-    };
-    REQUIRE(grids.Read(addr) == 0);
-    grids.Write(addr - 16, 16, true);
-    grids.Write(addr + 12, 4, true);
-    grids.AfterDispatch(record);
-    REQUIRE(copied == 0);
-    grids.Write(addr + 11, 1, true);
-    grids.AfterDispatch(record);
-    REQUIRE(copied != 0);
-    REQUIRE(grids.Read(addr) == copied);
-    REQUIRE(grids.Read(addr) == 0);
-
-    grids.Write(addr, 12, true);
-    grids.AfterDispatch(record);
-    grids.Write(addr - 1, 2, false);
-    grids.AfterDispatch(record);
-    REQUIRE(grids.Read(addr) == 0);
-    grids.Write(addr, 4, true);
-    grids.AfterDispatch(record);
-    grids.Write(addr, 8, true);
-    grids.AfterDispatch([](u64, u64) { return false; });
-    REQUIRE(grids.Read(addr) == 0);
-}
-
-TEST_CASE("Grid predictions stop speculating and never recycle a live ticket",
-          "[video_core][fused]") {
-    VideoCommon::GridPredictions grids;
-    u64 last = 0;
-    u32 copies = 0;
-    const auto record = [&](u64, u64 ticket) {
-        REQUIRE(ticket > last);
-        last = ticket;
-        ++copies;
-        return true;
-    };
-    for (int i = 0; i < 2; ++i) {
-        grids.Reset();
-        REQUIRE(grids.Read(0x1000) == 0);
-        for (int n = 0; n < 10; ++n) {
-            grids.Write(0x1000, 12, true);
-            grids.AfterDispatch(record);
-        }
-        REQUIRE(grids.Read(0x1000) == 0);
-    }
-    REQUIRE(copies == 8);
-}
-
-TEST_CASE("Wide grid predictions invalidate across page boundaries and eviction",
-          "[video_core][fused]") {
-    VideoCommon::GridPredictions grids{true};
-    for (u64 i = 0; i < 63; ++i) {
-        grids.Read(0x10000 + i * 16);
-    }
-    constexpr u64 last = 0x1ffc;
-    grids.Read(last);
-    u64 ticket = 0;
-    const auto record = [&](u64 addr, u64 value) {
-        REQUIRE(addr == last);
-        ticket = value;
-        return true;
-    };
-    grids.Write(0x2000, 4, true);
-    grids.AfterDispatch(record);
-    REQUIRE(ticket != 0);
-    grids.Write(0x1fff, 2, false);
-    REQUIRE(grids.Read(last) == 0);
-    grids.Write(0x2007, 1, true);
-    grids.AfterDispatch(record);
-    REQUIRE(grids.Read(last) == ticket);
-
-    grids.Write(0x10000, 12, true);
-    grids.Read(0x30000);
-    grids.AfterDispatch([](u64, u64) {
-        FAIL("Eviction must cancel a pending copy");
-        return false;
-    });
-    grids.Write(last, 12, true);
-    grids.Reset();
-    grids.Read(0x40000);
-    grids.AfterDispatch(record);
-    REQUIRE(grids.Read(0x40000) == 0);
-}
-
-TEST_CASE("A wide grid write invalidates even predictions outside the copy budget",
-          "[video_core][fused]") {
-    VideoCommon::GridPredictions grids{true};
-    for (u64 i = 1; i <= 64; ++i) {
-        grids.Read(i * 4096);
-    }
-    u32 copies = 0;
-    const auto record = [&](u64, u64) {
-        ++copies;
-        return true;
-    };
-    grids.Write(64 * 4096, 12, true);
-    grids.AfterDispatch(record);
-    REQUIRE(copies == 1);
-    grids.Write(0, 65 * 4096, true);
-    grids.AfterDispatch(record);
-    REQUIRE(copies == 5);
-    REQUIRE(grids.Read(64 * 4096) == 0);
-    grids.AfterDispatch(record);
-    REQUIRE(copies == 5);
 }
 
 TEST_CASE("A staged read releases the producer before the reader finishes", "[video_core][fused]") {

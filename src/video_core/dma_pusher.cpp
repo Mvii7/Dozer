@@ -114,7 +114,6 @@ struct DmaPusher::PendingList {
     std::atomic<bool> recorded{};
     size_t bytes{};
     bool copied{};
-    bool prefetched{};
     u64 grid_ticket{};
     bool flushed{};
     bool verified{};
@@ -327,7 +326,6 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
             if (!owner) {
                 if (const auto device = memory->GpuToCpuAddress(address)) {
                     read->poll = renderer->SnapshotList(*device, static_cast<u32>(size),
-                                                        read->prefetched,
                                                         read->kind == Read::ComputeTriple
                                                             ? &read->grid_ticket
                                                             : nullptr);
@@ -460,7 +458,7 @@ bool DmaPusher::Step() {
                 stats.owner_ns += read->recorded_ns - read->queued_ns;
                 if (read->copied) {
                     stats.copy_resume_ns += resumed_ns - read->recorded_ns;
-                    auto& source = read->prefetched ? stats.prefetch : stats.demand;
+                    auto& source = stats.snapshots;
                     ++source.count;
                     source.first_poll += read->polls == 1;
                     source.elapsed_ns += resumed_ns - read->queued_ns;

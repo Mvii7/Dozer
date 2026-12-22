@@ -342,8 +342,7 @@ Stage RecordOwner();
 /// The record side's begin and end of the stages (the Vulkan rasterizer: its buffer runtime's
 /// BeginStages and record owner hook, EndStages; T7): with cut c, Start calls `begin` before B
 /// and C start and Stop calls `end` after they stopped; nothing runs behind either. One pair, set
-/// by its owner before the stages start. Unified AB uses only the begin hook to reset
-/// prefetch history without switching the scheduler to staged ticks.
+/// by its owner before the stages start.
 void SetStageHooks(void (*begin)(void* context), void (*end)(void* context), void* context);
 
 /// K2 (cut c), B: whether constant buffer data B writes to guest memory at [address, address +

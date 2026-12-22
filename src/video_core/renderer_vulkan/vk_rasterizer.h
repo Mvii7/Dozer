@@ -138,7 +138,7 @@ public:
     VideoCore::RasterizerDownloadArea GetFlushArea(DAddr addr, u64 size) override;
     std::optional<VideoCore::ReadPoint> FlushRegionForRead(
         DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
-    ListPoll SnapshotList(DAddr addr, u32 size, bool& prefetched, u64* grid_ticket) override;
+    ListPoll SnapshotList(DAddr addr, u32 size, u64* grid_ticket) override;
     void WaitForRead(u64 tick) override;
     void FinishRead(DAddr addr, u64 size, u64 seq, bool on_gpu_thread) override;
     void FinishGpuSideWrite(DAddr addr, u64 size) override;
@@ -567,7 +567,6 @@ private:
     struct ListSlot {
         StagingBufferRef staging;
         u64 tick{};
-        u64 ticket{};
         u64 grid_ticket{};
         u64 last_dispatch{};
 
@@ -579,9 +578,6 @@ private:
     std::unique_ptr<GridResolvePass> grid_resolve;
     u64 next_grid_ticket{};
     std::array<std::shared_ptr<ListSlot>, 32> list_slots{};
-    std::array<std::shared_ptr<ListSlot>, VideoCommon::GridPredictions::Wide> grid_slots{};
-    size_t next_grid_slot{};
-    [[nodiscard]] bool RecordGridPrefetch();
     ListPoll SnapshotListOwned(DAddr addr, u32 size, u64* grid_ticket);
     ListPoll PollList(std::shared_ptr<ListSlot> held, u32 size);
     BufferCache buffer_cache;

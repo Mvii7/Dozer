@@ -1109,7 +1109,7 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
 
 bool BufferCacheRuntime::BindGridUniform(DAddr address, u32 size,
                                          Tegra::MaxwellDeviceMemoryManager& memory) {
-    constexpr u32 bytes = VideoCommon::GridPredictions::Bytes;
+    constexpr u32 bytes = 3 * sizeof(u32);
     const auto& grid = grid_uniform;
     if (!grid.source || size < bytes || grid.address < address ||
         grid.address - address > size - bytes || ((grid.address - address) & 3) ||

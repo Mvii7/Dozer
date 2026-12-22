@@ -131,30 +131,6 @@ namespace VideoCommon::Nx2AsyncReadback {
     return enabled;
 }
 
-[[nodiscard]] inline bool FusedPrefetch() noexcept {
-    static const bool enabled = [] {
-        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_FUSED_PREFETCH");
-        return Nx2Stages::PipelineOption(Nx2Stages::Get().fused, value) && ListPrefetch();
-    }();
-    return enabled;
-}
-
-[[nodiscard]] inline bool WideGrids() noexcept {
-    static const bool enabled = [] {
-        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_WIDE");
-        return value && value[0] == '1';
-    }();
-    return enabled;
-}
-
-[[nodiscard]] inline bool BatchGrids() noexcept {
-    static const bool enabled = [] {
-        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_BATCH");
-        return value && value[0] == '1';
-    }();
-    return enabled;
-}
-
 [[nodiscard]] inline bool RxReadback() noexcept {
     static Common::Nx2Switch::Cache<bool> cache;
     return cache.Get([] { return Enabled() && EnvOn("EDEN_NX2_RX_READBACK"); });

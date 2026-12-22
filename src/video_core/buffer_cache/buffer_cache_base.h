@@ -36,7 +36,6 @@
 #include "common/settings.h"
 #include "common/slot_vector.h"
 #include "video_core/buffer_cache/buffer_base.h"
-#include "video_core/buffer_cache/nx2_list_predictions.h"
 #include "video_core/buffer_cache/nx2_draw_memo.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
@@ -462,32 +461,6 @@ public:
     /// EDEN_NX2_EARLY_DOWNLOADS: records the early downloads due and lands those the host GPU
     /// ran (after a dispatch, at fences and frames). dispatch: EDEN_NX2_EARLY_SUBMIT may submit.
     void NoteReadBackPoint(bool dispatch = false);
-
-    void ResetGridPredictions() {
-        grid_predictions.Reset();
-    }
-    u64 ReadGridTicket(DAddr addr) {
-        return grid_predictions.Read(addr);
-    }
-
-    // Speculation must never create a new buffer or upload guest data.
-    template <typename Record>
-    void PrefetchGrids(Record record) {
-        grid_predictions.AfterDispatch([&](DAddr addr, u64 ticket) {
-            constexpr u32 bytes = GridPredictions::Bytes;
-            if (!IsRegionFullyGpuModified(addr, bytes) || IsRegionCpuModified(addr, bytes)) {
-                return false;
-            }
-            bool copied = false;
-            ForEachBufferInRange(addr, bytes, [&](BufferId, Buffer& buffer) {
-                if (addr >= buffer.CpuAddr() &&
-                    addr + bytes <= buffer.CpuAddr() + buffer.SizeBytes()) {
-                    copied = record(buffer, addr - buffer.CpuAddr(), ticket);
-                }
-            });
-            return copied;
-        });
-    }
 
     void NoteListRead(DAddr page) {
         NoteReadBack(page, page + Core::DEVICE_PAGESIZE, true, true);
@@ -1206,7 +1179,7 @@ public:
     }
 
     /// Lock-free check: true when a CB-only data write may affect cached buffers, GPU-written
-    /// state, grid predictions, or read-back verification and must take buffer_cache.mutex.
+    /// state or read-back verification and must take buffer_cache.mutex.
     [[nodiscard]] bool ConstantDataReachesBuffers(DAddr device_addr,
                                                   std::size_t size) const noexcept {
         if (size == 0) {
@@ -1216,7 +1189,6 @@ public:
                memory_tracker.IsRegionEverSynchronized(device_addr, size) ||
                !DefinitelyClean(device_addr, size) ||
                Tegra::Nx2MayBeGpuWritten(device_addr, size) ||
-               grid_predictions.MayOverlap(device_addr, size) ||
                VideoCommon::Nx2AsyncReadback::Verify() ||
                VideoCore::g_read_checks.load(std::memory_order_relaxed);
     }
@@ -1469,12 +1441,7 @@ private:
     /// Bytes early downloads landed that no write changed since (=2 only)
     Common::RangeSet<DAddr> early_landed_ranges;
     void RecordReadCheck(DAddr device_addr, u64 size);
-    GridPredictions grid_predictions{VideoCommon::Nx2AsyncReadback::WideGrids()};
-    /// A guest write also invalidates speculative grid copies.
     void NoteGuestChange(DAddr device_addr, u64 size) {
-        if (!grid_predictions.Empty()) {
-            grid_predictions.Write(device_addr, size, false);
-        }
         if (read_checks.empty() && early_landed_ranges.Empty()) [[likely]] {
             return;
         }

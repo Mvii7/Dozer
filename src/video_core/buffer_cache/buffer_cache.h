@@ -1218,9 +1218,6 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     const bool has_new_downloads = tmp_intervals.size() != 0;
     for (const auto& pair : tmp_intervals) {
         gpu_modified_ranges.Add(pair.first, pair.second);
-        if (!grid_predictions.Empty()) {
-            grid_predictions.Write(pair.first, pair.second, true);
-        }
         NoteReadBackWrite(pair.first, pair.second);
         if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
             Tegra::Nx2MarkGpuWritten(pair.first, pair.second);
@@ -1311,6 +1308,10 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
         ++written_state_epoch;
         break;
     }
+    case ObtainBufferOperation::MarkQuery:
+        // Buffers gathered from these bytes are copied again.
+        buffer.content_serial = ++next_content_serial;
+        break;
     default:
         break;
     }
@@ -3622,10 +3623,6 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     }
     if (buffer_id != NULL_BUFFER_ID && size != 0) {
         slot_buffers[buffer_id].content_serial = ++next_content_serial;
-    }
-    // Even a memoized binding can produce different grid dimensions this dispatch.
-    if (!grid_predictions.Empty()) {
-        grid_predictions.Write(device_addr, size, true);
     }
     static Common::Nx2Switch::Cache<bool> written_memo_cache;
     const bool written_memo_enabled =

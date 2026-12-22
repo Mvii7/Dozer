@@ -573,7 +573,7 @@ void RunAsB(FunctionRef op) {
 
 void RunCbData(Tegra::Engines::Maxwell3D& primary, GPUVAddr address, u32 count, FunctionRef write) {
     RunAsB([&] {
-        if (g_cb_write_check != nullptr && CbWriteJoins(primary, address, count)) [[unlikely]] {
+        if (g_cb_write_check != nullptr && CbWriteJoins(primary, address, count)) {
             JoinFromB(write);
             return;
         }
@@ -879,11 +879,11 @@ void Start(Core::System& system) {
     g_real->NoteEngineWork();
     // EDEN_NX2_BACK_CPU: the front on a core of its own too (S19); before B starts and pins.
     Nx2BackCpu::StartFront();
-    if ((options.cut_c || config.Unified()) && g_hook_begin != nullptr) {
+    if (options.cut_c && g_hook_begin != nullptr) {
         g_hook_begin(g_hook_context);
     }
     if (config.direct_ab) {
-        // Keep owner checks, CPU placement and grid reset above. A primary channel
+        // Keep owner checks and CPU placement above. A primary channel
         // stays bound to the real rasterizer throughout its lifetime.
         Detail::g_active.store(true, std::memory_order_seq_cst);
         LOG_INFO(HW_GPU, "GPU back stages: direct AB (primary engines, all caches) | GPURender | "

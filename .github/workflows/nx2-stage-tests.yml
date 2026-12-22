@@ -2,7 +2,6 @@ name: nx2-stage-tests
 on:
   push:
     paths:
-      - 'src/video_core/buffer_cache/nx2_list_predictions.h'
       - 'src/video_core/buffer_cache/storage_descriptor.h'
       - 'src/video_core/buffer_cache/usage_tracker.h'
       - 'src/video_core/buffer_cache/tracked_write_stamps.h'

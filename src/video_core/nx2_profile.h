@@ -275,14 +275,13 @@ enum class GpfifoRead : size_t {
 };
 
 struct AsyncListStats {
-    struct Source {
+    struct Snapshots {
         u64 count{};
         u64 first_poll{};
         u64 elapsed_ns{};
         u64 after_owner_ns{};
     };
-    Source prefetch{};
-    Source demand{};
+    Snapshots snapshots{};
     u64 completed{};
     u64 copies{};
     u64 flushes{};
@@ -365,9 +364,6 @@ struct ThreadData {
     std::array<AsyncListStats, static_cast<size_t>(GpfifoRead::Count)> async_lists{};
     GpfifoRead previous_read{GpfifoRead::Count};
     u64 read_end_ns{};
-    u64 grid_copies{};
-    u64 grid_hits{};
-    u64 grid_forced{};
     u64 grid_producers{};
     u64 grid_learned{};
     u64 grid_upload_words{};
@@ -1088,10 +1084,6 @@ inline void Report(const char* thread_name = "GPU thread") {
         LOG_INFO(HW_GPU, "Resident grid Vulkan: {} indirect, {} expired, {} rejected",
                  data.grid_indirect, data.grid_expired, data.grid_rejected);
     }
-    if (data.grid_copies || data.grid_hits) {
-        LOG_INFO(HW_GPU, "GPFIFO private grids in {:.3f} s: {} copies, {} hits, {} forced submits",
-                 window / 1e9, data.grid_copies, data.grid_hits, data.grid_forced);
-    }
     if (data.list_prefetch_batches) {
         LOG_INFO(HW_GPU, "GPFIFO prefetch in {:.3f} s: {} batches submitted after dispatch",
                  window / 1e9, data.list_prefetch_batches);
@@ -1115,17 +1107,13 @@ inline void Report(const char* thread_name = "GPU thread") {
                      pending.copies ? pending.copy_resume_ns / 1e3 / pending.copies : 0.0,
                      pending.polls);
             if (i == static_cast<size_t>(GpfifoRead::ComputeTriple)) {
-                const auto report_source = [](const char* name, const AsyncListStats::Source& src) {
-                    if (src.count) {
-                        LOG_INFO(HW_GPU,
-                                 "GPFIFO grid {}: {} snapshots, {} ready on first poll, "
-                                 "{:.1f} us queue to resume, {:.1f} us owner to resume",
-                                 name, src.count, src.first_poll, src.elapsed_ns / 1e3 / src.count,
-                                 src.after_owner_ns / 1e3 / src.count);
-                    }
-                };
-                report_source("prefetch", pending.prefetch);
-                report_source("demand", pending.demand);
+                if (const auto& src = pending.snapshots; src.count) {
+                    LOG_INFO(HW_GPU,
+                             "GPFIFO grid: {} snapshots, {} ready on first poll, "
+                             "{:.1f} us queue to resume, {:.1f} us owner to resume",
+                             src.count, src.first_poll, src.elapsed_ns / 1e3 / src.count,
+                             src.after_owner_ns / 1e3 / src.count);
+                }
             }
         }
         const auto& read = data.gpfifo[i];
