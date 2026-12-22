@@ -11,6 +11,7 @@
 #include <ranges>
 #include "common/settings.h"
 #include "core/core.h"
+#include "video_core/engines/gob_order.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/guest_memory.h"
@@ -246,6 +247,8 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
 
     const size_t dst_size = dst_operand.pitch * regs.line_count;
 
+    const bool src_native =
+        UsesNativeGobsAt(memory_manager, *rasterizer, src_operand.address, src_size, "DMA read");
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, src_operand.address, src_size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
@@ -253,24 +256,7 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
 
     UnswizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
                      x_offset, src_params.origin.y, x_elements, regs.line_count, block_height,
-                     block_depth, dst_operand.pitch, UsesNativeGobsAt(src_operand.address, src_size));
-}
-
-bool MaxwellDMA::UsesNativeGobsAt(GPUVAddr address, size_t size) {
-    if (!memory_manager.UsesNativeTiling()) {
-        return false;
-    }
-    // Copies into a texture whose header asks for the Switch 1 order (Tears of the Kingdom's movie
-    // frames) must match the order it is read in.
-    if (!rasterizer->AccessAccelerateDMA().UsesMaxwellGobs(address, size)) {
-        return true;
-    }
-    static u32 logged{};
-    if (logged++ < 4) {
-        LOG_INFO(HW_GPU, "nx2 DMA copy at {:#x} ({:#x} bytes) in the Switch 1 block order", address,
-                 size);
-    }
-    return false;
+                     block_depth, dst_operand.pitch, src_native);
 }
 
 void MaxwellDMA::CopyPitchToBlockLinear() {
@@ -327,6 +313,8 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
 
     GPUVAddr src_addr = regs.offset_in;
     GPUVAddr dst_addr = regs.offset_out;
+    const bool dst_native =
+        UsesNativeGobsAt(memory_manager, *rasterizer, dst_addr, dst_size, "DMA write");
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, src_addr, src_size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
@@ -335,7 +323,7 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     //  If the input is linear and the output is tiled, swizzle the input and copy it over.
     SwizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
                    x_offset, dst_params.origin.y, x_elements, regs.line_count, block_height,
-                   block_depth, regs.pitch_in, UsesNativeGobsAt(dst_addr, dst_size));
+                   block_depth, regs.pitch_in, dst_native);
 }
 
 void MaxwellDMA::CopyBlockLinearToBlockLinear() {
@@ -381,6 +369,10 @@ void MaxwellDMA::CopyBlockLinearToBlockLinear() {
 
     intermediate_buffer.resize_destructive(mid_buffer_size);
 
+    const bool src_native =
+        UsesNativeGobsAt(memory_manager, *rasterizer, regs.offset_in, src_size, "DMA read");
+    const bool dst_native =
+        UsesNativeGobsAt(memory_manager, *rasterizer, regs.offset_out, dst_size, "DMA write");
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, regs.offset_in, src_size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
@@ -388,13 +380,11 @@ void MaxwellDMA::CopyBlockLinearToBlockLinear() {
 
     UnswizzleSubrect(intermediate_buffer, tmp_read_buffer, bytes_per_pixel, src_width, src.height,
                      src.depth, src_x_offset, src.origin.y, x_elements, regs.line_count,
-                     src.block_size.height, src.block_size.depth, pitch,
-                     UsesNativeGobsAt(regs.offset_in, src_size));
+                     src.block_size.height, src.block_size.depth, pitch, src_native);
 
     SwizzleSubrect(tmp_write_buffer, intermediate_buffer, bytes_per_pixel, dst_width, dst.height,
                    dst.depth, dst_x_offset, dst.origin.y, x_elements, regs.line_count,
-                   dst.block_size.height, dst.block_size.depth, pitch,
-                   UsesNativeGobsAt(regs.offset_out, dst_size));
+                   dst.block_size.height, dst.block_size.depth, pitch, dst_native);
 }
 
 void MaxwellDMA::ReleaseSemaphore() {

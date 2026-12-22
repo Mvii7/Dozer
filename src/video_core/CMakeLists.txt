@@ -50,6 +50,7 @@ add_library(video_core STATIC
     engines/engine_upload.h
     engines/fermi_2d.cpp
     engines/fermi_2d.h
+    engines/gob_order.h
     engines/kepler_compute.cpp
     engines/kepler_compute.h
     engines/kepler_memory.cpp

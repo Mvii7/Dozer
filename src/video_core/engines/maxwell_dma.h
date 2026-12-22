@@ -269,9 +269,6 @@ private:
 
     void CopyBlockLinearToBlockLinear();
 
-    /// The GOB order of a block linear range: the Switch 2 one unless its texture says otherwise.
-    [[nodiscard]] bool UsesNativeGobsAt(GPUVAddr address, size_t size);
-
     void ReleaseSemaphore();
 
     void ConsumeSinkImpl(Core::System& system) override;

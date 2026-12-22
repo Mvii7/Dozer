@@ -24,6 +24,7 @@
 #include "common/nx2_reactive.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
+#include "core/nx2_vp9_playing.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/dirty_flags.h"
 #include "video_core/engines/kepler_compute.h"
@@ -2038,21 +2039,26 @@ bool TextureCache<P>::UsesMaxwellGobsAt(GPUVAddr gpu_addr, size_t size) {
     if (!cpu_addr) {
         return false;
     }
-    bool maxwell = false;
-    ForEachImageInRegion(*cpu_addr, size, [&maxwell](ImageId, ImageBase& image) {
+    // Index 1: images that start at the address, which count before others in the range.
+    std::array<bool, 2> hinted{};
+    std::array<bool, 2> gpu_output{};
+    ForEachImageInRegion(*cpu_addr, size, [&](ImageId, ImageBase& image) {
         if (True(image.flags & ImageFlagBits::Remapped)) {
-            return false;
+            return;
         }
+        const size_t exact = image.gpu_addr == gpu_addr ? 1 : 0;
         if (image.info.maxwell_gobs) {
-            maxwell = true;
-        } else if (True(image.flags & ImageFlagBits::GpuModified)) {
-            // The GPU's own output there is in the Switch 2 order.
-            maxwell = false;
-            return true;
+            hinted[exact] = true;
+        } else if (image.IsSafeGpuCopy()) {
+            // The GPU's own output, in the Switch 2 order. GpuModified alone stays set after a
+            // copy replaced what the GPU drew.
+            gpu_output[exact] = true;
         }
-        return false;
     });
-    return maxwell;
+    if (hinted[1]) {
+        return !gpu_output[1];
+    }
+    return hinted[0] && !gpu_output[0] && !gpu_output[1];
 }
 
 template <class P>
@@ -2130,6 +2136,15 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     if (False(image.flags & ImageFlagBits::CpuModified)) {
         // Only upload modified images
         return;
+    }
+    if (image.guest_size_bytes >= 0x80000 && Tegra::Nx2HonorsGobHint() && Core::Nx2Vp9Playing()) {
+        // Which order a movie's frames are read in, to set beside the copies' (gob_order.h).
+        static u32 logged{};
+        if (logged++ < 16) {
+            LOG_INFO(HW_GPU, "nx2 movie upload at {:#x}: {}x{} format {} in the Switch {} block order",
+                     image.gpu_addr, image.info.size.width, image.info.size.height,
+                     static_cast<u32>(image.info.format), image.info.maxwell_gobs ? 1 : 2);
+        }
     }
     Common::Nx2SlowFrame::Timer slow_timer{Common::Nx2SlowFrame::Counter::UploadNs};
     image.first_gpu_write_frame = 0;

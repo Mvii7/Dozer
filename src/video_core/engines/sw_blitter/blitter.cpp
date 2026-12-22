@@ -9,6 +9,7 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -16,11 +17,13 @@
 #include "common/logging.h"
 #include "common/scratch_buffer.h"
 #include "common/thread.h"
+#include "video_core/engines/gob_order.h"
 #include "video_core/engines/sw_blitter/blitter.h"
 #include "video_core/engines/sw_blitter/converter.h"
 #include "video_core/guest_memory.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2.h"
+#include "video_core/rasterizer_interface.h"
 #include "video_core/surface.h"
 #include "video_core/textures/decoders.h"
 
@@ -443,7 +446,8 @@ SoftwareBlitEngine::SoftwareBlitEngine(MemoryManager& memory_manager_)
 SoftwareBlitEngine::~SoftwareBlitEngine() = default;
 
 bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
-                              Fermi2D::Config& config) {
+                              Fermi2D::Config& config,
+                              VideoCore::RasterizerInterface& rasterizer) {
     const auto start = std::chrono::steady_clock::now();
     const u32 src_extent_x = config.src_x1 - config.src_x0;
     const u32 src_extent_y = config.src_y1 - config.src_y0;
@@ -453,13 +457,22 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
     const auto src_bytes_per_pixel = BytesPerBlock(PixelFormatFromRenderTargetFormat(src.format));
     const auto dst_bytes_per_pixel = BytesPerBlock(PixelFormatFromRenderTargetFormat(dst.format));
     // Switch 2 titles use a different GOB order; EDEN_NX2_BLIT_NATIVE_TILING=0 restores the old one.
-    const auto UseNativeTiling = [this] {
+    const auto use_native_tiling = [&](const Fermi2D::Surface& surface, u32 bytes_per_pixel,
+                                       std::string_view copy) {
         static const bool enabled = [] {
             const char* value = std::getenv("EDEN_NX2_BLIT_NATIVE_TILING");
             return value == nullptr || value[0] != '0';
         }();
-        return enabled && memory_manager.UsesNativeTiling();
+        if (!enabled || surface.linear != Fermi2D::MemoryLayout::BlockLinear) {
+            return false;
+        }
+        const size_t size =
+            CalculateSize(true, bytes_per_pixel, surface.width, surface.height, surface.depth,
+                          surface.block_height, surface.block_depth);
+        return UsesNativeGobsAt(memory_manager, rasterizer, surface.Address(), size, copy);
     };
+    const bool src_native = use_native_tiling(src, src_bytes_per_pixel, "2D blit read");
+    const bool dst_native = use_native_tiling(dst, dst_bytes_per_pixel, "2D blit write");
 
     const SurfaceWindow src_window =
         GetSurfaceWindow(src, src_bytes_per_pixel, config.src_y0, config.src_y1);
@@ -472,6 +485,7 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
         dst_extent_y == dst_window.height &&
         dst_window.size == size_t{dst_extent_x} * dst_extent_y * dst_bytes_per_pixel;
     const bool tiled_copy =
+        src_native == dst_native &&
         CanCopyTiledRect(src, dst, config, src_window, dst_window, src_bytes_per_pixel);
 
     // Large tiled copies go to a worker, so the GPU thread only snapshots the source.
@@ -496,7 +510,7 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
             .src_y = src_window.y0,
             .extent_x = src_extent_x,
             .extent_y = src_extent_y,
-            .native_tiling = UseNativeTiling(),
+            .native_tiling = dst_native,
             .done = std::make_shared<std::atomic<bool>>(false),
         };
         job.source.resize_destructive(src_window.size);
@@ -520,7 +534,7 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_buffer(
         memory_manager, src_window.address, src_window.size, &impl->tmp_buffer);
 
-    if (IsRawSurfaceCopy(src, dst, config)) {
+    if (src_native == dst_native && IsRawSurfaceCopy(src, dst, config)) {
         if (src.Address() != dst.Address()) {
             memory_manager.WriteBlock(dst.Address(), tmp_buffer.data(), src_window.size);
         }
@@ -533,7 +547,7 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
             CopyTiledRect(dst_memory, tmp_buffer, src_bytes_per_pixel, dst.width,
                           dst.block_height, config.dst_x0, dst_window.y0, src.width,
                           src.block_height, config.src_x0, src_window.y0, src_extent_x,
-                          src_extent_y, UseNativeTiling());
+                          src_extent_y, dst_native);
         };
         if (covers_window) {
             Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::SafeWrite>
@@ -592,7 +606,7 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
                          src_window.height, src.depth, config.src_x0, src_window.y0,
                          src_extent_x, src_extent_y,
                          src.block_height, src.block_depth, src_extent_x * src_bytes_per_pixel,
-                         UseNativeTiling());
+                         src_native);
     } else {
         ProcessPitchLinear<false>(tmp_buffer, impl->src_buffer, src_extent_x, src_extent_y,
                                   src.pitch, config.src_x0, src_window.y0, src_bytes_per_pixel);
@@ -614,7 +628,7 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
             SwizzleSubrect(tmp_buffer2, impl->dst_buffer, dst_bytes_per_pixel, dst.width,
                            dst_window.height, dst.depth, config.dst_x0, dst_window.y0,
                            dst_extent_x, dst_extent_y, dst.block_height, dst.block_depth,
-                           dst_extent_x * dst_bytes_per_pixel, UseNativeTiling());
+                           dst_extent_x * dst_bytes_per_pixel, dst_native);
         } else {
             ProcessPitchLinear<true>(impl->dst_buffer, tmp_buffer2, dst_extent_x, dst_extent_y,
                                      dst.pitch, config.dst_x0, dst_window.y0,
