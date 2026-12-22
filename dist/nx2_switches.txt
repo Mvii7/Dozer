@@ -160,8 +160,6 @@
 # the vi2 session's vblank rate in Hz (the vsync events; the pacing grid stays at 60 Hz): by default 60, or
 # the FPS Limit setting when it is 20-60 with NVIDIA Reflex running; read again on every tick
 #EDEN_NX2_VSYNC_HZ=57
-# MEM_OP_D MEMBAR and WaitForIdle record a real memory barrier (H1 experiment)
-#EDEN_NX2_MEMBAR=1
 # root table 0 (3D 0x504/0x508) and bank 17: log only / keep the game's tables (H1 experiment)
 #EDEN_NX2_ROOT_DIAG=1
 #EDEN_NX2_ROOT_TABLES=1
@@ -256,6 +254,9 @@
 # SAME_SKIP=0: constant buffer writes of bytes memory already holds are still made (default:
 # skipped).
 #EDEN_NX2_SAME_SKIP=0
+# MEMBAR=0: MEM_OP_D MEMBAR and WaitForIdle record no memory barrier, as before. Default: Switch 2
+# games on NVIDIA record one, so draws see what earlier GPU work wrote; =1: every game and GPU.
+#EDEN_NX2_MEMBAR=0
 # COMPUTE_ARGS=0: a compute macro's parameters in a block of their own (an indirect dispatch's
 # size) are read without waiting for queued work that may still write them, as before. Default:
 # they get the wait the 3D macros' parameters get.

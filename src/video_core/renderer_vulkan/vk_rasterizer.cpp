@@ -404,6 +404,7 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
       fence_manager(*this, gpu, texture_cache, buffer_cache, query_cache, device, scheduler),
       wfi_event(device.GetLogical().CreateEvent()) {
     scheduler.SetQueryCache(query_cache);
+    Tegra::g_nx2_host_nvidia.store(device.IsNvidia(), std::memory_order_relaxed);
     // Back stages, cut c (T7): the buffer cache and the pipeline lookup are B's (its replica),
     // the rest C's (Role::Record, the default).
     const VideoCommon::Nx2Stages::Config& stages = VideoCommon::Nx2Stages::Get();
@@ -2891,7 +2892,7 @@ void RasterizerVulkan::WaitForIdleRecord() {
 
     query_cache.NotifyWFI();
 
-    if (Tegra::Nx2MembarEnabled()) [[unlikely]] {
+    if (Tegra::Nx2MembarEnabled()) {
         Nx2Barrier(flags, false);
         return;
     }

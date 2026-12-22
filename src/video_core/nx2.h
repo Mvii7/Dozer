@@ -26,17 +26,22 @@ namespace Tegra {
 // Ampere classes and the Turing+ macro ISA, which Eden's Maxwell engines don't implement.
 inline std::atomic<bool> g_nx2_ampere{false};
 
-// EDEN_NX2_MEMBAR=1 (off by default, any vendor): the Ampere puller's MEM_OP_D MEMBAR (operation 5)
-// records a real memory barrier (RasterizerInterface::Nx2Membar) and WaitForIdle waits with every
-// stage it waited for as the destination, plus a memory barrier, instead of TOP_OF_PIPE without
-// one (57ffa55a8 does both on AMD's Windows driver only). An experiment against the black core and
-// white halo (H1): draws after a barrier must see GPU-written vertex, index and indirect data.
+/// The host GPU runs NVIDIA's own driver (set by RasterizerVulkan).
+inline std::atomic<bool> g_nx2_host_nvidia{false};
+
+// EDEN_NX2_MEMBAR: the Ampere puller's MEM_OP_D MEMBAR (operation 5) records a real memory barrier
+// (RasterizerInterface::Nx2Membar) and WaitForIdle waits with every stage it waited for as the
+// destination, plus a memory barrier, instead of TOP_OF_PIPE without one: draws after it must see
+// GPU-written vertex, index and indirect data (without it Yoshi and the Mysterious Book drew objects
+// with each other's data). Default: Switch 2 titles on NVIDIA. =1: every title and vendor, =0: off.
 inline bool Nx2MembarEnabled() {
-    static const bool enabled = [] {
+    static const int forced = [] {
         const char* text = std::getenv("EDEN_NX2_MEMBAR");
-        return text != nullptr && text[0] != '0';
+        return text == nullptr || text[0] == '\0' ? -1 : text[0] != '0' ? 1 : 0;
     }();
-    return enabled;
+    return forced >= 0 ? forced == 1
+                       : g_nx2_ampere.load(std::memory_order_relaxed) &&
+                             g_nx2_host_nvidia.load(std::memory_order_relaxed);
 }
 
 // The running title, for the few places that must behave differently per game.
