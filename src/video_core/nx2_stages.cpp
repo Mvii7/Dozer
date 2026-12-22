@@ -116,7 +116,7 @@ struct GpuHandler {
         Nx2Profile::Add(Counter::DeltaWords, count);
     }
     void Apply(u8 stage, const u64* words, u32 count) {
-        if (Maxwell3D* const replica = Replica(stage)) {
+        if (Maxwell3D* const replica = Replica(stage); replica && replica != targets[stage]) {
             Nx2Profile::Scope scope{Zone::ReplicaApply};
             ApplyDelta(*replica, words, count);
         }
@@ -495,6 +495,7 @@ const Config& Get() {
                 .cut_c = cut_c,
                 .fused = fused,
                 .direct_ab = UseDirectAB(fused, cut_c, std::getenv("EDEN_NX2_AB_DIRECT")),
+                .ab_primary = UseAbPrimary(fused, cut_c, std::getenv("EDEN_NX2_AB_PRIMARY")),
                 .check = options.check,
                 .verify_every = options.verify_every,
             };
@@ -563,6 +564,21 @@ void PostCbData(Ring ring, Tegra::Engines::Maxwell3D& primary, GPUVAddr address,
         data += part;
         count -= part;
     } while (count != 0);
+}
+
+void RunAsB(FunctionRef op) {
+    CheckRecord(0);
+    g_pipeline.RunAsB(op);
+}
+
+void RunCbData(Tegra::Engines::Maxwell3D& primary, GPUVAddr address, u32 count, FunctionRef write) {
+    RunAsB([&] {
+        if (g_cb_write_check != nullptr && CbWriteJoins(primary, address, count)) [[unlikely]] {
+            JoinFromB(write);
+            return;
+        }
+        write();
+    });
 }
 
 void PostTarget(Ring ring, Tegra::Engines::Maxwell3D* primary) {
@@ -895,9 +911,10 @@ void Start(Core::System& system) {
              options.fused ? (options.direct_cb ? ", FUSED_CB_DIRECT=1" : ", FUSED_CB_DIRECT=0")
                            : "");
     if (options.fused) {
-        LOG_INFO(HW_GPU, "GPU fused stages: FUSED_CALLS={}, JOIN_DELTAS={}, AB_HANDOFF={}",
+        LOG_INFO(HW_GPU,
+                 "GPU fused stages: FUSED_CALLS={}, JOIN_DELTAS={}, AB_HANDOFF={}, AB_PRIMARY={}",
                  options.direct_calls ? 1 : 0, options.join_deltas ? 1 : 0,
-                 options.ab_handoff ? 1 : 0);
+                 options.ab_handoff ? 1 : 0, config.ab_primary ? 1 : 0);
     }
     // K2 (cut c) runs B | C before T9 classifies the events that need both: a trial of the
     // plumbing, not for play or measuring. Once per process (Start runs again after a Stop).
@@ -910,7 +927,7 @@ void Start(Core::System& system) {
     // A runs their methods, the replicas B and C draw with never get them (StageCopyFrom, the
     // deltas), so no unbound bank 17 is streamed from table 0. =3 draws with the primaries.
     static std::atomic_flag root_tables_warned{};
-    if (config.mode != 3 && Shader::Optimization::Nx2Root::TablesEnabled() &&
+    if (config.mode != 3 && !config.ab_primary && Shader::Optimization::Nx2Root::TablesEnabled() &&
         !root_tables_warned.test_and_set(std::memory_order_relaxed)) {
         LOG_WARNING(HW_GPU, "GPU back stages: EDEN_NX2_ROOT_TABLES does not reach the replicas "
                             "(no bank 17 from root table 0); use it with EDEN_NX2_BACK_STAGES=0");

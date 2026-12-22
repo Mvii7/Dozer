@@ -43,6 +43,7 @@ struct Config {
     bool cut_c{};        ///< ... holds 'c' (K2)
     bool fused{};        ///< A runs B inline. With no cut c, B owns all caches.
     bool direct_ab{};    ///< The back runs primary engines without the stage proxy or replicas.
+    bool ab_primary{};   ///< AB | C: B uses the primary Maxwell3D too, only C keeps a replica.
     bool check{};        ///< EDEN_NX2_STAGE_CHECK=1: owner checks and hazard counters at full speed
     u32 verify_every{1}; ///< EDEN_NX2_BACK_STAGES_EVERY: =2 compares every n-th record
 
@@ -178,6 +179,12 @@ void Forward(Ring ring, Ring1Thunk thunk, const u64* payload, u32 payload_words)
 /// ever join, K6).
 void PostCbData(Ring ring, Tegra::Engines::Maxwell3D& primary, GPUVAddr address, const u32* data,
                 u32 count);
+/// A, Config::ab_primary: runs `op` as B at once. A's pending deltas stay for the next record: for
+/// work C needs no registers for.
+void RunAsB(FunctionRef op);
+/// A, Config::ab_primary: RunAsB with the primary's own constant buffer write of `count` words at
+/// `address`, in a join when it hits what C may still read (SetCbWriteCheck).
+void RunCbData(Tegra::Engines::Maxwell3D& primary, GPUVAddr address, u32 count, FunctionRef write);
 /// A: the primary Maxwell3D the deltas after this record are for (the consumer takes its own
 /// replica, ReplicaOf). RegCapture::SelectTarget sends it when the engine A writes for changes
 /// (Note, PostCbData); the deltas pending until then go in this record, for the previous target.

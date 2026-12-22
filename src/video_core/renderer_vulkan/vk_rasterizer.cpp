@@ -6697,6 +6697,10 @@ bool RasterizerVulkan::HoldsGpuWrittenDataB(DAddr begin, size_t span) {
     if (holds) {
         return true;
     }
+    if (VideoCommon::Nx2GpuWrittenFilter() == 1 && buffer_cache.DefinitelyClean(begin, span)) {
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CleanBufferLockSkips, 1);
+        return false;
+    }
     Nx2Record::CacheLock lock{buffer_cache.mutex};
     if (buffer_cache.IsRegionGpuModified(begin, span)) {
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::HoldsGpuWrittenBuffer, 1);

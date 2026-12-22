@@ -54,11 +54,15 @@ void StageChannel(Tegra::Control::ChannelState& channel, VideoCore::RasterizerIn
         return;
     }
     auto& primary = channel.payload->maxwell_3d;
-    channel.stage_replica_b = MakeReplica(primary, real);
+    if (!Get().ab_primary) {
+        channel.stage_replica_b = MakeReplica(primary, real);
+    }
     if (Get().cut_c) {
         channel.stage_replica_c = MakeReplica(primary, real);
     }
-    primary.StageBegin(&Capture(), {channel.stage_replica_b.get(), channel.stage_replica_c.get()});
+    primary.StageBegin(&Capture(),
+                       {channel.stage_replica_b ? channel.stage_replica_b.get() : &primary,
+                        channel.stage_replica_c.get()});
     SetEngineRasterizer(channel, &proxy);
     channel.stage_staged.store(true, std::memory_order_release);
     RebindIfBound(channel, real);
@@ -96,7 +100,7 @@ Tegra::Engines::Maxwell3D& EngineFor(Tegra::Control::ChannelState& channel, Role
     if (role == Role::Record && channel.stage_replica_c) {
         return *channel.stage_replica_c;
     }
-    return *channel.stage_replica_b;
+    return channel.stage_replica_b ? *channel.stage_replica_b : channel.payload->maxwell_3d;
 }
 
 Tegra::Engines::Maxwell3D* ReplicaOf(Tegra::Engines::Maxwell3D& primary, Stage stage) {

@@ -540,6 +540,11 @@ inline bool UseDirectAB(bool fused, bool cut_c, const char* value) {
     return fused && !cut_c && PipelineOption(true, value);
 }
 
+/// AB | C: whether B works on the primary Maxwell3D instead of a replica of it.
+inline bool UseAbPrimary(bool fused, bool cut_c, const char* value) {
+    return fused && cut_c && PipelineOption(true, value);
+}
+
 // A joined compute call borrows recording ownership. Direct AB owns it already.
 constexpr bool CanPrefetchDispatch(bool fused, bool joined, bool direct_owner, bool in_packet) {
     return fused && !in_packet && (joined || direct_owner);
@@ -893,6 +898,19 @@ public:
         }
         return !to_c || (to_c->ring.CaughtUp() && !boundary_work.load(std::memory_order_acquire) &&
                          !ParkRequested());
+    }
+
+    /// A (fused): `op` runs as B, the capture's deltas left for the next record. For work of B's
+    /// that C needs no register state for.
+    template <typename Op>
+    void RunAsB(Op&& op) {
+        options.set_role(StageIdB);
+        op();
+        options.set_role(StageIdA);
+        if (to_c && ParkRequested()) [[unlikely]] {
+            // Served with the deltas passed on, so that C's registers are where B's are.
+            static_cast<void>(TryRunB([] {}));
+        }
     }
 
     // Between this check and the callback only B's private register state changes.

@@ -83,6 +83,10 @@ and `=0` brings back the 2.0.0 code path.
   frames used goes ahead of the frame's draws, behind one barrier, instead of ending their render
   pass. A buffer used every frame never lost its marks before, so its uploads all stayed among the
   draws. `EDEN_NX2_SLOW_FRAME_MS` lines now count render passes and uploads of both kinds.
+- `EDEN_NX2_AB_CACHES=0` (off by default) moves the texture cache, descriptors and render targets
+  from the back thread to the recording thread. The back thread now works on the engine's own 3D
+  registers there and sends only changes, with the direct path's fast constant buffer writes
+  (`EDEN_NX2_AB_PRIMARY=0`: on a copy of them), and render target page ranges are kept across frames.
 - The storage range cache checks a range against new unmaps when it is next used, not all of its up
   to 65,536 ranges at each unmap, and its entries are about a third of the size.
 - Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory

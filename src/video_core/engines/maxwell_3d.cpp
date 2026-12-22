@@ -1056,7 +1056,7 @@ void Maxwell3D::CallMethodRun(Core::System& system, const u32* methods, const u3
     }
     // Only CB data registers enter a run. Their light change is recorded once by
     // CbWriteImpl. Keep the general path when the first word must finish an instance loop.
-    const bool direct = fast_cb && !stage_capture && !draw_manager.HasDeferredDraw();
+    const bool direct = fast_cb && OwnsCbData() && !draw_manager.HasDeferredDraw();
     const bool profile = VideoCommon::Nx2Profile::Enabled();
     const bool trace = g_trace_first_method_writes;
     const bool history = record_write_history;
@@ -1399,8 +1399,9 @@ void Maxwell3D::ProcessCBBind(size_t stage_index) {
     const GPUVAddr gpu_addr = regs.const_buffer.Address();
     const u32 size = regs.const_buffer.size;
     auto& buffer = state.shader_stages[stage_index].const_buffers[slot];
-    const bool can_skip = !stage_capture && memory_manager.UsesNativeTiling() &&
-                          VideoCommon::Nx2Stages::OnDirectAB();
+    const bool can_skip =
+        memory_manager.UsesNativeTiling() &&
+        (stage_capture ? OwnsCbData() : VideoCommon::Nx2Stages::OnDirectAB());
     const u64 token = can_skip ? memory_manager.MappingEpoch() : ~u64{0};
     if (buffer.enabled == is_enabled && buffer.address == gpu_addr && buffer.size == size) {
         if (can_skip && const_buffer_bind_tokens[stage_index][slot] == token) {
@@ -1559,7 +1560,7 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CbWriteImpl(GPUVAddr address, const u32* 
     const size_t copy_size = amount * sizeof(u32);
     VideoCommon::Nx2UniformCensus::Add(VideoCommon::Nx2UniformCensus::CbWrites, 1);
     VideoCommon::Nx2UniformCensus::Add(VideoCommon::Nx2UniformCensus::CbWriteBytes, copy_size);
-    if (fast_cb && !stage_capture && memory_manager.UsesNativeTiling()) {
+    if (fast_cb && OwnsCbData() && memory_manager.UsesNativeTiling()) {
         if (TryFastCbWrite(address, start_base, amount)) {
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FastCbWrites, 1);
             regs.const_buffer.offset += static_cast<u32>(copy_size);
@@ -1613,7 +1614,7 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CbWriteImpl(GPUVAddr address, const u32* 
 }
 
 void Maxwell3D::ProcessCBMultiData(const u32* start_base, u32 amount) {
-    if (stage_capture) [[unlikely]] return StageCbForward(start_base, amount);
+    if (!OwnsCbData()) [[unlikely]] return StageCbForward(start_base, amount);
     // Write the input value to the current const buffer at the current position.
     const GPUVAddr buffer_address = regs.const_buffer.Address();
     ASSERT(buffer_address != 0);
@@ -1621,7 +1622,11 @@ void Maxwell3D::ProcessCBMultiData(const u32* start_base, u32 amount) {
     // Don't allow writing past the end of the buffer.
     ASSERT(regs.const_buffer.offset <= regs.const_buffer.size);
 
-    CbWriteImpl(buffer_address + regs.const_buffer.offset, start_base, amount);
+    const GPUVAddr address = buffer_address + regs.const_buffer.offset;
+    if (stage_capture) {
+        return StageCbAsB(address, start_base, amount);
+    }
+    CbWriteImpl(address, start_base, amount);
 }
 
 void Maxwell3D::ProcessCBData(u32 value) {
@@ -3309,6 +3314,12 @@ MAXWELL3D_NOINLINE void Maxwell3D::StageCbForward(const u32* start_base, u32 amo
                                        start_base, amount);
 }
 
+MAXWELL3D_NOINLINE void Maxwell3D::StageCbAsB(GPUVAddr address, const u32* start_base,
+                                               u32 amount) {
+    VideoCommon::Nx2Stages::RunCbData(*this, address, amount,
+                                      [&] { CbWriteImpl(address, start_base, amount); });
+}
+
 MAXWELL3D_NOINLINE void Maxwell3D::StageQueryCondition() {
     // The condition reads guest memory, and the accelerated way flushes the caches and asks the
     // query cache (S1): all of it with the stages parked, at this point of the stream.
@@ -3359,6 +3370,14 @@ void Maxwell3D::StageCopyFrom(Maxwell3D& primary, VideoCore::RasterizerInterface
 
 void Maxwell3D::StageBegin(VideoCommon::Nx2RegReplica::RegCapture* capture,
                            std::array<Maxwell3D*, 2> replicas) {
+    stage_replicas = replicas;
+    stage_capture = capture;
+    light.armed = false;
+    InvalidateConstBufferBindTokens();
+    if (OwnsCbData()) {
+        // B draws with this engine: its dirty flags, light and side state stay here.
+        return;
+    }
     auto sent = std::make_unique<StageSent>();
     std::memcpy(&sent->const_buffers, &state.shader_stages, sizeof(sent->const_buffers));
     sent->engine_state = engine_state;
@@ -3387,10 +3406,6 @@ void Maxwell3D::StageBegin(VideoCommon::Nx2RegReplica::RegCapture* capture,
     light.changes = 0;
     light.first_blocking = 0;
     light.first_blocking_uniform = 0;
-    light.armed = false;
-    stage_replicas = replicas;
-    stage_capture = capture;
-    InvalidateConstBufferBindTokens();
 }
 
 void Maxwell3D::StageEnd() {

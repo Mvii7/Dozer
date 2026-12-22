@@ -1313,6 +1313,11 @@ TEST_CASE("Direct AB requires a single cache owner and retains dispatch prefetch
         REQUIRE_FALSE(direct(static_cast<u8>(mode), "1", "1", "1"));
     }
 
+    REQUIRE(UseAbPrimary(true, true, nullptr));
+    REQUIRE_FALSE(UseAbPrimary(true, true, "0"));
+    REQUIRE_FALSE(UseAbPrimary(true, false, "1"));
+    REQUIRE_FALSE(UseAbPrimary(false, true, "1"));
+
     REQUIRE(CanPrefetchDispatch(true, false, true, false));
     REQUIRE(CanPrefetchDispatch(true, true, false, false));
     REQUIRE_FALSE(CanPrefetchDispatch(true, false, false, false));
@@ -1815,6 +1820,58 @@ TEST_CASE("Nx2StagePipeline: fused calls and join deltas respect C order and loc
         REQUIRE(handler.bad_sequences == 0);
         REQUIRE(g_failures == 0);
     }
+}
+
+TEST_CASE("Nx2StagePipeline: work run as B leaves the deltas pending until a record or a park",
+          "[video_core][fused]") {
+    Watchdog watchdog{"run as B"};
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    static u8 role;
+    static std::atomic<bool> asked;
+    static std::atomic<size_t> deltas_at_park;
+    role = StageIdA;
+    asked = false;
+    deltas_at_park = 0;
+    handler.on_boundary = [] {
+        g_pipe->ParkB([] { deltas_at_park = g_handler->logs[StageIdC].deltas.size(); });
+    };
+    REQUIRE(pipe.Start(StageOptions{.mode = 1,
+                                    .cut_c = true,
+                                    .check = true,
+                                    .fused = true,
+                                    .set_role = [](u8 stage) { role = stage; },
+                                    .wake_producer = [] { asked = true; }}));
+    handler.capture.push_back(1);
+    size_t joined = 1;
+    pipe.RunAsB([&] {
+        REQUIRE(role == StageIdB);
+        // Overlapping constant buffer data joins here: C lags by the deltas still captured.
+        pipe.JoinFromB([&] { joined = handler.logs[StageIdC].deltas.size(); });
+    });
+    REQUIRE(joined == 0);
+    REQUIRE(role == StageIdA);
+    REQUIRE(handler.capture.size() == 1);
+
+    // C's request is served after the work, its registers where B's are.
+    pipe.RequestBoundaryWork();
+    while (!asked.load()) {
+        std::this_thread::yield();
+    }
+    pipe.RunAsB([] {});
+    REQUIRE(handler.capture.empty());
+    REQUIRE(role == StageIdA);
+
+    handler.capture.push_back(2);
+    pipe.RunAsB([] {});
+    PostCallB(pipe, &SendToC, 3);
+    Drain(pipe);
+    pipe.Stop();
+    REQUIRE(deltas_at_park == 1);
+    REQUIRE(handler.logs[StageIdC].deltas == std::vector<u64>{1, 2});
+    REQUIRE(handler.bad_sequences == 0);
+    REQUIRE(g_failures == 0);
 }
 
 TEST_CASE("Nx2StagePipeline: disabled direct calls leave capture for a record", "[video_core]") {

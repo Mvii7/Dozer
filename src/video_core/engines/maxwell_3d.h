@@ -3221,7 +3221,7 @@ public:
     void CallExecutable(Core::System& system, u32 method, u32 argument, bool is_last);
 
     bool CanBatchDmaWords() const {
-        return !stage_capture && !record_write_history && executing_macro == 0;
+        return OwnsCbData() && !record_write_history && executing_macro == 0;
     }
 
     /// Write multiple values to the register identified by method.
@@ -3339,8 +3339,13 @@ public:
     /// The primary's register capture while its channel is staged (null otherwise and in
     /// replicas): ProcessDirtyRegisters notes each write in it, after its DrawDeferred (S18).
     VideoCommon::Nx2RegReplica::RegCapture* stage_capture{};
-    /// The primary's replicas while staged: B's (BC with cut a alone) and C's (cut c).
+    /// The primary's replicas while staged: B's (BC with cut a alone; the primary itself with
+    /// Nx2Stages::Config::ab_primary) and C's (cut c).
     std::array<Maxwell3D*, 2> stage_replicas{};
+    /// Whether B's caches read this engine: constant buffer data is written here, not forwarded.
+    [[nodiscard]] bool OwnsCbData() const {
+        return !stage_capture || stage_replicas[0] == this;
+    }
     /// The primary's side state (nx2_reg_replica.h, SidePart) as A last sent it.
     struct StageSent;
     std::unique_ptr<StageSent> stage_sent;
@@ -3517,6 +3522,7 @@ private:
     void StageNoteWrite(u32 method, u32 argument);
     void StageNoteDirect(u32 method, bool note_primary_light);
     void StageCbForward(const u32* start_base, u32 amount);
+    void StageCbAsB(GPUVAddr address, const u32* start_base, u32 amount);
     void StageQueryCondition();
 
     /// Handles counter resets.

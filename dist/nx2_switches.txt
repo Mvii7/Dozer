@@ -188,6 +188,11 @@
 #EDEN_NX2_STAGE_CHECK=1
 # BACK_STAGES_LIGHT=0: with cut c every draw is set up in full (default: light decision on B).
 #EDEN_NX2_BACK_STAGES_LIGHT=0
+# AB_CACHES=0: AB | C. The recording thread owns the texture cache, descriptors and render
+# targets, the back thread only the buffer cache and pipeline lookup (default: the back thread
+# owns them all). AB_PRIMARY=0 with it: B on a copy of the 3D registers (default: the engine's own).
+#EDEN_NX2_AB_CACHES=0
+#EDEN_NX2_AB_PRIMARY=0
 # GEOMETRY_MIRROR=0: with cut c, B does not mirror vertex and index binds to C (default on).
 #EDEN_NX2_GEOMETRY_MIRROR=0
 # BACK_CPU: the split back, and with the back stages the front, each on a physical core of

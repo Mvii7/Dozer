@@ -170,6 +170,16 @@ void PostEvent(Event event, bool is_indexed, u32 count) {
     Commit(Ring::ToB);
 }
 
+/// A constant buffer bind: the buffer cache's alone, C needs nothing of it.
+template <typename F>
+void PostBind(const F& func) {
+    if (Get().ab_primary) {
+        RunAsB(func);
+    } else {
+        Post(Ring::ToB, func);
+    }
+}
+
 /// Words 0-2: GPU address, copy size, bytes; then the bytes. Cut c (R2 kayit-3, v1): in a join
 /// from B. B writes guest memory at once, C reads it later for the draws B sent before (texture
 /// uploads, the pools): parked, it has run them; B the record owner runs the old body, every
@@ -279,7 +289,7 @@ void Nx2StageProxy::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr 
     if (!Forwarding()) {
         return real.BindGraphicsUniformBuffer(stage, index, gpu_addr, size);
     }
-    Post(Ring::ToB, [stage, index, gpu_addr, size] {
+    PostBind([stage, index, gpu_addr, size] {
         OnBc("Nx2StageProxy::BindGraphicsUniformBuffer")
             .BindGraphicsUniformBuffer(stage, index, gpu_addr, size);
     });
@@ -289,7 +299,7 @@ void Nx2StageProxy::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
     if (!Forwarding()) {
         return real.DisableGraphicsUniformBuffer(stage, index);
     }
-    Post(Ring::ToB, [stage, index] {
+    PostBind([stage, index] {
         OnBc("Nx2StageProxy::DisableGraphicsUniformBuffer")
             .DisableGraphicsUniformBuffer(stage, index);
     });
