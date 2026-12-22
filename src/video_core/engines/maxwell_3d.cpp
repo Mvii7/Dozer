@@ -1452,6 +1452,7 @@ struct Maxwell3D::FrontState {
         static constexpr u32 Needed = 16;
         u32 matches{};
         bool failed{};
+        std::optional<bool> probed; ///< ProbeIndirectDraw's answer, once asked
     };
     std::unordered_map<u32, IndirectCheck> indirect_checks;
     u64 indirect_generation{~0ULL};
@@ -1635,7 +1636,8 @@ bool IndirectTopologySafe(u32 topology) {
     return topology <= 6 || (topology >= 0xa && topology <= 0xe);
 }
 
-// More instances than this in a record are other data: the macro would reach its step limit.
+// More instances than this in a record are taken for other data. The macro would draw them all,
+// up to its step limit (about a million: the JIT counts one step per loop).
 constexpr u32 IndirectMaxInstances = 0x10000;
 
 // The writes NVN's indexed indirect draw macro makes for its parameters {topology, index count,
@@ -1647,6 +1649,26 @@ constexpr u32 IndirectMaxInstances = 0x10000;
     return {{{0x5f7, p[3]}, {0x446, p[4]}, {0x50d, p[4]}, {0x50e, p[5]}, {0x8e3, 0x640},
              {0x8e4, p[4]}, {0x8e5, p[5]}, {0x586, p[0]}, {0x5f8, p[1]}, {0x585, 0},
              {0x446, 0}, {0x50d, 0}, {0x50e, 0}, {0x8e3, 0x640}, {0x8e4, 0}, {0x8e5, 0}}};
+}
+
+// Whether the macro at `start` is NVN's indexed indirect draw, by running it on made up
+// parameters with its writes kept here: a bad record can come before IndirectCheck has seen
+// enough good ones.
+[[maybe_unused]] bool ProbeIndirectDraw(std::span<const u32> code, u32 start,
+                                        const TuringMacroInterpreter::DataRam& data_ram) {
+    std::vector<u32> parameters{4, 6, 1, 12, 20, 28};
+    const auto expected = IndirectDrawWrites(parameters);
+    std::vector<std::pair<u32, u32>> writes;
+    auto ram = data_ram;
+    TuringMacroInterpreter interpreter;
+    interpreter.active_dram = &ram;
+    const auto result = interpreter.Execute(
+        code, start, parameters, [](u32) { return 0U; },
+        [&writes, &expected](u32 method, u32 value) {
+            writes.emplace_back(method, value);
+            return writes.size() <= expected.size();
+        });
+    return result.success && std::ranges::equal(writes, expected);
 }
 
 // Executable methods ProcessMethodCall handles itself; the rest go to the draw manager.
@@ -2356,9 +2378,12 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
         fs.indirect_generation = engine.native_code_generation;
     }
     if (fs.parameters.size() == 6 && fs.parameters[2] > IndirectMaxInstances) {
-        const auto it = fs.indirect_checks.find(start);
-        if (it != fs.indirect_checks.end() && !it->second.failed &&
-            it->second.matches >= FrontState::IndirectCheck::Needed) {
+        auto& entry = fs.indirect_checks[start];
+        if (!entry.failed && entry.matches < FrontState::IndirectCheck::Needed && !entry.probed) {
+            entry.probed = ProbeIndirectDraw(engine.native_code, start, native_data_ram);
+        }
+        if (!entry.failed && (entry.matches >= FrontState::IndirectCheck::Needed ||
+                              entry.probed.value_or(false))) {
             FrontRereadRecord(split, fs, start, parameter_record);
         }
     }
@@ -2726,7 +2751,7 @@ void Maxwell3D::FrontVerify(VideoCommon::GpuSplit& split, FrontState& fs) {
 void Maxwell3D::FrontRereadRecord(VideoCommon::GpuSplit& split, FrontState& fs, u32 start,
                                   GPUVAddr record) {
     // Donkey Kong Bananza, loading a level: records full of other data, each one a draw of up to
-    // a million macro steps' instances, until the host GPU timed out.
+    // about a million instances, until the host GPU timed out.
     constexpr size_t RecordBytes = 5 * sizeof(u32);
     std::array<u32, 5> before{};
     std::copy_n(fs.parameters.begin() + 1, before.size(), before.begin());
