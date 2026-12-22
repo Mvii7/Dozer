@@ -3028,16 +3028,16 @@ void Maxwell3D::FrontRereadRecord(VideoCommon::GpuSplit& split, FrontState& fs, 
     std::copy_n(fs.parameters.begin() + 1, before.size(), before.begin());
     std::array<u32, 5> after = before;
     bool written = false;
-    bool dirty = false;
+    bool newer = false;
     if (record != 0) {
         const auto device = memory_manager.GpuToCpuAddress(record);
         written = device && Tegra::Nx2IsGpuWritten(*device);
         // As FrontDmaRead: the dispatch that fills the record in may still be queued.
         VideoCommon::Nx2FrontDiag::CountDrain(split,
                                               VideoCommon::Nx2Profile::DrainSite::FrontDmaRead);
-        dirty = memory_manager.IsMemoryDirty(record, RecordBytes,
+        newer = memory_manager.IsMemoryDirty(record, RecordBytes,
                                              VideoCommon::CacheType::BufferCache);
-        if (dirty) {
+        if (newer) {
             memory_manager.FlushRegion(record, RecordBytes, VideoCommon::CacheType::BufferCache);
         }
         memory_manager.ReadBlockUnsafe(record, after.data(), RecordBytes);
@@ -3048,7 +3048,7 @@ void Maxwell3D::FrontRereadRecord(VideoCommon::GpuSplit& split, FrontState& fs, 
         LOG_WARNING(HW_GPU,
                     "Indirect draw macro {:#x}: record {:#x} read as {:x}, then as {:x} (page "
                     "GPU-written before: {}, newer in the buffer cache: {}): {}",
-                    start, record, fmt::join(before, " "), fmt::join(after, " "), written, dirty,
+                    start, record, fmt::join(before, " "), fmt::join(after, " "), written, newer,
                     valid ? "drawn as read again" : "not drawn");
     }
     if (!valid) {
