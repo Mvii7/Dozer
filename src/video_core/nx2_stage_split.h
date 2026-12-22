@@ -79,6 +79,14 @@ enum class FenceCall : u8 { Signal, Sync, SyncPoint, Reference, Release };
     return call != FenceCall::Release || force || !async_check;
 }
 
+/// EDEN_NX2_FENCES_TO_C: whether AB runs only its half of a semaphore release or fence, C the rest
+/// in a record of its own instead of parked. Not with a packet open or a cache lock held, nor
+/// where a fence's callback waits for the host GPU (high accuracy, another fence behaviour).
+[[nodiscard]] constexpr bool SplitsFences(bool enabled, bool in_packet, bool gpu_level_high,
+                                          bool default_fences) noexcept {
+    return enabled && !in_packet && !gpu_level_high && default_fences;
+}
+
 /// The caches a write the CPU made invalidates (OnCachedWrite, OnCacheInvalidation): every one but
 /// the query cache, as their old bodies.
 inline constexpr CacheType CpuWriteCaches = CacheType::NoQueryCache;

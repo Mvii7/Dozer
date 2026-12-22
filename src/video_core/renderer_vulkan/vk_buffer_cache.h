@@ -357,6 +357,11 @@ public:
         return staged;
     }
 
+    /// Whether TickFrame retires multi-range buffers (the record owner's).
+    [[nodiscard]] bool MultiRangeUsed() const noexcept {
+        return multi_range_used;
+    }
+
     /// What MarkUsage stamps a buffer's use with: the tick, or staged B's seq (CurrentTick).
     [[nodiscard]] u64 UsageStamp() const noexcept {
         if (staged) [[unlikely]] {

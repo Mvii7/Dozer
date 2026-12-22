@@ -90,6 +90,8 @@ and `=0` brings back the 2.0.0 code path.
   Longer GPU-written command lists no longer make the front wait there.
   `EDEN_NX2_UBO_KEEP` works there now (it never kept a uniform buffer before), and a draw no longer
   reads the recording thread's position to note its render targets and texture pools.
+- `EDEN_NX2_FENCES_TO_C=1` (off by default, with `EDEN_NX2_AB_CACHES=0`) also moves fences, semaphore
+  releases and the end of a frame to the recording thread. The back thread stopped for it at each.
 - `EDEN_NX2_TRANSCODE_REUSE=1` (off by default): ASTC textures recompressed on the GPU share a few
   larger temporary images instead of needing one of their exact size, which each new size had to
   make on the GPU thread while a course streamed in.

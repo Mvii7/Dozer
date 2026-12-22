@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <memory>
+#include <optional>
 #include <source_location>
 #include <span>
 #include <utility>
@@ -378,6 +379,28 @@ private:
     void JoinBLocked(Func&& func);
     /// A query report or counter reset's old body (A or B in a join): B's next WaitForIdle joins.
     void NoteQueryForWfi() noexcept;
+    // EDEN_NX2_FENCES_TO_C. AB (its own work or in a join) keeps the values of the semaphore
+    // releases and syncs them to the GPU's copy itself (SyncValues' part, B's), so the query cache
+    // has none of them left to sync and a fence or WaitForIdle after them needs no join.
+
+    /// AB: whether fences and semaphore releases split here now (SplitsFences).
+    [[nodiscard]] bool SplitsFencesNow();
+    /// AB: a semaphore release: noted here, written by C, from a fence where it carries one.
+    void ReleasePayload(DAddr addr, bool has_timestamp, bool is_fence, u32 payload);
+    /// B: the buffer cache's part of a fence here, then `record(committed)` on C. After a counter
+    /// report or reset `joined`, the old body, in a join. `writes`: what C writes from the fence.
+    template <typename Joined, typename Record>
+    void StageFence(Joined&& joined, const Record& record, std::optional<DAddr> writes = {});
+    /// AB, before a fence made the old way (in a join) or a WaitForIdle: the noted values synced.
+    void SyncPayloads(bool before_fence);
+    /// The buffer cache locked: the noted values' copies recorded.
+    void RecordPayloadSync();
+    /// The halves of a frame's end: C's (the texture cache, descriptors, C's staging pool) and
+    /// B's (the buffer cache), which B runs at its next fence once C composited (TickMemoryB).
+    void TickRecording();
+    void TickMemory();
+    void TickMemoryB();
+
     /// B, before it writes guest memory at device address `addr` (none: not one device range):
     /// a query report it sent C that would land there after it does not (T7c review finding 3).
     /// One C writes at once runs first (a join); one C writes from a later fence is cancelled
@@ -618,6 +641,18 @@ private:
     /// B: a Query / ResetCounter went to C since the last WaitForIdle made in a join (F3): the
     /// next one may sync query writes (SyncValues takes the buffer cache) and joins.
     bool stage_query_since_wfi{true};
+    /// AB (EDEN_NX2_FENCES_TO_C): the same since the last fence, for counters only.
+    bool stage_counters{true};
+    /// AB: semaphore releases not synced to the GPU's copy yet, one per address.
+    struct StagePayload {
+        DAddr address;
+        u64 value;
+        u64 size;
+    };
+    std::vector<StagePayload> stage_payloads;
+    u64 stage_fences_split{};  ///< B: fences sent to C (logged)
+    u64 stage_fences_joined{}; ///< B: the ones that joined all the same
+    std::atomic<bool> tick_memory_due{}; ///< C ran TickRecording: B owes TickMemory
     /// B's copy of light_epoch (S12): moved by B's events and other threads' notes, not by C's.
     std::atomic<u64> light_epoch_b{};
     /// B's light anchor: LightAnchor's fields B sees.

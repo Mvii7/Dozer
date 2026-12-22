@@ -307,7 +307,7 @@ void Nx2StageProxy::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
 
 // The fences (R2 F3, T9c): with cut c their bodies (the fence manager: the caches' async flushes,
 // the query cache's, the scheduler's flush) run in a join from B, C parked, B the record owner;
-// as SignalSyncPoint. K1 (BC): at once, as before.
+// as SignalSyncPoint. K1 (BC): at once, as before. FencesToC: the rasterizer splits them itself.
 
 void Nx2StageProxy::SignalFence(std::function<void()>&& func) {
     if (!Forwarding()) {
@@ -350,6 +350,10 @@ void Nx2StageProxy::SignalSyncPoint(u32 value) {
     // it, GPU::RequestComposite's Composite (TickFrame) among them: on B, the record owner then,
     // never on B outside a join. K1 (BC): at once, as before.
     Post(Ring::ToB, [value] {
+        if (FencesToC()) {
+            OnBc("Nx2StageProxy::SignalSyncPoint").SignalSyncPoint(value);
+            return;
+        }
         JoinFromB([value] { OnBc("Nx2StageProxy::SignalSyncPoint").SignalSyncPoint(value); });
     });
 }
@@ -359,6 +363,10 @@ void Nx2StageProxy::SignalReference() {
         return real.SignalReference();
     }
     Post(Ring::ToB, [] {
+        if (FencesToC()) {
+            OnBc("Nx2StageProxy::SignalReference").SignalReference();
+            return;
+        }
         JoinFromB([] { OnBc("Nx2StageProxy::SignalReference").SignalReference(); });
     });
 }

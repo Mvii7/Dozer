@@ -340,6 +340,7 @@ class BufferCache : public VideoCommon::ChannelSetupCaches<BufferCacheChannelInf
 
     static constexpr s64 DEFAULT_EXPECTED_MEMORY = 512_MiB;
     static constexpr s64 DEFAULT_CRITICAL_MEMORY = 1_GiB;
+    static constexpr u64 CollectBytes = 1_GiB; ///< Native tiling: the buffers' size to collect at
 
     // Debug Flags.
 
@@ -367,6 +368,12 @@ public:
     ~BufferCache();
 
     void TickFrame();
+
+    /// Whether TickFrame may collect buffers, downloading what the GPU wrote in them.
+    [[nodiscard]] bool TickMayCollect() const {
+        const bool native_tiling = gpu_memory != nullptr && gpu_memory->UsesNativeTiling();
+        return !native_tiling || buffer_bytes >= CollectBytes;
+    }
 
     bool BindMultiRangeStorage(const Binding& binding, bool is_written,
                                std::span<const MultiRangeSegment> pool);

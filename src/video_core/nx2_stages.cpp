@@ -474,6 +474,14 @@ void EndRecord(Ring ring) {
 
 } // Anonymous namespace
 
+bool FencesToC() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_FENCES_TO_C");
+        return value != nullptr && value[0] == '1';
+    }();
+    return enabled && Get().cut_c;
+}
+
 const Config& Get() {
     static std::mutex mutex;
     static std::atomic<u32> cached_gen{0};

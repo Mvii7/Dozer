@@ -82,6 +82,14 @@ TEST_CASE("Nx2StageSplit: the puller's fences run in a join from B", "[video_cor
     REQUIRE(FenceJoinsB(FenceCall::Release, false, false));
 }
 
+TEST_CASE("Nx2StageSplit: fences split only where their callback runs at once", "[video_core]") {
+    REQUIRE(SplitsFences(true, false, false, true));
+    REQUIRE(!SplitsFences(false, false, false, true));
+    REQUIRE(!SplitsFences(true, true, false, true));
+    REQUIRE(!SplitsFences(true, false, true, true));
+    REQUIRE(!SplitsFences(true, false, false, false));
+}
+
 TEST_CASE("Nx2StageSplit: a cached write's texture half goes to C, its buffer half to B",
           "[video_core]") {
     // T9c (R2c review): OnCachedWrite / OnCacheInvalidation on B outside a join.

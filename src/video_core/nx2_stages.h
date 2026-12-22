@@ -55,6 +55,10 @@ struct Config {
 /// Read once, at the first call (GpuSplit::MaybeStart).
 const Config& Get();
 
+/// EDEN_NX2_FENCES_TO_C=1 (off by default), AB | C: fences, semaphore releases and the end of a
+/// frame go to C in records; AB does the buffer cache's part and does not wait for C.
+bool FencesToC();
+
 namespace Detail {
 inline std::atomic<bool> g_active{};
 inline constexpr u8 NoStage = 0xff;

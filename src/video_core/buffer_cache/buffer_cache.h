@@ -172,7 +172,7 @@ void BufferCache<P>::TickFrame() {
         // ran aggressively every frame on the device-wide figure, evicting up to 64 buffers (and
         // downloading the GPU-written ones, ~5% of the GPU thread) that were recreated later.
         // Collect when the buffers themselves are large.
-        if (buffer_bytes >= 1_GiB) {
+        if (buffer_bytes >= CollectBytes) {
             RunGarbageCollector(buffer_bytes >= 2_GiB);
         }
     } else if (total_used_memory >= minimum_memory) {

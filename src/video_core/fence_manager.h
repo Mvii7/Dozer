@@ -14,7 +14,9 @@
 #include <deque>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <thread>
+#include <utility>
 #include <vector>
 #include <queue>
 
@@ -90,23 +92,34 @@ public:
         operation_kinds.Add(op);
     }
 
-    void SignalFence(std::function<void()>&& func) {
+    /// `buffer_committed` (EDEN_NX2_FENCES_TO_C, C): B made the buffer cache's part, committed or
+    /// not (CommitBufferStaged), and invalidates its caches itself; no query sync is pending. The
+    /// buffer cache is left alone, its mutex is B's.
+    void SignalFence(std::function<void()>&& func,
+                     std::optional<bool> buffer_committed = std::nullopt) {
         Nx2Profile::Scope profile_scope{Nx2Profile::Zone::Fence};
         // EDEN_NX2_REACTIVE_STATS: the fence's count and time, by part (common/nx2_reactive.h).
         const bool stats = Common::Nx2Reactive::StatsEnabled();
         const s64 start_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
-        const bool delay_fence = Settings::IsGPUFenceBehaviorDefault() ? Settings::IsGPULevelHigh() : Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate();
+        const bool delay_fence =
+            !buffer_committed &&
+            (Settings::IsGPUFenceBehaviorDefault()
+                 ? Settings::IsGPULevelHigh()
+                 : Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate());
         if constexpr (!can_async_check) {
             TryReleasePendingFences<false>();
         }
-        auto [should_flush, committed_flushes, state_deferred] = CommitCacheFlushes(delay_fence);
+        auto [should_flush, committed_flushes, state_deferred] =
+            CommitCacheFlushes(delay_fence, buffer_committed);
         if (stats) [[unlikely]] {
             CountCommit(start_ns, committed_flushes);
         }
         if (!delay_fence && committed_flushes == 0 && SkipEmptyFence()) {
             Nx2Profile::Scope skipped_scope{Nx2Profile::Zone::FenceSkipped};
             func();
-            rasterizer.InvalidateGPUCache();
+            if (!buffer_committed) {
+                rasterizer.InvalidateGPUCache();
+            }
             if (stats) [[unlikely]] {
                 Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::FencesSkipped, 1);
                 CountFence(start_ns);
@@ -183,13 +196,15 @@ public:
                 cv.notify_all();
             }
         }
-        rasterizer.InvalidateGPUCache();
+        if (!buffer_committed) {
+            rasterizer.InvalidateGPUCache();
+        }
         if (stats) [[unlikely]] {
             CountFence(start_ns);
         }
     }
 
-    void SignalSyncPoint(u32 value) {
+    void SignalSyncPoint(u32 value, std::optional<bool> buffer_committed = std::nullopt) {
         if (Common::Nx2SyncDiag::On()) {
             Common::Nx2SyncDiag::Syncpoints::Get().NoteIncrement(
                 value, syncpoint_manager.GetGuestSyncpointValue(value) + 1,
@@ -197,7 +212,27 @@ public:
         }
         syncpoint_manager.IncrementGuest(value);
         std::function<void()> func([this, value] { syncpoint_manager.IncrementHost(value); });
-        SignalFence(std::move(func));
+        SignalFence(std::move(func), buffer_committed);
+    }
+
+    /// B with the buffer cache locked: its part of a fence C signals. `reports`: the fence follows
+    /// a semaphore release and takes the copy backs along. Returns whether it committed them.
+    [[nodiscard]] bool CommitBufferStaged(bool reports) {
+        if (VideoCommon::Nx2AsyncReadback::EarlyDownloads()) {
+            buffer_cache.NoteReadBackPoint();
+        }
+        if (!buffer_cache.HasUncommittedFlushes() ||
+            (coalesce_on &&
+             !BufferCommitDue(false, reports, Common::Nx2Reactive::Counter::CommitPendingQuery))) {
+            return false;
+        }
+        buffer_cache.CommitAsyncFlushes();
+        return true;
+    }
+
+    /// The next fence follows a semaphore release whose value was already synced.
+    void NoteReports() {
+        reports_synced = true;
     }
 
     void WaitPendingFences([[maybe_unused]] bool force) {
@@ -432,7 +467,7 @@ private:
     /// lock is taken once, alone, and the fencing thread later takes only the lock of the cache
     /// with work, instead of holding both while it copies (the GPU thread's draws and uploads
     /// waited for it).
-    CacheFlushes CommitCacheFlushes(bool delay_fence) {
+    CacheFlushes CommitCacheFlushes(bool delay_fence, std::optional<bool> buffer_committed) {
         CacheFlushes flushes{};
         {
             std::scoped_lock lock{texture_cache.mutex};
@@ -442,6 +477,14 @@ private:
                 flushes.committed |= TextureFlushes;
             }
         }
+        if (buffer_committed) {
+            if (*buffer_committed) {
+                flushes.should_flush = true;
+                flushes.committed |= BufferFlushes;
+            }
+            return flushes;
+        }
+        const bool reports = std::exchange(reports_synced, false);
         {
             // Back stages, cut c: B's mutex (K3); C may commit only inside a ParkB.
             Nx2Stages::CheckBufferLock("FenceManager::CommitCacheFlushes");
@@ -452,7 +495,7 @@ private:
             }
             if (buffer_cache.HasUncommittedFlushes()) {
                 if (coalesce_on) {
-                    if (!CommitBufferNow(delay_fence, flushes)) {
+                    if (!CommitBufferNow(delay_fence, reports, flushes)) {
                         return flushes;
                     }
                 } else if (Common::Nx2Reactive::StatsEnabled()) {
@@ -470,7 +513,7 @@ private:
     /// leaves them for a later one (nx2_reactive_flush.h). A fence made anyway takes them along:
     /// real for another cache's downloads or query flushes, or stubbed for query fence work,
     /// queued operations or the skip limit.
-    bool CommitBufferNow(bool delay_fence, CacheFlushes& flushes) {
+    bool CommitBufferNow(bool delay_fence, bool reports, CacheFlushes& flushes) {
         // A fence real without the copy back, or one made stubbed.
         using Counter = Common::Nx2Reactive::Counter;
         const bool texture = flushes.should_flush || flushes.committed != 0;
@@ -478,7 +521,16 @@ private:
         Counter reason = texture ? Counter::CommitTexture : Counter::CommitQueryFlush;
         bool state_only = false;
         const bool made_anyway = Nx2Reactive::CoalesceMadeAnyway(
-            real_work, [&] { return MadeStubbedAnyway(reason, state_only); });
+            real_work, [&] { return MadeStubbedAnyway(reports, reason, state_only); });
+        const bool commit = BufferCommitDue(delay_fence, made_anyway, reason);
+        flushes.state_deferred = !commit && state_only;
+        return commit;
+    }
+
+    /// CommitBufferNow's decision once it is known whether the fence is made anyway.
+    bool BufferCommitDue(bool delay_fence, bool made_anyway,
+                         Common::Nx2Reactive::Counter reason) {
+        using Counter = Common::Nx2Reactive::Counter;
         const bool force = coalesce_force.exchange(false, std::memory_order_relaxed);
         u64 limit = coalesce_fences;
         if (coalesce_auto) {
@@ -512,7 +564,6 @@ private:
             deferred_fences = 0;
             return true;
         }
-        flushes.state_deferred = state_only;
         ++deferred_fences;
         buffer_cache.DeferCopyBacks();
         coalesce_tuner.NoteDeferred();
@@ -524,10 +575,14 @@ private:
 
     /// Whether a fence with nothing to download is made anyway (stubbed), as SkipEmptyFence
     /// decides: the skip limit, query fence work or queued operations.
-    bool MadeStubbedAnyway(Common::Nx2Reactive::Counter& reason, bool& state_only) {
+    bool MadeStubbedAnyway(bool reports, Common::Nx2Reactive::Counter& reason, bool& state_only) {
         using Counter = Common::Nx2Reactive::Counter;
         if (skipped_fences >= 64) {
             reason = Counter::CommitSkipLimit;
+            return true;
+        }
+        if (reports) {
+            reason = Counter::CommitPendingQuery;
             return true;
         }
         if constexpr (requires { query_cache.HasPendingFenceWork(); }) {
@@ -617,6 +672,7 @@ private:
     const bool coalesce_on = coalesce_auto || coalesce_fences > 1;
     Nx2Reactive::CoalesceTuner coalesce_tuner;
     u64 deferred_fences{}; ///< Fences that left them since the last commit (GPU thread only)
+    bool reports_synced{}; ///< NoteReports (GPU thread only)
     std::atomic<bool> coalesce_force{}; ///< A frame ended since (TickFrame): the next one commits
 
     std::mutex guard;

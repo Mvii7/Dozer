@@ -34,6 +34,7 @@
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_sync_diag.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/buffer_cache/buffer_cache.h"
@@ -2389,6 +2390,7 @@ void RasterizerVulkan::ResetCounter(VideoCommon::QueryType type) {
         // The query cache is C's (F3: the next WaitForIdle joins).
         NoteLightWork();
         stage_query_since_wfi = true;
+        stage_counters = true;
         StageToC([this, type] { ResetCounter(type); });
         return;
     }
@@ -2411,10 +2413,19 @@ void RasterizerVulkan::ResetCounter(VideoCommon::QueryType type) {
 
 void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
                              VideoCommon::QueryPropertiesFlags flags, u32 payload, u32 subreport) {
+    if (type == VideoCommon::QueryType::Payload && SplitsFencesNow()) {
+        NoteLightWork();
+        if (const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr)) {
+            ReleasePayload(*cpu_addr, True(flags & VideoCommon::QueryPropertiesFlags::HasTimeout),
+                           True(flags & VideoCommon::QueryPropertiesFlags::IsAFence), payload);
+        }
+        return;
+    }
     if (SplitOnB()) [[unlikely]] {
         // The query cache is C's (F3: the next WaitForIdle joins).
         NoteLightWork();
         stage_query_since_wfi = true;
+        stage_counters = true;
         if (!VideoCommon::Nx2Stages::QueryGoesToC(type, flags)) {
             // A report a fence carries (T7c review finding 1): the old body in a join, C parked;
             // its fence takes the buffer cache mutex, which a record C runs never may.
@@ -3216,6 +3227,7 @@ void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
         return;
     }
     NoteLightWork();
+    SyncPayloads(true);
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FencesSignaled, 1);
     fence_manager.SignalFence(std::move(func));
 }
@@ -3236,20 +3248,39 @@ void RasterizerVulkan::SyncQueryOperation(VideoCommon::FenceOperation op,
 
 void RasterizerVulkan::SignalSyncPoint(u32 value) {
     if (SplitOnB() && FenceJoins(FenceCall::SyncPoint, true)) [[unlikely]] {
-        JoinB([&] { SignalSyncPoint(value); });
+        const auto joined = [this, value] { SignalSyncPoint(value); };
+        // Nx2SyncDiag's times go with this thread.
+        if (SplitsFencesNow() && !Common::Nx2SyncDiag::On()) {
+            // The guest sees the syncpoint only once C ran what came before it; its actions, the
+            // frame's Composite among them, run there too.
+            StageFence(joined, [this, value](bool committed) {
+                fence_manager.SignalSyncPoint(value, committed);
+            });
+            return;
+        }
+        JoinB(joined);
         return;
     }
     NoteLightWork();
+    SyncPayloads(true);
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FencesSignaled, 1);
     fence_manager.SignalSyncPoint(value);
 }
 
 void RasterizerVulkan::SignalReference() {
     if (SplitOnB() && FenceJoins(FenceCall::Reference, true)) [[unlikely]] {
-        JoinB([&] { SignalReference(); });
+        const auto joined = [this] { SignalReference(); };
+        if (SplitsFencesNow()) {
+            StageFence(joined, [this](bool committed) {
+                fence_manager.SignalFence([] {}, committed);
+            });
+            return;
+        }
+        JoinB(joined);
         return;
     }
     NoteLightWork();
+    SyncPayloads(true);
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FencesSignaled, 1);
     fence_manager.SignalReference();
 }
@@ -3282,6 +3313,7 @@ void RasterizerVulkan::WaitForIdle() {
         return;
     }
     NoteLightWork();
+    SyncPayloads(false);
     WaitForIdleRecord();
     fence_manager.SignalOrdering();
 }
@@ -3335,6 +3367,7 @@ void RasterizerVulkan::Nx2Membar() {
         return;
     }
     NoteLightWork();
+    SyncPayloads(false);
     Nx2MembarRecord();
     fence_manager.SignalOrdering();
 }
@@ -3515,11 +3548,25 @@ void RasterizerVulkan::TickFrame() {
             JoinB([this] { TickFrame(); });
             return;
         }
+        if (VideoCommon::Nx2Stages::OnStage(VideoCommon::Nx2Stages::Stage::C) &&
+            !VideoCommon::Nx2Stages::MayTakeBufferLock()) {
+            // EDEN_NX2_FENCES_TO_C: C composites in a record of its own, B not parked. B sent the
+            // syncpoint that led here, so its next draw was set up in full already.
+            TickRecording();
+            tick_memory_due.store(true, std::memory_order_release);
+            return;
+        }
         // Both stages at one point of the stream: the buffer cache's half here too (its garbage
-        // collector's downloads never inside B's packet). B's next draw is set up in full and
-        // looks its targets up again; nothing repairs with C's anchor.
-        light_epoch_b.fetch_add(1, std::memory_order_acq_rel);
-        bound_targets = nullptr;
+        // collector's downloads never inside B's packet).
+        tick_memory_due.store(false, std::memory_order_relaxed);
+    }
+    TickRecording();
+    TickMemory();
+}
+
+void RasterizerVulkan::TickRecording() {
+    if (split_draws) [[unlikely]] {
+        // Nothing repairs with C's anchor.
         ReleaseAnchorC();
     }
     NoteLightWork();
@@ -3528,7 +3575,6 @@ void RasterizerVulkan::TickFrame() {
     namespace Profile = VideoCommon::Nx2Profile;
     {
         Profile::Scope timer{Profile::Zone::FrameDescriptors};
-        pipeline_cache.TickFrame();
         // Both eight-slot queues advance together. The guest retirement marker
         // follows the last read of either payload on the same recording FIFO.
         guest_descriptor_queue.TickFrame(unified_caches ? &scheduler : nullptr);
@@ -3552,6 +3598,16 @@ void RasterizerVulkan::TickFrame() {
         Profile::Scope timer{Profile::Zone::TextureTick};
         texture_cache.TickFrame();
     }
+}
+
+void RasterizerVulkan::TickMemory() {
+    namespace Profile = VideoCommon::Nx2Profile;
+    if (split_draws) [[unlikely]] {
+        // B's next draw is set up in full and looks its targets up again.
+        light_epoch_b.fetch_add(1, std::memory_order_acq_rel);
+        bound_targets = nullptr;
+    }
+    pipeline_cache.TickFrame();
     {
         CheckBufferLockOffB("RasterizerVulkan::TickFrame");
         std::unique_lock lock{buffer_cache.mutex, std::defer_lock};
@@ -3565,6 +3621,19 @@ void RasterizerVulkan::TickFrame() {
     if (Common::Nx2Reactive::StatsEnabled()) [[unlikely]] {
         ReportReactiveStats();
     }
+}
+
+void RasterizerVulkan::TickMemoryB() {
+    if (!tick_memory_due.exchange(false, std::memory_order_acquire)) {
+        return;
+    }
+    if (buffer_cache.TickMayCollect() || buffer_cache_runtime.MultiRangeUsed() ||
+        Common::Nx2Reactive::StatsEnabled()) {
+        // It may download buffers, or read C's staging pool.
+        JoinB([this] { TickMemory(); });
+        return;
+    }
+    TickMemory();
 }
 
 void RasterizerVulkan::ReportReactiveStats() {
@@ -5247,6 +5316,7 @@ void RasterizerVulkan::NoteQueryForWfi() noexcept {
     if (VideoCommon::Nx2Stages::QueryNotesWfi(
             split_draws, VideoCommon::Nx2Stages::OnStage(VideoCommon::Nx2Stages::Stage::C))) {
         stage_query_since_wfi = true;
+        stage_counters = true;
     }
 }
 
@@ -5328,6 +5398,7 @@ void RasterizerVulkan::BeginStagesHook(void* context) {
     rasterizer->bound_targets = nullptr;
     rasterizer->target_ranges.Clear();
     rasterizer->stage_query_since_wfi = true;
+    rasterizer->stage_counters = true;
     // Nothing in flight from a run before.
     rasterizer->stage_pools.Clear();
     rasterizer->stage_query_writes.Clear();
@@ -5354,6 +5425,11 @@ void RasterizerVulkan::EndStagesHook(void* context) {
     rasterizer->stage_query_later.Clear();
     rasterizer->ReleaseAnchorC();
     std::scoped_lock lock{rasterizer->buffer_cache.mutex};
+    for (const StagePayload& release : rasterizer->stage_payloads) {
+        // In guest memory by now: uploaded from there where the GPU reads them next.
+        rasterizer->buffer_cache.WriteMemory(release.address, release.size);
+    }
+    rasterizer->stage_payloads.clear();
     rasterizer->buffer_cache_runtime.EndStages();
 }
 
@@ -5402,6 +5478,159 @@ void RasterizerVulkan::StageBufferWork(Func&& work) {
         records = buffer_cache_runtime.EndRecords();
     }
     SendStageRecords(seq, records);
+}
+
+bool RasterizerVulkan::SplitsFencesNow() {
+    namespace Stages = VideoCommon::Nx2Stages;
+    if (!split_draws || !Stages::FencesToC() || !Stages::Active() ||
+        !(Stages::OnStage(Stages::Stage::B) || Stages::InJoin())) {
+        return false;
+    }
+    const bool in_packet =
+        Nx2Record::HeldLocks::Count() != 0 || buffer_cache_runtime.Target().list != nullptr;
+    return Stages::SplitsFences(true, in_packet, Settings::IsGPULevelHigh(),
+                                Settings::IsGPUFenceBehaviorDefault());
+}
+
+void RasterizerVulkan::ReleasePayload(DAddr addr, bool has_timestamp, bool is_fence,
+                                      u32 payload) {
+    namespace Stages = VideoCommon::Nx2Stages;
+    // CounterReport's mark (see Query).
+    Tegra::Nx2MarkUntrackedWrite(addr, 16);
+    const u64 size = has_timestamp ? sizeof(u64) : sizeof(u32);
+    const auto same = std::ranges::find(stage_payloads, addr, &StagePayload::address);
+    if (same != stage_payloads.end()) {
+        // The last value; an earlier one's upper half was zero as this one's is.
+        same->value = payload;
+        same->size = (std::max)(same->size, size);
+    } else {
+        stage_payloads.push_back({.address = addr, .value = payload, .size = size});
+    }
+    const auto write_value = [this, addr, has_timestamp, is_fence, payload] {
+        if (Stages::GpuPages().Checking()) [[unlikely]] {
+            Stages::GpuPages().NoteUntracked(addr, 16);
+        }
+        query_cache.WritePayload(addr, has_timestamp, payload, is_fence);
+    };
+    if (!SplitOnB()) {
+        // In a join.
+        if (is_fence) {
+            SignalFence(write_value);
+        } else {
+            write_value();
+        }
+        return;
+    }
+    if (is_fence) {
+        StageFence([this, write_value] { SignalFence(write_value); },
+                   [this, write_value](bool committed) {
+                       fence_manager.SignalFence(write_value, committed);
+                   },
+                   addr);
+        return;
+    }
+    stage_query_writes.Note(addr, addr + 16, NextStageSeq(), Stages::GpuPages().RanSeq());
+    StageToC(write_value);
+}
+
+template <typename Joined, typename Record>
+void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
+                                  std::optional<DAddr> writes) {
+    namespace Profile = VideoCommon::Nx2Profile;
+    namespace Stages = VideoCommon::Nx2Stages;
+    TickMemoryB();
+    ++(stage_counters ? stage_fences_joined : stage_fences_split);
+    if ((stage_fences_split + stage_fences_joined) % 65536 == 1) {
+        LOG_INFO(Render_Vulkan, "nx2 fences to C: {} without a join, {} in one after a counter",
+                 stage_fences_split, stage_fences_joined);
+    }
+    if (stage_counters) {
+        // The query cache's sync takes the buffer cache's mutex (F3).
+        JoinB(joined);
+        return;
+    }
+    NoteLightWork();
+    Profile::Add(Profile::Counter::FencesSignaled, 1);
+    bool committed = false;
+    StageBufferWork([&] {
+        const bool reports = !stage_payloads.empty();
+        if (reports) {
+            RecordPayloadSync();
+        }
+        committed = fence_manager.CommitBufferStaged(reports);
+    });
+    if (writes) {
+        // Once the packet has its seq: C runs the record after it.
+        stage_query_writes.Note(*writes, *writes + 16, NextStageSeq(),
+                                Stages::GpuPages().RanSeq());
+    }
+    StageToC([record, committed] { record(committed); });
+    // The guest may wait for it.
+    Stages::Publish(Stages::Ring::ToC);
+    InvalidateGPUCache();
+}
+
+void RasterizerVulkan::SyncPayloads(bool before_fence) {
+    namespace Stages = VideoCommon::Nx2Stages;
+    if (!split_draws || Stages::OnStage(Stages::Stage::C)) {
+        // C's, in a ParkB op: B syncs its own.
+        return;
+    }
+    if (before_fence) {
+        // A fence made the old way syncs the counters.
+        stage_counters = false;
+    }
+    if (stage_payloads.empty()) {
+        return;
+    }
+    if (SplitOnB()) {
+        StageBufferWork([this] { RecordPayloadSync(); });
+    } else {
+        Nx2Record::CacheLock lock{buffer_cache.mutex};
+        RecordPayloadSync();
+    }
+    if (before_fence) {
+        fence_manager.NoteReports();
+    }
+}
+
+void RasterizerVulkan::RecordPayloadSync() {
+    // QueryCacheRuntime::SyncValues' steps with the buffer runtime.
+    std::vector<VkBuffer> buffers;
+    std::vector<u64> offsets;
+    buffer_cache.BufferOperations([&] {
+        buffers.clear();
+        offsets.clear();
+        for (const StagePayload& release : stage_payloads) {
+            const DAddr begin = Common::AlignDown(release.address, Core::DEVICE_PAGESIZE);
+            const DAddr end =
+                Common::AlignUp(release.address + release.size, Core::DEVICE_PAGESIZE);
+            const auto [buffer, offset] = buffer_cache.ObtainCPUBuffer(
+                begin, static_cast<u32>(end - begin),
+                VideoCommon::ObtainBufferSynchronize::FullSynchronize,
+                VideoCommon::ObtainBufferOperation::MarkQuery);
+            buffers.push_back(buffer->Handle());
+            offsets.push_back(offset + (release.address - begin));
+        }
+    });
+    const StagingBufferRef staging =
+        buffer_cache_runtime.UploadStagingBuffer(stage_payloads.size() * sizeof(u64));
+    buffer_cache_runtime.PreCopyBarrier();
+    for (size_t i = 0; i < stage_payloads.size(); ++i) {
+        const StagePayload& release = stage_payloads[i];
+        // EDEN_NX2_ASYNC_READBACK: a GPU write the buffer cache doesn't record.
+        buffer_cache.OutdateReadDownloads(release.address, release.size);
+        const size_t source = i * sizeof(u64);
+        std::memcpy(staging.mapped_span.data() + source, &release.value, sizeof(release.value));
+        const std::array copies{VideoCommon::BufferCopy{
+            .src_offset = staging.offset + source,
+            .dst_offset = offsets[i],
+            .size = static_cast<size_t>(release.size),
+        }};
+        buffer_cache_runtime.CopyBuffer(buffers[i], staging.buffer, copies, false);
+    }
+    buffer_cache_runtime.PostCopyBarrier();
+    stage_payloads.clear();
 }
 
 void RasterizerVulkan::FlushStageCWork() {
@@ -6640,6 +6869,7 @@ void RasterizerVulkan::DrawTextureB() {
 }
 
 void RasterizerVulkan::WaitForIdleB() {
+    TickMemoryB();
     if (stage_query_since_wfi) {
         // F3: the query cache's NotifyWFI may sync query writes now (SyncValues: the buffer
         // cache's), so the old body runs in a join, C parked.
@@ -6650,6 +6880,7 @@ void RasterizerVulkan::WaitForIdleB() {
     // No query since: B the ordering signal (the Vulkan fence manager: the buffer cache's flushes
     // to gather); C the query cache (nothing to sync) and the wait recorded.
     NoteLightWork();
+    SyncPayloads(false);
     fence_manager.SignalOrdering();
     StageToC([this] { WaitForIdleRecord(); });
 }
@@ -6662,6 +6893,7 @@ void RasterizerVulkan::Nx2MembarB() {
         return;
     }
     NoteLightWork();
+    SyncPayloads(false);
     fence_manager.SignalOrdering();
     StageToC([this] { Nx2MembarRecord(); });
 }
