@@ -140,8 +140,6 @@ struct State {
     std::vector<bool> ignored;
 };
 
-inline thread_local std::unique_ptr<State> t_state;
-
 struct Stream {
     u32 config;
     u32 frequency;
@@ -258,6 +256,8 @@ inline void Note(Maxwell3D& maxwell3d, u32 topology, GPUVAddr record, u32 count)
     if (!Enabled()) {
         return;
     }
+    // Not an inline variable: LLVM 20's ThinLTO fails on one with a destructor.
+    static thread_local std::unique_ptr<State> t_state;
     if (!t_state) {
         t_state = std::make_unique<State>();
         t_state->ignored = IgnoredRegisters();
