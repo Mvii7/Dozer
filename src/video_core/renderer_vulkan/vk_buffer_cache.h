@@ -64,8 +64,8 @@ public:
         return buffer.Location();
     }
 
-    [[nodiscard]] bool IsRegionUsed(u64 offset, u64 size) const noexcept {
-        return tracker.IsUsed(offset, size);
+    [[nodiscard]] const VideoCommon::UsageWindows& Usage() const noexcept {
+        return tracker;
     }
 
     void MarkUsage(u64 offset, u64 size) noexcept;
@@ -81,6 +81,11 @@ public:
 
     void ResetUsageTracking() noexcept {
         tracker.Reset();
+    }
+
+    /// EDEN_NX2_UPLOAD_AHEAD: a new frame starts in command buffer `tick`.
+    void NextUsageFrame(u64 tick) {
+        tracker.NextFrame(tick);
     }
 
     [[nodiscard]] u64 LastUsageTick() const noexcept {
@@ -104,7 +109,7 @@ private:
     BufferCacheRuntime* owner{};
     vk::Buffer buffer;
     std::vector<BufferView> views;
-    VideoCommon::UsageTracker tracker;
+    VideoCommon::UsageWindows tracker;
     VkDeviceAddress device_address{};
     u64 last_usage_tick{};
     bool is_null{};
@@ -457,6 +462,16 @@ public:
     }
 
 private:
+    /// EDEN_NX2_UPLOAD_AHEAD=1: an upload to a range only earlier frames used goes ahead of this
+    /// command buffer's draws (CanReorderUpload) instead of ending their render pass.
+    [[nodiscard]] static bool UploadAheadEnabled() noexcept {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_UPLOAD_AHEAD");
+            return value != nullptr && value[0] == '1';
+        });
+    }
+
     /// A staging range: from B's own pool while staged, else the scheduler's.
     [[nodiscard]] StagingBufferRef RequestStaging(size_t size, MemoryUsage usage,
                                                   bool deferred = false) {
@@ -602,6 +617,11 @@ private:
     void NoteStageUniform(size_t stage, u32 index, const UniformSlice& slice,
                           DAddr addr = 0, u32 size = 0, u64 sync = 0, u64 writes = 0,
                           u64 cb_writes = 0);
+
+    /// EDEN_NX2_UPLOAD_AHEAD: the next copy in the upload command buffer has to wait for the
+    /// command buffers before it (CanReorderUpload), and the last one that was made to.
+    bool upload_wait{};
+    u64 upload_wait_tick{};
 
     bool limit_dynamic_storage_buffers = false;
     u32 max_dynamic_storage_buffers = (std::numeric_limits<u32>::max)();

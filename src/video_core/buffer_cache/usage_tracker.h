@@ -10,6 +10,7 @@
 #include <array>
 #include <atomic>
 #include <cstdlib>
+#include <optional>
 #include <utility>
 #include <vector>
 
@@ -33,6 +34,7 @@ public:
     explicit UsageTracker(size_t size) : generation{NextGeneration()} {
         const size_t num_pages = (size >> BUFFER_PAGE_SHIFT) + 1;
         pages.resize(num_pages, 0ULL);
+        touched_begin = num_pages;
     }
 
     void Reset() noexcept {
@@ -42,7 +44,11 @@ public:
             return;
         }
         tracked = false;
-        std::ranges::fill(pages, 0ULL);
+        if (touched_begin < touched_end) {
+            std::fill(pages.data() + touched_begin, pages.data() + touched_end, 0ULL);
+        }
+        touched_begin = pages.size();
+        touched_end = 0;
         recent.fill({~u64{0}, 0});
         full_begin = 0;
         full_end = 0;
@@ -55,6 +61,16 @@ public:
     /// holds it (a memo notes a generation after its Track).
     [[nodiscard]] u64 Generation() const noexcept {
         return generation;
+    }
+
+    /// Whether anything was tracked since the last Reset.
+    [[nodiscard]] bool Tracked() const noexcept {
+        return tracked;
+    }
+
+    /// An empty tracker of the same size.
+    [[nodiscard]] UsageTracker MakeEmpty() const {
+        return UsageTracker{(pages.size() - 1) << BUFFER_PAGE_SHIFT};
     }
 
     void Track(u64 offset, u64 size) noexcept {
@@ -73,6 +89,8 @@ public:
         if (page_end < page || page_end >= pages.size()) {
             return;
         }
+        touched_begin = (std::min)(touched_begin, page);
+        touched_end = (std::max)(touched_end, page_end + 1);
         TrackPage(page, offset, size);
         if (page == page_end) {
             return;
@@ -189,10 +207,75 @@ private:
     /// Pages [full_begin, full_end) are all ones (FillPages); empty when equal.
     size_t full_begin{};
     size_t full_end{};
+    /// Every page with a bit set is in [touched_begin, touched_end), all Reset has to clear.
+    size_t touched_begin{};
+    size_t touched_end{};
     /// Whether Track ran since the last Reset (EDEN_NX2_USAGE_RESET_SKIP): else the pages, recent
     /// and the full run are as Reset leaves them.
     bool tracked{};
     u64 generation{};
+};
+
+/// A buffer's use in this frame and, with EDEN_NX2_UPLOAD_AHEAD, in the frames before it. A buffer
+/// used every frame is never free at the frame's end, so without the split its marks were never
+/// cleared and each upload to a range used once stayed among the draws, ending their render pass.
+class UsageWindows {
+public:
+    explicit UsageWindows(size_t size) : current{size} {}
+
+    void Track(u64 offset, u64 size) noexcept {
+        current.Track(offset, size);
+    }
+
+    void Reset() noexcept {
+        current.Reset();
+        if (before_tick != 0) {
+            before->Reset();
+            before_tick = 0;
+        }
+    }
+
+    /// Starts a new frame; `tick` is the open command buffer's. What is marked now may still be in
+    /// it. Marks from before the last call are dropped once that command buffer was submitted.
+    void NextFrame(u64 tick) {
+        if (before_tick != 0) {
+            if (tick <= before_tick) {
+                return;
+            }
+            before->Reset();
+            before_tick = 0;
+        }
+        if (!current.Tracked()) {
+            return;
+        }
+        if (!before) {
+            before.emplace(current.MakeEmpty());
+        }
+        std::swap(current, *before);
+        before_tick = tick;
+    }
+
+    [[nodiscard]] bool IsUsedThisFrame(u64 offset, u64 size) const noexcept {
+        return current.IsUsed(offset, size);
+    }
+
+    [[nodiscard]] bool IsUsedBefore(u64 offset, u64 size) const noexcept {
+        return before_tick != 0 && before->IsUsed(offset, size);
+    }
+
+    /// The last command buffer that may hold a use IsUsedBefore reports.
+    [[nodiscard]] u64 BeforeTick() const noexcept {
+        return before_tick;
+    }
+
+    [[nodiscard]] u64 Generation() const noexcept {
+        return current.Generation();
+    }
+
+private:
+    UsageTracker current;
+    std::optional<UsageTracker> before;
+    u64 before_tick{}; ///< 0: `before` is empty
 };
 
 /// Back stages, cut c (BufferCache::MarkVertexStreamsUsed): what one vertex stream tracked last,

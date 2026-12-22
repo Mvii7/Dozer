@@ -205,6 +205,7 @@ void Scheduler::DispatchWork() {
 void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass renderpass,
                                     const VkClearValue* clear_values, u32 clear_value_count) {
     ++render_pass_begins;
+    Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::RenderPasses, 1);
     const VkFramebuffer framebuffer_handle = framebuffer->Handle();
     const VkExtent2D render_area = framebuffer->RenderArea();
     state.renderpass = renderpass;

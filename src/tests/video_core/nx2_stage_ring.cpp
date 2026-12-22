@@ -3554,3 +3554,82 @@ TEST_CASE("GPURender can record ahead while the submission worker is busy",
     REQUIRE(depth == 2);
     REQUIRE(presented);
 }
+
+TEST_CASE("UsageWindows separates this frame's uses from earlier ones", "[video_core][nx2]") {
+    constexpr u64 SIZE = 0x40000;
+    VideoCommon::UsageWindows usage{SIZE};
+    usage.Track(0x1000, 0x40);
+    const u64 generation = usage.Generation();
+    REQUIRE(usage.IsUsedThisFrame(0x1000, 0x40));
+    REQUIRE(!usage.IsUsedBefore(0x1000, 0x40));
+
+    usage.NextFrame(5);
+    REQUIRE(usage.Generation() != generation);
+    REQUIRE(!usage.IsUsedThisFrame(0x1000, 0x40));
+    REQUIRE(usage.IsUsedBefore(0x1000, 0x40));
+    REQUIRE(usage.BeforeTick() == 5);
+
+    // Command buffer 5 is still open: nothing may be dropped.
+    usage.Track(0x3000, 0x40);
+    usage.NextFrame(5);
+    REQUIRE(usage.IsUsedBefore(0x1000, 0x40));
+    REQUIRE(usage.IsUsedThisFrame(0x3000, 0x40));
+
+    usage.NextFrame(6);
+    REQUIRE(!usage.IsUsedBefore(0x1000, 0x40));
+    REQUIRE(usage.IsUsedBefore(0x3000, 0x40));
+    REQUIRE(!usage.IsUsedThisFrame(0x3000, 0x40));
+
+    usage.NextFrame(7);
+    REQUIRE(!usage.IsUsedBefore(0x3000, 0x40));
+    REQUIRE(usage.BeforeTick() == 0);
+}
+
+TEST_CASE("UsageWindows answers as trackers made anew for each frame", "[video_core][nx2]") {
+    constexpr u64 SIZE = 0x40000;
+    using Ranges = std::vector<std::pair<u64, u64>>;
+    std::mt19937_64 rng{17};
+    VideoCommon::UsageWindows usage{SIZE};
+    Ranges now;
+    Ranges before;
+    u64 before_tick = 0;
+    u64 tick = 1;
+    const auto used = [&](const Ranges& ranges, u64 offset, u64 size) {
+        VideoCommon::UsageTracker fresh{SIZE};
+        for (const auto& [o, s] : ranges) {
+            fresh.Track(o, s);
+        }
+        return fresh.IsUsed(offset, size);
+    };
+    for (int step = 0; step < 20000; ++step) {
+        const u64 offset = rng() % SIZE;
+        const u64 size = 1 + rng() % ((rng() & 3) == 0 ? 0x8000 : 0x100);
+        switch (rng() % 8) {
+        case 0:
+            tick += rng() % 2;
+            usage.NextFrame(tick);
+            if (before.empty() || tick > before_tick) {
+                before = std::exchange(now, {});
+                before_tick = tick;
+            }
+            break;
+        case 1:
+            if (rng() % 8 == 0) {
+                usage.Reset();
+                now.clear();
+                before.clear();
+            }
+            break;
+        case 2:
+        case 3:
+        case 4:
+            usage.Track(offset, size);
+            now.emplace_back(offset, size);
+            break;
+        default:
+            REQUIRE(usage.IsUsedThisFrame(offset, size) == used(now, offset, size));
+            REQUIRE(usage.IsUsedBefore(offset, size) == used(before, offset, size));
+            break;
+        }
+    }
+}

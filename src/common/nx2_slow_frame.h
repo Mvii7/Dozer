@@ -63,6 +63,10 @@ enum class Counter : size_t {
     WorkerWaitMaxNs,
     Draws,
     Dispatches,
+    RenderPasses,
+    UploadsAhead,  ///< Buffer uploads in the upload command buffer, ahead of the draws
+    CopiesInOrder, ///< Buffer uploads and copies among the draws, each with two barriers
+    CopyPassEnds,  ///< CopiesInOrder that ended an active render pass
     BackIdleNs,  ///< Split GPU thread: the back waits for the front
     FrontIdleNs, ///< The front waits for the guest's next command list
     FrontHeldNs, ///< The front waits on a suspended channel (acquires, GPU-written lists)

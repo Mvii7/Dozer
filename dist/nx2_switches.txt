@@ -323,6 +323,9 @@
 # Try it in a game that flashes white or shows stale textures where textures overlap in memory.
 # =2 also checks every skip against the full walk and logs a miss.
 #EDEN_NX2_ALIAS_LAZY=0
+# UPLOAD_AHEAD=1: a buffer upload to bytes only earlier frames used goes ahead of the frame's
+# draws instead of ending their render pass (off by default, being tested).
+#EDEN_NX2_UPLOAD_AHEAD=1
 #EDEN_NX2_USAGE_SKIP=0
 #EDEN_NX2_USAGE_RESET_SKIP=0
 #EDEN_NX2_GPU_WRITTEN_FILTER=0

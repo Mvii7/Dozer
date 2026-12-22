@@ -746,6 +746,10 @@ public:
     /// TickFrame's reset starts a new generation, the next packet tracks it again.
     void MarkVertexStreamsUsed();
 
+    /// Marks a vertex stream's range used, unless its buffer tracked it already
+    /// (vertex_usage_marks): then it is only stamped. Returns whether it was only stamped.
+    bool MarkVertexStreamUsed(u32 index, Buffer& buffer, const Binding& binding, u64 offset);
+
     [[nodiscard]] std::pair<Buffer*, u32> GetDrawIndirectBuffer();
 
     template <typename Func>
@@ -1068,7 +1072,7 @@ private:
         return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_INDEX_SKIP");
     }
 
-    /// Back stages, cut c: the range each vertex stream tracked last (MarkVertexStreamsUsed).
+    /// The range each vertex stream tracked last (MarkVertexStreamUsed).
     std::array<UsageMarkMemo, 32> vertex_usage_marks{};
     /// The buffer each vertex stream touched last and frame_tick + 1 then (BindHostVertexBuffers).
     std::array<BufferId, 32> vertex_touched_ids{};

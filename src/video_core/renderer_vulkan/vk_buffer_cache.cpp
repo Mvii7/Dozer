@@ -727,10 +727,12 @@ u32 BufferCacheRuntime::GetStorageBufferAlignment() const {
 }
 
 void BufferCacheRuntime::TickFrame(Common::SlotVector<Buffer>& slot_buffers) noexcept {
-    multi_range_buffers.TickFrame(scheduler);
+    const bool upload_ahead = !staged && UploadAheadEnabled();
     for (auto it = slot_buffers.begin(); it != slot_buffers.end(); it++) {
         if (IsFree(it->LastUsageTick())) {
             it->ResetUsageTracking();
+        } else if (upload_ahead) {
+            it->NextUsageFrame(scheduler.CurrentTick());
         }
     }
     if (stage_pool != nullptr) [[unlikely]] {
@@ -1017,11 +1019,25 @@ bool BufferCacheRuntime::CanReorderUpload(const Buffer& buffer,
     if (Settings::values.disable_buffer_reorder) {
         return false;
     }
-    const bool can_use_upload_cmdbuf =
-        std::ranges::all_of(copies, [&](const VideoCommon::BufferCopy& copy) {
-            return !buffer.IsRegionUsed(copy.dst_offset, copy.size);
-        });
-    return can_use_upload_cmdbuf;
+    const VideoCommon::UsageWindows& usage = buffer.Usage();
+    if (std::ranges::any_of(copies, [&](const VideoCommon::BufferCopy& copy) {
+            return usage.IsUsedThisFrame(copy.dst_offset, copy.size);
+        })) {
+        return false;
+    }
+    if (std::ranges::none_of(copies, [&](const VideoCommon::BufferCopy& copy) {
+            return usage.IsUsedBefore(copy.dst_offset, copy.size);
+        })) {
+        return true;
+    }
+    // EDEN_NX2_UPLOAD_AHEAD: used by earlier frames only. Once their command buffers are
+    // submitted, one barrier in this one's upload command buffer orders the copy after them.
+    const u64 tick = scheduler.CurrentTick();
+    if (staged || target.list != nullptr || tick <= usage.BeforeTick()) {
+        return false;
+    }
+    upload_wait |= upload_wait_tick != tick;
+    return true;
 }
 
 void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
@@ -1046,7 +1062,23 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
     // Measuring a popular game, this number never exceeds the specified size once data is warmed up
     boost::container::small_vector<VkBufferCopy, 16> vk_copies(copies.size());
     std::ranges::transform(copies, vk_copies.begin(), MakeBufferCopy);
+    namespace Slow = Common::Nx2SlowFrame;
     if (IsStreamBuffer(src_buffer) && can_reorder_upload) {
+        Slow::Add(Slow::Counter::UploadsAhead, 1);
+        if (upload_wait) {
+            upload_wait = false;
+            upload_wait_tick = scheduler.CurrentTick();
+            scheduler.RecordWithUploadBuffer([](vk::CommandBuffer, vk::CommandBuffer upload_cmdbuf) {
+                static constexpr VkMemoryBarrier WAIT_BARRIER{
+                    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                    .pNext = nullptr,
+                    .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+                    .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                };
+                upload_cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, WAIT_BARRIER);
+            });
+        }
         target.RecordWithUploadBuffer(
             [src_buffer, dst_buffer, vk_copies = std::move(vk_copies)](
                 vk::CommandBuffer, vk::CommandBuffer upload_cmdbuf) {
@@ -1055,6 +1087,10 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
         return;
     }
 
+    if (barrier && Slow::Enabled() && target.list == nullptr) {
+        Slow::Add(Slow::Counter::CopiesInOrder, 1);
+        Slow::Add(Slow::Counter::CopyPassEnds, scheduler.IsRenderPassActive() ? 1 : 0);
+    }
     target.RequestOutsideRenderPassOperationContext();
     target.Record(
         [src_buffer, dst_buffer, vk_copies = std::move(vk_copies), barrier](

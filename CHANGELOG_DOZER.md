@@ -79,6 +79,10 @@ and `=0` brings back the 2.0.0 code path.
   RAM is short.
 - Linux: `HostMemory::ClearBackingRegion` punches holes (`fallocate` `FALLOC_FL_PUNCH_HOLE`) when
   clearing whole dirty granules to zero (`EDEN_PUNCH_HOLE=0` disables it).
+- `EDEN_NX2_UPLOAD_AHEAD=1` (off by default, being tested): a buffer upload to bytes only earlier
+  frames used goes ahead of the frame's draws, behind one barrier, instead of ending their render
+  pass. A buffer used every frame never lost its marks before, so its uploads all stayed among the
+  draws. `EDEN_NX2_SLOW_FRAME_MS` lines now count render passes and uploads of both kinds.
 - Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory
   and GPU-only/sparse backing are hinted cold (`VirtualUnlock` on Windows, `MADV_COLD` on Linux)
   only while available host RAM is below 25% and below 4 GiB.

@@ -2284,6 +2284,23 @@ void BufferCache<P>::CommitVertexStreamNote() {
 }
 
 template <class P>
+bool BufferCache<P>::MarkVertexStreamUsed(u32 index, Buffer& buffer, const Binding& binding,
+                                          u64 offset) {
+    if constexpr (requires { buffer.UsageGeneration(); buffer.StampUsage(); }) {
+        UsageMarkMemo& memo = vertex_usage_marks[index];
+        if (memo.Holds(binding.buffer_id.index, buffer.UsageGeneration(), offset, binding.size)) {
+            buffer.StampUsage();
+            return true;
+        }
+        buffer.MarkUsage(offset, binding.size);
+        memo.Note(binding.buffer_id.index, buffer.UsageGeneration(), offset, binding.size);
+    } else {
+        buffer.MarkUsage(offset, binding.size);
+    }
+    return false;
+}
+
+template <class P>
 void BufferCache<P>::MarkVertexStreamsUsed() {
     u32 seen = 0;
     u32 stamped = 0;
@@ -2296,20 +2313,7 @@ void BufferCache<P>::MarkVertexStreamsUsed() {
         Buffer& buffer = slot_buffers[binding.buffer_id];
         const u64 offset = buffer.Offset(binding.device_addr);
         ++seen;
-        if constexpr (requires { buffer.UsageGeneration(); buffer.StampUsage(); }) {
-            UsageMarkMemo& memo = vertex_usage_marks[index];
-            if (memo.Holds(binding.buffer_id.index, buffer.UsageGeneration(), offset,
-                           binding.size)) {
-                // Tracked in this generation already: this packet's stamp alone.
-                buffer.StampUsage();
-                ++stamped;
-                continue;
-            }
-            buffer.MarkUsage(offset, binding.size);
-            memo.Note(binding.buffer_id.index, buffer.UsageGeneration(), offset, binding.size);
-        } else {
-            buffer.MarkUsage(offset, binding.size);
-        }
+        stamped += MarkVertexStreamUsed(index, buffer, binding, offset) ? 1 : 0;
     }
     Nx2Profile::Add(Nx2Profile::Counter::StreamMarks, seen);
     Nx2Profile::Add(Nx2Profile::Counter::StreamMarksStamped, stamped);
@@ -2403,7 +2407,7 @@ void BufferCache<P>::BindHostVertexBuffers() {
             const u32 offset = buffer.Offset(binding.device_addr);
             // Still read by this draw when the binding is unchanged: unmarked, a later upload to
             // these vertices was reordered in front of this draw.
-            buffer.MarkUsage(offset, binding.size);
+            MarkVertexStreamUsed(index, buffer, binding, offset);
             if (!flags[Dirty::VertexBuffer0 + index]) {
                 flush_bindings();
                 continue;
