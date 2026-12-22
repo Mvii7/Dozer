@@ -377,6 +377,9 @@
 # game's present request. Donkey Kong Bananza: 12:16:4 (recommended: the game's own 60/30/20
 # modes keep their speed).
 #EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4
+# RELEASE_PACE=1: pace the game by its buffers' release fences instead of holding its present call
+# (multicore; not with MODE_PACE or VBLANK_GRID). Tears of the Kingdom stays at 30 fps otherwise.
+#EDEN_NX2_RELEASE_PACE=1
 # MODE_PACE: steer Bananza's 60/30/20 fps mode by holding presents (multicore, needs
 # PRESENT_INTERVAL_WORD). 0 off (default), 1 first controller, 2 v2.1 (experimental:
 # one frame over 15 ms can hold the game at 30 fps).

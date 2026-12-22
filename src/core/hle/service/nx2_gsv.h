@@ -19,6 +19,7 @@
 #include <initializer_list>
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <memory>
@@ -85,6 +86,7 @@
 #include "core/hle/service/nx2_frame_stats.h"
 #include "core/hle/service/nx2_ipc_trace.h"
 #include "common/nx2_reflex_active.h"
+#include "core/hle/service/nx2_present_queue.h"
 #include "core/hle/service/nx2_present_rate.h"
 #include "core/nx2_vp9_playing.h"
 #include "core/hle/service/nx2_vblank_hz.h"
@@ -1514,6 +1516,10 @@ public:
         if (m_vrr_present_timer) {
             system.CoreTiming().UnscheduleEvent(m_vrr_present_timer);
         }
+        if (m_releases) {
+            m_releases->Stop();
+            m_release_module->GetContainer().GetSyncpointManager().FreeSyncpoint(m_release_syncpoint);
+        }
         for (auto* event : m_events) {
             m_context.CloseEvent(event);
         }
@@ -1610,7 +1616,8 @@ private:
     u32 m_diag_handover_lines{};
 
     // 229(u64 client token, u32 slot, u32 image, ...fences): result, u64 mask of buffer slots the
-    // client may acquire next, four zero words. Nothing is shown yet; every slot is handed back
+    // client may acquire next, then the presented buffer's release fence (~syncpoint, 0, value, 0;
+    // EDEN_NX2_RELEASE_PACE) or four zero words when it is free at once. Every slot is handed back
     // at once (changes.patch's default mask is 0x7fff).
     void PresentClientBuffer(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
@@ -1646,7 +1653,12 @@ private:
             WaitForFrame(~w[22], w[24]);
         }
         const auto waited = std::chrono::steady_clock::now();
-        Composite(w[5], ~w[22], w[24], w[6], w[7], w[8]);
+        const auto release = QueueRelease(w);
+        if (!Composite(w[5], ~w[22], w[24], w[6], w[7], w[8],
+                       release ? release->on_composited : std::function<void()>{}) &&
+            release) {
+            release->on_composited(); // nothing will read the image
+        }
         if (m_heartbeat_count < 60 && waited - m_heartbeat_last >= std::chrono::seconds{1}) {
             m_heartbeat_last = waited;
             ++m_heartbeat_count;
@@ -1659,7 +1671,12 @@ private:
         }
         const auto composited = std::chrono::steady_clock::now();
         const bool pace_one = m_pace_one;
-        if (pace_one) [[unlikely]] {
+        if (release) {
+            if (release->hold.count() > 0) {
+                ++m_stats.release_holds;
+                VideoCommon::Nx2ModePace::SleepFor(release->hold, GuestSleeperOrNull());
+            }
+        } else if (pace_one) [[unlikely]] {
             if (!m_pace_one_logged) {
                 m_pace_one_logged = true;
                 LOG_INFO(Service, "nx2:vi2 dynamic FPS (EDEN_NX2_DK_DYN, EDEN_NX2_MKW_DYN): "
@@ -1686,7 +1703,10 @@ private:
         const auto paced = std::chrono::steady_clock::now();
         // Word 18 is only part of the request if its data size reaches it.
         if (const u32 recorder = (w[1] & 0x3ff) + 2 > 18 ? w[18] & 0xf : 0; recorder != 0) {
-            m_recorded_ticks[recorder - 1] = system.CoreTiming().GetClockTicks();
+            // A buffer paced by its release fence counts as shown at its deadline.
+            auto& timing = system.CoreTiming();
+            m_recorded_ticks[recorder - 1] = timing.GetClockTicksIn(
+                release ? release->deadline - timing.GetGlobalTimeNs() : std::chrono::nanoseconds{0});
         }
         if (m_vrr_present_timer) {
             PresentVrrVsync();
@@ -1803,6 +1823,10 @@ private:
                 if (m_stats.long_intervals != 0) {
                     extra += fmt::format(", {} asked for more than one vblank", m_stats.long_intervals);
                 }
+                if (m_releases) {
+                    extra += fmt::format(", {} paced by a release fence ({} held)",
+                                         m_stats.released, m_stats.release_holds);
+                }
                 LOG_INFO(Service,
                          "nx2:vi2 last 600 presents: frame {} us (max {}, {} over 100 ms), "
                          "blocked on the GPU fence {} us (max {}), composite {} us, vblank "
@@ -1815,8 +1839,72 @@ private:
         }
         constexpr u64 AvailableSlots = 0x7fff;
         TipcReplyWords(ctx, {static_cast<u32>(AvailableSlots),
-                             static_cast<u32>(AvailableSlots >> 32), 0, 0, 0, 0});
+                             static_cast<u32>(AvailableSlots >> 32),
+                             release ? ~m_release_syncpoint : 0U, 0, release ? release->value : 0U, 0});
     }
+
+    // EDEN_NX2_RELEASE_PACE=1 (off by default): pace the game by its buffers' release fences instead
+    // of holding the present call. The present returns at once; its buffer's fence is reached at the
+    // time the present would have returned (PaceToVblank's), once the renderer composited it. A game
+    // that times its frames by the present call sees how long the frame really took: Tears of the
+    // Kingdom measured 33 ms while held, and so never left 30 fps (found by Lichii).
+    struct PresentRelease {
+        u32 value;
+        std::chrono::nanoseconds deadline; // CoreTiming's clock
+        std::chrono::nanoseconds hold;     // still sleep this long in the present
+        std::function<void()> on_composited;
+    };
+
+    static bool ReleasePaceEnabled() {
+        static const bool enabled = [] {
+            const char* text = std::getenv("EDEN_NX2_RELEASE_PACE");
+            const bool on = text != nullptr && text[0] == '1';
+            if (on) {
+                LOG_INFO(Service, "nx2:vi2 presents paced by release fences (EDEN_NX2_RELEASE_PACE)");
+            }
+            return on;
+        }();
+        return enabled;
+    }
+
+    // Nothing: the present is paced (or not) in the call, as without the switch. CoreTiming's clock
+    // is the wall clock only with multicore.
+    std::optional<PresentRelease> QueueRelease(const u32* w) {
+        if (!ReleasePaceEnabled() || m_pace_one || VblankGridMode() != 0 ||
+            VideoCommon::Nx2ModePace::Enabled() || !Settings::values.use_multi_core.GetValue() ||
+            !Settings::values.use_speed_limit.GetValue() || Settings::SpeedLimit() == 0) {
+            return std::nullopt;
+        }
+        if (!m_releases) {
+            m_release_module =
+                system.ServiceManager().GetService<Nvidia::NVDRV>("nvdrv", true)->GetModule();
+            m_release_syncpoint =
+                m_release_module->GetContainer().GetSyncpointManager().AllocateSyncpoint(true);
+            m_releases = std::make_shared<Nx2PresentReleaseQueue>(
+                system.CoreTiming(), system.Host1x().GetSyncpointManager(), m_release_syncpoint);
+        }
+        const std::chrono::nanoseconds interval{
+            Nx2PresentRate::VblankNs(PresentRate(w), Settings::SpeedLimit()) * PresentInterval(w)};
+        const auto now = std::chrono::steady_clock::now();
+        // As in PaceToVblank: lost time is not made up once it exceeds an interval.
+        const auto target = now > m_next_vblank + interval ? now : (std::max)(m_next_vblank, now);
+        const auto base = now > m_next_vblank + interval ? now : m_next_vblank;
+        const auto wait = std::chrono::duration_cast<std::chrono::nanoseconds>(target - now);
+        const auto deadline = system.CoreTiming().GetGlobalTimeNs() + wait;
+        const auto value = m_releases->Queue(deadline);
+        if (!value) {
+            return std::nullopt;
+        }
+        m_next_vblank = base + interval;
+        ++m_stats.released;
+        // A game that does not wait for its fences must not run away: at most four frames ahead.
+        const auto hold = (std::max)(wait - 4 * interval, std::chrono::nanoseconds{0});
+        return PresentRelease{*value, deadline, hold, m_releases->OnComposited(*value)};
+    }
+
+    std::shared_ptr<Nx2PresentReleaseQueue> m_releases;
+    std::shared_ptr<Nvidia::Module> m_release_module; // holds the syncpoint's allocator
+    u32 m_release_syncpoint{};
 
     // The console's compositor frees a buffer only once its frame's GPU fence has passed, which
     // is what keeps a game from running ahead of the GPU. This reply always reports every buffer
@@ -1828,6 +1916,7 @@ private:
         long long frame_us{}, fence_us{}, composite_us{}, pace_us{}, max_fence_us{};
         long long max_frame_us{}, hitches{};
         u32 presents{}, ran_ahead{};
+        u32 released{}, release_holds{}; // EDEN_NX2_RELEASE_PACE
         u32 long_intervals{}; // presents that asked for more than one vblank
         u32 rate_presents{}; // EDEN_NX2_PRESENT_RATE: paced at a rate other than 60 Hz
         std::chrono::steady_clock::time_point last_present{};
@@ -2476,8 +2565,9 @@ private:
     // (syncpoint, value) to wait for (layout from changes.patch), words 6 and 7 the crop corners
     // and word 8 its flags (bit 1: the crop is set; Nx2PresentCrop). The image is a block-linear
     // surface in the console's native GOB layout at GPU address == CPU address.
-    void Composite(u32 image_id, u32 fence_id, u32 fence_value, u32 crop_origin, u32 crop_end,
-                   u32 flags) {
+    // Whether a composite was requested; on_composited then runs once the renderer has done it.
+    bool Composite(u32 image_id, u32 fence_id, u32 fence_value, u32 crop_origin, u32 crop_end,
+                   u32 flags, std::function<void()> on_composited) {
         u64 address{};
         Nx2ImageLayout layout{};
         Nx2NativeImageFormat image_format{};
@@ -2486,11 +2576,11 @@ private:
             std::scoped_lock lk{m_objects->mutex};
             const auto image = m_objects->images.find(image_id);
             if (image == m_objects->images.end()) {
-                return;
+                return false;
             }
             const auto memory = m_objects->memories.find(image->second.memory);
             if (memory == m_objects->memories.end() || memory->second.address == 0) {
-                return;
+                return false;
             }
             address = memory->second.address;
             layout = Nx2CalculateImageLayout(image->second.preference.data());
@@ -2501,7 +2591,7 @@ private:
         if (!device) {
             LOG_WARNING(Service, "nx2:vi2 present: image {} at {:#x} has no device mapping",
                         image_id, address);
-            return;
+            return false;
         }
         u32 crop_width = layout.width;
         u32 crop_height = layout.height;
@@ -2575,12 +2665,14 @@ private:
         if (fence_id < 192) {
             fences.push_back({static_cast<s32>(fence_id), fence_value});
         }
-        system.GPU().RequestComposite(std::move(layers), std::move(fences));
+        system.GPU().RequestComposite(std::move(layers), std::move(fences),
+                                      std::move(on_composited));
         CaptureFrame();
         DumpRanges();
         system.SpeedLimiter().DoSpeedLimiting(system.CoreTiming().GetGlobalTimeUs());
         system.GetPerfStats().EndSystemFrame();
         system.GetPerfStats().BeginSystemFrame();
+        return true;
     }
 
     // EDEN_NX2_FRAME_CAPTURE=<dir>: every 120th present, save what the renderer shows as
