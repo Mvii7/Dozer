@@ -1843,8 +1843,8 @@ private:
                              queued ? ~m_release_syncpoint : 0U, 0, queued ? queued->value : 0U, 0});
     }
 
-    // EDEN_NX2_RELEASE_PACE=1 (off by default): pace the game by its buffers' release fences instead
-    // of holding the present call. The present returns at once; its buffer's fence is reached at the
+    // EDEN_NX2_RELEASE_PACE=1/0 (unset: only Tears of the Kingdom): pace the game by its buffers'
+    // release fences instead of holding the present call. The present returns at once; its buffer's fence is reached at the
     // time the present would have returned (PaceToVblank's), once the renderer composited it. A game
     // that times its frames by the present call sees how long the frame really took: Tears of the
     // Kingdom measured 33 ms while held, and so never left 30 fps (found by Lichii).
@@ -1856,15 +1856,14 @@ private:
     };
 
     static bool ReleasePaceEnabled() {
-        static const bool enabled = [] {
+        static const int setting = [] {
             const char* text = std::getenv("EDEN_NX2_RELEASE_PACE");
-            const bool on = text != nullptr && text[0] == '1';
-            if (on) {
-                LOG_INFO(Service, "nx2:vi2 presents paced by release fences (EDEN_NX2_RELEASE_PACE)");
-            }
-            return on;
+            return text == nullptr || text[0] == '\0' ? -1 : text[0] == '1' ? 1 : 0;
         }();
-        return enabled;
+        if (setting >= 0) {
+            return setting != 0;
+        }
+        return Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == 0x0400F2C0115B6001ULL;
     }
 
     // Nothing: the present is paced (or not) in the call, as without the switch. CoreTiming's clock
@@ -1882,6 +1881,7 @@ private:
                 m_release_module->GetContainer().GetSyncpointManager().AllocateSyncpoint(true);
             m_releases = std::make_shared<Nx2PresentReleaseQueue>(
                 system.CoreTiming(), system.Host1x().GetSyncpointManager(), m_release_syncpoint);
+            LOG_INFO(Service, "nx2:vi2 presents paced by release fences (EDEN_NX2_RELEASE_PACE)");
         }
         const std::chrono::nanoseconds interval{
             Nx2PresentRate::VblankNs(PresentRate(w), Settings::SpeedLimit()) * PresentInterval(w)};
