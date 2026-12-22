@@ -569,7 +569,7 @@ void SwizzleBlockLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr
                 dst(gpu_memory, gpu_addr + guest_offset, subresource_size, &tmp_buffer);
 
             SwizzleTexture(dst, src, bytes_per_block, num_tiles.width, num_tiles.height,
-                           num_tiles.depth, block.height, block.depth, 1, gpu_memory.UsesNativeTiling());
+                           num_tiles.depth, block.height, block.depth, 1, UsesNativeGobs(gpu_memory, info));
         }
         // Written in place, past the buffer cache.
         gpu_memory.MarkUntracked(gpu_addr + guest_offset, subresource_size);
@@ -586,6 +586,10 @@ void SwizzleBlockLinearImage(Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr
 }
 
 } // Anonymous namespace
+
+bool UsesNativeGobs(const Tegra::MemoryManager& gpu_memory, const ImageInfo& info) {
+    return gpu_memory.UsesNativeTiling() && !info.maxwell_gobs;
+}
 
 u32 CalculateGuestSizeInBytes(const ImageInfo& info) noexcept {
     if (info.type == ImageType::Buffer) {
@@ -939,7 +943,7 @@ boost::container::small_vector<BufferImageCopy, 16> UnswizzleImage(Tegra::Memory
                 } else {
                     UnswizzleTexture(dst, input.subspan(src_offset), 1U << bpp_log2, num_tiles.width,
                                      num_tiles.height, num_tiles.depth, block.height, block.depth,
-                                     stride_alignment, gpu_memory.UsesNativeTiling());
+                                     stride_alignment, UsesNativeGobs(gpu_memory, info));
                 }
             }
             guest_layer_offset += layer_stride;
@@ -1040,7 +1044,7 @@ boost::container::small_vector<BufferImageCopy, 16> UnswizzleImageRows(
                     Tegra::Texture::UnswizzleTexture(std::span<u8>{output}.subspan(host_offset, host_bytes),
                                                      run, 1U << bpp_log2, run_tiles, tile_rows, 1,
                                                      block.height, block.depth, run_alignment,
-                                                     gpu_memory.UsesNativeTiling());
+                                                     UsesNativeGobs(gpu_memory, info));
                     const u32 x = first_tile * tile_size.width;
                     const u32 y = first_row * tile_size.height;
                     copies.push_back(BufferImageCopy{

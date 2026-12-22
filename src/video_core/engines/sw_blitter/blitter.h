@@ -9,6 +9,10 @@ namespace Tegra {
 class MemoryManager;
 }
 
+namespace VideoCore {
+class RasterizerInterface;
+}
+
 namespace Tegra::Engines::Blitter {
 
 class SoftwareBlitEngine {
@@ -16,7 +20,8 @@ public:
     explicit SoftwareBlitEngine(MemoryManager& memory_manager_);
     ~SoftwareBlitEngine();
 
-    bool Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst, Fermi2D::Config& copy_config);
+    bool Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst, Fermi2D::Config& copy_config,
+              VideoCore::RasterizerInterface& rasterizer);
 
 private:
     MemoryManager& memory_manager;

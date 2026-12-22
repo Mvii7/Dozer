@@ -392,6 +392,10 @@ public:
     /// Return true when a CPU region is modified from the GPU
     [[nodiscard]] bool IsRegionGpuModified(DAddr addr, size_t size);
 
+    /// Whether a copy into (is_write) or out of this range takes the Switch 1 GOB order, as the
+    /// image there is read (ImageInfo::maxwell_gobs)
+    [[nodiscard]] bool UsesMaxwellGobsAt(GPUVAddr gpu_addr, size_t size, bool is_write);
+
     /// EDEN_NX2_LIGHT_DRAW: whether another draw to the current render targets would do more to
     /// them than mark them modified (PrepareImage): a feedback loop barrier, an upload of
     /// CPU-modified contents, sparse binding, or a copy from an alias written after one of them.
