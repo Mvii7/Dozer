@@ -178,3 +178,22 @@ TEST_CASE("Ampere TEX with five values keeps only the coordinates in Ra", "[vide
     CHECK(copies(247, 21));
     CHECK_FALSE(copies(246, 19));
 }
+
+// Instructions Tears of the Kingdom's Switch 2 Edition was rejected for, from its log.
+TEST_CASE("Ampere: the forms Tears of the Kingdom's skipped draws needed lower", "[video_core]") {
+    const auto lowers_to = [](const Instruction& instruction, std::string_view opcode) {
+        const auto lowered = Lower(instruction);
+        return static_cast<bool>(lowered) && Contains(lowered.instructions, opcode);
+    };
+    CHECK(lowers_to({{0x00107919, 0x00000000, 0x00001300, 0x000e2200}}, "S2R"));     // thread kill
+    CHECK(lowers_to({{0x1510721a, 0x00000010, 0x00000000, 0x000fe400}}, "BFE_reg")); // SGXT.U32
+    CHECK(lowers_to({{0x002c7310, 0x00000002, 0x00201800, 0x0002e200}}, "F2F_reg")); // F32 to F64
+    // @P0 RED.MIN.S32 [UR4], R1: type S32 (1), operation MIN (1).
+    const auto reduction = Lower({{0xff00098e, 0x00000001, 0x0c90e304, 0x000fe200}});
+    REQUIRE(reduction);
+    CHECK(std::ranges::any_of(reduction.instructions, [](u64 word) {
+        return MaxwellOpcode(word) == "RED" && ((word >> 20) & 7) == 1 && ((word >> 23) & 7) == 1;
+    }));
+    // The F64 side must be an even pair.
+    CHECK_FALSE(Lower({{0x002d7310, 0x00000002, 0x00201800, 0x0002e200}}));
+}

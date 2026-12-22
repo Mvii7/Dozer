@@ -152,6 +152,38 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         operand(16);
         operand(24);
         break;
+    case 0x21a:
+        operand(16);
+        operand(24);
+        operand(32);
+        break;
+    case 0x310: // F2F: the F64 side is a pair
+        operand(16, input.Bits(75, 2) == 3 ? 2 : 1);
+        operand(32, input.Bits(84, 2) == 3 ? 2 : 1);
+        break;
+    case 0xa28: // DMUL, DADD, DFMA: every register is a pair
+    case 0x629:
+        operand(16, 2);
+        operand(24, 2);
+        break;
+    case 0x228:
+        operand(16, 2);
+        operand(24, 2);
+        operand(32, 2);
+        break;
+    case 0x229:
+    case 0xa2b:
+    case 0x62b:
+        operand(16, 2);
+        operand(24, 2);
+        operand(64, 2);
+        break;
+    case 0x22b:
+        operand(16, 2);
+        operand(24, 2);
+        operand(32, 2);
+        operand(64, 2);
+        break;
     case 0x308:
     case 0x9a8: // ATOMG: the address is a uniform register (bits 64-69), data at bit 32
     case 0x304: // F2F.F16.F32: the source is bits 32-39, bits 24-31 must be zero
