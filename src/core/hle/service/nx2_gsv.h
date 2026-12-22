@@ -24,6 +24,7 @@
 #include <optional>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "common/alignment.h"
@@ -391,6 +392,18 @@ public:
     ~INx2GpuSession() override {
         // Waits for a backing the GPU thread may be doing.
         Tegra::Nx2SetSparseBacking({});
+        m_backing_thread.request_stop();
+        m_backing_thread.join();
+        // Blocks the GPU never got go back to the pool. They stay mapped until the process ends,
+        // and its page table has a reference of its own.
+        for (const GpuOnlyRegion& backing : m_reserve) {
+            backing.pages->Close(system.Kernel());
+        }
+        for (const auto& [start, region] : m_sparse_regions) {
+            if (region.last_block) {
+                region.last_block->pages->Close(system.Kernel());
+            }
+        }
         for (auto* event : m_events) {
             if (event != nullptr) {
                 m_context.CloseEvent(event);
@@ -619,42 +632,54 @@ private:
                  w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12]);
         if (last > start && ((last + 1 - start) % Core::Memory::YUZU_PAGESIZE) == 0) {
             const u64 size = last + 1 - start;
-            std::scoped_lock lk{m_region_mutex};
             FreeReleasedRegions();
             const bool has_sparse_flag = (w[7] & SparseRegionFlag) != 0;
             const bool lazy_sparse = has_sparse_flag && LazySparseRegions();
             const bool back_whole =
                 !lazy_sparse &&
                 (has_sparse_flag || !LazyGpuOnlyRegions() || KeepsConstantsInGpuOnlyRegions());
+            std::optional<GpuOnlyRegion> last_block;
+            if (!back_whole && size % SparseBlockSize != 0) {
+                last_block = AllocateBacking(size % SparseBlockSize, false, true);
+            }
             if (lazy_sparse) {
                 // Title 1's terrain texture arrays and layer pools (170 MB-5.8 GB, mostly empty):
                 // backed whole, they ran the pool dry and the later ones got no memory at all.
                 // The region gets a device range of its own, unbacked pages read zero, and
                 // BackSparseWrite gives a block memory before the GPU writes into it.
+                std::scoped_lock lk{m_region_mutex};
                 m_sparse_regions[start] = {
                     .size = size,
                     .blocks = std::vector<u8>(Common::DivCeil(size, SparseBlockSize)),
+                    .last_block = std::move(last_block),
                 };
+                WakeRefill();
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Get().CreateSparse(start, size);
                 Tegra::Nx2SparseRegionCreated(start, size, SparseBlockSize);
                 Tegra::Nx2AddSparseSpan(start, size);
                 LOG_INFO(Service, "nx2:gpu 214 sparse region [{:#x}, {:#x}] backed as the GPU writes it",
                          start, last);
             } else if (back_whole) {
-                if (const auto address = BackGpuOnlyRegion(start, size)) {
-                    Nvidia::Devices::Nx2GpuMemoryRegistry::Get().MapAt(start, *address, size);
+                if (auto backing = AllocateBacking(size, true, false)) {
+                    const u64 address = backing->cpu_address;
+                    std::scoped_lock lk{m_region_mutex};
+                    AddBacking(start, std::move(*backing));
+                    Nvidia::Devices::Nx2GpuMemoryRegistry::Get().MapAt(start, address, size);
                     LOG_INFO(Service, "nx2:gpu 214 GPU-only region [{:#x}, {:#x}] backed at {:#x} "
                                       "({} MiB of GPU-only memory in use, peak {} MiB)",
-                             start, last, *address, m_gpu_only_bytes >> 20, m_gpu_only_peak >> 20);
+                             start, last, address, m_gpu_only_bytes >> 20, m_gpu_only_peak >> 20);
                 }
             } else {
                 // Non-sparse GPU-only regions (render targets, 200-300 MB each): back lazily per
                 // 4 MiB block on first GPU write while keeping them ordinary to the texture cache.
+                std::scoped_lock lk{m_region_mutex};
                 m_sparse_regions[start] = {
                     .size = size,
                     .blocks = std::vector<u8>(Common::DivCeil(size, SparseBlockSize)),
+                    .last_block = std::move(last_block),
                     .gpu_only = true,
                 };
+                WakeRefill();
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Get().CreateSparse(start, size);
                 Tegra::Nx2SparseRegionCreated(start, size, SparseBlockSize, true);
                 Tegra::Nx2AddSparseSpan(start, size);
@@ -679,11 +704,12 @@ private:
         const u64 last = u64{w[5]} | (u64{w[6]} << 32);
         LOG_DEBUG(Service, "nx2:gpu 215 destroy sparse region [{:#x}, {:#x}] words {:#x} {:#x} {:#x} {:#x}",
                  first, last, w[1], w[2], w[7], w[8]);
-        std::scoped_lock lk{m_region_mutex};
         FreeReleasedRegions();
         if (last > first) {
+            std::scoped_lock lk{m_region_mutex};
             if (const auto it = m_sparse_regions.find(first); it != m_sparse_regions.end()) {
                 MarkTiles(it->second, 0, it->second.size, false);
+                ReleaseLastBlock(it->second);
                 m_sparse_regions.erase(it);
                 Tegra::Nx2SparseRegionDestroyed(first);
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DestroySparse(first, last - first + 1);
@@ -704,6 +730,7 @@ private:
                     done = std::make_shared<std::atomic<bool>>(false);
                     system.GPU().RunInOrder([done] { done->store(true, std::memory_order_release); });
                 }
+                m_gpu_only_bytes -= region->second.size;
                 m_released_regions.push_back({std::move(region->second), done});
                 region = m_gpu_only_regions.erase(region);
             }
@@ -742,9 +769,9 @@ private:
         const auto data = ctx.BufferDescriptorA().empty() ? std::span<const u8>{} : ctx.ReadBufferA(0);
         const size_t count = data.size() / sizeof(SparseMapRequest);
         std::vector<u8> kinds(count);
+        FreeReleasedRegions();
         {
             std::scoped_lock lk{m_region_mutex};
-            FreeReleasedRegions();
             ++m_tile_calls;
             for (size_t i = 0; i < count; ++i) {
                 SparseMapRequest request;
@@ -859,9 +886,15 @@ private:
     }
 
     // Declared here: MSVC rejects a nested type in a member signature that appears above it.
+    struct GpuOnlyRegion {
+        u64 cpu_address;
+        u64 size;
+        std::unique_ptr<Kernel::KPageGroup> pages;
+    };
     struct SparseRegion {
         u64 size;
         std::vector<u8> blocks; ///< BlockEmpty / BlockBacked / BlockFailed / BlockWritten
+        std::optional<GpuOnlyRegion> last_block{}; ///< Memory for the last block if it's a short one
         bool warned{};          ///< Logged that the pool ran out for its blocks
         bool tiles{};           ///< The game maps its own memory here (216)
         bool gpu_only{};        ///< A GPU-only region (no sparse flag), backed lazily as well
@@ -918,6 +951,7 @@ private:
                 done = std::make_shared<std::atomic<bool>>(false);
             }
             released += backing->second.size;
+            m_gpu_only_bytes -= backing->second.size;
             m_released_regions.push_back({std::move(backing->second), done});
             m_gpu_only_regions.erase(backing);
         }
@@ -925,6 +959,7 @@ private:
             // Behind the tile unmaps above, on the same GPU queue.
             system.GPU().RunInOrder([done] { done->store(true, std::memory_order_release); });
         }
+        ReleaseLastBlock(region);
         m_sparse_released_bytes += released;
         LOG_INFO(Service, "nx2:gpu sparse region at {:#x}: the game maps its tiles, {} MiB of blocks "
                           "released",
@@ -951,29 +986,46 @@ private:
         }
     }
 
-    // Returns the pages of destroyed regions the GPU thread is done with to the kernel.
+    // The short last block's memory, when nothing was written there. The GPU never saw it.
+    void ReleaseLastBlock(SparseRegion& region) {
+        if (region.last_block) {
+            m_released_regions.push_back(
+                {std::move(*region.last_block), std::make_shared<std::atomic<bool>>(true)});
+            region.last_block.reset();
+        }
+    }
+
+    // Returns the pages of destroyed regions the GPU thread is done with to the kernel. Not with
+    // m_region_mutex held: the kernel's locks can put this guest thread to sleep, and its core may
+    // then run one that waits for the GPU thread, which may be waiting for that mutex.
     void FreeReleasedRegions() {
+        std::vector<GpuOnlyRegion> regions;
+        {
+            std::scoped_lock lk{m_region_mutex};
+            std::erase_if(m_released_regions, [&](ReleasedRegion& released) {
+                if (!released.done->load(std::memory_order_acquire)) {
+                    return false;
+                }
+                regions.push_back(std::move(released.region));
+                return true;
+            });
+        }
         auto* const process = system.ApplicationProcess();
-        std::erase_if(m_released_regions, [&](ReleasedRegion& released) {
-            if (!released.done->load(std::memory_order_acquire)) {
-                return false;
-            }
-            auto& region = released.region;
+        for (const GpuOnlyRegion& region : regions) {
             if (process != nullptr &&
                 R_FAILED(process->GetPageTable().UnmapPageGroup(
                     region.cpu_address, *region.pages, Kernel::KMemoryState::IoMemory))) {
                 LOG_ERROR(Service, "nx2:gpu could not unmap GPU-only backing {:#x}+{:#x}",
                           region.cpu_address, region.size);
-                return true; // still mapped: keep its pages
+                continue; // still mapped: keep its pages
             }
             region.pages->Close(system.Kernel());
-            m_gpu_only_bytes -= region.size;
-            return true;
-        });
+        }
     }
 
-    std::optional<u64> BackGpuOnlyRegion(u64 gpu_address, u64 size, bool log_failure = true,
-                                         bool clear = false) {
+    // Memory for a GPU-only region or a block of one, mapped in the process's alias code region.
+    // Takes the kernel's locks: call it without m_region_mutex (see FreeReleasedRegions).
+    std::optional<GpuOnlyRegion> AllocateBacking(u64 size, bool log_failure, bool clear) {
         using Core::Memory::YUZU_PAGESIZE;
         auto& kernel_core = system.Kernel();
         auto* const process = system.ApplicationProcess();
@@ -1008,8 +1060,9 @@ private:
         constexpr u64 Alignment = 0x200000; // 2 MiB
         // From where the last backing went (sparse regions back hundreds of blocks), then wrapping.
         const u64 slots = region_size / Alignment;
+        const u64 hint = m_alias_hint;
         for (u64 i = 0; i < slots; ++i) {
-            const u64 offset = ((m_alias_hint + i) % slots) * Alignment;
+            const u64 offset = ((hint + i) % slots) * Alignment;
             if (offset + size > region_size) {
                 continue;
             }
@@ -1017,16 +1070,79 @@ private:
             if (R_SUCCEEDED(page_table.MapPageGroup(address, *pg, Kernel::KMemoryState::IoMemory,
                                                     Kernel::KMemoryPermission::UserReadWrite))) {
                 m_alias_hint = (offset + Common::AlignUp(size, Alignment)) / Alignment;
-                m_gpu_only_regions[gpu_address] = {GetInteger(address), size, std::move(pg)};
-                m_gpu_only_bytes += size;
-                m_gpu_only_peak = (std::max)(m_gpu_only_peak, m_gpu_only_bytes);
-                return GetInteger(address);
+                return GpuOnlyRegion{GetInteger(address), size, std::move(pg)};
             }
         }
         LOG_ERROR(Service, "nx2:gpu 214 no room for {:#x} bytes in the alias code region "
                            "[{:#x}, +{:#x})", size, region_start, region_size);
         pg->Close(kernel_core);
         return std::nullopt;
+    }
+
+    void AddBacking(u64 gpu_address, GpuOnlyRegion backing) {
+        m_gpu_only_bytes += backing.size;
+        m_gpu_only_peak = (std::max)(m_gpu_only_peak, m_gpu_only_bytes);
+        m_gpu_only_regions[gpu_address] = std::move(backing);
+    }
+
+    // Memory for a block the GPU is about to write. The GPU thread must not wait for the kernel's
+    // locks: their owner can be a guest thread whose core is blocked until the GPU thread serves
+    // a read. So it takes memory prepared earlier, and allocates only when that ran out.
+    std::optional<GpuOnlyRegion> TakeBacking(SparseRegion& region, u64 size) {
+        if (size != SparseBlockSize) {
+            if (region.last_block) {
+                return std::exchange(region.last_block, std::nullopt);
+            }
+        } else {
+            WakeRefill(); // also when empty: an earlier refill may have found the pool dry
+            if (!m_reserve.empty()) {
+                std::optional<GpuOnlyRegion> backing{std::move(m_reserve.back())};
+                m_reserve.pop_back();
+                return backing;
+            }
+        }
+        return AllocateBacking(size, false, true);
+    }
+
+    void WakeRefill() {
+        m_refill = true;
+        m_refill_wake.notify_one();
+    }
+
+    // Whether live regions still have more unwritten blocks than the reserve holds.
+    bool ReserveIsShort() const {
+        size_t wanted = 0;
+        for (const auto& [start, region] : m_sparse_regions) {
+            if (region.tiles) {
+                continue;
+            }
+            wanted += static_cast<size_t>(
+                std::count(region.blocks.begin(), region.blocks.end(), BlockEmpty));
+            if (region.last_block) {
+                --wanted; // still empty, and has its memory
+            }
+            if (wanted >= MaxReserve) {
+                break;
+            }
+        }
+        return m_reserve.size() < (std::min)(wanted, MaxReserve);
+    }
+
+    void RefillReserve(std::stop_token stop) {
+        while (!stop.stop_requested()) {
+            {
+                std::scoped_lock lk{m_region_mutex};
+                if (!ReserveIsShort()) {
+                    return;
+                }
+            }
+            auto backing = AllocateBacking(SparseBlockSize, false, true);
+            if (!backing) {
+                return;
+            }
+            std::scoped_lock lk{m_region_mutex};
+            m_reserve.push_back(std::move(*backing));
+        }
     }
 
     // Runs before a GPU-side write that may land in a sparse region (Tegra::Nx2BackSparseWrite,
@@ -1065,8 +1181,8 @@ private:
                 }
                 const u64 block_address = start + block * SparseBlockSize;
                 const u64 block_size = (std::min)(SparseBlockSize, region.size - block * SparseBlockSize);
-                const auto address = BackGpuOnlyRegion(block_address, block_size, false, true);
-                if (!address) {
+                auto backing = TakeBacking(region, block_size);
+                if (!backing) {
                     region.blocks[block] = BlockFailed; // out of memory: not again for every write
                     Tegra::Nx2SparseMarkSettled(start, block);
                     if (!region.warned) {
@@ -1077,8 +1193,10 @@ private:
                     }
                     continue;
                 }
+                const u64 address = backing->cpu_address;
+                AddBacking(block_address, std::move(*backing));
                 region.blocks[block] = BlockBacked;
-                Nvidia::Devices::Nx2GpuMemoryRegistry::Get().BackSparse(block_address, *address,
+                Nvidia::Devices::Nx2GpuMemoryRegistry::Get().BackSparse(block_address, address,
                                                                         block_size);
                 Tegra::Nx2SparseBlockWritten(start, block);
                 Tegra::Nx2SparseMarkSettled(start, block);
@@ -1129,6 +1247,7 @@ private:
 
     static constexpr u32 SparseRegionFlag = 0x200; ///< Word 7 of 214 (0x60c arrays, 0xa0c pools)
     static constexpr u64 SparseBlockSize = 4ULL << 20;
+    static constexpr size_t MaxReserve = 64; ///< 256 MiB of blocks
     static constexpr u8 BlockEmpty = 0;
     static constexpr u8 BlockBacked = 1;
     static constexpr u8 BlockFailed = 2;
@@ -1145,21 +1264,20 @@ private:
     std::chrono::steady_clock::time_point m_tile_log_time{};
     u64 m_gpu_only_bytes{};      ///< Backing of GPU-only regions and sparse blocks right now
     u64 m_gpu_only_peak{};
-    u64 m_alias_hint{}; ///< 2 MiB slot after the last backing in the alias code region
-    /// Regions are created and destroyed on the service thread and backed on the GPU thread.
+    std::atomic<u64> m_alias_hint{}; ///< 2 MiB slot after the last backing in the alias code region
+    /// Regions are created and destroyed on the service thread and backed on the GPU thread. The
+    /// service thread takes no kernel lock with it held (see FreeReleasedRegions).
     std::recursive_mutex m_region_mutex;
 
-    struct GpuOnlyRegion {
-        u64 cpu_address;
-        u64 size;
-        std::unique_ptr<Kernel::KPageGroup> pages;
-    };
     struct ReleasedRegion {
         GpuOnlyRegion region;
         std::shared_ptr<std::atomic<bool>> done; ///< Set by the GPU thread past the region's last use
     };
     std::map<u64, GpuOnlyRegion> m_gpu_only_regions; ///< By GPU address
     std::vector<ReleasedRegion> m_released_regions;
+    std::vector<GpuOnlyRegion> m_reserve; ///< Cleared blocks for the GPU thread to take
+    bool m_refill{};                      ///< The reserve may be short
+    std::condition_variable_any m_refill_wake;
 
     struct GpuMemory {
         u64 address;
@@ -1173,7 +1291,7 @@ private:
     u32 m_next_device{1};
 
     // Every 30 s: the backing of sparse blocks and GPU-only regions is marked cold while the host
-    // is short of RAM. Last member: stops before the regions are destroyed.
+    // is short of RAM.
     void HintColdBacking() {
         if (!Common::IsHostLowOnMemory()) {
             return;
@@ -1200,18 +1318,27 @@ private:
             buffer.HintCold(range.physical_offset, range.size, range.virtual_address);
         }
     }
-    std::jthread m_cold_hint_thread{[this](std::stop_token stop) {
-        Common::SetCurrentThreadName("nx2:ColdHint");
-        Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
-        std::mutex mutex;
-        std::condition_variable_any wake;
+    // Refills the reserve and marks cold backing. Last member: stops before the regions are destroyed.
+    std::jthread m_backing_thread{[this](std::stop_token stop) {
+        Common::SetCurrentThreadName("nx2:Backing");
+        system.RegisterHostThread();
+        constexpr std::chrono::seconds HintPeriod{30};
+        auto next_hint = std::chrono::steady_clock::now() + HintPeriod;
         while (!stop.stop_requested()) {
+            bool refill = false;
             {
-                std::unique_lock lock{mutex};
-                wake.wait_for(lock, stop, std::chrono::seconds{30}, [] { return false; });
+                std::unique_lock lock{m_region_mutex};
+                refill = m_refill_wake.wait_until(lock, stop, next_hint, [this] { return m_refill; });
+                m_refill = false;
             }
-            if (!stop.stop_requested()) {
+            if (refill) {
+                RefillReserve(stop);
+            }
+            if (!stop.stop_requested() && std::chrono::steady_clock::now() >= next_hint) {
+                Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
                 HintColdBacking();
+                Common::SetCurrentThreadPriority(Common::ThreadPriority::Normal);
+                next_hint = std::chrono::steady_clock::now() + HintPeriod;
             }
         }
     }};
