@@ -90,6 +90,9 @@ and `=0` brings back the 2.0.0 code path.
   Longer GPU-written command lists no longer make the front wait there.
   `EDEN_NX2_UBO_KEEP` works there now (it never kept a uniform buffer before), and a draw no longer
   reads the recording thread's position to note its render targets and texture pools.
+- `EDEN_NX2_TRANSCODE_REUSE=1` (off by default): ASTC textures recompressed on the GPU share a few
+  larger temporary images instead of needing one of their exact size, which each new size had to
+  make on the GPU thread while a course streamed in.
 - Switch 2 movies: the next frame is converted before the game gives an image back. Mario Kart World
   could miss it by a fraction of a millisecond, and its race intro then stuttered.
 - An indirect draw record with an impossible instance count is read again, and not drawn if it stays

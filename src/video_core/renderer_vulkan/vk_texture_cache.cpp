@@ -20,6 +20,7 @@
 #include "common/bit_util.h"
 #include "common/div_ceil.h"
 #include "common/literals.h"
+#include "common/nx2_slow_frame.h"
 #include "common/settings.h"
 
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
@@ -2321,8 +2322,10 @@ void TextureCacheRuntime::TickFrame() {
         return scheduler.IsFree(snapshot.tick) && ++snapshot.unused_frames > 60;
     });
     static constexpr u32 MAX_UNUSED_TRANSCODE_FRAMES = 300;
+    static constexpr u32 MAX_UNUSED_SHARED_FRAMES = 3600;
     std::erase_if(transcode_scratch, [this](TranscodeScratch& scratch) {
-        return ++scratch.unused_frames > MAX_UNUSED_TRANSCODE_FRAMES &&
+        return ++scratch.unused_frames > (scratch.shared ? MAX_UNUSED_SHARED_FRAMES
+                                                         : MAX_UNUSED_TRANSCODE_FRAMES) &&
                scheduler.IsFree(scratch.tick);
     });
     static constexpr u32 MAX_UNUSED_SCRATCH_FRAMES = 60;
@@ -3970,15 +3973,50 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     // and a view per level for each one, most of the GPU thread's upload time. One image per
     // shape is reused instead. Sub-allocated, not dedicated; VMA still gives large ones their
     // own block.
-    auto scratch_it = std::ranges::find_if(transcode_scratch, [&](const TranscodeScratch& s) {
-        return s.width == width && s.height == height && s.levels == levels && s.layers == layers;
-    });
+    // EDEN_NX2_TRANSCODE_REUSE=1: exact shapes seldom match while a course streams in, so the
+    // image is made a size class larger and the smallest one that fits is used.
+    static const bool reuse_larger = [] {
+        const char* value = std::getenv("EDEN_NX2_TRANSCODE_REUSE");
+        return value != nullptr && value[0] == '1';
+    }();
+    constexpr u64 MaxSharedTexels = u64{8} << 20;
+    const auto size_class = [](u32 size) {
+        return size <= 512 ? std::bit_ceil((std::max)(size, 4U)) : Common::AlignUp(size, 512U);
+    };
+    const u32 class_width = size_class(width);
+    const u32 class_height = size_class(height);
+    const bool shared = reuse_larger && u64{class_width} * class_height * layers <= MaxSharedTexels;
+    auto scratch_it = transcode_scratch.end();
+    if (shared) {
+        const auto texels = [](const TranscodeScratch& s) {
+            return u64{s.width} * s.height * s.layers;
+        };
+        for (auto it = transcode_scratch.begin(); it != transcode_scratch.end(); ++it) {
+            if (it->shared && it->width >= width && it->height >= height && it->levels >= levels &&
+                it->layers >= layers &&
+                (scratch_it == transcode_scratch.end() || texels(*it) < texels(*scratch_it))) {
+                scratch_it = it;
+            }
+        }
+    } else {
+        scratch_it = std::ranges::find_if(transcode_scratch, [&](const TranscodeScratch& s) {
+            return !s.shared && s.width == width && s.height == height && s.levels == levels &&
+                   s.layers == layers;
+        });
+    }
     const bool reused = scratch_it != transcode_scratch.end();
     if (!reused) {
+        Common::Nx2SlowFrame::Timer timer{Common::Nx2SlowFrame::Counter::DecodeImageNs};
+        Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::DecodeImages, 1);
+        const u32 image_width = shared ? class_width : width;
+        const u32 image_height = shared ? class_height : height;
+        const u32 image_levels =
+            shared ? static_cast<u32>(std::bit_width((std::max)(class_width, class_height)))
+                   : levels;
         TranscodeScratch created{
-            .width = width,
-            .height = height,
-            .levels = levels,
+            .width = image_width,
+            .height = image_height,
+            .levels = image_levels,
             .layers = layers,
             .image = memory_allocator.CreateImage(VkImageCreateInfo{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
@@ -3986,8 +4024,8 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
                 .flags = 0,
                 .imageType = VK_IMAGE_TYPE_2D,
                 .format = DecodeFormat,
-                .extent = {width, height, 1},
-                .mipLevels = levels,
+                .extent = {image_width, image_height, 1},
+                .mipLevels = image_levels,
                 .arrayLayers = layers,
                 .samples = VK_SAMPLE_COUNT_1_BIT,
                 .tiling = VK_IMAGE_TILING_OPTIMAL,
@@ -3998,12 +4036,34 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
                 .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED,
             }),
             .views = {},
+            .output = {},
             .tick = 0,
             .unused_frames = 0,
+            .shared = shared,
         };
-        for (u32 level = 0; level < levels; ++level) {
+        for (u32 level = 0; level < image_levels; ++level) {
             created.views.push_back(
                 MakeStorageView(device.GetLogical(), level, *created.image, DecodeFormat));
+        }
+        if (shared) {
+            u64 output_size = 0;
+            for (u32 level = 0; level < image_levels; ++level) {
+                output_size += u64{Common::DivCeil((std::max)(image_width >> level, 1U), 4U)} *
+                               Common::DivCeil((std::max)(image_height >> level, 1U), 4U) * layers *
+                               16;
+            }
+            created.output = memory_allocator.CreateBuffer(
+                VkBufferCreateInfo{
+                    .sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                    .pNext = nullptr,
+                    .flags = 0,
+                    .size = output_size,
+                    .usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
+                    .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                    .queueFamilyIndexCount = 0,
+                    .pQueueFamilyIndices = nullptr,
+                },
+                MemoryUsage::DeviceLocal);
         }
         transcode_scratch.push_back(std::move(created));
         scratch_it = std::prev(transcode_scratch.end());
@@ -4018,6 +4078,7 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
             .initialized = reused,
             .level_view = [&scratch](s32 level) { return *scratch.views[level]; },
             .wait = false,
+            .larger = shared,
         },
         map, swizzles);
 
@@ -4049,11 +4110,18 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
         });
         total += size;
     }
-    const auto output = staging_buffer_pool.Request(total, MemoryUsage::DeviceLocal);
+    VkBuffer output = *scratch.output;
+    VkDeviceSize output_offset = 0;
+    if (!shared) {
+        const auto staging = staging_buffer_pool.Request(total, MemoryUsage::DeviceLocal);
+        output = staging.buffer;
+        output_offset = staging.offset;
+    }
+    // A shared buffer's last copy is also behind the decode's first barrier.
     for (u32 level = 0; level < levels; ++level) {
         bc_encoder_pass->Encode(*scratch.views[level], copies[level].image_extent.width,
-                                copies[level].image_extent.height, layers, bc3, output.buffer,
-                                output.offset, total, copies[level].buffer_offset);
+                                copies[level].image_extent.height, layers, bc3, output,
+                                output_offset, total, copies[level].buffer_offset);
     }
     scheduler.Record([](vk::CommandBuffer cmdbuf) {
         const VkMemoryBarrier barrier{
@@ -4065,7 +4133,7 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
         cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
                                0, barrier);
     });
-    image.UploadMemory(output.buffer, output.offset, copies);
+    image.UploadMemory(output, output_offset, copies);
     scratch.tick = scheduler.CurrentTick();
     scratch.unused_frames = 0;
 }

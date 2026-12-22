@@ -175,6 +175,7 @@ public:
         /// layer_view(host level, layer).
         std::span<const u32> layers{};
         std::function<VkImageView(s32 host_level, u32 layer)> layer_view{};
+        bool larger{}; ///< The image is larger than the texture: write its levels' texels only.
     };
 
     /// Decodes `info`'s ASTC data in `map` into `target`. `skip` leading levels are absent on the

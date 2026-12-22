@@ -77,6 +77,10 @@ enum class Counter : size_t {
     ProtectCloseNs,
     ProtectOpen,    ///< Ones that give it back (mostly the game's first write to such a page)
     ProtectOpenNs,
+    DecodeImages, ///< Temporary images made to transcode ASTC textures
+    DecodeImageNs,
+    StagingMade, ///< Buffers made because the staging pool had none free
+    StagingMadeNs,
     Count,
 };
 
