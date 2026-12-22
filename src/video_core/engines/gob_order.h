@@ -21,14 +21,14 @@ namespace Tegra::Engines {
 /// may flush it, which changes what the texture cache knows.
 inline bool UsesNativeGobsAt(MemoryManager& memory_manager,
                              VideoCore::RasterizerInterface& rasterizer, GPUVAddr address,
-                             size_t size, std::string_view copy) {
+                             size_t size, bool is_write, std::string_view copy) {
     if (!memory_manager.UsesNativeTiling()) {
         return false;
     }
     if (!Nx2HonorsGobHint()) {
         return true;
     }
-    const bool native = !rasterizer.AccessAccelerateDMA().UsesMaxwellGobs(address, size);
+    const bool native = !rasterizer.AccessAccelerateDMA().UsesMaxwellGobs(address, size, is_write);
     // The first Switch 1 order copies, and the first large copies of a movie in either order.
     static std::atomic<u32> logged_maxwell{};
     static std::atomic<u32> logged_movie{};

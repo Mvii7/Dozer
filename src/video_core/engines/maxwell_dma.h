@@ -91,8 +91,9 @@ public:
     virtual bool BufferToImage(const DMA::ImageCopy& copy_info, const DMA::BufferOperand& src,
                                const DMA::ImageOperand& dst) = 0;
 
-    /// Whether the texture cache reads the image in this range in the Switch 1 GOB order.
-    virtual bool UsesMaxwellGobs(GPUVAddr, size_t) {
+    /// Whether a copy into (is_write) or out of this range takes the Switch 1 GOB order, as the
+    /// texture cache reads the image there.
+    virtual bool UsesMaxwellGobs(GPUVAddr, size_t, bool /*is_write*/) {
         return false;
     }
 };

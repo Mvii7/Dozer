@@ -9,7 +9,6 @@
 #include <deque>
 #include <memory>
 #include <mutex>
-#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -458,7 +457,7 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
     const auto dst_bytes_per_pixel = BytesPerBlock(PixelFormatFromRenderTargetFormat(dst.format));
     // Switch 2 titles use a different GOB order; EDEN_NX2_BLIT_NATIVE_TILING=0 restores the old one.
     const auto use_native_tiling = [&](const Fermi2D::Surface& surface, u32 bytes_per_pixel,
-                                       std::string_view copy) {
+                                       bool is_write) {
         static const bool enabled = [] {
             const char* value = std::getenv("EDEN_NX2_BLIT_NATIVE_TILING");
             return value == nullptr || value[0] != '0';
@@ -469,10 +468,11 @@ bool SoftwareBlitEngine::Blit(Fermi2D::Surface& src, Fermi2D::Surface& dst,
         const size_t size =
             CalculateSize(true, bytes_per_pixel, surface.width, surface.height, surface.depth,
                           surface.block_height, surface.block_depth);
-        return UsesNativeGobsAt(memory_manager, rasterizer, surface.Address(), size, copy);
+        return UsesNativeGobsAt(memory_manager, rasterizer, surface.Address(), size, is_write,
+                                is_write ? "2D blit write" : "2D blit read");
     };
-    const bool src_native = use_native_tiling(src, src_bytes_per_pixel, "2D blit read");
-    const bool dst_native = use_native_tiling(dst, dst_bytes_per_pixel, "2D blit write");
+    const bool src_native = use_native_tiling(src, src_bytes_per_pixel, false);
+    const bool dst_native = use_native_tiling(dst, dst_bytes_per_pixel, true);
 
     const SurfaceWindow src_window =
         GetSurfaceWindow(src, src_bytes_per_pixel, config.src_y0, config.src_y1);

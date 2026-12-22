@@ -248,7 +248,8 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
     const size_t dst_size = dst_operand.pitch * regs.line_count;
 
     const bool src_native =
-        UsesNativeGobsAt(memory_manager, *rasterizer, src_operand.address, src_size, "DMA read");
+        UsesNativeGobsAt(memory_manager, *rasterizer, src_operand.address, src_size,
+                         false, "DMA read");
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, src_operand.address, src_size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
@@ -314,7 +315,8 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     GPUVAddr src_addr = regs.offset_in;
     GPUVAddr dst_addr = regs.offset_out;
     const bool dst_native =
-        UsesNativeGobsAt(memory_manager, *rasterizer, dst_addr, dst_size, "DMA write");
+        UsesNativeGobsAt(memory_manager, *rasterizer, dst_addr, dst_size,
+                         true, "DMA write");
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, src_addr, src_size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::UnsafeReadCachedWrite>
@@ -370,9 +372,11 @@ void MaxwellDMA::CopyBlockLinearToBlockLinear() {
     intermediate_buffer.resize_destructive(mid_buffer_size);
 
     const bool src_native =
-        UsesNativeGobsAt(memory_manager, *rasterizer, regs.offset_in, src_size, "DMA read");
+        UsesNativeGobsAt(memory_manager, *rasterizer, regs.offset_in, src_size,
+                         false, "DMA read");
     const bool dst_native =
-        UsesNativeGobsAt(memory_manager, *rasterizer, regs.offset_out, dst_size, "DMA write");
+        UsesNativeGobsAt(memory_manager, *rasterizer, regs.offset_out, dst_size,
+                         true, "DMA write");
     Tegra::Memory::GpuGuestMemory<u8, Tegra::Memory::GuestMemoryFlags::SafeRead> tmp_read_buffer(
         memory_manager, regs.offset_in, src_size, &read_buffer);
     Tegra::Memory::GpuGuestMemoryScoped<u8, Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>

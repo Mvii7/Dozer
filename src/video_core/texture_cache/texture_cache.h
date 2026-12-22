@@ -2031,7 +2031,7 @@ bool TextureCache<P>::IsRegionGpuModified(DAddr addr, size_t size) {
 }
 
 template <class P>
-bool TextureCache<P>::UsesMaxwellGobsAt(GPUVAddr gpu_addr, size_t size) {
+bool TextureCache<P>::UsesMaxwellGobsAt(GPUVAddr gpu_addr, size_t size, bool is_write) {
     if (!Tegra::Nx2HonorsGobHint() || !gpu_memory->UsesNativeTiling()) {
         return false;
     }
@@ -2056,7 +2056,9 @@ bool TextureCache<P>::UsesMaxwellGobsAt(GPUVAddr gpu_addr, size_t size) {
         }
     });
     if (hinted[1]) {
-        return !gpu_output[1];
+        // What the GPU drew there before matters to a read; a write replaces it. Tears of the
+        // Kingdom's movie network reuses the frame's memory for its own output.
+        return is_write || !gpu_output[1];
     }
     return hinted[0] && !gpu_output[0] && !gpu_output[1];
 }
