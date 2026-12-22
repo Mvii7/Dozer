@@ -569,6 +569,10 @@
 # guest memory. "Rejected program ..., its pages" lines then name who wrote the pages of a shader
 # that could not be translated (one whose code reads as zeros, say) and how long before.
 #EDEN_NX2_PAGE_TRAIL=1
+# ARG_CHECK=1 (diagnostic): logs dispatch sizes and draw arguments the front read before the work
+# queued ahead of them had written them ("nx2 arg check" lines), and each of the first dispatches
+# skipped while their pipelines compile. Nothing waits for it.
+#EDEN_NX2_ARG_CHECK=1
 # COPYBACK_WAIT=0: a read trap that finds GPU writes not in guest memory yet always sync flushes
 # (the CPU waits for the GPU thread to reach it and for a new download). Unset (on): when all of
 # them are in copies back already committed at a fence, it waits for those to land instead
