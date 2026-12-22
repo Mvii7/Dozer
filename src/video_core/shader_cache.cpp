@@ -98,44 +98,12 @@ u64 ShaderCache::MeshStateHash() const {
     return Common::CityHash64(reinterpret_cast<const char*>(state.data()), sizeof(state)) | 1;
 }
 
-static std::vector<u8> ReadRejectedWindow(Tegra::MemoryManager& gpu_memory, GPUVAddr addr) {
-    size_t length = 0x2000;
-    while (length > 0x80 && !gpu_memory.IsFullyMappedRange(addr, length)) {
-        length /= 2;
-    }
-    std::vector<u8> bytes(length);
-    gpu_memory.ReadBlockUnsafe(addr, bytes.data(), length);
-    return bytes;
-}
-
-void ShaderCache::CheckRejectedLater() {
-    using namespace std::chrono_literals;
-    constexpr std::array<std::chrono::milliseconds, 3> Delays{100ms, 1000ms, 10000ms};
-    const auto now = std::chrono::steady_clock::now();
-    std::erase_if(rejected_watches, [&](RejectedWatch& watch) {
-        if (now - watch.made < Delays[watch.checks]) {
-            return false;
-        }
-        ++watch.checks;
-        const std::vector<u8> bytes = ReadRejectedWindow(*gpu_memory, watch.gpu_addr);
-        const bool changed = bytes != watch.bytes;
-        LOG_INFO(HW_GPU, "Rejected program {:#x}, {} ms later: its bytes {}{}", watch.gpu_addr,
-                 std::chrono::duration_cast<std::chrono::milliseconds>(now - watch.made).count(),
-                 changed ? "changed, its pages:" : "are the same",
-                 changed ? gpu_memory->DescribePages(watch.gpu_addr, 0x2000) : std::string{});
-        return changed || watch.checks == Delays.size();
-    });
-}
-
 bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
     auto& dirty{maxwell3d->dirty.flags};
     if (!dirty[VideoCommon::Dirty::Shaders]) {
         return last_shaders_valid;
     }
     dirty[VideoCommon::Dirty::Shaders] = false;
-    if (!rejected_watches.empty()) [[unlikely]] {
-        CheckRejectedLater();
-    }
 
     const GPUVAddr base_addr{maxwell3d->regs.program_region.Address()};
     const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
@@ -196,16 +164,6 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
                     std::memcpy(config.data(), &shader_config, sizeof(config));
                     LOG_ERROR(HW_GPU, "Rejected program {:#x} is bound to stage {}: header {:08x}, slot {:08x}",
                               shader_addr, index, fmt::join(header, " "), fmt::join(config, " "));
-                    if (described.size() <= 16) {
-                        LOG_ERROR(HW_GPU, "Rejected program {:#x}, its pages:{}", shader_addr,
-                                  gpu_memory->DescribePages(shader_addr, 0x2000));
-                        rejected_watches.push_back({
-                            .gpu_addr = shader_addr,
-                            .bytes = ReadRejectedWindow(*gpu_memory, shader_addr),
-                            .made = std::chrono::steady_clock::now(),
-                            .checks = 0,
-                        });
-                    }
                 }
                 throw;
             }
@@ -297,6 +255,16 @@ static bool RejectRecheckEnabled() {
         return !value || std::string_view{value} != "0";
     }();
     return enabled;
+}
+
+static std::vector<u8> ReadRejectedWindow(Tegra::MemoryManager& gpu_memory, GPUVAddr addr) {
+    size_t length = 0x2000;
+    while (length > 0x80 && !gpu_memory.IsFullyMappedRange(addr, length)) {
+        length /= 2;
+    }
+    std::vector<u8> bytes(length);
+    gpu_memory.ReadBlockUnsafe(addr, bytes.data(), length);
+    return bytes;
 }
 
 bool ShaderCache::RecheckRejection(VAddr addr) {

@@ -25,7 +25,6 @@
 #include "video_core/gpu_split.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2.h"
-#include "video_core/nx2_arg_check.h"
 #include "video_core/nx2_mode_diag.h"
 #include "video_core/nx2_sync_diag.h"
 #include "video_core/engines/fermi_2d.h"
@@ -359,9 +358,6 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
             [&](u64 address, NativeQmdScheduler::Descriptor& descriptor) {
                 if (!memory_manager.IsFullyMappedRange(address, sizeof(descriptor))) return false;
                 memory_manager.ReadBlockUnsafe(address, descriptor.data(), sizeof(descriptor));
-                if (VideoCommon::Nx2ArgCheck::Enabled()) [[unlikely]] {
-                    VideoCommon::Nx2ArgCheck::CheckDescriptor(memory_manager, address, descriptor);
-                }
                 // A grid the GPU wrote into the descriptor (indirect) is still only in host GPU
                 // memory: guest memory holds stale words. Bring the GPU's copy back and reread.
                 if (u64{descriptor[12]} * (descriptor[13] & 0xffff) * (descriptor[14] & 0xffff) >
@@ -646,9 +642,6 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
             LOG_WARNING(HW_GPU, "Native dispatch with grid {}x{}x{} dropped (program {:#x})",
                         qmd[12], qmd[13] & 0xffff, qmd[14] & 0xffff,
                         (u64{qmd[49] & 0x1ffff} << 32) | qmd[48]);
-            if (VideoCommon::Nx2ArgCheck::Enabled()) {
-                VideoCommon::Nx2ArgCheck::ComputeBlocks::Get().ReportGrid(qmd[12]);
-            }
         }
         return true;
     }

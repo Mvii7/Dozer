@@ -173,17 +173,6 @@ private:
     /// Drops a rejection whose program bytes changed since it was made (see the .cpp).
     bool RecheckRejection(VAddr addr);
 
-    /// Logs, a while after a graphics program was rejected, whether its bytes changed since.
-    void CheckRejectedLater();
-
-    struct RejectedWatch {
-        GPUVAddr gpu_addr{};
-        std::vector<u8> bytes;
-        std::chrono::steady_clock::time_point made;
-        u32 checks{};
-    };
-    std::vector<RejectedWatch> rejected_watches;
-
     mutable std::mutex lookup_mutex;
     std::mutex invalidation_mutex;
 

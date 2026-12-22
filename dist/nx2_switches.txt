@@ -23,8 +23,7 @@
 #EDEN_NX2_SPLIT_SKIP=1
 #EDEN_NX2_AUTO_STUB=1
 # ORDERED_READS: a guest CPU read flushes only after the GPU work queued before it. On for Yoshi
-# and the Mysterious Book only; =1 on for every title, =0 off. With software read traps, a read
-# of an unarmed page still waits while GPU work queued before it has not run.
+# and the Mysterious Book only; =1 on for every title, =0 off.
 #EDEN_NX2_ORDERED_READS=0
 # SYNC_MOVIE_SUBMITS (on; =0 off): while a video plays, Yoshi and the Mysterious Book's GPU
 # submissions run synchronously (Eglantine #976).
@@ -561,23 +560,11 @@
 # or the page holds an image or a query; the summary lines count each kind. =1: those reads are
 # flushed as trapped ones; =2: none is, they read what memory holds as without the check (it shows
 # what reads were stale when something looks wrong); =3: only those that may find older data are.
-# With software read traps (reactive flushing) every read they let through is looked at, without a
-# lock unless a buffer or an image there may hold newer data (queries alone are not looked for);
-# =1 is then as =3.
 #EDEN_NX2_TRAP_CHECK=1
 # SHARED_PAGE_TRACK=0: a write to part of a page stops watching the whole page for CPU writes, even
 # with GPU-written bytes left in it. On (unset): the page stays watched, so a later CPU write to
 # those bytes is not overwritten by the GPU's older ones.
 #EDEN_NX2_SHARED_PAGE_TRACK=0
-# PAGE_TRAIL=1 (diagnostic, slow, ~170 MB of RAM): remembers the last four writers of each page of
-# guest memory. "Rejected program ..., its pages" lines then name who wrote the pages of a shader
-# that could not be translated (one whose code reads as zeros, say) and how long before.
-#EDEN_NX2_PAGE_TRAIL=1
-# ARG_CHECK=1 (diagnostic): logs dispatch sizes and draw arguments the front read before the work
-# queued ahead of them had written them ("nx2 arg check" lines), and each of the first dispatches
-# skipped while their pipelines compile. For a dispatch dropped for its size, also where the size
-# was read. Nothing waits for it. "nx2 arg check: on" in the log says it is set.
-#EDEN_NX2_ARG_CHECK=1
 # COPYBACK_WAIT=0: a read trap that finds GPU writes not in guest memory yet always sync flushes
 # (the CPU waits for the GPU thread to reach it and for a new download). Unset (on): when all of
 # them are in copies back already committed at a fence, it waits for those to land instead
@@ -648,9 +635,6 @@
 #EDEN_NX2_RX_MASKED_TARGETS=1
 # Diagnostics (they defeat reactive flushing; for tests only):
 # REACTIVE_STATS=1: counters and one "nx2 reactive:" log line about every 10 s.
-# "stale images skipped" counts image writebacks suppressed after CPU changes or (pitch-linear
-# images) retirement/remapping. The parenthesized count is the retired/remapped subset.
-# "under pending cpu writes": image writebacks dropped for a CPU write not yet applied.
 #EDEN_NX2_REACTIVE_STATS=1
 # RX_NO_COPYBACK=1: CPU reads note no buffer page (nothing copied back at fences).
 #EDEN_NX2_RX_NO_COPYBACK=1

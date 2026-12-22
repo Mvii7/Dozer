@@ -115,7 +115,6 @@ public:
     bool MustFlushRegion(DAddr addr, u64 size,
                          VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     bool HoldsGpuWrittenData(DAddr addr, u64 size) override;
-    bool MayHoldNewerData(DAddr addr, u64 size) override;
     void NoteEngineWork() override {
         NoteLightWork();
     }

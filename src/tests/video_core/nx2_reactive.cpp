@@ -17,7 +17,6 @@
 #include "core/nx2_host_core.h"
 #include "video_core/nx2_pitch_forced.h"
 #include "video_core/nx2_reactive_flush.h"
-#include "video_core/texture_cache/pending_download.h"
 
 namespace Reactive = Common::Nx2Reactive;
 
@@ -575,9 +574,6 @@ TEST_CASE("Reactive fence line", "[video_core][nx2_reactive]") {
     set(Reactive::Counter::Draws, 22);
     set(Reactive::Counter::FitInPassBarriers, 23);
     set(Reactive::Counter::FitInPassLightBarriers, 24);
-    set(Reactive::Counter::StaleDownloads, 2);
-    set(Reactive::Counter::DetachedDownloads, 3);
-    set(Reactive::Counter::PendingWriteDownloads, 4);
     const std::string line = Reactive::FormatWindow(window);
     REQUIRE(Contains(line, "; fences 101 (skipped 2, real 3, buffer commits 4, texture commits 5, "
                            "buffer deferred 6, extra flushes 7) 8 us (commit 9 us, submit 10 us); "
@@ -585,8 +581,8 @@ TEST_CASE("Reactive fence line", "[video_core][nx2_reactive]") {
                            "feedback 14, target cpu modified 15 sparse 16 alias 17, image cpu "
                            "modified 18 alias 19; masked targets color 20 depth 21; draws 22; "
                            "rt fit in pass barriers 23 (light 24)"));
-    REQUIRE(line.ends_with("; stale images skipped 5 (retired or remapped 3), "
-                           "under pending cpu writes 4"));
+    // The line ends with them (appended last: older parsers read the rest as before).
+    REQUIRE(line.ends_with("; draws 22; rt fit in pass barriers 23 (light 24)"));
     // Appended: the older part ends as before.
     REQUIRE(Contains(line, "latched images 0; fences 101"));
     // The first MAX_IMAGE_LOGS images keeping draws off the light way get a line, no more.
@@ -596,42 +592,6 @@ TEST_CASE("Reactive fence line", "[video_core][nx2_reactive]") {
     }
     REQUIRE(!Reactive::TakeRepeatLog());
     REQUIRE(!Reactive::TakeRepeatLog());
-}
-
-TEST_CASE("Pitch downloads respect CPU writes and image lifetime", "[video_core][nx2_reactive]") {
-    using namespace VideoCommon;
-    struct TestImage {
-        ImageInfo info{};
-        ImageFlagBits flags{};
-        u32 cpu_write_generation = 1;
-        u32 whole_upload_generation = 0;
-    };
-    TestImage image;
-    image.info.type = ImageType::Linear;
-    PendingImageDownload<TestImage> first{true, 0, Common::SlotId{1}, image.cpu_write_generation};
-    REQUIRE_FALSE(first.IsStaleDownload(image));
-
-    // RefreshContents consumed a CPU write and cleared CpuModified before the first fence.
-    ++image.cpu_write_generation;
-    REQUIRE(first.IsStaleDownload(image));
-    auto second = first;
-    second.cpu_write_generation = image.cpu_write_generation;
-    REQUIRE_FALSE(second.IsStaleDownload(image));
-    image.flags = ImageFlagBits::Remapped;
-    REQUIRE(second.IsStaleDownload(image));
-    image.flags = {};
-
-    std::vector pending{second};
-    std::vector<decltype(pending)> submitted{{first}};
-    REQUIRE(RetainPendingImageDownloads(second.object_id, image, pending, submitted));
-    auto& retired = *pending.front().retired_image;
-    REQUIRE(pending.front().IsStaleDownload(retired));
-    REQUIRE(submitted.front().front().retired_image.get() == &retired);
-    retired.info.type = ImageType::e2D;
-    REQUIRE_FALSE(submitted.front().front().IsStaleDownload(retired));
-    // Guest data replaced all of it since: superseded in any layout.
-    ++retired.whole_upload_generation;
-    REQUIRE(submitted.front().front().IsStaleDownload(retired));
 }
 
 TEST_CASE("Reactive pitch linear forced", "[video_core][nx2_reactive]") {

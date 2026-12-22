@@ -37,7 +37,6 @@
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/memory_manager.h"
-#include "video_core/nx2_arg_check.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
@@ -1288,9 +1287,7 @@ bool PipelineCache::WaitForUnbuiltDispatch(ComputePipeline& pipeline) {
 
 void PipelineCache::NoteNativeSkip(bool draw) noexcept {
     u64& count = draw ? skipped_native_draws : skipped_native_dispatches;
-    if ((count++ & 255) == 0 ||
-        (!draw && VideoCommon::Nx2ArgCheck::Enabled() &&
-         count <= VideoCommon::Nx2ArgCheck::MaxLogs)) {
+    if ((count++ & 255) == 0) {
         LOG_INFO(Render_Vulkan,
                  "Pipelines still compiling: {} native draw lookups and {} dispatches skipped",
                  skipped_native_draws, skipped_native_dispatches);

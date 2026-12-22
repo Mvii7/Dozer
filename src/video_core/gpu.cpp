@@ -143,8 +143,8 @@ struct GPU::Impl {
         renderer->ReadRasterizer()->FlushCommands();
     }
 
-    /// Synchronizes CPU writes with Host GPU memory. Returns how many there were.
-    size_t InvalidateGPUCache() {
+    /// Synchronizes CPU writes with Host GPU memory.
+    void InvalidateGPUCache() {
         // ~900 calls a frame, most with nothing collected: gather (a lock per core's manager)
         // only when a manager shows a write. One collected after this check is gathered by the
         // next call, as one collected just after the gather would be. EDEN_NX2_GATHER_SKIP=0:
@@ -156,11 +156,17 @@ struct GPU::Impl {
         if (skip_empty &&
             std::ranges::none_of(system.GetGPUDirtyMemoryManager(),
                                  &Core::GPUDirtyMemoryManager::MayHavePending)) {
-            return 0;
+            return;
         }
-        // Gathered writes stay visible (PendingCpuWrites) until they are applied, so a download
-        // landing meanwhile on another thread keeps their bytes. No gather lock is held while
-        // they are applied: landings look at them under the caches' locks.
+        if (!VideoCommon::Nx2AsyncReadback::ReaderLanding()) {
+            std::function<void(PAddr, size_t)> callback_writes([this](PAddr address, size_t size) {
+                renderer->ReadRasterizer()->OnCachedWrite(address, size);
+            });
+            system.GatherGPUDirtyMemory(callback_writes);
+            return;
+        }
+        // EDEN_NX2_READER_LANDING: gathered writes stay visible (PendingCpuWrites) until they
+        // are applied, so a download landing meanwhile on another thread keeps their bytes.
         std::vector<std::pair<DAddr, u64>> writes;
         {
             std::scoped_lock lock{applying_writes_mutex};
@@ -168,7 +174,7 @@ struct GPU::Impl {
                 [&writes](PAddr address, size_t size) { writes.emplace_back(address, size); });
             system.GatherGPUDirtyMemory(callback_writes);
             if (writes.empty()) {
-                return 0;
+                return;
             }
             applying_writes.push_back(&writes);
         }
@@ -179,7 +185,6 @@ struct GPU::Impl {
         for (const auto& [address, size] : writes) {
             renderer->ReadRasterizer()->OnCachedWrite(address, size);
         }
-        return writes.size();
     }
 
     /// VideoCore::g_pending_cpu_writes: the writes collected or being applied.
@@ -463,10 +468,6 @@ struct GPU::Impl {
         return OrderedReads() ? gpu_thread.WorkPushed() : 0;
     }
 
-    bool ReadsMustDrain() const {
-        return OrderedReads() && gpu_thread.MayHaveUndrainedWork();
-    }
-
     VideoCore::RasterizerDownloadArea OnCPURead(DAddr addr, u64 size) {
         // EDEN_NX2_REACTIVE_STATS (common/nx2_reactive.h)
         const bool stats = Common::Nx2Reactive::StatsEnabled();
@@ -484,17 +485,12 @@ struct GPU::Impl {
         }
         if (raster_area.preemtive) {
             if (OrderedReads()) {
-                // Images too: a forced_flushed one (pitch linear, or read before) is only copied
-                // back when bound as a render target, so what a dispatch, a blit or a copy wrote
-                // to it, or the work queued before this read, would never reach guest memory.
                 RunReadFlush([this, raster_area]() {
                     InvalidateGPUCache();
                     renderer->ReadRasterizer()->FlushRegion(
                         raster_area.start_address,
                         raster_area.end_address - raster_area.start_address,
-                        VideoCommon::CacheType::TextureCache |
-                            VideoCommon::CacheType::BufferCache |
-                            VideoCommon::CacheType::QueryCache);
+                        VideoCommon::CacheType::BufferCache | VideoCommon::CacheType::QueryCache);
                 });
             }
             return raster_area;
@@ -520,17 +516,11 @@ struct GPU::Impl {
         // =0: the GPU thread does, in a second request).
         namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
         std::optional<VideoCore::ReadPoint> read_point;
-        // Ordered, the read still runs behind the queued work and flushes the page's queries: the
-        // download on its way brings neither, and the page's trap is gone.
-        if (raster_area.in_flight && !OrderedReads()) {
+        if (raster_area.in_flight) {
             read_point = raster_area.read_point;
         } else {
             RunReadFlush([this, &raster_area, area_size, &read_point]() {
                 VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkFlushes, 1);
-                if (OrderedReads()) {
-                    // Collected guest writes first: a flushed image would land over them.
-                    InvalidateGPUCache();
-                }
                 if (AsyncReadback::Enabled()) {
                     read_point = renderer->ReadRasterizer()->FlushRegionForRead(
                         raster_area.start_address, area_size);
@@ -764,13 +754,6 @@ void GPU::InvalidateGPUCache() {
     impl->InvalidateGPUCache();
 }
 
-void GPU::ApplyWritesAtAcquire() {
-    const size_t writes = impl->InvalidateGPUCache();
-    if (writes != 0 && Common::Nx2Reactive::StatsEnabled()) [[unlikely]] {
-        Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::AcquireWrites, writes);
-    }
-}
-
 void GPU::OnCommandListEnd() {
     impl->OnCommandListEnd();
 }
@@ -913,20 +896,8 @@ u64 GPU::ReadAreaEpoch() const {
     return impl->ReadAreaEpoch();
 }
 
-bool GPU::ReadsMustDrain() const {
-    return impl->ReadsMustDrain();
-}
-
-void GPU::NoteResumedWork() {
-    impl->gpu_thread.NoteResumedWork();
-}
-
 VideoCore::RasterizerDownloadArea GPU::OnCPURead(PAddr addr, u64 size) {
     return impl->OnCPURead(addr, size);
-}
-
-bool GPU::Nx2MayHoldNewerData(DAddr addr, u64 size) {
-    return impl->renderer->ReadRasterizer()->MayHoldNewerData(addr, size);
 }
 
 u32 GPU::Nx2NewerDataHeld(DAddr addr, u64 size) {

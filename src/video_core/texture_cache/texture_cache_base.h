@@ -341,11 +341,6 @@ public:
     /// Download contents of host images to guest memory in a region
     void DownloadMemory(DAddr cpu_addr, size_t size);
 
-    /// Writes a downloaded image to guest memory, unless a guest CPU write to it is collected
-    /// and not applied yet (its CpuModified flag is not set then). Whether it wrote it.
-    bool LandDownload(ImageBase& image, std::span<const BufferImageCopy> copies,
-                      std::span<const u8> memory);
-
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr cpu_addr, u64 size);
 
     /// Images a guest CPU read latched forced_flushed and still has (EDEN_NX2_READ_LATCH_AGE or
@@ -793,15 +788,6 @@ private:
                              [this]([[maybe_unused]] GPUVAddr gpu_addr, DAddr cpu_addr,
                                     size_t size) { ArmReadTraps(cpu_addr, size); });
     }
-
-    /// A read while the image was CpuModified disarmed its page and downloaded nothing. After a
-    /// refresh in part the GPU's data in the rest can be downloaded again: trap the next read.
-    void RearmAfterPartialRefresh(ImageBase& image) {
-        if (True(image.flags & ImageFlagBits::GpuModified)) {
-            ArmImageReadTraps(image);
-        }
-    }
-
     u64 modification_tick = 0;
     u64 frame_tick = 0;
     /// EDEN_NX2_READ_LATCH_AGE (0: off; nx2_reactive_flush.h)

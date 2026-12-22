@@ -1097,7 +1097,7 @@ bool Puller::ResumeAcquire(DmaPusher& dma_pusher) {
 // submission does as it starts. What the guest wrote after submitting it, before releasing the
 // semaphore it waits on, would otherwise be missing from the draws after the acquire.
 void Puller::ApplyGuestWrites(DmaPusher& dma_pusher) {
-    OnBack([gpu = &dma_pusher.system.GPU()] { gpu->ApplyWritesAtAcquire(); });
+    OnBack([gpu = &dma_pusher.system.GPU()] { gpu->InvalidateGPUCache(); });
 }
 
 void Puller::ProcessBindMethod(DmaPusher& dma_pusher, const MethodCall& method_call) {

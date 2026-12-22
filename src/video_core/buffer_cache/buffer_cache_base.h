@@ -914,19 +914,6 @@ private:
 
     void ClearDownload(DAddr base_addr, u64 size);
 
-    /// Guest CPU writes to [begin, end) collected and not applied yet: a download landing there
-    /// keeps their bytes. Asked inside the landing's DownloadLanding.
-    [[nodiscard]] static Common::RangeSet<DAddr> PendingCpuWrites(DAddr begin, DAddr end);
-
-    /// Calls func(start, end) for the parts of [start, end) outside `excluded`.
-    template <typename Func>
-    static void ForEachOutside(const Common::RangeSet<DAddr>& excluded, DAddr start, DAddr end,
-                               Func&& func);
-
-    /// Writes downloaded bytes to [start, end), but not over `cpu_written`.
-    void LandBytes(const Common::RangeSet<DAddr>& cpu_written, DAddr start, DAddr end,
-                   const u8* bytes);
-
     void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                     std::span<const u8> inlined_buffer);
 
@@ -1140,11 +1127,6 @@ public:
         return sync_downloads_in_flight.load(std::memory_order_acquire) == 0;
     }
 
-    /// Whether [addr, addr + size) surely holds no GPU-modified bytes. Any thread, no lock.
-    [[nodiscard]] bool IsCleanLockFree(DAddr addr, u64 size) const noexcept {
-        return gpu_modified_ranges.IsDefinitelyCleanLockFree(addr, size);
-    }
-
 private:
     /// EDEN_NX2_RX_NO_COPYBACK (diagnostic: no CPU-read page, no copy back)
     const bool no_copy_back = Nx2Reactive::NoCopyBack();
@@ -1198,13 +1180,6 @@ private:
             ArmReadTraps(addr, size, from);
         }
         return queued;
-    }
-
-    /// Traps the next read of GPU data that is still only in the buffer.
-    void RearmReadTraps(DAddr addr, u64 size, const char* from) {
-        if (ReadTrapsActive() || SoftwareReadTrapsActive()) {
-            ArmReadTraps(addr, size, from);
-        }
     }
 
     struct WrittenMemoEntry {

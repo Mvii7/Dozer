@@ -98,9 +98,6 @@ enum class Counter : u32 {
     TextureLockUs,          ///< GetFlushArea's wait for TextureCache::mutex
     RtDownloadsForced,      ///< BindRenderTarget queued a download: pitch linear from the start
     RtDownloadBytesForced,  ///< Their unswizzled bytes
-    StaleDownloads,         ///< Image downloads superseded by CPU writes
-    DetachedDownloads,      ///< Downloads of retired or remapped images
-    PendingWriteDownloads,  ///< Image downloads dropped for a collected CPU write
     RtDownloadsLatched,     ///< BindRenderTarget queued a download: latched by a CPU read
     RtDownloadBytesLatched, ///< Their unswizzled bytes
     BufferDownloads,        ///< Buffer copies back to guest memory queued at fences
@@ -149,7 +146,6 @@ enum class Counter : u32 {
     PopDisarmNs,            ///< Read traps disarmed (EDEN_NX2_TRAP_POP_DISARM)
     PopDisarmRuns,          ///< Runs of pages disarmed (one page protection change each)
     PopCopies,              ///< Copies landed
-    AcquireWrites,          ///< Held back guest CPU writes applied once an acquire was met
     Count,
 };
 
@@ -316,9 +312,7 @@ struct Window {
                        "barriers {} (light {}); fastmem read fallbacks {}, read faults kept {}; traps "
                        "disarmed at copy back {}; copy back waits {} ({} us, {} missed); coalesce limit {} ({} "
                        "reads of held back copies); copy back pops by part: read downloads {} us, "
-                       "{} copies {} us, disarm {} us ({} runs); stale images skipped {} "
-                       "(retired or remapped {}), under pending cpu writes {}; guest writes "
-                       "applied at an acquire {}",
+                       "{} copies {} us, disarm {} us ({} runs)",
                        w.Get(C::Fences), w.Get(C::FencesSkipped), w.Get(C::FencesReal),
                        w.Get(C::FencesBufferCommit), w.Get(C::FencesTextureCommit),
                        w.Get(C::FencesBufferDeferred), w.Get(C::FenceExtraFlushes),
@@ -335,10 +329,7 @@ struct Window {
                        w.Get(C::CopyBackWaitMisses), w.Get(Gauge::CoalesceLimit),
                        w.Get(C::CoalesceDeferredReads), us(C::PopReadDownloadsNs),
                        w.Get(C::PopCopies), us(C::PopWriteNs), us(C::PopDisarmNs),
-                       w.Get(C::PopDisarmRuns), w.Get(C::StaleDownloads) +
-                                                   w.Get(C::DetachedDownloads),
-                       w.Get(C::DetachedDownloads), w.Get(C::PendingWriteDownloads),
-                       w.Get(C::AcquireWrites));
+                       w.Get(C::PopDisarmRuns));
 }
 
 [[nodiscard]] inline std::string FormatWindow(const Window& w) {

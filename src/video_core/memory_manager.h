@@ -12,7 +12,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <string>
 #include <vector>
 #include <boost/container/small_vector.hpp>
 
@@ -253,9 +252,6 @@ public:
     /// The host memory a GPU range is backed by, in order, adjacent pages merged. False, with
     /// `segments` cleared, when part of the range has none.
     bool GetHostSegments(GPUVAddr gpu_addr, std::size_t size, std::vector<HostSegment>& segments);
-
-    /// Diagnostic text: what each 4 KiB page of a range is backed by and who wrote it last.
-    [[nodiscard]] std::string DescribePages(GPUVAddr gpu_addr, std::size_t size) const;
 
     /// A write another thread makes to [gpu_addr, +size) until `done` is set (the 2D software
     /// blitter's copies): reads, writes and mapping changes of an overlapping range wait for it.

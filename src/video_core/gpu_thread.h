@@ -106,8 +106,7 @@ struct SynchState final {
     CommandQueue queue;
     u64 last_fence{};
     std::atomic<u64> signaled_fence{};
-    /// Moves with each command pushed other than ticks and reads, and with each suspended channel
-    /// resumed: work that may write guest memory.
+    /// Moves with each command pushed other than ticks and reads: work that may write guest memory.
     std::atomic<u64> work_pushed{};
     std::condition_variable_any cv;
 };
@@ -142,24 +141,7 @@ public:
     /// Runs `func` on the GPU thread after every command queued before it, and waits for it.
     /// It doesn't count as work (WorkPushed): reads only write back what queued work wrote.
     void RunOrdered(std::function<void()>&& func, bool is_async) {
-        const u64 epoch = WorkPushed();
         PushCommand(RunCommand{std::move(func)}, true, is_async, false);
-        u64 drained = work_drained.load(std::memory_order_relaxed);
-        while (drained < epoch && !work_drained.compare_exchange_weak(
-                                      drained, epoch, std::memory_order_release,
-                                      std::memory_order_relaxed)) {
-        }
-    }
-
-    /// Whether work was queued that no RunOrdered has waited for yet.
-    [[nodiscard]] bool MayHaveUndrainedWork() const {
-        return work_drained.load(std::memory_order_acquire) < WorkPushed();
-    }
-
-    /// Counts a suspended channel about to go on as work queued now: a RunOrdered before it did
-    /// not wait for the rest of its commands. On the GPU thread, before they run.
-    void NoteResumedWork() {
-        state.work_pushed.fetch_add(1, std::memory_order_acq_rel);
     }
 
     [[nodiscard]] u64 WorkPushed() const {
@@ -179,8 +161,6 @@ private:
     Core::System& system;
     VideoCore::RasterizerInterface* rasterizer = nullptr;
     SynchState state;
-    /// The newest WorkPushed() a RunOrdered waited for.
-    std::atomic<u64> work_drained{};
     std::jthread thread;
 };
 
