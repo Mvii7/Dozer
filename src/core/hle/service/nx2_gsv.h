@@ -2251,7 +2251,8 @@ private:
                  " | CPU time of {:.0f} ms: Dozer {:.1f}, others {:.1f}; front on a core {:.1f}, "
                  "back {:.1f} (slept {:.1f} for the front); clock probe {:.2f} us, cache probe "
                  "{:.2f} us | write traps set {} {:.2f} ms, taken off {} {:.2f} ms"
-                 " | made {} decode images {:.2f} ms, {} staging buffers {:.2f} ms",
+                 " | made {} decode images {:.2f} ms, {} staging buffers {:.2f} ms"
+                 " | others on the front's core {:.1f} ms, on the back's {:.1f} ms",
                  static_cast<double>(frame_us) / 1e3, m_presents,
                  static_cast<double>(fence_us) / 1e3, static_cast<double>(composite_us) / 1e3,
                  get(Slow::Counter::ImagesCreated), ms(Slow::Counter::ImageCreateNs),
@@ -2291,7 +2292,8 @@ private:
                  get(Slow::Counter::ProtectClose), ms(Slow::Counter::ProtectCloseNs),
                  get(Slow::Counter::ProtectOpen), ms(Slow::Counter::ProtectOpenNs),
                  get(Slow::Counter::DecodeImages), ms(Slow::Counter::DecodeImageNs),
-                 get(Slow::Counter::StagingMade), ms(Slow::Counter::StagingMadeNs));
+                 get(Slow::Counter::StagingMade), ms(Slow::Counter::StagingMadeNs),
+                 cpu.front_core_other_ms, cpu.back_core_other_ms);
     }
 
     void DiagPresent(const u32* w, std::chrono::steady_clock::time_point entered,
