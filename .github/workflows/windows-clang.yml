@@ -1,0 +1,123 @@
+name: windows-clang
+
+# The Windows build with clang-cl and ThinLTO, next to release-binaries' MSVC build of the same
+# commit, to measure what the compiler is worth. Test builds only: releases come from
+# release-binaries.
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - 'claude/gracious-carson-bci2o5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-clang-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-clang:
+    name: windows-x86_64 clang binary
+    runs-on: windows-2022
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      # clang-cl uses the MSVC headers, libraries and SDK; the compiler, linker and archiver are
+      # the runner image's LLVM.
+      - name: Set up MSVC
+        uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Show the LLVM version
+        shell: bash
+        run: |
+          '/c/Program Files/LLVM/bin/clang-cl.exe' --version
+          '/c/Program Files/LLVM/bin/lld-link.exe' --version
+
+      - name: Install Qt on Windows
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          host: windows
+          target: desktop
+          arch: win64_msvc2022_64
+          modules: qtcharts
+          cache: true
+
+      - name: Install Vulkan SDK on Windows
+        shell: pwsh
+        run: ./tools/windows/install-vulkan-sdk.ps1
+
+      - name: Cache CPM downloads
+        uses: actions/cache@v4
+        with:
+          path: .cache/cpm
+          key: cpm-clang-${{ runner.os }}-${{ hashFiles('cpmfile.json', 'CMakeLists.txt', 'src/**/CMakeLists.txt') }}
+          restore-keys: |
+            cpm-clang-${{ runner.os }}-
+            cpm-${{ runner.os }}-
+
+      - name: Set up sccache
+        uses: mozilla-actions/sccache-action@v0.0.9
+
+      # Only src/ is built as bitcode (DOZER_SRC_COMPILE_OPTIONS). MSYS_NO_PATHCONV keeps Git Bash
+      # from rewriting the /OPT flags as paths.
+      - name: Configure Windows
+        shell: bash
+        env:
+          SCCACHE_GHA_ENABLED: 'true'
+          MSYS_NO_PATHCONV: '1'
+        run: |
+          llvm='C:/Program Files/LLVM/bin'
+          cmake -S . -B build/release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_C_COMPILER=$llvm/clang-cl.exe" \
+            "-DCMAKE_CXX_COMPILER=$llvm/clang-cl.exe" \
+            "-DCMAKE_LINKER=$llvm/lld-link.exe" \
+            "-DCMAKE_AR=$llvm/llvm-lib.exe" \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+            "-DCMAKE_C_FLAGS=-DWIN32 -D_WINDOWS -DNOMINMAX -w" \
+            "-DCMAKE_CXX_FLAGS=-EHsc -DWIN32 -D_WINDOWS -DNOMINMAX -w" \
+            "-DCMAKE_EXE_LINKER_FLAGS=/OPT:REF /OPT:ICF" \
+            "-DDOZER_SRC_COMPILE_OPTIONS=-flto=thin -GS-" \
+            -DBUILD_TESTING=OFF \
+            -DYUZU_TESTS=OFF \
+            -DYUZU_CMD=OFF \
+            -DYUZU_ROOM=OFF \
+            -DYUZU_ROOM_STANDALONE=OFF \
+            -DYUZU_USE_BUNDLED_QT=OFF \
+            -DYUZU_USE_BUNDLED_SDL3=ON \
+            -DENABLE_UPDATE_CHECKER=ON \
+            -DUSE_DISCORD_PRESENCE=OFF
+
+      # -k 0: one run lists every file clang refuses.
+      - name: Build
+        shell: bash
+        env:
+          SCCACHE_GHA_ENABLED: 'true'
+        run: cmake --build build/release --target yuzu --parallel -- -k 0
+
+      - name: sccache statistics
+        if: always()
+        shell: bash
+        run: sccache --show-stats || true
+
+      - name: Package Windows binary
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'build/release/bin/dozer.exe')) {
+            throw 'build/release/bin/dozer.exe was not produced'
+          }
+          windeployqt --release --no-translations build/release/bin/dozer.exe
+          New-Item -ItemType Directory -Force build/release/bin/user | Out-Null
+          Set-Content -Path build/release/bin/user/README.txt -Value "Portable data folder."
+
+      - name: Upload Windows binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: dozer-windows-x86_64-clang-${{ github.sha }}
+          path: build/release/bin/
+          if-no-files-found: error
+          retention-days: 7
