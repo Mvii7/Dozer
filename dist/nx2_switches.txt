@@ -202,9 +202,6 @@
 #EDEN_NX2_BACK_CPU=0
 #EDEN_NX2_BACK_CORE=2
 #EDEN_NX2_FRONT_CORE=4
-# RENDER_CPU=1: with AB_CACHES=0 the recording thread gets a physical core of its own too
-# (at least 8 cores; default: it shares the cores the back and the front do not have).
-#EDEN_NX2_RENDER_CPU=1
 # WRITE_BATCH=0: every macro write is a ring entry of its own (default: batched).
 #EDEN_NX2_WRITE_BATCH=0
 # BATCH_DIRECT=0: a batch entry's writes reach the engine one virtual call each (default:
