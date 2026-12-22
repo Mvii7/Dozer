@@ -135,6 +135,7 @@ add_library(video_core STATIC
     nx2_macro_dump.h
     nx2_draw_options.h
     nx2_profile.h
+    nx2_thread_sampler.h
     nx2_profile_counters.h
     nx2_resident_grid.h
     nx2_read_budget.h

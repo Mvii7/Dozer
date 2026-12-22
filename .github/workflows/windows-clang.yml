@@ -93,8 +93,8 @@ jobs:
             -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
             "-DCMAKE_C_FLAGS=-DWIN32 -D_WINDOWS -DNOMINMAX -w" \
             "-DCMAKE_CXX_FLAGS=-EHsc -DWIN32 -D_WINDOWS -DNOMINMAX -w" \
-            "-DCMAKE_EXE_LINKER_FLAGS=/OPT:REF /OPT:ICF" \
-            "-DDOZER_SRC_COMPILE_OPTIONS=-flto=thin -GS-" \
+            "-DCMAKE_EXE_LINKER_FLAGS=/DEBUG /OPT:REF /OPT:ICF" \
+            "-DDOZER_SRC_COMPILE_OPTIONS=-flto=thin -GS- -gline-tables-only" \
             -DBUILD_TESTING=OFF \
             -DYUZU_TESTS=OFF \
             -DYUZU_CMD=OFF \
@@ -123,6 +123,9 @@ jobs:
           if (-not (Test-Path 'build/release/bin/dozer.exe')) {
             throw 'build/release/bin/dozer.exe was not produced'
           }
+          # For EDEN_NX2_SAMPLE_LOG: the line tables, uploaded on their own.
+          New-Item -ItemType Directory -Force build/symbols | Out-Null
+          Get-ChildItem build/release -Recurse -Filter dozer.pdb | Move-Item -Destination build/symbols
           windeployqt --release --no-translations build/release/bin/dozer.exe
           New-Item -ItemType Directory -Force build/release/bin/user | Out-Null
           Set-Content -Path build/release/bin/user/README.txt -Value "Portable data folder."
@@ -132,5 +135,13 @@ jobs:
         with:
           name: dozer-windows-x86_64-clang-${{ github.sha }}
           path: build/release/bin/
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: dozer-windows-x86_64-clang-symbols-${{ github.sha }}
+          path: build/symbols/
           if-no-files-found: error
           retention-days: 7

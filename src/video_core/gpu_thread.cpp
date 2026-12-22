@@ -28,6 +28,7 @@
 #include "video_core/nx2_sync_diag.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/renderer_base.h"
+#include "video_core/nx2_thread_sampler.h"
 
 namespace VideoCommon::GPUThread {
 
@@ -44,6 +45,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
         Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
         system.RegisterHostThread();
 
+        const Nx2ThreadSampler::ThreadSampler sampler{"front"};
         auto current_context = context.Acquire();
         CommandDataContainer next;
         // When a pending channel last moved or a command arrived (see the waits below).

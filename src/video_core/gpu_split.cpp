@@ -29,6 +29,7 @@
 #include "video_core/nx2_back_cpu.h"
 #include "video_core/nx2_busy_clock.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_thread_sampler.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/nx2_sync_diag.h"
 
@@ -620,6 +621,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
             g_back_busy.store(busy, busy ? std::memory_order_relaxed : std::memory_order_release);
         }
     };
+    const Nx2ThreadSampler::ThreadSampler sampler{"back"};
     u64 read_position = 0;
     const bool busy_clock = Nx2BusyClock::Tracked();
     while (!stop_token.stop_requested()) {
@@ -844,6 +846,7 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
                                    : "in joins (needs EDEN_NX2_BACK_STAGES=1 and cut a alone)");
         }
     }
+    const Nx2ThreadSampler::ThreadSampler sampler{"back"};
     u64 read_position = 0;
     while (!stop_token.stop_requested()) {
         if (service_c) {
