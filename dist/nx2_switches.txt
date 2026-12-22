@@ -22,6 +22,30 @@
 #EDEN_NX2_INLINE_DEFER=0
 #EDEN_NX2_SPLIT_SKIP=1
 #EDEN_NX2_AUTO_STUB=1
+# ORDERED_READS: a guest CPU read flushes only after the GPU work queued before it. On for Yoshi
+# and the Mysterious Book only; =1 on for every title, =0 off.
+#EDEN_NX2_ORDERED_READS=0
+# SYNC_MOVIE_SUBMITS (on; =0 off): while a video plays, Yoshi and the Mysterious Book's GPU
+# submissions run synchronously (Eglantine #976).
+#EDEN_NX2_SYNC_MOVIE_SUBMITS=0
+# TENSOR: unset, Yoshi and the Mysterious Book takes the upscale stand-in for its tensor (HMMA)
+# programs, which smeared when emulated, and other titles emulate them. =off (or =0) takes the
+# stand-in in every title; =stub and =unguarded are the lowering's other modes; any other value
+# emulates them in Yoshi too.
+#EDEN_NX2_TENSOR=off
+# REJECT_RECHECK (on; =0 off): a rejected native shader is looked at again when its bytes change
+# (Yoshi binds programs before it has finished writing them).
+#EDEN_NX2_REJECT_RECHECK=0
+# PB_SNAPSHOT (on; =0 off): command lists run from the words as submitted, not from memory the
+# game may already be refilling.
+#EDEN_NX2_PB_SNAPSHOT=0
+# FLUSH_COALESCE (on; =0 off): adjacent device pages of a GPU range are flushed together.
+#EDEN_NX2_FLUSH_COALESCE=0
+# Diagnostics. SYNC_DISPATCH=1: each compute dispatch is submitted on its own GPU tick.
+# WORK_RING=1: the last draws and dispatches are recorded, and a stalled GPU tick or a device
+# loss logs them.
+#EDEN_NX2_SYNC_DISPATCH=1
+#EDEN_NX2_WORK_RING=1
 # UNDEF_ZERO: shader registers read before any write are zero instead of OpUndef (zero is what
 # NVIDIA gives; AMD showed garbage, e.g. green patches near glowing objects). On for AMD drivers
 # only; =1 forces it on for every GPU, =0 turns it off.
@@ -36,16 +60,33 @@
 # terrain is backed, the writes that keep landing in the span were taking those locks to find
 # nothing to allocate. =0 takes the locks on every write inside the sparse span.
 #EDEN_NX2_SPARSE_FAST=0
+# SPARSE_TILES (on): nx2:gpu 216 inside a sparse region points that tile at the game's own memory
+# and the region stops taking 4 MiB blocks (Mario Kart World maps its terrain this way). =0 leaves
+# those requests as a no-op and keeps backing a block on the first GPU write.
+#EDEN_NX2_SPARSE_TILES=0
+# GPU_ONLY_LAZY (on): non-sparse nx2:gpu 214 GPU-only regions (e.g. Donkey Kong Bananza's 1.2 GiB
+# of render-target pools) are backed lazily per 4 MiB block on first GPU write instead of whole at
+# creation. =0 backs them whole.
+#EDEN_NX2_GPU_ONLY_LAZY=0
+# PUNCH_HOLE (on, Linux only): HostMemory::ClearBackingRegion punches holes in whole zeroed
+# granules so the kernel frees their RAM instead of zero-filling them. =0 uses memset instead.
+#EDEN_PUNCH_HOLE=0
+# JIT_SHARED_CACHE (on on x64, multicore only; =0 off): all 6 cores share a single 1 GiB
+# Dynarmic x64 code cache (committed as used) instead of 6 separate 512 MiB per-core caches,
+# cutting ~72-74% of duplicated JIT code and metadata. =0 restores per-core code caches.
+#EDEN_NX2_JIT_SHARED_CACHE=0
 # JIT_BLOCK_LIST (on; =0 off): the CPU JIT's compiled blocks are saved per game
 # (<cache>/nx2_jit/<title id>.bin, every 30 s and when emulation stops, as offsets from where the
-# game's code loaded), and after the game loads, before it runs, every core compiles the saved
-# ones in parallel. Code reached in an earlier session is then not compiled in the frame that
-# first runs it, once by each core (x64 only). Boot takes a few seconds longer. A game update
-# starts a new list; the newest blocks that fit in 3/4 of a core's code cache are kept.
+# game's code loaded), and after the game loads, before it runs, the saved blocks are compiled in
+# parallel (partitioned across worker threads into the shared cache when JIT_SHARED_CACHE is on,
+# or on every core when it is off). Code reached in an earlier session is then not compiled in
+# the frame that first runs it (x64 only). Boot takes a few seconds longer. A game update starts
+# a new list; the newest blocks that fit in 3/4 of the code cache are kept.
 #EDEN_NX2_JIT_BLOCK_LIST=0
-# JIT_IDLE_COMPILE (on with JIT_BLOCK_LIST; =0 off): a block one core compiles for the first time
-# is compiled by the other cores while they have nothing to run, instead of by each one in the
-# frame it first runs it (x64 only).
+# JIT_IDLE_COMPILE (on with JIT_BLOCK_LIST when per-core caches are used; =0 off): a block one
+# core compiles for the first time is compiled by the other cores while they have nothing to run,
+# instead of by each one in the frame it first runs it (x64 only). Skipped automatically when
+# JIT_SHARED_CACHE is active, since all cores already share compiled blocks.
 #EDEN_NX2_JIT_IDLE_COMPILE=0
 # JIT_SCALAR_FWD (on; =0 off): scalar float values stay in host vector registers between
 # instructions instead of going through the guest state and a GPR (x64 only).
@@ -278,6 +319,9 @@
 #EDEN_NX2_INLINE_FIX=0
 #EDEN_NX2_TOUCH_SKIP=0
 #EDEN_NX2_TEX_TOUCH_SKIP=0
+# ALIAS_LAZY=0: walk an image's aliases on every use instead of only when one may be newer.
+# Try it in a game that flashes white or shows stale textures where textures overlap in memory.
+# =2 also checks every skip against the full walk and logs a miss.
 #EDEN_NX2_ALIAS_LAZY=0
 #EDEN_NX2_USAGE_SKIP=0
 #EDEN_NX2_USAGE_RESET_SKIP=0
@@ -463,7 +507,7 @@
 # GPU-written data: rendered at a performance cost with this on, and not rendered when this and
 # reactive flushing are both off. With reactive flushing on they do nothing. 0 turns them off.
 # Performance and Quality leave this unset; Experimental and Safe set 0
-# (start-reactive-experimental.bat, start-safe.bat). With Bananza's foliage off, on is faster.
+# (start-safe.bat). With Bananza's foliage off, on is faster.
 #EDEN_NX2_READ_TRAPS=0
 # READ_TRAP_BUDGET_US=<n> (test switch; unset or 0: off): with read traps, reads of GPU-written
 # buffer memory wait for its data at most n microseconds in each 1/60 s; past that a read goes on
@@ -550,7 +594,7 @@
 # --- reactive flushing (video_core/nx2_reactive_flush.h, common/nx2_reactive.h) ---
 # All off by default. Most matter only with use_reactive_flushing=true in the config;
 # RX_RT_FIT, RX_MASKED_TARGETS, RX_ONE_SUBMIT and RX_COALESCE act without it too. None of
-# them was measured together with frame generation (README, "Reactive flushing").
+# them was measured together with frame generation (GUIDE_DOZER.md, "Reactive flushing").
 # RX_RT_FIT: a render target lookup takes the narrower image with the target's memory when
 # the guest's surface clip is exactly that image (Bananza's opening: one image instead of a
 # copy per draw). Both 1 and 3 need barrier_feedback_loops=true in the config. 1: a color

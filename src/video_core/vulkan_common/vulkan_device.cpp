@@ -27,8 +27,10 @@
 #include <ranges>
 #include "common/settings.h"
 #include "common/settings_enums.h"
+#include "video_core/renderer_vulkan/vk_gpu_ring.h"
 #include "video_core/vulkan_common/nsight_aftermath_tracker.h"
 #include "common/nx2_reflex_active.h"
+#include "common/nx2_switch.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/vulkan_common/vma.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -995,16 +997,113 @@ VkFormat Device::GetSupportedFormat(VkFormat wanted_format, VkFormatFeatureFlags
     return wanted_format;
 }
 
-void Device::ReportLoss() const {
-    LOG_CRITICAL(Render_Vulkan, "Device loss occurred!");
+void Device::ReportLoss(const char* caller) const {
+    if (caller != nullptr) {
+        LOG_CRITICAL(Render_Vulkan, "Device loss occurred! ({})", caller);
+    } else {
+        LOG_CRITICAL(Render_Vulkan, "Device loss occurred!");
+    }
+    ReportDeviceFault();
+    LOG_CRITICAL(Render_Vulkan,
+                 "Last recorded GPU work (t=tick D draw vs ps w h fmt, C dispatch key 0 grid):{}",
+                 GpuWorkRing::DumpRecentIfEnabled());
 
     // Wait for the log to flush and for Nsight Aftermath to dump the results
     std::this_thread::sleep_for(std::chrono::seconds{15});
 }
 
+void Device::ReportDeviceFault() const {
+    if (!device_fault_features.deviceFault || !dld.vkGetDeviceFaultInfoEXT) {
+        LOG_CRITICAL(Render_Vulkan, "Device fault info: not supported by the driver");
+        return;
+    }
+    VkDeviceFaultCountsEXT counts{.sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_COUNTS_EXT};
+    VkResult result = dld.vkGetDeviceFaultInfoEXT(*logical, &counts, nullptr);
+    if (result != VK_SUCCESS) {
+        LOG_CRITICAL(Render_Vulkan, "Device fault info: query failed ({})",
+                     static_cast<int>(result));
+        return;
+    }
+    std::vector<VkDeviceFaultAddressInfoEXT> addresses(counts.addressInfoCount);
+    std::vector<VkDeviceFaultVendorInfoEXT> vendor_infos(counts.vendorInfoCount);
+    counts.vendorBinarySize = 0;
+    VkDeviceFaultInfoEXT info{
+        .sType = VK_STRUCTURE_TYPE_DEVICE_FAULT_INFO_EXT,
+        .pAddressInfos = addresses.data(),
+        .pVendorInfos = vendor_infos.data(),
+    };
+    result = dld.vkGetDeviceFaultInfoEXT(*logical, &counts, &info);
+    if (result != VK_SUCCESS && result != VK_INCOMPLETE) {
+        LOG_CRITICAL(Render_Vulkan, "Device fault info: query failed ({})",
+                     static_cast<int>(result));
+        return;
+    }
+    LOG_CRITICAL(Render_Vulkan, "Device fault: {} ({} addresses, {} vendor records)",
+                 info.description, counts.addressInfoCount, counts.vendorInfoCount);
+    for (u32 i = 0; i < counts.addressInfoCount; ++i) {
+        const VkDeviceFaultAddressInfoEXT& address = addresses[i];
+        const char* type = "unknown";
+        switch (address.addressType) {
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_NONE_EXT:
+            type = "none";
+            break;
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_READ_INVALID_EXT:
+            type = "invalid read";
+            break;
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_WRITE_INVALID_EXT:
+            type = "invalid write";
+            break;
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_EXECUTE_INVALID_EXT:
+            type = "invalid execute";
+            break;
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_UNKNOWN_EXT:
+            type = "instruction pointer (unknown)";
+            break;
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_INVALID_EXT:
+            type = "instruction pointer (invalid)";
+            break;
+        case VK_DEVICE_FAULT_ADDRESS_TYPE_INSTRUCTION_POINTER_FAULT_EXT:
+            type = "instruction pointer (fault)";
+            break;
+        default:
+            break;
+        }
+        const VkDeviceSize precision = (std::max)(address.addressPrecision, VkDeviceSize{1});
+        const VkDeviceSize lower = address.reportedAddress & ~(precision - 1);
+        LOG_CRITICAL(Render_Vulkan, "Device fault address {}: {} at {:#x} (range [{:#x}, {:#x}))",
+                     i, type, address.reportedAddress, lower, lower + precision);
+    }
+    for (u32 i = 0; i < counts.vendorInfoCount; ++i) {
+        const VkDeviceFaultVendorInfoEXT& vendor = vendor_infos[i];
+        LOG_CRITICAL(Render_Vulkan, "Device fault vendor record {}: {} (code {:#x}, data {:#x})", i,
+                     vendor.description, vendor.vendorFaultCode, vendor.vendorFaultData);
+    }
+}
+
 void Device::SaveShader(std::span<const u32> spirv) const {
     if (nsight_aftermath_tracker) {
         nsight_aftermath_tracker->SaveShader(spirv);
+    }
+}
+
+bool Device::DriverCachesPipelines() const noexcept {
+    const auto env_flag_set = [](const char* name) {
+        const char* value = std::getenv(name);
+        return value != nullptr && value[0] != '\0' && value[0] != '0' &&
+               std::strcmp(value, "false") != 0 && std::strcmp(value, "FALSE") != 0;
+    };
+    switch (properties.driver.driverID) {
+    case VK_DRIVER_ID_NVIDIA_PROPRIETARY:
+    case VK_DRIVER_ID_AMD_PROPRIETARY:
+        return true;
+    case VK_DRIVER_ID_MESA_RADV:
+        // RADV uses Mesa's on-disk shader cache unless the user turns it off.
+        return !env_flag_set("MESA_SHADER_CACHE_DISABLE") &&
+               !env_flag_set("MESA_GLSL_CACHE_DISABLE");
+    case VK_DRIVER_ID_MOLTENVK:
+        return true;
+    default:
+        return false;
     }
 }
 
@@ -1153,9 +1252,13 @@ bool Device::GetSuitability(bool requires_swapchain) {
     RemoveExtensionIfUnsuitable(extensions.depth_stencil_resolve,
                                 VK_KHR_DEPTH_STENCIL_RESOLVE_EXTENSION_NAME);
 
+    // EDEN_NX2_NO_MESH_SHADER=1: act as if the device had no mesh shaders, so task and mesh
+    // programs take the compute fallback.
+    const char* const no_mesh_shader{std::getenv("EDEN_NX2_NO_MESH_SHADER")};
     extensions.mesh_shader =
         extensions.mesh_shader &&
-        (instance_version >= VK_API_VERSION_1_2 || extensions.spirv_1_4);
+        (instance_version >= VK_API_VERSION_1_2 || extensions.spirv_1_4) &&
+        (no_mesh_shader == nullptr || std::strtol(no_mesh_shader, nullptr, 10) == 0);
     RemoveExtensionIfUnsuitable(extensions.mesh_shader, VK_EXT_MESH_SHADER_EXTENSION_NAME);
 
     if (supported_extensions.contains(VK_KHR_ROBUSTNESS_2_EXTENSION_NAME)) {
@@ -1244,8 +1347,21 @@ bool Device::GetSuitability(bool requires_swapchain) {
 #undef EXT_FEATURE
 #undef FEATURE
 
+    // VK_EXT_device_fault: what the driver knows about a device loss (ReportLoss).
+    const bool has_device_fault_extension =
+        supported_extensions.contains(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+    if (has_device_fault_extension) {
+        device_fault_features.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FAULT_FEATURES_EXT;
+        SetNext(next, device_fault_features);
+    }
+
     // Perform the feature test.
     physical.GetFeatures2(features2);
+
+    if (has_device_fault_extension) {
+        loaded_extensions.insert(VK_EXT_DEVICE_FAULT_EXTENSION_NAME);
+        device_fault_features.deviceFaultVendorBinary = VK_FALSE;
+    }
 
     // Base Vulkan 1.0 features are always valid regardless of instance version.
     features.features = features2.features;
@@ -1309,6 +1425,10 @@ bool Device::GetSuitability(bool requires_swapchain) {
         properties.depth_stencil_resolve.sType =
             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DEPTH_STENCIL_RESOLVE_PROPERTIES;
         SetNext(next, properties.depth_stencil_resolve);
+    }
+    if (extensions.mesh_shader) {
+        properties.mesh_shader.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_PROPERTIES_EXT;
+        SetNext(next, properties.mesh_shader);
     }
     if (extensions.descriptor_buffer) {
         properties.descriptor_buffer.sType =
@@ -1716,10 +1836,11 @@ u64 Device::GetDeviceMemoryUsage() const {
     // The texture and buffer caches ask every frame. With NVIDIA's driver on Windows each query
     // goes to the kernel driver and opens registry keys: ~0.3 ms a frame on the GPU thread in
     // Donkey Kong Bananza, for a figure that moves by a few MiB.
-    static const s64 query_ns = [] {
+    static Common::Nx2Switch::Cache<s64> query_ns_cache;
+    const s64 query_ns = query_ns_cache.Get([] {
         const char* value = std::getenv("EDEN_NX2_MEMORY_QUERY_MS");
         return (value != nullptr ? std::strtoll(value, nullptr, 10) : s64{50}) * 1'000'000;
-    }();
+    });
     const s64 now_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
                            std::chrono::steady_clock::now().time_since_epoch())
                            .count();

@@ -18,6 +18,7 @@
 #include "common/assert.h"
 #include "common/bit_field.h"
 #include "common/common_types.h"
+#include "common/nx2_switch.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/query_cache/query_base.h"
@@ -66,9 +67,9 @@ public:
 
     void FlushRegion(VAddr addr, std::size_t size) {
         bool result = false;
+        // Visits every query in the range: each final value not written yet is written here.
         IterateCache<false>(addr, size, [this, &result](QueryLocation location) {
             result |= SemiFlushQueryDirty(location);
-            return result;
         });
         if (result) {
             RequestGuestHostSync();
@@ -140,8 +141,10 @@ public:
 protected:
     template <bool remove_from_cache, typename Func>
     void IterateCache(VAddr addr, std::size_t size, Func&& func) {
+        // invoke_result_t: with invoke_result (the trait, never bool) the early stop of
+        // IsRegionGpuModified never happened and every query of the range was visited.
         static constexpr bool RETURNS_BOOL =
-            std::is_same_v<std::invoke_result<Func, QueryLocation>, bool>;
+            std::is_same_v<std::invoke_result_t<Func, QueryLocation>, bool>;
         const u64 addr_begin = addr;
         const u64 addr_end = addr_begin + size;
 
@@ -149,10 +152,9 @@ protected:
         // EDEN_NX2_QUERY_BOUNDS: pages outside the lowest and highest page that ever held a
         // query have none (every pre-draw invalidation range and inline write comes here):
         // nothing to visit, so no lock. =0 always takes the lock and looks.
-        static const bool skip_outside = [] {
-            const char* value = std::getenv("EDEN_NX2_QUERY_BOUNDS");
-            return value == nullptr || value[0] != '0';
-        }();
+        static Common::Nx2Switch::Cache<bool> skip_outside_cache;
+        const bool skip_outside =
+            Common::Nx2Switch::DefaultOnCached(skip_outside_cache, "EDEN_NX2_QUERY_BOUNDS");
         if (skip_outside &&
             (page_end < lowest_query_page.load(std::memory_order_acquire) ||
              (addr_begin >> Core::DEVICE_PAGEBITS) >

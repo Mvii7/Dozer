@@ -31,6 +31,9 @@ public:
         if (flags & (1U << 26)) return size == 1 && !(flags & (7U << 20));
         return size <= 1;
     }
+    static void ClearSharedStates() {
+        states.clear();
+    }
     // Optional diagnostics: called with "load"/"count"/"defer"/"run" events.
     std::function<void(std::string_view, Address, std::int32_t)> trace;
     template <typename Read, typename Release>

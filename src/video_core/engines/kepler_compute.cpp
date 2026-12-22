@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <fstream>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string>
@@ -19,6 +20,7 @@
 #include "common/assert.h"
 #include "common/scope_exit.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "shader_recompiler/exception.h"
 #include "core/core.h"
 #include "video_core/front_qmd.h"
@@ -401,6 +403,17 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                         memory_manager.FlushRegion(address + 48, 12, cache);
                     }
                     memory_manager.ReadBlockUnsafe(address, descriptor.data(), sizeof(descriptor));
+                    // A grid the GPU wrote into the descriptor (indirect) is still only in host GPU
+                    // memory: guest memory holds stale words. Bring the GPU's copy back and reread.
+                    if (u64{descriptor[12]} * (descriptor[13] & 0xffff) * (descriptor[14] & 0xffff) >
+                        (u64{1} << 26)) {
+                        if (const auto device = memory_manager.GpuToCpuAddress(address)) {
+                            rasterizer->FlushRegion(*device, sizeof(descriptor),
+                                                    VideoCommon::CacheType::All);
+                            memory_manager.ReadBlockUnsafe(address, descriptor.data(),
+                                                           sizeof(descriptor));
+                        }
+                    }
                 }
                 if (static u32 logged{}; (descriptor[53] & (1U << 23)) && logged < 8) {
                     ++logged;
@@ -694,6 +707,19 @@ void KeplerCompute::CallMethodBatch(Core::System& system, const u64* writes, u32
 bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& qmd) {
     // A native launch consumes the uploads made for it (the register launch does the same).
     uploads.clear();
+    // A grid the GPU writes into the descriptor (indirect) reads stale or unrelated words here
+    // until the write lands in guest memory: billions of workgroups hang the host GPU. Lichii
+    // tracks those words (Nx2ListIndirect); until then, drop such a dispatch.
+    if (const u64 groups = u64{qmd[12]} * (qmd[13] & 0xffff) * (qmd[14] & 0xffff);
+        groups > (u64{1} << 26)) {
+        static std::atomic<u32> dropped{};
+        if (dropped.fetch_add(1, std::memory_order_relaxed) < 16) {
+            LOG_WARNING(HW_GPU, "Native dispatch with grid {}x{}x{} dropped (program {:#x})",
+                        qmd[12], qmd[13] & 0xffff, qmd[14] & 0xffff,
+                        (u64{qmd[49] & 0x1ffff} << 32) | qmd[48]);
+        }
+        return true;
+    }
     launch_description = {};
     launch_description.grid_dim_x.Assign(qmd[12]);
     launch_description.grid_dim_y.Assign(qmd[13] & 0xffff);
@@ -837,18 +863,26 @@ struct UpscaleOptions {
 };
 
 const UpscaleOptions& GetUpscaleOptions() {
-    static const UpscaleOptions options = [] {
-        UpscaleOptions o;
-        const char* scan = std::getenv("EDEN_NX2_UPSCALE_SCAN");
-        o.scan = scan == nullptr || scan[0] != '0';
-        const char* learn = std::getenv("EDEN_NX2_UPSCALE_LEARN");
-        o.learn = learn == nullptr || learn[0] != '0';
-        const char* header = std::getenv("EDEN_NX2_UPSCALE_HEADER");
-        o.skip_header = header == nullptr || header[0] != '0';
-        o.input_at = Nx2UpscalePick::ParseLocation(std::getenv("EDEN_NX2_UPSCALE_IN"));
-        o.output_at = Nx2UpscalePick::ParseLocation(std::getenv("EDEN_NX2_UPSCALE_OUT"));
-        return o;
-    }();
+    static std::mutex mutex;
+    static std::atomic<u32> cached_gen{0};
+    static UpscaleOptions options{};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        std::scoped_lock lock{mutex};
+        if (cached_gen.load(std::memory_order_relaxed) != gen) {
+            UpscaleOptions o;
+            const char* scan = std::getenv("EDEN_NX2_UPSCALE_SCAN");
+            o.scan = scan == nullptr || scan[0] != '0';
+            const char* learn = std::getenv("EDEN_NX2_UPSCALE_LEARN");
+            o.learn = learn == nullptr || learn[0] != '0';
+            const char* header = std::getenv("EDEN_NX2_UPSCALE_HEADER");
+            o.skip_header = header == nullptr || header[0] != '0';
+            o.input_at = Nx2UpscalePick::ParseLocation(std::getenv("EDEN_NX2_UPSCALE_IN"));
+            o.output_at = Nx2UpscalePick::ParseLocation(std::getenv("EDEN_NX2_UPSCALE_OUT"));
+            options = o;
+            cached_gen.store(gen, std::memory_order_release);
+        }
+    }
     return options;
 }
 
@@ -881,17 +915,57 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         if (tic_index > regs.tic.limit) return std::nullopt;
         return GetTICEntry(tic_index);
     };
-    const auto input = image(0x90), output = image(0xa0);
-    if (!input || !output || input->format != output->format || input->Address() == 0 ||
-        output->Address() == 0 || output->Width() <= input->Width() || !input->IsBlockLinear() ||
-        !output->IsBlockLinear())
-        return UpscaleBySizes(qmd);
     using RTFormat = Tegra::RenderTargetFormat;
-    const std::optional<RTFormat> format = BlitFormat(input->format);
-    if (!format) {
-        return false;
+    // The blit format of one image of a converting pair: as ScannedBlitFormat, with sRGB A8B8G8R8
+    // kept as such.
+    const auto pair_format = [](const Texture::TICEntry& tic) -> std::optional<RTFormat> {
+        if (tic.format == Texture::TextureFormat::A8B8G8R8 && tic.srgb_conversion != 0 &&
+            tic.r_type == Texture::ComponentType::UNORM &&
+            tic.g_type == Texture::ComponentType::UNORM &&
+            tic.b_type == Texture::ComponentType::UNORM) {
+            return RTFormat::A8B8G8R8_SRGB;
+        }
+        return ScannedBlitFormat(tic);
+    };
+    std::optional<Texture::TICEntry> input = image(0x90), output = image(0xa0);
+    std::optional<RTFormat> input_format, output_format;
+    if (input && output && input->format == output->format && input->Address() != 0 &&
+        output->Address() != 0 && output->Width() > input->Width() && input->IsBlockLinear() &&
+        output->IsBlockLinear()) {
+        input_format = output_format = BlitFormat(input->format);
+        if (!input_format) {
+            return false;
+        }
+    } else {
+        // Named slots holding images of different formats (Yoshi and the Mysterious Book pairs its
+        // 960x540 frame with a 1920x1080 image of another format; from Eglantine 3378e4d74).
+        input.reset();
+        output.reset();
+        for (const auto& [from, to] : {std::pair{0x90U, 0xa0U}, {0x328U, 0x348U}, {0x60U, 0x70U}}) {
+            const auto in = image(from), out = image(to);
+            if (in && out && in->format != out->format && pair_format(*in) && pair_format(*out) &&
+                in->Address() != 0 && out->Address() != 0 && in->Address() != out->Address() &&
+                in->IsBlockLinear() && out->IsBlockLinear() && in->Width() >= 64 &&
+                out->Width() >= in->Width() && out->Height() >= in->Height() &&
+                out->Width() <= in->Width() * 4) {
+                input = in;
+                output = out;
+                input_format = pair_format(*in);
+                output_format = pair_format(*out);
+                break;
+            }
+        }
+        if (!input) {
+            return UpscaleBySizes(qmd);
+        }
+        static u32 logged_pairs{};
+        if (logged_pairs++ < 4) {
+            LOG_INFO(HW_GPU, "Upscale stand-in: converting pair {:#x} {}x{} f{:#x} -> {:#x} {}x{} f{:#x}",
+                     input->Address(), input->Width(), input->Height(),
+                     static_cast<u32>(input->format.Value()), output->Address(), output->Width(),
+                     output->Height(), static_cast<u32>(output->format.Value()));
+        }
     }
-    const auto surface = [&](const Texture::TICEntry& tic) { return BlitSurface(tic, *format); };
     const Fermi2D::Config config{
         .operation = Fermi2D::Operation::SrcCopy,
         .filter = Fermi2D::Filter::Bilinear,
@@ -951,7 +1025,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             (void)fake;
         }
     }
-    auto source = surface(*input);
+    auto source = BlitSurface(*input, *input_format);
     // EDEN_NX2_UPSCALE_SOURCE=<gpu address>: blit from another same-sized image (debug aid).
     if (static const u64 override_source = [] {
             const char* value = std::getenv("EDEN_NX2_UPSCALE_SOURCE");
@@ -964,7 +1038,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             source.format = static_cast<RTFormat>(std::strtoul(value, nullptr, 16));
         }
     }
-    const bool done = rasterizer->AccelerateSurfaceCopy(source, surface(*output), config);
+    const bool done = rasterizer->AccelerateSurfaceCopy(source, BlitSurface(*output, *output_format), config);
     if (static u32 checked{}; checked++ == sample_at) {
         const u64 size = u64{output->Width()} * output->Height() * 4;
         if (const auto device = memory_manager.GpuToCpuAddress(output->Address())) {
@@ -1039,6 +1113,13 @@ bool KeplerCompute::UpscaleBySizes(const NativeQmdScheduler::Descriptor& qmd) {
     };
     static std::unordered_map<u64, Memo> memos;
     static std::optional<Up::Location> learned_input;
+    static u32 last_session = ~u32{0};
+    if (const u32 session = Core::g_nx2_session.load(std::memory_order_relaxed);
+        session != last_session) {
+        memos.clear();
+        learned_input.reset();
+        last_session = session;
+    }
     const u64 program = regs.code_loc.Address();
     Memo& memo = memos[program];
     // The 10 s summary (written at the first dispatch after it is due, over the time up to the

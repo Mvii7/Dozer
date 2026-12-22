@@ -182,6 +182,7 @@ Swapchain::Swapchain(
 }
 
 Swapchain::~Swapchain() {
+    Destroy();
     Common::DisplayHdrMonitor::Instance().SetPresentingHdr(false);
 }
 
@@ -207,6 +208,16 @@ bool Swapchain::Create(
         return false;
     }
 
+    // Submitted work may still wait on the old acquire/present semaphores; destroying them under
+    // it loses the device on MoltenVK (window moved to a display with a different scale).
+    if (swapchain) {
+        std::scoped_lock lock{scheduler.submit_mutex};
+        const VkResult result = device.GetLogical().WaitIdle();
+        if (result == VK_ERROR_DEVICE_LOST) {
+            device.ReportLoss("Swapchain::Create/WaitIdle");
+        }
+        vk::Check(result);
+    }
     Destroy();
 
     CreateSwapchain(capabilities);
@@ -271,7 +282,9 @@ bool Swapchain::AcquireNextImage(bool may_flush) {
 
     resource_ticks[image_index] = scheduler.CurrentTick();
 
-    return is_suboptimal || is_outdated;
+    // A suboptimal acquire still acquired an image and signals its semaphore: present it, and let
+    // NeedsRecreation() recreate at the next frame. Out of date acquired nothing.
+    return is_outdated;
 }
 
 void Swapchain::Present(VkSemaphore render_semaphore, u64 latency_id) {
@@ -306,6 +319,10 @@ void Swapchain::Present(VkSemaphore render_semaphore, u64 latency_id) {
         is_outdated = true;
         break;
     case VK_ERROR_SURFACE_LOST_KHR:
+        vk::Check(result);
+        break;
+    case VK_ERROR_DEVICE_LOST:
+        device.ReportLoss("Swapchain::Present");
         vk::Check(result);
         break;
     default:

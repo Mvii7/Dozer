@@ -101,9 +101,19 @@ public:
         }
     }
 
-    /// Before the swapchain is destroyed: waits for the calls using it.
+    /// Before the swapchain is destroyed: waits for the calls using it and turns off low latency mode.
     void Disable() {
         std::unique_lock lock{mutex};
+        if (swapchain != VK_NULL_HANDLE && Ready() && device != nullptr && set_sleep_mode != nullptr) {
+            const VkLatencySleepModeInfoNV mode{
+                .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV,
+                .pNext = nullptr,
+                .lowLatencyMode = VK_FALSE,
+                .lowLatencyBoost = VK_FALSE,
+                .minimumIntervalUs = 0,
+            };
+            void(set_sleep_mode(*device->GetLogical(), swapchain, &mode));
+        }
         swapchain = VK_NULL_HANDLE;
         begun_id.store(0);
     }

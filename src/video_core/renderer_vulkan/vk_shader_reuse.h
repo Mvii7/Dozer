@@ -33,6 +33,7 @@
 #include "shader_recompiler/program_header.h"
 #include "shader_recompiler/runtime_info.h"
 #include "shader_recompiler/shader_info.h"
+#include "video_core/renderer_vulkan/vk_mesh_emulation.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/transform_feedback.h"
 
@@ -99,6 +100,7 @@ public:
         ViewportTransformState,
         ReplaceConstBuffer,
         HasHLEMacroState,
+        GpuWord, ///< arg0/arg1: address low/high; NoReplacement when unknown
     };
     /// GetReplaceConstBuffer's answer when there is no replacement.
     static constexpr u32 NoReplacement = ~0U;
@@ -162,6 +164,7 @@ public:
 
     u64 ReadInstruction(u32 address) override;
     u32 TranslateProgramAddress(u32 address) const override;
+    bool HasNativeInstructions() const override;
     u32 ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) override;
     Shader::TextureType ReadTextureType(u32 raw_handle) override;
     Shader::TexturePixelFormat ReadTexturePixelFormat(u32 raw_handle) override;
@@ -174,6 +177,8 @@ public:
     bool HasHLEMacroState() const override;
     std::optional<Shader::ReplaceConstant> GetReplaceConstBuffer(u32 bank, u32 offset) override;
     void Dump(u64 pipeline_hash, u64 shader_hash) override;
+    u64 ProgramAddress() const override;
+    std::optional<u32> ReadGpuWord(u64 gpu_addr) override;
 
     /// The reads recorded so far, finished. Call once, after translation.
     [[nodiscard]] TranslationReads TakeReads();
@@ -190,6 +195,7 @@ private:
 struct ReusableShaders {
     std::shared_ptr<const GraphicsShaderModules> modules;
     std::array<Shader::Info, Maxwell::MaxShaderStage> infos;
+    std::optional<MeshEmulationSetup> mesh;
     /// What translation asked each program's environment, in the order the environments come.
     boost::container::static_vector<TranslationReads, Maxwell::MaxShaderProgram> reads;
 

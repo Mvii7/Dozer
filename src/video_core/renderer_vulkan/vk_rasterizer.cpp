@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <limits>
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +29,7 @@
 #include "common/assert.h"
 #include "common/cityhash.h"
 #include "video_core/renderer_vulkan/vertex_input_key.h"
+#include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/exception.h"
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
@@ -54,6 +56,7 @@
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
+#include "video_core/renderer_vulkan/vk_gpu_ring.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
@@ -239,32 +242,15 @@ bool IsPrimitiveRestartSupported(const Device& device, VkPrimitiveTopology topol
 
 // EDEN_NX2_LIGHT_DRAW=0: every draw goes through the full setup (PrepareDraw).
 bool LightDrawEnabled() {
-    // Read at the first call, as a function-local static const is, without that static's
-    // thread-safe initialization check on every call (MSVC: a thread-local read; this runs
-    // several times per draw).
-    static std::atomic<s8> enabled{-1};
-    s8 value = enabled.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        const char* env = std::getenv("EDEN_NX2_LIGHT_DRAW");
-        value = static_cast<s8>(env == nullptr || env[0] != '0');
-        enabled.store(value, std::memory_order_relaxed);
-    }
-    return value != 0;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_LIGHT_DRAW");
 }
 
 // EDEN_NX2_LIGHT_UNIFORM_VALUES=0: a light draw with uniforms refuses any constant buffer write
 // over a descriptor word (or bind of its slot) instead of reading the word again and comparing.
 bool LightUniformValues() {
-    // Read at the first call, without a guarded static's check on every call (light draws with
-    // uniforms).
-    static std::atomic<s8> enabled{-1};
-    s8 value = enabled.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        const char* env = std::getenv("EDEN_NX2_LIGHT_UNIFORM_VALUES");
-        value = static_cast<s8>(env == nullptr || env[0] != '0');
-        enabled.store(value, std::memory_order_relaxed);
-    }
-    return value != 0;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_LIGHT_UNIFORM_VALUES");
 }
 
 // EDEN_NX2_LIGHT_STORAGE=0: a light draw with uniforms refuses storage buffer descriptors written
@@ -272,16 +258,8 @@ bool LightUniformValues() {
 // that bound them again up in full after all and compares, as EDEN_NX2_LIGHT_UNIFORM=2 does for
 // every light draw with uniforms.
 u32 LightStorageMode() {
-    // Read at the first call, without a guarded static's check on every call (light draws with
-    // uniforms).
-    static std::atomic<s8> mode{-1};
-    s8 value = mode.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        const char* env = std::getenv("EDEN_NX2_LIGHT_STORAGE");
-        value = static_cast<s8>(env == nullptr ? 1 : env[0] == '0' ? 0 : env[0] == '2' ? 2 : 1);
-        mode.store(value, std::memory_order_relaxed);
-    }
-    return static_cast<u32>(value);
+    static Common::Nx2Switch::Cache<s8> cache;
+    return static_cast<u32>(Common::Nx2Switch::Mode012Cached(cache, "EDEN_NX2_LIGHT_STORAGE"));
 }
 
 // Light draws bind index buffers as they are: no quad index pass (BindQuadIndexBuffer, quad
@@ -614,10 +592,9 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         // EDEN_NX2_RESET_LAST=0: the map is searched for every non-indexed draw set up in full.
         // Most come with the vertex program of the one before: its answer is kept (an entry is
         // decided when it is made and never changes, and none is removed).
-        static const bool reset_last = [] {
-            const char* value = std::getenv("EDEN_NX2_RESET_LAST");
-            return value == nullptr || value[0] != '0';
-        }();
+        static Common::Nx2Switch::Cache<bool> reset_last_cache;
+        const bool reset_last =
+            Common::Nx2Switch::DefaultOnCached(reset_last_cache, "EDEN_NX2_RESET_LAST");
         thread_local GPUVAddr last_program{};
         thread_local bool last_known{};
         thread_local bool last_is_reset{};
@@ -664,20 +641,18 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
                 // Records the list points at one after another within a 4 KiB page are reset
                 // with one inline write (the caches see the same bytes, in the same order).
                 // EDEN_NX2_RESET_RUNS=0: one write per record.
-                static const bool runs_enabled = [] {
-                    const char* value = std::getenv("EDEN_NX2_RESET_RUNS");
-                    return value == nullptr || value[0] != '0';
-                }();
+                static Common::Nx2Switch::Cache<bool> runs_enabled_cache;
+                const bool runs_enabled =
+                    Common::Nx2Switch::DefaultOnCached(runs_enabled_cache, "EDEN_NX2_RESET_RUNS");
                 // EDEN_NX2_RESET_SORT: the records are reset in address order, so records next to
                 // each other in memory make runs in whatever order the list names them. Every
                 // record gets the same 20 bytes and a pointer is skipped for its own address
                 // only, so when no two records share a byte (checked once sorted; otherwise the
                 // order of the list is kept) memory ends up the same, and each cache sees an
                 // invalidation of the same bytes. =0 keeps the order of the list.
-                static const bool sort_enabled = [] {
-                    const char* value = std::getenv("EDEN_NX2_RESET_SORT");
-                    return value == nullptr || value[0] != '0';
-                }();
+                static Common::Nx2Switch::Cache<bool> sort_enabled_cache;
+                const bool sort_enabled =
+                    Common::Nx2Switch::DefaultOnCached(sort_enabled_cache, "EDEN_NX2_RESET_SORT");
                 static constexpr u32 RecordSize = 5 * sizeof(u32);
                 static constexpr u32 MaxRun = 4096 / RecordSize;
                 static const auto run_words = [] {
@@ -744,10 +719,9 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
                 // uploads into GPU-written buffer data recorded as one copy per buffer instead of
                 // a staging buffer, two barriers and a copy each. Not with accurate GPU fences,
                 // where finding a buffer may wait for the host GPU. =0 writes each run on its own.
-                static const bool batch_enabled = [] {
-                    const char* value = std::getenv("EDEN_NX2_RESET_BATCH");
-                    return value == nullptr || value[0] != '0';
-                }();
+                static Common::Nx2Switch::Cache<bool> batch_enabled_cache;
+                const bool batch_enabled =
+                    Common::Nx2Switch::DefaultOnCached(batch_enabled_cache, "EDEN_NX2_RESET_BATCH");
                 const bool batch = batch_enabled && !Settings::IsGPUFenceBehaviorAccurate();
                 std::vector<std::pair<GPUVAddr, u32>> batch_runs;
                 if (batch) {
@@ -805,6 +779,23 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
     }
     // update engine as channel may be different.
     pipeline->SetEngine(maxwell3d, gpu_memory);
+    if (maxwell3d->GetNativeMacroEngine().native_turing && maxwell3d->regs.IsMeshEnabled() &&
+        pipeline->IsEmulatedMesh()) {
+        if (indirect) {
+            pipeline->ClearMeshEmulationDraw();
+            mesh_emulation_draw = {};
+            report_failure("indirect emulated mesh draw");
+            return;
+        }
+        const u32 groups{MakeDrawParams(maxwell3d->draw_manager.draw_state, 1, is_indexed).num_vertices};
+        if (!PrepareMeshEmulation(*pipeline, groups)) {
+            report_failure("mesh emulation");
+            return;
+        }
+    } else {
+        pipeline->ClearMeshEmulationDraw();
+        mesh_emulation_draw = {};
+    }
     const u64 render_pass_begins = scheduler.RenderPassBegins();
     if (Profile::Scope scope{Profile::Zone::Configure}; !pipeline->Configure(is_indexed)) {
         report_failure("configure failed");
@@ -937,6 +928,9 @@ RasterizerVulkan::LightLevel RasterizerVulkan::LightFollowable(const GraphicsPip
         refused = Profile::Counter::LightRefusedShape;
     } else if (!LightFeedbackOff()) {
         refused = Profile::Counter::LightRefusedFeedback;
+    } else if (pipeline.HasHandlePrograms()) {
+        // Texture handles read from storage buffers: no constant buffer word shows they changed.
+        refused = Profile::Counter::LightRefusedHandles;
     } else if (texture_cache.RenderTargetsNeedRepeat() || pipeline.ViewsNeedRepeat()) {
         // Also sampled or stored images (an alias written after them is copied in first).
         refused = Profile::Counter::LightRefusedTargets;
@@ -1676,14 +1670,37 @@ void RasterizerVulkan::Draw(bool is_indexed, u32 instance_count) {
                  static_cast<u32>(bt.alpha_source), static_cast<u32>(bt.alpha_dest),
                  regs.color_mask[0].raw);
     }
+    if (GpuWorkRing::Enabled()) [[unlikely]] {
+        const auto& regs = maxwell3d->regs;
+        const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
+        const u64 ps = (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1];
+        GpuWorkRing::Get().Push('D', scheduler.CurrentTick(), vs, ps, regs.rt[0].width,
+                                regs.rt[0].height, static_cast<u32>(regs.rt[0].format));
+    }
     PrepareDraw(is_indexed, false, [this, is_indexed, instance_count] {
         const auto& draw_state = maxwell3d->draw_manager.draw_state;
         const u32 num_instances{instance_count};
         const DrawParams draw_params{MakeDrawParams(draw_state, num_instances, is_indexed)};
         const bool mesh{maxwell3d->GetNativeMacroEngine().native_turing &&
                         maxwell3d->regs.IsMeshEnabled()};
+        const MeshEmulationDraw emulation{mesh_emulation_draw};
 
-        scheduler.Record([draw_params, mesh](vk::CommandBuffer cmdbuf) {
+        scheduler.Record([draw_params, mesh, emulation](vk::CommandBuffer cmdbuf) {
+            if (mesh && emulation.active) {
+                if (!emulation.pipeline || !emulation.pipeline->HasMeshEmulationDescriptorSet()) {
+                    return;
+                }
+                if (emulation.indirect) {
+                    cmdbuf.DrawIndirect(
+                        emulation.indirect,
+                        emulation.indirect_offset +
+                            Shader::Backend::SPIRV::MESH_EMULATION_DRAW_ARGS_OFFSET,
+                        1, 0);
+                } else if (emulation.vertices != 0) {
+                    cmdbuf.Draw(emulation.vertices, 1, 0, 0);
+                }
+                return;
+            }
             if (mesh) {
                 // The draw count is the number of task workgroups (one mesh workgroup when there
                 // is no task). An empty launch is a no-op.
@@ -2228,6 +2245,13 @@ void RasterizerVulkan::DispatchCompute() {
         if (kepler_compute->IsNativeMode()) throw Shader::RuntimeError("Native compute resources unavailable");
         return;
     }
+    static const bool sync_dispatch = [] {
+        const char* const value = std::getenv("EDEN_NX2_SYNC_DISPATCH");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (sync_dispatch) {
+        scheduler.Flush();
+    }
     // EDEN_NX2_EARLY_DOWNLOADS: downloads of the pages it writes go right behind it.
     SCOPE_EXIT {
         namespace Stages = VideoCommon::Nx2Stages;
@@ -2245,8 +2269,15 @@ void RasterizerVulkan::DispatchCompute() {
         if (VideoCommon::Nx2AsyncReadback::EarlyDownloads() || buffer_cache.ListDownloadDue()) {
             buffer_cache.NoteReadBackPoint(true);
         }
+        if (sync_dispatch) {
+            scheduler.Flush();
+        }
     };
 
+    if (GpuWorkRing::Enabled()) [[unlikely]] {
+        GpuWorkRing::Get().Push('C', scheduler.CurrentTick(), native_key, 0, qmd.grid_dim_x,
+                                qmd.grid_dim_y, qmd.grid_dim_z);
+    }
     // WaterSurfaceCollisionHeightMap publishes a pitch-linear image. Queue it for the next fence
     // instead of idling the GPU (Lichii, no runtime.Finish).
     const auto publish_collision_map = [&] {
@@ -2852,21 +2883,23 @@ bool RasterizerVulkan::HoldsGpuWrittenData(DAddr addr, u64 size) {
     return false;
 }
 
-bool RasterizerVulkan::MayHoldImages(DAddr addr, u64 size) const {
-    // EDEN_NX2_TEX_PAGE_FILTER=0: the texture cache is always looked at under its lock.
+namespace {
+// EDEN_NX2_TEX_PAGE_FILTER=0: the texture cache is always looked at under its lock.
+bool TexPageFilterEnabled() {
     static const bool enabled = [] {
         const char* value = std::getenv("EDEN_NX2_TEX_PAGE_FILTER");
         return value == nullptr || value[0] != '0';
     }();
-    return !enabled || texture_cache.page_filter.Any(addr, size);
+    return enabled;
+}
+} // Anonymous namespace
+
+bool RasterizerVulkan::MayHoldImages(DAddr addr, u64 size) const {
+    return !TexPageFilterEnabled() || texture_cache.page_filter.Any(addr, size);
 }
 
 bool RasterizerVulkan::MayHoldGpuModifiedImages(DAddr addr, u64 size) const {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_TEX_PAGE_FILTER");
-        return value == nullptr || value[0] != '0';
-    }();
-    return !enabled || texture_cache.gpu_modified_page_filter.Any(addr, size);
+    return !TexPageFilterEnabled() || texture_cache.gpu_modified_page_filter.Any(addr, size);
 }
 
 VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64 size) {
@@ -2977,7 +3010,10 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
             flush_buffer = true;
         }
     }
-    if (!MayHoldGpuModifiedImages(addr, size)) {
+    const bool check_textures = texture_cache.HasReadLatchAge()
+                                    ? MayHoldImages(addr, size)
+                                    : MayHoldGpuModifiedImages(addr, size);
+    if (!check_textures) {
         // No GPU-modified image was ever registered here: the texture cache has no area to give.
         auto area = VideoCommon::Nx2Reactive::CombineFlushArea(std::nullopt, page_start,
                                                                page_end, flush_buffer);
@@ -3089,12 +3125,10 @@ void RasterizerVulkan::InnerInvalidation(std::span<const std::pair<DAddr, std::s
         std::scoped_lock lock{buffer_cache.mutex};
         buffer_cache.WriteMemoryRanges(sequences);
     }
-    {
-        for (const auto& [addr, size] : sequences) {
-            query_cache.InvalidateRegion(addr, size);
-            pipeline_cache.InvalidateRegion(addr, size);
-        }
+    for (const auto& [addr, size] : sequences) {
+        query_cache.InvalidateRegion(addr, size);
     }
+    pipeline_cache.InvalidateRegions(sequences);
 }
 
 void RasterizerVulkan::InvalidateConstantBufferData(
@@ -3499,6 +3533,95 @@ void RasterizerVulkan::FlushCommands() {
     scheduler.Flush();
 }
 
+bool RasterizerVulkan::PrepareMeshEmulation(GraphicsPipeline& pipeline, u32 groups) {
+    mesh_emulation_draw = {};
+    pipeline.ClearMeshEmulationDraw();
+    if (!pipeline.IsEmulatedMesh()) {
+        return true;
+    }
+    groups = (std::min)(groups, device.GetMaxComputeWorkGroupCount()[0]);
+    if (groups == 0) {
+        return false;
+    }
+    const u64 max_storage_range{device.GetMaxStorageBufferRange()};
+    const auto request = [&](u64 size, MemoryUsage usage) {
+        size = (std::max)(size, u64{16});
+        const StagingBufferRef ref{staging_pool.Request(size, usage, true)};
+        if (ref.buffer != VK_NULL_HANDLE) {
+            mesh_emulation_buffers.push_back(ref);
+        }
+        return ref;
+    };
+    if (!pipeline.MeshEmulationHasTask()) {
+        const u64 vertices{u64{groups} * pipeline.MeshEmulationVerticesPerGroup()};
+        const u64 bytes{(std::max)(u64{groups} * pipeline.MeshEmulationBlockBytes(), u64{4})};
+        if (vertices == 0 || vertices > (std::numeric_limits<u32>::max)() ||
+            bytes > max_storage_range) {
+            return false;
+        }
+        const StagingBufferRef output{request(bytes, MemoryUsage::DeviceLocal)};
+        if (output.buffer == VK_NULL_HANDLE) {
+            return false;
+        }
+        pipeline.SetMeshEmulationOutput(output.buffer, output.offset, bytes, groups);
+        mesh_emulation_draw.active = true;
+        mesh_emulation_draw.pipeline = &pipeline;
+        mesh_emulation_draw.vertices = static_cast<u32>(vertices);
+        return true;
+    }
+    const u64 arena_bytes{
+        (std::min)(max_storage_range, static_cast<u64>(32) * 1024 * 1024)};
+    if (arena_bytes < pipeline.MeshEmulationBlockBytes()) {
+        return false;
+    }
+    const u64 payload_bytes{u64{groups} * pipeline.MeshEmulationPayloadStride() * sizeof(u32)};
+    const u64 offsets_bytes{u64{groups} * sizeof(u32)};
+    constexpr u64 args_bytes{Shader::Backend::SPIRV::MESH_EMULATION_ARGS_WORDS * sizeof(u32)};
+    if (payload_bytes > max_storage_range || offsets_bytes > max_storage_range ||
+        args_bytes > max_storage_range) {
+        return false;
+    }
+    if (!mesh_arena_ready) {
+        mesh_arena = staging_pool.Request(arena_bytes, MemoryUsage::DeviceLocal, true);
+        mesh_arena_ready = mesh_arena.buffer != VK_NULL_HANDLE;
+        if (!mesh_arena_ready) {
+            mesh_arena = {};
+            return false;
+        }
+    }
+    const StagingBufferRef payload{request(payload_bytes, MemoryUsage::DeviceLocal)};
+    const StagingBufferRef offsets{request(offsets_bytes, MemoryUsage::DeviceLocal)};
+    const StagingBufferRef args{request(args_bytes, MemoryUsage::DeviceLocal)};
+    if (payload.buffer == VK_NULL_HANDLE || offsets.buffer == VK_NULL_HANDLE ||
+        args.buffer == VK_NULL_HANDLE) {
+        return false;
+    }
+    const u32 words{
+        static_cast<u32>((std::min)(arena_bytes / sizeof(u32), u64{(std::numeric_limits<u32>::max)()}))};
+    pipeline.SetMeshEmulationOutput(mesh_arena.buffer, mesh_arena.offset, arena_bytes, groups);
+    pipeline.SetMeshEmulationTaskBuffers(
+        {payload.buffer, payload.offset, payload_bytes},
+        {offsets.buffer, offsets.offset, offsets_bytes},
+        {args.buffer, args.offset, args_bytes}, words);
+    mesh_emulation_draw.active = true;
+    mesh_emulation_draw.pipeline = &pipeline;
+    mesh_emulation_draw.indirect = args.buffer;
+    mesh_emulation_draw.indirect_offset = args.offset;
+    return true;
+}
+
+void RasterizerVulkan::ReleaseMeshEmulationBuffers() {
+    for (StagingBufferRef& ref : mesh_emulation_buffers) {
+        staging_pool.FreeDeferred(ref);
+    }
+    mesh_emulation_buffers.clear();
+    if (mesh_arena_ready) {
+        staging_pool.FreeDeferred(mesh_arena);
+        mesh_arena = {};
+        mesh_arena_ready = false;
+    }
+}
+
 void RasterizerVulkan::TickFrame() {
     if (split_draws) [[unlikely]] {
         if (SplitOnB()) {
@@ -3518,6 +3641,7 @@ void RasterizerVulkan::TickFrame() {
         ReleaseAnchorC();
     }
     NoteLightWork();
+    ReleaseMeshEmulationBuffers();
     draw_counter = 0;
     namespace Profile = VideoCommon::Nx2Profile;
     {
@@ -4001,7 +4125,16 @@ void RasterizerVulkan::UpdateDynamicStates() {
     auto& regs = maxwell3d->regs;
     auto& flags = maxwell3d->dirty.flags;
     const auto topology = maxwell3d->draw_manager.draw_state.topology;
-    const bool topology_changed = state_tracker.ChangePrimitiveTopology(topology);
+    // Mesh pipelines have no topology or primitive restart dynamic state. Setting the guest's
+    // anyway (mesh draws leave it at points) is invalid, and NVIDIA's driver then draws the
+    // compute fallback's triangles as points. The next draw sets both again.
+    const GraphicsPipeline* const state_pipeline{DynamicStatePipeline()};
+    const bool fixed_topology{state_pipeline != nullptr && state_pipeline->HasFixedTopology()};
+    if (fixed_topology) {
+        state_tracker.InvalidatePrimitiveTopology();
+    }
+    const bool topology_changed =
+        !fixed_topology && state_tracker.ChangePrimitiveTopology(topology);
     if (topology_changed) {
         flags[Dirty::DepthBiasEnable] = true;
         flags[Dirty::PrimitiveRestartEnable] = true;
@@ -4103,7 +4236,7 @@ void RasterizerVulkan::UpdateDynamicStates() {
     }
 
     if (device.IsExtExtendedDynamicState2Supported()) {
-        if (flags[Dirty::PrimitiveRestartEnable]) {
+        if (flags[Dirty::PrimitiveRestartEnable] && !fixed_topology) {
             UpdatePrimitiveRestartEnable(regs);
         }
         if (flags[Dirty::RasterizerDiscardEnable]) {
@@ -4369,8 +4502,13 @@ void RasterizerVulkan::UpdateDepthBias(Tegra::Engines::Maxwell3D::Regs& regs) {
         }
     }
 
-    scheduler.Record([constant = units, clamp = regs.depth_bias_clamp,
-                      factor = regs.slope_scale_depth_bias, this](vk::CommandBuffer cmdbuf) {
+    float factor = regs.slope_scale_depth_bias;
+    if (texture_cache.IsRescaling()) {
+        factor *= Settings::values.resolution_info.up_factor;
+    }
+
+    scheduler.Record([constant = units, clamp = regs.depth_bias_clamp, factor,
+                      this](vk::CommandBuffer cmdbuf) {
         if (device.IsExtDepthBiasControlSupported()) {
             static VkDepthBiasRepresentationInfoEXT bias_info{
                 .sType = VK_STRUCTURE_TYPE_DEPTH_BIAS_REPRESENTATION_INFO_EXT,
@@ -5811,6 +5949,10 @@ RasterizerVulkan::LightLevel RasterizerVulkan::FollowableB(const GraphicsPipelin
         Profile::Add(Profile::Counter::LightRefusedFeedback, 1);
         return LightLevel::None;
     }
+    if (pipeline.HasHandlePrograms()) {
+        Profile::Add(Profile::Counter::LightRefusedHandles, 1);
+        return LightLevel::None;
+    }
     if (pipeline.WritesMemory()) {
         Profile::Add(Profile::Counter::LightRefusedWrites, 1);
         return LightUniformMode() != 0 ? LightLevel::Uniform : LightLevel::None;
@@ -6159,6 +6301,15 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
     }
     // Update the engine: B's replica (the channel may be different).
     pipeline->SetEngine(&mb, gpu_memory);
+    if (params.reserved != 0 && pipeline->IsEmulatedMesh() && indirect) {
+        static bool logged = false;
+        if (!logged) {
+            logged = true;
+            LOG_WARNING(HW_GPU,
+                        "Indirect mesh draw skipped: the compute fallback has no indirect launch");
+        }
+        return;
+    }
     if (pipeline->SplitJoins()) {
         // Texture / image buffers or transform feedback: the old setup, C parked (DrawKind::
         // Joined, done here: no packet). Whatever B sent before C ran first.
@@ -6175,6 +6326,12 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
             // every vertex stream (geometri-3).
             ForceVertexBinds(mb);
             geometry_reset_b = true;
+            // C is parked: only here may B touch the state RecordStageDraw reads.
+            mesh_emulation_draw = {};
+            if (params.reserved != 0 && pipeline->IsEmulatedMesh() &&
+                !PrepareMeshEmulation(*pipeline, params.num_vertices)) {
+                return;
+            }
             if (Profile::Scope scope{Profile::Zone::Configure}; !pipeline->Configure(is_indexed)) {
                 return;
             }
@@ -6255,10 +6412,9 @@ bool RasterizerVulkan::StageResetProgram(Tegra::Engines::Maxwell3D& mb, bool is_
     if (!reset_fix || is_indexed || !mb.GetNativeMacroEngine().native_turing) {
         return false;
     }
-    static const bool reset_last = [] {
-        const char* value = std::getenv("EDEN_NX2_RESET_LAST");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> reset_last_cache;
+    const bool reset_last =
+        Common::Nx2Switch::DefaultOnCached(reset_last_cache, "EDEN_NX2_RESET_LAST");
     const auto& regs = mb.regs;
     const GPUVAddr program =
         (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
@@ -6313,14 +6469,12 @@ void RasterizerVulkan::StageResetStores(Tegra::Engines::Maxwell3D& mb) {
     }
     std::vector<u64> pointers(count);
     gpu_memory->ReadBlockUnsafe(list_begin, pointers.data(), list_bytes);
-    static const bool runs_enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_RESET_RUNS");
-        return value == nullptr || value[0] != '0';
-    }();
-    static const bool sort_enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_RESET_SORT");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> runs_enabled_cache;
+    const bool runs_enabled =
+        Common::Nx2Switch::DefaultOnCached(runs_enabled_cache, "EDEN_NX2_RESET_RUNS");
+    static Common::Nx2Switch::Cache<bool> sort_enabled_cache;
+    const bool sort_enabled =
+        Common::Nx2Switch::DefaultOnCached(sort_enabled_cache, "EDEN_NX2_RESET_SORT");
     static constexpr u32 RecordSize = 5 * sizeof(u32);
     static constexpr u32 MaxRun = 4096 / RecordSize;
     static const auto run_words = [] {
@@ -6395,10 +6549,9 @@ void RasterizerVulkan::InlineRunsB(std::span<const std::pair<GPUVAddr, u32>> run
     // invalidations to C (stage_c_ranges, sent before the packet's records).
     namespace Profile = VideoCommon::Nx2Profile;
     const bool defer = InlineDeferEnabled();
-    static const bool batch_enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_RESET_BATCH");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> batch_enabled_cache;
+    const bool batch_enabled =
+        Common::Nx2Switch::DefaultOnCached(batch_enabled_cache, "EDEN_NX2_RESET_BATCH");
     const bool batched = batch_enabled && !Settings::IsGPUFenceBehaviorAccurate();
     BufferCache::InlineBatch batch;
     u64 uploads = 0;
@@ -6681,6 +6834,7 @@ void RasterizerVulkan::StageDrawThunk(const u64* payload, u32 words) {
 }
 
 void RasterizerVulkan::PrepareDrawC(const StageDrawReader& in, const StageDrawParams& params) {
+    mesh_emulation_draw = {};
     // PrepareDraw's recording half: B's list replayed, the texture half (ConfigureTextures), or
     // a light draw checked and, failing, repaired; dynamic state, queries and the draw.
     namespace Profile = VideoCommon::Nx2Profile;
@@ -6751,6 +6905,20 @@ void RasterizerVulkan::PrepareDrawC(const StageDrawReader& in, const StageDrawPa
         // B's light decision says the handles are the anchor's.
         return pipeline.ConfigureTextures(in.WithHandles(pipeline.LastHandles()), mc);
     };
+    if (params.reserved != 0 && pipeline.IsEmulatedMesh()) {
+        if (params.command != StageCommand::Direct ||
+            !PrepareMeshEmulation(pipeline, params.num_vertices)) {
+            thread_local u32 logged{};
+            if (logged < 8) {
+                ++logged;
+                LOG_WARNING(HW_GPU, "Mesh draw skipped on the recording stage");
+            }
+            light_epoch_b.fetch_add(1, std::memory_order_seq_cst);
+            ReleaseAnchorC();
+            NoteStageSeq(head.seq);
+            return;
+        }
+    }
     bool set_up = true;
     bool configured = false;
     switch (head.kind) {
@@ -6929,7 +7097,23 @@ void RasterizerVulkan::RecordStageDraw(const StageDrawParams& params) {
             .first_index = params.first_index,
             .is_indexed = params.is_indexed,
         };
-        scheduler.Record([draw_params, mesh = params.reserved != 0](vk::CommandBuffer cmdbuf) {
+        const MeshEmulationDraw emulation{mesh_emulation_draw};
+        scheduler.Record([draw_params, mesh = params.reserved != 0, emulation](vk::CommandBuffer cmdbuf) {
+            if (mesh && emulation.active) {
+                if (!emulation.pipeline || !emulation.pipeline->HasMeshEmulationDescriptorSet()) {
+                    return;
+                }
+                if (emulation.indirect) {
+                    cmdbuf.DrawIndirect(
+                        emulation.indirect,
+                        emulation.indirect_offset +
+                            Shader::Backend::SPIRV::MESH_EMULATION_DRAW_ARGS_OFFSET,
+                        1, 0);
+                } else if (emulation.vertices != 0) {
+                    cmdbuf.Draw(emulation.vertices, 1, 0, 0);
+                }
+                return;
+            }
             if (mesh) {
                 if (draw_params.num_vertices != 0) {
                     cmdbuf.DrawMeshTasksEXT(draw_params.num_vertices, 1, 1);

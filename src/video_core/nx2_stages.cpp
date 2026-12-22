@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -20,6 +21,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/thread.h"
 #include "core/core.h"
 #include "shader_recompiler/ir_opt/nx2_root.h"
@@ -473,23 +475,32 @@ void EndRecord(Ring ring) {
 } // Anonymous namespace
 
 const Config& Get() {
-    static const Config config = [] {
-        const StageOptions options = ParseStageOptions(
-            std::getenv("EDEN_NX2_BACK_STAGES"), std::getenv("EDEN_NX2_BACK_CUTS"),
-            std::getenv("EDEN_NX2_STAGE_CHECK"), std::getenv("EDEN_NX2_BACK_STAGES_EVERY"));
-        const char* buffers = std::getenv("EDEN_NX2_STAGE_A_BUFFERS");
-        const bool fused = UseFusedBuffers(options.mode, buffers);
-        const bool cut_c = UseCacheRing(fused, options.cut_c, std::getenv("EDEN_NX2_AB_CACHES"));
-        return Config{
-            .mode = options.mode,
-            .cut_a = options.mode != 0 && !fused,
-            .cut_c = cut_c,
-            .fused = fused,
-            .direct_ab = UseDirectAB(fused, cut_c, std::getenv("EDEN_NX2_AB_DIRECT")),
-            .check = options.check,
-            .verify_every = options.verify_every,
-        };
-    }();
+    static std::mutex mutex;
+    static std::atomic<u32> cached_gen{0};
+    static Config config{};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        std::scoped_lock lock{mutex};
+        if (cached_gen.load(std::memory_order_relaxed) != gen) {
+            const StageOptions options = ParseStageOptions(
+                std::getenv("EDEN_NX2_BACK_STAGES"), std::getenv("EDEN_NX2_BACK_CUTS"),
+                std::getenv("EDEN_NX2_STAGE_CHECK"), std::getenv("EDEN_NX2_BACK_STAGES_EVERY"));
+            const char* buffers = std::getenv("EDEN_NX2_STAGE_A_BUFFERS");
+            const bool fused = UseFusedBuffers(options.mode, buffers);
+            const bool cut_c =
+                UseCacheRing(fused, options.cut_c, std::getenv("EDEN_NX2_AB_CACHES"));
+            config = Config{
+                .mode = options.mode,
+                .cut_a = options.mode != 0 && !fused,
+                .cut_c = cut_c,
+                .fused = fused,
+                .direct_ab = UseDirectAB(fused, cut_c, std::getenv("EDEN_NX2_AB_DIRECT")),
+                .check = options.check,
+                .verify_every = options.verify_every,
+            };
+            cached_gen.store(gen, std::memory_order_release);
+        }
+    }
     return config;
 }
 

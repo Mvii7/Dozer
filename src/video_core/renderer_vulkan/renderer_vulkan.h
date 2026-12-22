@@ -24,6 +24,7 @@
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 #include "video_core/renderer_vulkan/vk_turbo_mode.h"
 #include "video_core/vulkan_common/vulkan_device.h"
+#include "video_core/vulkan_common/vulkan_instance.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
@@ -87,11 +88,9 @@ private:
     Tegra::MaxwellDeviceMemoryManager& device_memory;
     Tegra::GPU& gpu;
 
-    std::shared_ptr<Common::DynamicLibrary> library;
-    vk::InstanceDispatch dld;
-
-    // Keep original handles for compatibility with existing code
-    vk::Instance instance;
+    std::shared_ptr<SharedInstance> shared_instance;
+    const vk::InstanceDispatch& dld;
+    const vk::Instance& instance;
 
     vk::DebugUtilsMessenger debug_messenger;
 

@@ -143,18 +143,12 @@ void GpuSplit::MaybeStart(Core::System& system_) {
     system = &system_;
     check_owner = std::getenv("EDEN_NX2_SPLIT_CHECK") != nullptr;
     // EDEN_NX2_WRITE_BATCH=0: every macro write is a ring entry of its own.
-    static const bool batch = [] {
-        const char* value = std::getenv("EDEN_NX2_WRITE_BATCH");
-        return value == nullptr || value[0] != '0';
-    }();
-    batch_writes = batch;
+    const char* write_batch_env = std::getenv("EDEN_NX2_WRITE_BATCH");
+    batch_writes = write_batch_env == nullptr || write_batch_env[0] != '0';
     // EDEN_NX2_BATCH_DIRECT=0: a Batch entry's writes go to the engine one virtual call each
     // (Execute); otherwise through its CallMethodBatch, the same loop with its own calls.
-    static const bool direct = [] {
-        const char* value = std::getenv("EDEN_NX2_BATCH_DIRECT");
-        return value == nullptr || value[0] != '0';
-    }();
-    batch_direct = direct;
+    const char* batch_direct_env = std::getenv("EDEN_NX2_BATCH_DIRECT");
+    batch_direct = batch_direct_env == nullptr || batch_direct_env[0] != '0';
     pending_count = 0;
     ring = std::make_unique<u64[]>(RingWords);
     // EDEN_NX2_BACK_STAGES: the stages below the back start first (nothing runs behind the

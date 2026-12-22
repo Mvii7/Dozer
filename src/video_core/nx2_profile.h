@@ -728,7 +728,7 @@ inline void Report(const char* thread_name = "GPU thread") {
                             "{:.0f} state, {:.0f} other work, {:.0f} draw kind, {:.0f} fell back; "
                             "not followable: {:.0f} shape, {:.0f} memory writes (uniform way only), "
                             "{:.0f} transform feedback, {:.0f} render targets or images, {:.0f} cut "
-                            "short",
+                            "short, {:.0f} computed handles",
                             counter(Counter::LightDraws), counter(Counter::LightIndirectDraws),
                             counter(Counter::LightNotArmed), counter(Counter::LightStateChanged),
                             counter(Counter::LightOtherWork), counter(Counter::LightShape),
@@ -736,7 +736,8 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::LightRefusedWrites),
                             counter(Counter::LightRefusedFeedback),
                             counter(Counter::LightRefusedTargets),
-                            counter(Counter::LightRefusedCutShort));
+                            counter(Counter::LightRefusedCutShort),
+                            counter(Counter::LightRefusedHandles));
         line += fmt::format(" | light vertex draws {:.0f}/s",
                             counter(Counter::LightVertexDraws));
         line += fmt::format(" | light uniform draws {:.0f} ({:.0f} indirect); full: {:.0f} memory, "

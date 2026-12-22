@@ -73,6 +73,7 @@ enum class Counter : u32 {
     LightRefusedFeedback, ///< Transform feedback on
     LightRefusedTargets,  ///< Render targets or sampled images: feedback loop, newer alias, CPU-modified
     LightRefusedCutShort, ///< The setup ended early (no pipeline, configure failed, reset fix)
+    LightRefusedHandles,  ///< Texture handles computed per draw from storage buffer words
     // EDEN_NX2_LIGHT_UNIFORM: draws set up the light way with their uniform buffers and descriptors
     LightUniformDraws,
     LightUniformIndirectDraws, ///< Of LightUniformDraws: indirect draws

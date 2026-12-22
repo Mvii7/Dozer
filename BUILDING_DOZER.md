@@ -139,9 +139,8 @@ GitHub Actions (`.github/workflows/release-binaries.yml`) builds `dozer.exe` and
 runs `windeployqt` on `dozer.exe` and uploads the `bin` folder as the `dozer-windows-x86_64-<commit>`
 artifact. That folder holds the two programs and the Qt 6.8.3 DLLs and plugins; it does not yet hold
 the extras a full install wants. A complete package would add an empty `user/` folder (so the
-programs start in portable mode), the launchers from `dist/dozer/` (`start-default.bat`,
-`start-reactive-experimental.bat`, `start-safe.bat`) with `dozer-config.ps1`, an empty `Games`
-folder with its note (`dist/dozer/Games/PUT-YOUR-GAMES-HERE.txt`), `README.md`,
+programs start in portable mode), the launchers from `dist/dozer/` (`start-default.bat`, `start-safe.bat`) with `dozer-config.ps1`, an empty `Games`
+folder with its note (`dist/dozer/Games/PUT-YOUR-GAMES-HERE.txt`), `README.md`, `GUIDE_DOZER.md`,
 `CHANGELOG_DOZER.md`, `BUILDING_DOZER.md`, `LICENSE.txt`, `LICENSES/` and a reference copy of
 `dist/nx2_switches.txt`. For now that is done by hand.
 

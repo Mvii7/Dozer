@@ -15,6 +15,7 @@
 
 #include "common/common_types.h"
 #include "common/container/unordered_map.h"
+#include "common/nx2_switch.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2_profile.h"
@@ -30,15 +31,17 @@ struct VirtualSegment {
 using VirtualSegments = boost::container::small_vector<VirtualSegment, 8>;
 
 /// EDEN_NX2_SSBO_MEMO=0: storage buffer bindings and their virtual ranges are resolved again for
-/// every draw, as before. Read once at startup (per-draw paths test it).
-inline const bool g_nx2_ssbo_memo = [] {
-    const char* value = std::getenv("EDEN_NX2_SSBO_MEMO");
-    return value == nullptr || value[0] != '0';
-}();
+/// every draw, as before.
+[[nodiscard]] inline bool Nx2SsboMemo() noexcept {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_SSBO_MEMO");
+}
 
 class VirtualRangeCache {
 public:
-    static constexpr size_t MAX_ENTRIES = 8192;
+    // Bananza's heavy areas bind more than 8192 distinct storage ranges a frame; with that
+    // limit the cache cleared itself about 11 times a second and nearly every query missed.
+    static constexpr size_t MAX_ENTRIES = 65536;
     static constexpr size_t MAX_DEFERRED = 4096;
 
     const VirtualSegments* Query(Tegra::MemoryManager& memory, GPUVAddr gpu_addr, u32 size) {
@@ -104,7 +107,7 @@ public:
     /// would find the same entry at the same place and return the same segments.
     const VirtualSegments* QueryMultiRange(Tegra::MemoryManager& memory, GPUVAddr gpu_addr,
                                            u32 size, bool reuse_single = false) {
-        if (!g_nx2_ssbo_memo) {
+        if (!Nx2SsboMemo()) {
             const VirtualSegments* const found = Query(memory, gpu_addr, size);
             return found != nullptr && found->size() >= 2 ? found : nullptr;
         }

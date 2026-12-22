@@ -92,7 +92,7 @@ public:
         case VK_SUCCESS:
             return;
         case VK_ERROR_DEVICE_LOST:
-            device.ReportLoss();
+            device.ReportLoss("QueryCache::SyncValues");
             [[fallthrough]];
         default:
             throw vk::Exception(query_result);

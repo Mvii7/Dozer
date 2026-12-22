@@ -32,6 +32,7 @@
 #include "common/lru_cache.h"
 #include "common/range_sets.h"
 #include "common/scope_exit.h"
+#include "common/nx2_switch.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
 #include "video_core/buffer_cache/buffer_base.h"
@@ -61,36 +62,26 @@ struct StorageBufferDescriptor;
 
 namespace VideoCommon {
 
-/// A 0/1/2 switch (unset or another value: 1), read at the first call: not at static
-/// initialization, before main loads nx2_switches.txt into the environment (yuzu main.cpp), and
-/// without a function-local static's thread-safe initialization check on every call (MSVC: a
-/// thread-local read). Two threads racing on the first call both compute the same value.
-inline int ReadNx2Mode(std::atomic<s8>& mode, const char* name) {
-    s8 value = mode.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        const char* env = std::getenv(name);
-        value = static_cast<s8>(env == nullptr ? 1 : env[0] == '0' ? 0 : env[0] == '2' ? 2 : 1);
-        mode.store(value, std::memory_order_relaxed);
-    }
-    return value;
+/// A 0/1/2 switch (unset or another value: 1), refreshed on Common::Nx2Switch::Generation().
+inline int ReadNx2Mode(Common::Nx2Switch::Cache<s8>& mode, const char* name) {
+    return Common::Nx2Switch::Mode012Cached(mode, name);
 }
 // EDEN_NX2_VERTEX_SKIP (BufferCache::VertexSkipEnabled) and EDEN_NX2_SYNC_MEMO (SynchronizeBuffer):
-// per-draw queries, read through ReadNx2Mode (as function-local statics every query paid a
-// thread-safe initialization check: VertexSkipEnabled alone ~0.8% of the split back thread).
+// per-draw queries, read through ReadNx2Mode.
 inline bool Nx2VertexSkip() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_VERTEX_SKIP") != 0;
 }
 /// EDEN_NX2_SYNC_MEMO=0 synchronizes every range as before.
 inline bool Nx2SyncMemo() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_SYNC_MEMO") != 0;
 }
 /// EDEN_NX2_SYNC_SETS (with EDEN_NX2_SYNC_MEMO): ranges are remembered as the 4 KiB pages they
 /// left clean, four to a set (SyncMemoSets). =0 the direct-mapped byte ranges as before; =2 still
 /// walks a remembered range and reports any upload found there (as EDEN_NX2_SYNC_SKIP=2).
 inline int Nx2SyncSets() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_SYNC_SETS");
 }
 /// EDEN_NX2_SSBO_FAST: a storage buffer binding's layout size from a remembered run of one page
@@ -98,7 +89,7 @@ inline int Nx2SyncSets() {
 /// page, and no multi-range query for a range within one 4 KiB page (one segment at most). =0
 /// as before; =2 also does each the old way and logs any difference ("EDEN_NX2_SSBO_FAST: ...").
 inline int Nx2SsboFast() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_SSBO_FAST");
 }
 /// EDEN_NX2_GPU_WRITTEN_FILTER: the GPU-written ranges and the download range sets answer queries
@@ -106,7 +97,7 @@ inline int Nx2SsboFast() {
 /// gpu_modified_ranges a 4 KiB page bitmap). =0 as before; =2 also asks the trees and counts any
 /// disagreement (the "GPU-written ranges" line, every 2^20 queries, shows it).
 inline int Nx2GpuWrittenFilter() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_GPU_WRITTEN_FILTER");
 }
 /// EDEN_NX2_UNIFORM_SYNC_SKIP: EDEN_NX2_LIGHT_SYNC_SKIP for the uniform way's light draws too
@@ -117,11 +108,11 @@ inline int Nx2GpuWrittenFilter() {
 /// changed the range (Common::Nx2SyncSerial, BufferCache::uniform_write_log). =0 as before; =2
 /// reads and compares anyway, binds as before and logs any range that changed.
 inline int Nx2UniformKeep() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_UBO_KEEP");
 }
 inline int Nx2UniformSyncSkip() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_UNIFORM_SYNC_SKIP");
 }
 /// EDEN_NX2_STORAGE_KEEP: UpdateStorageBuffers leaves a stage whose storage bindings are as it
@@ -130,7 +121,7 @@ inline int Nx2UniformSyncSkip() {
 /// ResolveMultiRangeStorage no segments again. =0 as before; =2 resolves anyway and logs a
 /// binding that resolved differently.
 inline int Nx2StorageKeep() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_STORAGE_KEEP");
 }
 /// EDEN_NX2_UBO_BIND_SKIP (elBart0 0015): BindGraphicsUniformBuffer keeps a binding resolved to
@@ -138,7 +129,7 @@ inline int Nx2StorageKeep() {
 /// clearing it for UpdateUniformBuffers to find; an unmapped address binds NULL_BINDING. =0 as
 /// before; =2 only counts them ("Uniform buffer binds" line, every 2^22 binds).
 inline int Nx2UboBindSkip() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_UBO_BIND_SKIP");
 }
 /// EDEN_NX2_INLINE_FIX (Duck912 4a6b890171): the inline index buffer, when it grows or the
@@ -146,13 +137,13 @@ inline int Nx2UboBindSkip() {
 /// and the LRU list, destroyed after the GPU is done with it). =0 erases its slot as before, which
 /// left page_table entries and an LRU item naming a freed slot and destroyed the buffer at once.
 inline bool Nx2InlineFix() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_INLINE_FIX") != 0;
 }
 /// EDEN_NX2_VERTEX_FAST=0: UpdateVertexBuffer tests page_table on every memo hit and keeps no
 /// per-stream memo, and vertex slots are reached through VertexBufferSlot's index check, as before.
 inline bool Nx2VertexFast() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_VERTEX_FAST") != 0;
 }
 /// EDEN_NX2_VERTEX_CLEAN (with EDEN_NX2_VERTEX_SKIP): a stream its registers disable (enable bit
@@ -165,7 +156,7 @@ inline bool Nx2VertexFast() {
 /// got enabled without its flag (logs "EDEN_NX2_VERTEX_CLEAN: stream N enabled without its dirty
 /// flag", first 16, and resolves it).
 inline int Nx2VertexClean() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_VERTEX_CLEAN");
 }
 /// EDEN_NX2_LIGHT_SYNC_SKIP: in a plain light draw (RasterizerVulkan::TryLightDraw: nothing but
@@ -178,7 +169,7 @@ inline int Nx2VertexClean() {
 /// that uploaded ("EDEN_NX2_LIGHT_SYNC_SKIP: clean stream N of a plain light draw uploaded"; none
 /// expected).
 inline int Nx2LightSyncSkip() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_LIGHT_SYNC_SKIP");
 }
 
@@ -364,6 +355,8 @@ class BufferCache : public VideoCommon::ChannelSetupCaches<BufferCacheChannelInf
 
     struct OverlapResult {
         boost::container::small_vector<BufferId, 16> ids;
+        /// Large buffers that only touch the range: deleted, not joined
+        boost::container::small_vector<BufferId, 2> cut;
         DAddr begin;
         DAddr end;
         bool has_stream_leap = false;
@@ -561,7 +554,8 @@ public:
     void UnbindGraphicsStorageBuffers(size_t stage);
 
     bool BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                   bool is_written, u32* capture = nullptr);
+                                   bool is_written, u32 indirect_offset = ~0U,
+                                   u32* capture = nullptr);
 
     void UnbindGraphicsTextureBuffers(size_t stage);
 
@@ -574,7 +568,7 @@ public:
     void UnbindComputeStorageBuffers();
 
     void BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                  bool is_written);
+                                  bool is_written, u32 indirect_offset = ~0U);
 
     void UnbindComputeTextureBuffers();
 
@@ -662,12 +656,8 @@ public:
     /// trapped instead (QueueDownload), and a trapped read flushes them (GetFlushArea in the
     /// rasterizer). EDEN_NX2_READ_TRAPS=0 turns them off.
     [[nodiscard]] bool ReadTrapsActive() const {
-        static const bool disabled = [] {
-            const char* value = std::getenv("EDEN_NX2_READ_TRAPS");
-            return value != nullptr && value[0] == '0';
-        }();
-        return !disabled && !Settings::values.use_reactive_flushing.GetValue() &&
-               !AsyncBufferDownloads();
+        return !Common::Nx2Reactive::ReadTrapsDisabled() &&
+               !Settings::values.use_reactive_flushing.GetValue() && !AsyncBufferDownloads();
     }
 
     /// Lock-free software read traps when reactive flushing is enabled: filters cached CPU reads
@@ -877,6 +867,8 @@ private:
 
     void BindHostIndexBuffer();
 
+    void MarkUploaded(Buffer& buffer, std::span<const BufferCopy> copies);
+
     void BindHostVertexBuffers();
 
     /// EDEN_NX2_GPU_PROFILE: notes the streams a draw binds (BindHostVertexBuffers).
@@ -974,12 +966,20 @@ private:
 
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
 
+    /// The binding of a storage buffer whose address is in a table at indirect_offset, the
+    /// table's address being at ssbo_addr (Shader::StorageBufferDescriptor::indirect_offset).
+    [[nodiscard]] Binding IndirectStorageBufferBinding(GPUVAddr ssbo_addr, u32 indirect_offset,
+                                                       u32 cbuf_index, bool is_written,
+                                                       u32* capture = nullptr) const;
+
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
                                                 bool is_written, bool compute, u32* capture);
 
     /// StorageBufferBinding from the two words already read at ssbo_addr (gpu_addr non-zero).
+    /// Without a size word the binding spans the memory mapping, up to max_size.
     [[nodiscard]] Binding StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword,
-                                                 u32 cbuf_index, bool is_written) const;
+                                                 u32 cbuf_index, bool is_written,
+                                                 u32 max_size = 8U << 20) const;
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);
@@ -1064,17 +1064,8 @@ private:
     /// Whether UpdateIndexBuffer reuses translations (index_memo). EDEN_NX2_INDEX_SKIP=0 turns it
     /// off.
     static bool IndexSkipEnabled() {
-        // Read at the first call, as a function-local static const is, without that static's
-        // thread-safe initialization check on every call (MSVC: a thread-local read; this runs
-        // for each indexed draw).
-        static std::atomic<s8> enabled{-1};
-        s8 value = enabled.load(std::memory_order_relaxed);
-        if (value < 0) [[unlikely]] {
-            const char* env = std::getenv("EDEN_NX2_INDEX_SKIP");
-            value = static_cast<s8>(env == nullptr || env[0] != '0');
-            enabled.store(value, std::memory_order_relaxed);
-        }
-        return value != 0;
+        static Common::Nx2Switch::Cache<bool> cache;
+        return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_INDEX_SKIP");
     }
 
     /// Back stages, cut c: the range each vertex stream tracked last (MarkVertexStreamsUsed).
@@ -1410,7 +1401,7 @@ private:
     /// A copy back landed in [addr, addr + size): disarms the read traps of its pages the GPU
     /// has not written since (EDEN_NX2_TRAP_POP_DISARM=1; unset: they stay armed until a read).
     void DisarmCopiedReadTraps(DAddr addr, u64 size);
-    /// Notified after each PopAsyncBuffers (WaitForCopyBack).
+    /// Notified after each PopAsyncFlushesBatch that landed a copy back (WaitForCopyBack).
     std::condition_variable_any copy_back_cv;
     u32 copy_back_waiters{};
 
@@ -1421,6 +1412,8 @@ private:
     std::optional<Async_Buffer> current_buffer;
 
     std::deque<Async_Buffer> async_buffers_death_ring;
+    /// Guest memory large uploads came from since the last cold hint (device address, size).
+    std::vector<std::pair<DAddr, u64>> uploaded_buffer_ranges;
 
     /// EDEN_NX2_ASYNC_READBACK: copies for guest CPU reads (and early ones, before them) not in
     /// guest memory yet
@@ -1549,6 +1542,8 @@ private:
     std::vector<MultiRangeSegment> graphics_segments;
     std::vector<MultiRangeSegment> compute_segments;
     u64 frame_tick = 0;
+    /// Buffers created since the last TickFrame; ResolveOverlaps does not cut these
+    std::vector<BufferId> frame_created_buffers;
     /// Settings::IsGPUFenceBehaviorAccurate(), read once a frame for the per-draw paths.
     bool fence_accurate = false;
     u64 total_used_memory = 0;

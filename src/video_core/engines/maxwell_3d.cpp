@@ -13,6 +13,7 @@
 #include <utility>
 #include "common/assert.h"
 #include "common/bit_util.h"
+#include "common/nx2_switch.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -93,16 +94,11 @@ constexpr auto MethodActions = [] {
 bool LightTrackingEnabled() {
     // Read at the first call, as a function-local static const is, without that static's
     // thread-safe initialization check on every call (MSVC: a thread-local read; this runs
-    // for each register write).
-    static std::atomic<s8> enabled{-1};
-    s8 value = enabled.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* env = std::getenv("EDEN_NX2_LIGHT_DRAW");
-        value = static_cast<s8>(env == nullptr || env[0] != '0' ||
-                                VideoCommon::Nx2Profile::Enabled());
-        enabled.store(value, std::memory_order_relaxed);
-    }
-    return value != 0;
+        return env == nullptr || env[0] != '0' || VideoCommon::Nx2Profile::Enabled();
+    });
 }
 
 // The Maxwell3D::LightChange class of each register: what a change of it means for the next
@@ -217,10 +213,10 @@ const std::array<u16, Maxwell3D::Regs::NUM_REGS>& g_light_classes = LightClasses
 
 // EDEN_NX2_SAME_SKIP=0: a constant buffer write of the bytes guest memory already holds that
 // IsLightSameWrite counted is still made, and its range invalidated at the next FlushCaching.
-const bool g_same_skip = [] {
-    const char* value = std::getenv("EDEN_NX2_SAME_SKIP");
-    return value == nullptr || value[0] != '0';
-}();
+bool SameSkipEnabled() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_SAME_SKIP");
+}
 
 MAXWELL3D_FORCE_INLINE void NoteSameWriteSkipped() {
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::SameWritesSkipped, 1);
@@ -379,10 +375,8 @@ Maxwell3D::Maxwell3D(MemoryManager& memory_manager_)
         execution_mask[i] = IsMethodExecutable(u32(i));
     // EDEN_NX2_CB_RUNS=0: the split's back runs each constant buffer data word a macro writes on
     // its own (CallMethod), each with its own guest memory write (see CallMethodRun).
-    static const bool cb_runs = [] {
-        const char* value = std::getenv("EDEN_NX2_CB_RUNS");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> cb_runs_cache;
+    const bool cb_runs = Common::Nx2Switch::DefaultOnCached(cb_runs_cache, "EDEN_NX2_CB_RUNS");
     if (cb_runs) {
         method_run_begin = MAXWELL3D_REG_INDEX(const_buffer.buffer);
         method_run_count = 16;
@@ -649,10 +643,9 @@ size_t Maxwell3D::EstimateIndexBufferSize() {
     // depends only on the start and the GPU mappings (kind_map, which only PageTableOp and
     // BigPageTableOp change, each bumping MappingEpoch); max_size is not read. The epoch is read
     // before the lookup, so a change meanwhile leaves a memo no later call matches.
-    static const bool layout_memo = [] {
-        const char* value = std::getenv("EDEN_NX2_LAYOUT_MEMO");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> layout_memo_cache;
+    const bool layout_memo =
+        Common::Nx2Switch::DefaultOnCached(layout_memo_cache, "EDEN_NX2_LAYOUT_MEMO");
     size_t layout_size;
     if (layout_memo) {
         struct LayoutMemo {
@@ -719,7 +712,7 @@ void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
     // the state they were begun with: NVN's draw macros reset the base instance (and its copy in
     // c[0][0x644]) right after the loop, before the macro returns.
     if (draw_manager.HasDeferredDraw() && !DrawManager::IsInstanceLoopMethod(method)) [[unlikely]] {
-        draw_manager.DrawDeferred(*this);
+        draw_manager.DrawDeferred(*this, true);
     }
     if (stage_capture) [[unlikely]] StageNoteWrite(method, argument);
     // A state register written with the value it holds changes nothing a draw reads (its dirty
@@ -1146,7 +1139,7 @@ void Maxwell3D::CallMultiMethod(Core::System& system, u32 method, const u32* bas
     }
     // As in ProcessDirtyRegisters: the paths below write without it.
     if (draw_manager.HasDeferredDraw() && !DrawManager::IsInstanceLoopMethod(method)) [[unlikely]] {
-        draw_manager.DrawDeferred(*this);
+        draw_manager.DrawDeferred(*this, true);
     }
     switch (method) {
     case MAXWELL3D_REG_INDEX(const_buffer.buffer):
@@ -1539,7 +1532,7 @@ MAXWELL3D_FORCE_INLINE bool Maxwell3D::TryFastCbWrite(GPUVAddr address, const u3
         }
         NoteLightChange(same ? LightChange::UniformSame : LightChange::UniformData,
                         MAXWELL3D_REG_INDEX(const_buffer.buffer));
-        bool skip = g_same_skip && light.same_writes != same_writes;
+        bool skip = SameSkipEnabled() && light.same_writes != same_writes;
         if (skip && !memory_manager.NoteSkippedWrite(address, device_addr,
                                                      static_cast<u32>(copy_size))) {
             skip = false;
@@ -1595,7 +1588,7 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CbWriteImpl(GPUVAddr address, const u32* 
         // That holds when it is skipped; the memory manager keeps it until the next FlushCaching
         // and invalidates it then if anything may have changed it (MemoryManager::
         // ReviewSkippedWrites). Only writes within one 4 KiB page (one device range) are skipped.
-        bool skip = g_same_skip && light.same_writes != same_writes &&
+        bool skip = SameSkipEnabled() && light.same_writes != same_writes &&
                     (address >> 12) == ((address + copy_size - 1) >> 12);
         if (skip && !memory_manager.NoteSkippedWrite(address, light.same_device,
                                                      static_cast<u32>(copy_size))) {
@@ -1907,22 +1900,16 @@ bool FrontVerifyEnabled() {
 // EDEN_NX2_HLE_INDIRECT=0: run NVN's indexed indirect draw macro as it is, with its record read
 // back from the GPU (DmaPusher drains the back and downloads it).
 bool HleIndirectEnabled() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_HLE_INDIRECT");
-        return value == nullptr || value[0] != '0';
-    }();
-    return enabled;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_HLE_INDIRECT");
 }
 
 // EDEN_NX2_INDIRECT_BATCH=0: one host draw per call of NVN's indexed indirect draw macro. On by
 // default, calls whose records follow each other in memory share one host draw (and one draw
 // setup on the back).
 bool IndirectBatchEnabled() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_INDIRECT_BATCH");
-        return value == nullptr || value[0] != '0';
-    }();
-    return enabled;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_INDIRECT_BATCH");
 }
 
 // Topologies an indirect draw takes as they are (HLE_DrawIndexedIndirect's IsTopologySafe).

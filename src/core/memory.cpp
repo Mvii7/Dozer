@@ -26,6 +26,7 @@
 #include "common/heap_tracker.h"
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_switch.h"
 #include "common/page_table.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -358,29 +359,19 @@ struct Memory::Impl {
         });
     }
 
-    [[nodiscard]] inline const u8* GetSpan(const VAddr addr, const std::size_t size) const noexcept {
-        const auto first = current_page_table->entries[addr >> YUZU_PAGEBITS].Block();
-        const auto last = current_page_table->entries[(addr + size) >> YUZU_PAGEBITS].Block();
-        if (Common::PageTable::PageEntryData::CanFastSpan(first, last)) {
-            return GetPointerSilent(addr);
-        }
-        if (first != Common::PageTable::PageEntryData::INVALID_BLOCK_ID &&
-            last != Common::PageTable::PageEntryData::INVALID_BLOCK_ID) {
+    [[nodiscard]] u8* GetSpan(const VAddr addr, const std::size_t size) const noexcept {
+        if (!AddressSpaceContains(*current_page_table, addr, size)) {
             return nullptr;
         }
-        return GetContiguousSpan(addr, size);
-    }
-    [[nodiscard]] inline u8* GetSpan(const VAddr addr, const std::size_t size) noexcept {
-        const auto first = current_page_table->entries[addr >> YUZU_PAGEBITS].Block();
-        const auto last = current_page_table->entries[(addr + size) >> YUZU_PAGEBITS].Block();
-        if (Common::PageTable::PageEntryData::CanFastSpan(first, last)) {
-            return GetPointerSilent(addr);
+        const u64 first_page = addr >> YUZU_PAGEBITS;
+        const u64 last_page = (addr + (size != 0 ? size - 1 : 0)) >> YUZU_PAGEBITS;
+        const auto offset = current_page_table->entries[first_page].Pointer(true);
+        for (u64 page = first_page + 1; page <= last_page; ++page) {
+            if (current_page_table->entries[page].Pointer(true) != offset) {
+                return nullptr;
+            }
         }
-        if (first != Common::PageTable::PageEntryData::INVALID_BLOCK_ID &&
-            last != Common::PageTable::PageEntryData::INVALID_BLOCK_ID) {
-            return nullptr;
-        }
-        return GetContiguousSpan(addr, size);
+        return GetPointerSilent(addr);
     }
 
     bool WriteBlockImpl(const Common::ProcessAddress addr, const void* buffer, const std::size_t size, bool unsafe) {
@@ -651,11 +642,7 @@ struct Memory::Impl {
     /// first read, which flushes it (EDEN_NX2_READ_TRAPS=0 turns them off). Under NCE every fault
     /// is taken as a write, so they are not used there.
     bool ReadTrapsEnabled() const {
-        static const bool disabled = [] {
-            const char* value = std::getenv("EDEN_NX2_READ_TRAPS");
-            return value != nullptr && value[0] == '0';
-        }();
-        return !disabled && current_page_table->fastmem_arena &&
+        return !Common::Nx2Reactive::ReadTrapsDisabled() && current_page_table->fastmem_arena &&
                !Settings::values.use_reactive_flushing.GetValue() &&
                Settings::values.cpu_backend.GetValue() != Settings::CpuBackend::Nce;
     }
@@ -1027,10 +1014,6 @@ struct Memory::Impl {
             }
             const u16 current_block =
                 Common::PageTable::PageEntryData::BlockIdForMapping(mapping_id);
-            if (mapping_id == Common::PageTable::PageEntryData::INVALID_BLOCK_ID) {
-                LOG_WARNING(HW_Memory,
-                            "Page table block ids are exhausted; validating spans page by page");
-            }
 
             page_table.entries.CommitRegion(base, end);
             while (base != end) {
@@ -1095,24 +1078,6 @@ struct Memory::Impl {
     [[nodiscard]] u8* GetPointerSilent(const Common::ProcessAddress vaddr) const {
         return GetPointerImpl(
             GetInteger(vaddr), []() {}, []() {});
-    }
-
-    [[nodiscard]] u8* GetContiguousSpan(VAddr addr, std::size_t size) const noexcept {
-        u8* const base = GetPointerSilent(addr);
-        if (base == nullptr) {
-            return nullptr;
-        }
-
-        const VAddr end = addr + size;
-        const VAddr first_page = ((addr >> YUZU_PAGEBITS) + 1) << YUZU_PAGEBITS;
-        const std::uintptr_t base_ptr = reinterpret_cast<std::uintptr_t>(base);
-        for (VAddr page = first_page; page < end; page += YUZU_PAGESIZE) {
-            const std::uintptr_t expected = base_ptr + (page - addr);
-            if (reinterpret_cast<std::uintptr_t>(GetPointerSilent(page)) != expected) {
-                return nullptr;
-            }
-        }
-        return base;
     }
 
     /// @brief Reads a particular data type out of memory at the given virtual address.
@@ -1209,9 +1174,13 @@ struct Memory::Impl {
         };
         const u64 generation = read_traps.Generation();
         auto& current_area = rasterizer_read_areas[core];
-        if (read_area_generations[core] != generation) {
+        // An area holds until a trap is armed and, with ordered reads, until GPU work is queued
+        // (the area was flushed behind the work queued before it).
+        const u64 work_epoch = system.GPU().ReadAreaEpoch();
+        if (read_area_generations[core] != generation || read_area_work_epochs[core] != work_epoch) {
             current_area = {};
             read_area_generations[core] = generation;
+            read_area_work_epochs[core] = work_epoch;
         }
         // EDEN_NX2_READ_LATCH_AGE: the cached area is forgotten at each aging step, so this
         // core's reads reach GetFlushArea again (the epoch stays 0 without the switch).
@@ -1356,6 +1325,7 @@ struct Memory::Impl {
 
     std::array<VideoCore::RasterizerDownloadArea, Core::Hardware::NUM_CPU_CORES> rasterizer_read_areas{};
     std::array<u32, Core::Hardware::NUM_CPU_CORES> rasterizer_read_epochs{};
+    std::array<u64, Core::Hardware::NUM_CPU_CORES> read_area_work_epochs{};
     std::array<u64, Core::Hardware::NUM_CPU_CORES> read_area_generations{};
     ReadTraps read_traps;
     std::mutex read_trap_mutex;

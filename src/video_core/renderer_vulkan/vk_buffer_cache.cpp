@@ -727,6 +727,7 @@ u32 BufferCacheRuntime::GetStorageBufferAlignment() const {
 }
 
 void BufferCacheRuntime::TickFrame(Common::SlotVector<Buffer>& slot_buffers) noexcept {
+    multi_range_buffers.TickFrame(scheduler);
     for (auto it = slot_buffers.begin(); it != slot_buffers.end(); it++) {
         if (IsFree(it->LastUsageTick())) {
             it->ResetUsageTracking();
@@ -737,6 +738,9 @@ void BufferCacheRuntime::TickFrame(Common::SlotVector<Buffer>& slot_buffers) noe
         const auto is_free = [this](u64 seq) { return scheduler.IsSeqFree(seq); };
         buffer_graveyard.Collect(is_free);
         lut_graveyard.Collect(is_free);
+    }
+    if (multi_range_used) {
+        multi_range_buffers.TickFrame(scheduler);
     }
 }
 

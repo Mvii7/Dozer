@@ -186,7 +186,8 @@ void Scheduler::DispatchWork() {
         // also let a few chunks queue up and wake it once for all of them (it is idle ~75% of
         // the time). A submission, the chunk after one (the present hand-off) and drains
         // always wake it, so a GPU tick or a presented frame never waits on a sleeping worker.
-        static const size_t lazy_depth = NotifyLazyDepth();
+        static Common::Nx2Switch::Cache<size_t> lazy_depth_cache;
+        const size_t lazy_depth = lazy_depth_cache.Get([] { return NotifyLazyDepth(); });
         const bool has_submit = chunk->HasSubmit();
         const bool urgent = has_submit || wake_next_dispatch;
         wake_next_dispatch = has_submit;
@@ -525,7 +526,7 @@ void Scheduler::SubmitRecorded(vk::CommandBuffer cmdbuf, vk::CommandBuffer uploa
         }
         break;
     case VK_ERROR_DEVICE_LOST:
-        device.ReportLoss();
+        device.ReportLoss("Scheduler::SubmitQueue");
         [[fallthrough]];
     default:
         vk::Check(result);

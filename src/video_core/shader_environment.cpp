@@ -53,6 +53,12 @@ static u64 MakeCbufKey(u32 index, u32 offset) {
     return (static_cast<u64>(index) << 32) | offset;
 }
 
+// Guest memory words share the constant buffer words' map (and disk cache entries), under
+// indices no constant buffer has.
+static u64 MakeGpuWordKey(u64 gpu_addr) {
+    return MakeCbufKey(0xC0000000U | static_cast<u32>(gpu_addr >> 32), static_cast<u32>(gpu_addr));
+}
+
 static Shader::TextureType ConvertTextureType(const Tegra::Texture::TICEntry& entry) {
     switch (entry.texture_type) {
     case Tegra::Texture::TextureType::Texture1D:
@@ -80,6 +86,10 @@ static Shader::TextureType ConvertTextureType(const Tegra::Texture::TICEntry& en
 }
 
 static Shader::TexturePixelFormat ConvertTexturePixelFormat(const Tegra::Texture::TICEntry& entry) {
+    if (entry.HasNoFormat()) {
+        // The texture cache binds the null view for it (IsValidEntry), an RGBA8 texture.
+        return Shader::TexturePixelFormat::A8B8G8R8_UNORM;
+    }
     return static_cast<Shader::TexturePixelFormat>(
         PixelFormatFromTextureInfo(entry.format, entry.r_type, entry.g_type, entry.b_type,
                                    entry.a_type, entry.srgb_conversion));
@@ -181,6 +191,10 @@ u32 GenericEnvironment::TranslateProgramAddress(u32 address) const {
     return address;
 }
 
+bool GenericEnvironment::HasNativeInstructions() const {
+    return native_source_size || Shader::Ampere::HasNativeAddressMap(code);
+}
+
 std::optional<u64> GenericEnvironment::Analyze() {
     if (native_source_size) {
         // Include the converted header and a version tag to isolate this experimental ABI.
@@ -219,6 +233,16 @@ size_t GenericEnvironment::CachedSizeBytes() const noexcept {
 
 size_t GenericEnvironment::ReadSizeBytes() const noexcept {
     return read_highest - read_lowest + INST_SIZE;
+}
+
+std::optional<u32> GenericEnvironment::ReadGpuWord(u64 gpu_addr) {
+    if (gpu_addr == 0 || (gpu_addr & 3) != 0 || (gpu_addr >> 56) != 0 ||
+        !gpu_memory->IsFullyMappedRange(gpu_addr, sizeof(u32))) {
+        return std::nullopt;
+    }
+    const u32 value{gpu_memory->Read<u32>(gpu_addr)};
+    cbuf_values.emplace(MakeGpuWordKey(gpu_addr), value);
+    return value;
 }
 
 bool GenericEnvironment::CanBeSerialized() const noexcept {
@@ -327,7 +351,9 @@ std::optional<u64> GenericEnvironment::TryFindSize() {
 
 Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr, u32 tic_limit,
                                                              bool via_header_index, u32 raw) {
-    const auto handle{Tegra::Texture::TexturePair(raw, via_header_index)};
+    auto handle{Tegra::Texture::TexturePair(raw, via_header_index)};
+    handle.first = Tegra::Texture::TextureHeaderIndex(handle.first, tic_limit,
+                                                      Settings::GetCurrentProgramID());
     Tegra::Texture::TICEntry entry;
     if (handle.first > tic_limit) {
         // Past the pool the bytes are not a descriptor and gave the shader a random texture type
@@ -350,15 +376,30 @@ Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr, 
     }
     const GPUVAddr descriptor_addr{tic_addr + handle.first * sizeof(Tegra::Texture::TICEntry)};
     gpu_memory->ReadBlock(descriptor_addr, &entry, sizeof(entry));
+    NoteEmptyDescriptor(raw, handle.first, tic_limit, entry);
     return entry;
+}
+
+void GenericEnvironment::NoteEmptyDescriptor(u32 raw, u32 index, u32 limit,
+                                             const Tegra::Texture::TICEntry& entry) const {
+    if (static_cast<u32>(entry.format.Value()) != 0) {
+        return;
+    }
+    static std::atomic<u32> reports{};
+    if (reports.fetch_add(1, std::memory_order_relaxed) < 128) {
+        LOG_WARNING(HW_GPU,
+                    "nx2 handle: shader {:#x} compiles against empty texture descriptor {} "
+                    "(handle {:#x}, pool limit {})",
+                    program_base, index, raw, limit);
+    }
 }
 
 namespace {
 
 // Reads a native program a 4 KiB page at a time instead of one 16-byte instruction at a time.
-// The reads do not flush the GPU caches first (ReadBlockUnsafe): the previous per-instruction
-// ReadBlock did, once per instruction. An instruction that is not inside a fully mapped page is
-// left to the caller.
+// Each page is read with ReadBlock, so GPU-written code is flushed first, once per page instead
+// of once per instruction. An instruction that is not inside a fully mapped page is left to the
+// caller.
 class NativeInstructionReader {
 public:
     using Instruction = Shader::Ampere::Instruction;
@@ -393,7 +434,7 @@ private:
         page_begin = address;
         page_end = address;
         if (length >= sizeof(Instruction) && gpu_memory.IsFullyMappedRange(address, length)) {
-            gpu_memory.ReadBlockUnsafe(address, page.data(), length);
+            gpu_memory.ReadBlock(address, page.data(), length);
             page_end = next_page;
         }
     }
@@ -447,7 +488,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
                 if (!native.empty()) break;
                 throw Shader::RuntimeError("Unmapped native shader instruction at {:#x}", address);
             }
-            gpu_memory->ReadBlockUnsafe(address, &instruction, sizeof(instruction));
+            gpu_memory->ReadBlock(address, &instruction, sizeof(instruction));
         }
         native.push_back(instruction);
         const auto status = capture.Observe(instruction, index);
@@ -550,6 +591,15 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
             "Native shader at {:#x}, instruction {:#x}: {} [op {:03x} {:08x} {:08x} {:08x} {:08x}]",
             program_base, lowered.error_offset, lowered.error, words[0] & 0xfff, words[0],
             words[1], words[2], words[3]);
+    }
+    // Yoshi and the Mysterious Book's upscaler network smears with the HMMA emulation, and after a
+    // pause one of its pipelines never finished building (black screen). Take the upscale
+    // stand-in as with EDEN_NX2_TENSOR=off; setting EDEN_NX2_TENSOR runs the network.
+    if (lowered.matrix_multiply && std::getenv("EDEN_NX2_TENSOR") == nullptr &&
+        Settings::GetCurrentProgramID() == Settings::YoshiMysteriousBookProgramID) {
+        throw Shader::RuntimeError("Native shader at {:#x}: native matrix multiply (upscale stand-in "
+                                   "for this title)",
+                                   program_base);
     }
     VideoCommon::ApplyMkwZeroDepthFallback(native, lowered);
     auto result = std::make_shared<LoweredNativeCode>();
@@ -740,13 +790,16 @@ Tegra::Texture::TICEntry GraphicsEnvironment::ReadTextureDescriptor(u32 handle) 
         return ReadTextureInfo(regs.tex_header.Address(), regs.tex_header.limit,
                                via_header_index, handle);
     }
-    const u32 index{Tegra::Texture::TexturePair(handle, snapshot->via_header_index).first};
+    const u32 index{Tegra::Texture::TextureHeaderIndex(
+        Tegra::Texture::TexturePair(handle, snapshot->via_header_index).first,
+        snapshot->texture_pool_limit, Settings::GetCurrentProgramID())};
     ASSERT(index <= snapshot->texture_pool_limit);
     Tegra::Texture::TICEntry entry{};
     if (index <= snapshot->texture_pool_limit) {
         // Only the pool's own range was checked to be contiguous: never read past it.
         snapshot->device_memory->ReadBlockUnsafe(snapshot->texture_pool + index * sizeof(entry),
                                                  &entry, sizeof(entry));
+        NoteEmptyDescriptor(handle, index, snapshot->texture_pool_limit, entry);
     }
     return entry;
 }
@@ -962,6 +1015,10 @@ u32 FileEnvironment::TranslateProgramAddress(u32 address) const {
     return address;
 }
 
+bool FileEnvironment::HasNativeInstructions() const {
+    return Shader::Ampere::HasNativeAddressMap(code);
+}
+
 u64 FileEnvironment::ReadInstruction(u32 address) {
     if (address < read_lowest || address > read_highest) {
         throw Shader::LogicError("Out of bounds address {}", address);
@@ -973,6 +1030,17 @@ u32 FileEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
     const auto it{cbuf_values.find(MakeCbufKey(cbuf_index, cbuf_offset))};
     if (it == cbuf_values.end()) {
         throw Shader::LogicError("Uncached read texture type");
+    }
+    return it->second;
+}
+
+std::optional<u32> FileEnvironment::ReadGpuWord(u64 gpu_addr) {
+    if ((gpu_addr >> 56) != 0) {
+        return std::nullopt;
+    }
+    const auto it{cbuf_values.find(MakeGpuWordKey(gpu_addr))};
+    if (it == cbuf_values.end()) {
+        return std::nullopt;
     }
     return it->second;
 }

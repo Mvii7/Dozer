@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <mutex>
 #include <string>
 
 #include "common/dynamic_library.h"
@@ -20,6 +21,15 @@ std::shared_ptr<Common::DynamicLibrary> OpenLibrary(
     // Android manages its Vulkan driver from the frontend.
     return context->GetDriverLibrary();
 #else
+    // Keep the Vulkan loader library alive across game sessions; unloading and reloading
+    // vulkan-1.dll / the driver ICD in the same process can corrupt driver state on relaunch.
+    static std::mutex library_mutex;
+    static std::shared_ptr<Common::DynamicLibrary> cached_library;
+    std::scoped_lock lock{library_mutex};
+    if (cached_library && cached_library->IsOpen()) {
+        return cached_library;
+    }
+
     auto library = std::make_shared<Common::DynamicLibrary>();
 #ifdef __APPLE__
     const auto libvulkan_filename =
@@ -44,6 +54,9 @@ std::shared_ptr<Common::DynamicLibrary> OpenLibrary(
         void(library->Open(filename.c_str()));
     }
 #endif
+    if (library->IsOpen()) {
+        cached_library = library;
+    }
     return library;
 #endif
 }
