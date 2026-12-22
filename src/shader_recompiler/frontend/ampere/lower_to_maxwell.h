@@ -84,7 +84,9 @@ inline bool SecondTextureBufferEnabled() {
     return enabled;
 }
 
-inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
+/// compact_hmma: HMMA's emulation stays inside the lowering's own R246-R254 (set by the lowering
+/// itself, for programs that also use R240-R245).
+inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code, bool compact_hmma = false) {
     LoweredProgram result;
     struct Relocation { u32 output_index; s64 target; u32 output_target = ~0U; };
     std::vector<Relocation> relocations;
@@ -101,7 +103,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
     for (const auto& instruction : code) {
         const u32 op = instruction.Bits(0, 12);
         uses_uniform_bank |= op == 0x896 || op == 0x8a5 || op == 0xc3e || op == 0x3c4 || op == 0x2bd || op == 0xc0c || op == 0x986 || op == 0x9a8 || op == 0xc12 || op == 0xc11 || op == 0x2bf || op == 0x987 || op == 0xf60 || op == 0xf63 || op == 0xf66 || op == 0xc17 || op == 0xe24 || op == 0xc24 || op == 0xd00 || op == 0xd09 || op == 0x9c3 || op == 0xc45 || op == 0x2a4 || op == 0x891 || op == 0x890 || op == 0x290 || op == 0x28c || op == 0x88c || op == 0x287 || op == 0x887 || op == 0x958 || op == 0xab9 || op == 0xabb || op == 0x899 || op == 0xc20 || op == 0xe21 || op == 0xe23 || op == 0xc02 ||
-                             op == 0x886 || op == 0x3c2 || op == 0xc82 || op == 0x882 || op == 0x292 || op == 0x092 || op == 0x892 || op == 0x291 || op == 0x981 || op == 0xc13 || op == 0xc10 || op == 0xc23 || op == 0x526 || op == 0x2be || op == 0x8a4 || op == 0x4a4 || op == 0xd05 || (op == 0x984 && instruction.Bits(91, 1)) || op == 0x89c || op == 0x883 || op == 0x2a5 || op == 0xd06 || op == 0xd08 || op == 0x299 || op == 0xc08 || op == 0xc09 || (op == 0x81c && instruction.Bits(67, 1));
+                             op == 0x886 || op == 0x3c2 || op == 0xc82 || op == 0x882 || op == 0x292 || op == 0x092 || op == 0x892 || op == 0x291 || op == 0x981 || op == 0xc13 || op == 0xc10 || op == 0xc23 || op == 0x526 || op == 0x2be || op == 0x8a4 || op == 0x4a4 || op == 0xd05 || (op == 0x984 && instruction.Bits(91, 1)) || op == 0x89c || op == 0x883 || op == 0x2a5 || op == 0xd06 || op == 0xd08 || op == 0x299 || op == 0xc07 || op == 0xc08 || op == 0xc09 || op == 0xc0b || (op == 0x81c && instruction.Bits(67, 1));
     }
     // HMMA's emulation keeps its f32 accumulators and shuffled A rows in R240-R245, where
     // UR22-UR27 live (uniform bank programs) or the program's own registers may (without one).
@@ -122,8 +124,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
         return result;
     };
     const auto finish = [&](u32 index) {
-        if (hmma_index != ~0U && touches_hmma_scratch)
-            return fail(hmma_index, "native matrix multiply scratch overlaps R240-R245");
+        if (hmma_index != ~0U && touches_hmma_scratch && !compact_hmma)
+            return LowerToMaxwell(code, true);
         for (const auto& relocation : relocations) {
             if (relocation.target > index) return fail(index, "native branch or call leaves captured program");
             const u32 target = relocation.output_target != ~0U ? relocation.output_target :
@@ -1588,8 +1590,8 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
             // Accumulating with HFMA2 instead (a rounding per product) tints Splatoon Raiders' whole
             // scene yellow; the two disagree by more than f16 rounding because the sums sit near the
             // top of the f16 range. Rejecting the program is the escape hatch: a pass that never runs
-            // leaves DK Bananza's scene flat lilac. A program that also uses R240-R245 is rejected
-            // when it finishes; EDEN_NX2_TENSOR=unguarded emulates it anyway.
+            // leaves DK Bananza's scene flat lilac. A program that also uses R240-R245 is lowered
+            // again with compact_hmma; EDEN_NX2_TENSOR=unguarded emulates it as it is.
             static const char* const mode_env = std::getenv("EDEN_NX2_TENSOR");
             const std::string_view tensor_mode{mode_env ? mode_env : ""};
             if (tensor_mode == "off" || tensor_mode == "0")
@@ -1625,6 +1627,47 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                 emit(0x5980000000000000ULL | predicate | target | (u64{lhs} << 8) |
                      (u64{rhs} << 20) | (u64{target} << 39));
             };
+            if (compact_hmma) {
+                // The same sums in R246-R254: accumulators R246-R249 (as R240-R243 below), the two
+                // B lanes in R250/R251, an A row in R252 and the halves in R253/R254.
+                for (u32 row = 0; row < 2; ++row) {
+                    for (u32 col = 0; col < 2; ++col) {
+                        extract_half({c == 255 ? 255U : c + row, 0, false, false}, col, 246 + row * 2 + col);
+                    }
+                }
+                const auto load_lane = [&](u32 target, u32 source, u32 mask, u32 shift, u32 offset) {
+                    emit(0xf0c8000000000000ULL | predicate | target);                         // laneid
+                    emit(0x0400000000000000ULL | predicate | target | (u64{target} << 8) | (u64{mask} << 20));
+                    if (shift) emit(0x3848000000000000ULL | predicate | target | (u64{target} << 8) | (u64{shift} << 20));
+                    emit(0x1c00000000000000ULL | predicate | target | (u64{target} << 8) | (u64{offset} << 20));
+                    shuffle_lane(target, source, target);
+                };
+                for (u32 pair = 0; pair < depth / 2; ++pair) {
+                    load_lane(250, b + pair / 4, 3, 3, pair & 3);       // B lane 8(t%4)+i
+                    load_lane(251, b + pair / 4, 3, 3, (pair & 3) + 4); // and the one 4 after it
+                    for (u32 row = 0; row < 2; ++row) {
+                        load_lane(252, a + (pair >= 4 ? 2 : 0) + row, 0x1c, 0, pair & 3); // A lane 4g+i
+                        for (u32 half = 0; half < 2; ++half) {
+                            extract_half({252, 0, false, false}, half, 253);
+                            for (u32 col = 0; col < 2; ++col) {
+                                extract_half({250 + col, 0, false, false}, half, 254);
+                                fma(246 + row * 2 + col, 253, 254);
+                            }
+                        }
+                    }
+                    if ((pair & 3) == 3) {
+                        for (u32 reg = 246; reg < 250; ++reg) {
+                            round_half(reg);
+                            if (pair + 1 < depth / 2) extract_half({reg, 2, false, false}, 0, reg);
+                        }
+                    }
+                }
+                for (u32 row = 0; row < 2; ++row) {
+                    emit(0x5c18000000000000ULL | predicate | (dest + row) |
+                         (u64{247 + row * 2} << 8) | (u64{246 + row * 2} << 20) | (u64{16} << 39));
+                }
+                break;
+            }
             // R240..R243: D rows g / g+8, columns 2i (even k) and 2i+1 (odd k), in f32.
             for (u32 row = 0; row < 2; ++row) {
                 for (u32 col = 0; col < 2; ++col) {
@@ -2967,7 +3010,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                  (u64{insn.Bits(78, 2)} << 39));
             break;
         }
-        case 0x207: case 0x807: case 0xa07: { // Bitwise SEL
+        case 0x207: case 0x807: case 0xa07: case 0xc07: { // Bitwise SEL
             const u32 a = operand(0, false), b = operand(1, false);
             emit(base(0x5ca0000000000000ULL) | (u64{a} << 8) | (u64{b} << 20) |
                 (u64{insn.Bits(87, 3)} << 39) | (u64{insn.Bits(90, 1)} << 42));
@@ -3016,7 +3059,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code) {
                  (u64{insn.Bits(74, 2)} << 47) | (u64{insn.Bits(71, 1)} << 49));
             break;
         }
-        case 0x20b: case 0x80b: case 0xa0b: // FSETP
+        case 0x20b: case 0x80b: case 0xa0b: case 0xc0b: // FSETP
         case 0x20c: case 0x80c: case 0xa0c: case 0xc0c: { // ISETP
             const bool floating = (opcode & 0x1ff) == 0xb;
             if (!floating && insn.Bits(72, 1)) {

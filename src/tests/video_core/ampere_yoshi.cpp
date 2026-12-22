@@ -127,12 +127,14 @@ TEST_CASE("Yoshi logged forms that were rejected now lower", "[video_core][amper
     }
 }
 
-TEST_CASE("Tears of the Kingdom's movie network lowers", "[video_core][ampere][totk]") {
+TEST_CASE("Tears of the Kingdom's rejected forms lower", "[video_core][ampere][totk]") {
     for (const Instruction capture : {
              Instruction{{0x040474a4, 0x00003c00, 0x0f8e0208, 0x000fe200}}, // UIMAD, immediate addend
              Instruction{{0x041274a4, 0x00003c00, 0x0f8e0209, 0x000fc800}},
              Instruction{{0x040b74a4, 0x00003c00, 0x0f8e0208, 0x000fe200}},
              Instruction{{0xff3b7224, 0x000000ff, 0x008e063e, 0x100fe200}}, // IMAD.X, signed
+             Instruction{{0x011a7c07, 0x00000004, 0x08800000, 0x000fe200}}, // SEL, uniform B
+             Instruction{{0xff007c0b, 0x00000004, 0x0bf11000, 0x000fe200}}, // FSETP, uniform B
          }) {
         const auto lowered = LowerToMaxwell(std::array{capture, Exit});
         INFO(lowered.error);
