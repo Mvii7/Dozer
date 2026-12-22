@@ -104,7 +104,7 @@
 # BLOCK_WRITE_AFTER=0: block writes (WriteBlock, ZeroBlock, so memset and memcpy as host code)
 # tell the GPU about rasterizer-cached pages only before the write, as before. Default: again
 # once the bytes land, whatever their size, and also for pages the GPU started caching during
-# the write. Single stores to rasterizer-cached pages follow it too.
+# the write.
 #EDEN_NX2_BLOCK_WRITE_AFTER=0
 
 # --- GPU thread shortcuts (on by default; =0 as before; added by Dozer) ---
@@ -257,10 +257,28 @@
 # MEMBAR=0: MEM_OP_D MEMBAR and WaitForIdle record no memory barrier, as before. Default: Switch 2
 # games on NVIDIA record one, so draws see what earlier GPU work wrote; =1: every game and GPU.
 #EDEN_NX2_MEMBAR=0
-# COMPUTE_ARGS=0: a compute macro's parameters in a block of their own (an indirect dispatch's
-# size) are read without waiting for queued work that may still write them, as before. Default:
-# they get the wait the 3D macros' parameters get.
-#EDEN_NX2_COMPUTE_ARGS=0
+# The next seven are fixes under test with Yoshi and the Mysterious Book: off by default, =1 turns
+# one on in any game.
+# TRAP_FLUSH_WAIT=1: a read of a page that another CPU core's read trap is still flushing waits for
+# the new data too, and the whole page is flushed.
+#EDEN_NX2_TRAP_FLUSH_WAIT=1
+# QUERY_FENCES=1: query reports that tell the game its GPU work is done are written once the host GPU
+# finished it, also at Low accuracy, and reads of them trap. Can cost FPS.
+#EDEN_NX2_QUERY_FENCES=1
+# STORE_AFTER=1: single stores tell the GPU again once their bytes land, as BLOCK_WRITE_AFTER does
+# for block writes.
+#EDEN_NX2_STORE_AFTER=1
+# ACQUIRE_WRITES=1: guest writes held back for the GPU are applied when a semaphore wait ends.
+#EDEN_NX2_ACQUIRE_WRITES=1
+# COPYBACK_GUARD=1: GPU data copied back does not land over pending guest writes, and bytes the GPU
+# wrote again since stay marked as newer.
+#EDEN_NX2_COPYBACK_GUARD=1
+# COMPUTE_ARGS=1: macro parameters in a block of their own (an indirect dispatch's size) wait for
+# queued work that may still write them.
+#EDEN_NX2_COMPUTE_ARGS=1
+# SHARED_PAGE_TRACK=1: a write to part of a page keeps watching the page for CPU writes while it has
+# GPU-written bytes left, so a later CPU write to those is not lost.
+#EDEN_NX2_SHARED_PAGE_TRACK=1
 # PBFLUSH_WINDOW_KIB=<n>: a GPU-written pushbuffer record is flushed with the n KiB window
 # around it (default 256); 0 flushes the record alone.
 #EDEN_NX2_PBFLUSH_WINDOW_KIB=0
@@ -562,10 +580,6 @@
 # flushed as trapped ones; =2: none is, they read what memory holds as without the check (it shows
 # what reads were stale when something looks wrong); =3: only those that may find older data are.
 #EDEN_NX2_TRAP_CHECK=1
-# SHARED_PAGE_TRACK=0: a write to part of a page stops watching the whole page for CPU writes, even
-# with GPU-written bytes left in it. On (unset): the page stays watched, so a later CPU write to
-# those bytes is not overwritten by the GPU's older ones.
-#EDEN_NX2_SHARED_PAGE_TRACK=0
 # COPYBACK_WAIT=0: a read trap that finds GPU writes not in guest memory yet always sync flushes
 # (the CPU waits for the GPU thread to reach it and for a new download). Unset (on): when all of
 # them are in copies back already committed at a fence, it waits for those to land instead

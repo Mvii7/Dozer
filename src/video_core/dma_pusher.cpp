@@ -11,6 +11,7 @@
 #include <cstdio>
 
 #include "common/nx2_reactive.h"
+#include "common/nx2_test_fixes.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/memory.h"
@@ -172,13 +173,10 @@ bool DmaPusher::Step() {
             // A block of its own that continues any other compute method, e.g. a macro's
             // parameters: an indirect dispatch's grid. Without the wait here it ran from the words
             // as submitted, before the GPU wrote them, until its page was known as GPU-written.
-            // EDEN_NX2_COMPUTE_ARGS=0: as before.
-            static const bool wait_compute_arguments = [] {
-                const char* value = std::getenv("EDEN_NX2_COMPUTE_ARGS");
-                return value == nullptr || value[0] != '0';
-            }();
+            // Only with EDEN_NX2_COMPUTE_ARGS=1.
+            const bool wait_arguments = Common::Nx2TestFixes::ComputeArgs();
             const bool compute_arguments =
-                wait_compute_arguments && engine == Engines::EngineTypes::KeplerCompute &&
+                wait_arguments && engine == Engines::EngineTypes::KeplerCompute &&
                 !kepler_payload && header.size <= 64 && header.addr != split_method_end;
             if (kepler_payload || macro_payload || compute_arguments) {
                 const size_t words = std::min<size_t>(dma_state.method_count, header.size);
@@ -208,7 +206,8 @@ bool DmaPusher::Step() {
                     FrontQmd::Get().NeedsFirstReadDrain(split, memory_manager, address, bytes)) {
                     VideoCommon::Nx2FrontDiag::CountDrain(
                         split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
-                } else if (split.Active() && words <= 64 && address != split_method_end &&
+                } else if (wait_arguments && split.Active() && words <= 64 &&
+                           address != split_method_end &&
                            !IsGpuWrittenRange(address, bytes) &&
                            FrontQmd::Get().NeedsArgumentDrain(split, memory_manager, address,
                                                               bytes)) {

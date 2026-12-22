@@ -73,6 +73,8 @@ public:
         });
         if (result) {
             RequestGuestHostSync();
+            // The read that got here disarmed the page: its next read must flush again.
+            ArmReadTrap(addr, size);
         }
     }
 
@@ -201,6 +203,7 @@ protected:
     bool IsQueryDirty(QueryLocation location);
     bool SemiFlushQueryDirty(QueryLocation location);
     void RequestGuestHostSync();
+    void ArmReadTrap(VAddr addr, std::size_t size);
     void UnregisterPending();
 
     ::Common::unordered_map<u64, ::Common::unordered_map<u32, QueryLocation>> cached_queries;

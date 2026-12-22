@@ -28,6 +28,7 @@
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_switch.h"
+#include "common/nx2_test_fixes.h"
 #include "common/page_table.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -1158,7 +1159,7 @@ struct Memory::Impl {
             HandleRasterizerWrite(addr, sizeof(T));
         }); ptr) [[likely]] {
             std::memcpy(ptr, &data, sizeof(T));
-            if (cached && BlockWriteAfter()) {
+            if (cached && Common::Nx2TestFixes::StoreAfter()) {
                 HandleCachedDuringWrite(addr, sizeof(T));
             }
         }
@@ -1180,7 +1181,7 @@ struct Memory::Impl {
         if (ptr) {
             const bool stored =
                 Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
-            if (stored && cached && BlockWriteAfter()) {
+            if (stored && cached && Common::Nx2TestFixes::StoreAfter()) {
                 HandleCachedDuringWrite(GetInteger(vaddr), sizeof(T));
             }
             return stored;
@@ -1203,7 +1204,7 @@ struct Memory::Impl {
         if (ptr) {
             const bool stored =
                 Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
-            if (stored && cached && BlockWriteAfter()) {
+            if (stored && cached && Common::Nx2TestFixes::StoreAfter()) {
                 HandleCachedDuringWrite(GetInteger(vaddr), sizeof(u128));
             }
             return stored;
@@ -1260,14 +1261,17 @@ struct Memory::Impl {
             !sw_trapped && SoftwareReadTrapsEnabled() && SoftwareReadTrapFlushing(v_address, size);
         const bool trapped = sw_trapped || sw_flushing ||
                              (!read_traps.Empty() && ReadTrapArmed(v_address, size));
+        const bool publish_flush = sw_trapped && Common::Nx2TestFixes::TrapFlushWait();
         if (sw_trapped) {
             // Disarmed before the flush, so a GPU write during it arms the page again. Published
             // first: until the flush ends the page's memory is still old for the other cores.
-            BeginSoftwareTrapFlush(core, v_address, size);
+            if (publish_flush) {
+                BeginSoftwareTrapFlush(core, v_address, size);
+            }
             DisarmSoftwareReadTraps(v_address, size);
         }
         SCOPE_EXIT {
-            if (sw_trapped) {
+            if (publish_flush) {
                 EndSoftwareTrapFlush(core);
             }
         };
@@ -1291,7 +1295,7 @@ struct Memory::Impl {
                 [[likely]] {
                 return;
             }
-            if (sw_trapped || sw_flushing) {
+            if (publish_flush || sw_flushing) {
                 // The trap goes for the whole page: flush all of it, or an image or query
                 // elsewhere on the page would be read stale.
                 const DAddr page_begin = Common::AlignDown(address, YUZU_PAGESIZE);

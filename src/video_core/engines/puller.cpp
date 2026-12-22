@@ -18,6 +18,7 @@
 #include "common/logging.h"
 #include "common/nx2_switch.h"
 #include "common/nx2_sync_serial.h"
+#include "common/nx2_test_fixes.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -1096,7 +1097,11 @@ bool Puller::ResumeAcquire(DmaPusher& dma_pusher) {
 // Guest CPU writes to GPU-written memory are held back until the GPU applies them, which a
 // submission does as it starts. What the guest wrote after submitting it, before releasing the
 // semaphore it waits on, would otherwise be missing from the draws after the acquire.
+// EDEN_NX2_ACQUIRE_WRITES=1.
 void Puller::ApplyGuestWrites(DmaPusher& dma_pusher) {
+    if (!Common::Nx2TestFixes::AcquireWrites()) {
+        return;
+    }
     OnBack([gpu = &dma_pusher.system.GPU()] { gpu->InvalidateGPUCache(); });
 }
 

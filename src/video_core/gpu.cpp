@@ -20,6 +20,7 @@
 #include "common/assert.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_test_fixes.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/nx2_sync_serial.h"
@@ -156,6 +157,14 @@ struct GPU::Impl {
         if (skip_empty &&
             std::ranges::none_of(system.GetGPUDirtyMemoryManager(),
                                  &Core::GPUDirtyMemoryManager::MayHavePending)) {
+            return;
+        }
+        if (!VideoCommon::Nx2AsyncReadback::ReaderLanding() &&
+            !Common::Nx2TestFixes::CopybackGuard()) {
+            std::function<void(PAddr, size_t)> callback_writes([this](PAddr address, size_t size) {
+                renderer->ReadRasterizer()->OnCachedWrite(address, size);
+            });
+            system.GatherGPUDirtyMemory(callback_writes);
             return;
         }
         // Gathered writes stay visible (PendingCpuWrites) until they are applied, so a download

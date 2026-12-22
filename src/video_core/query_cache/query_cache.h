@@ -17,6 +17,8 @@
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_reactive.h"
+#include "common/nx2_test_fixes.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/engines/maxwell_3d.h"
@@ -31,6 +33,7 @@
 #include "video_core/query_cache/query_cache_base.h"
 #include "video_core/query_cache/query_stream.h"
 #include "video_core/query_cache/types.h"
+#include "video_core/rasterizer_interface.h"
 
 namespace VideoCommon {
 
@@ -286,10 +289,16 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     };
     u8* pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);
     u8* pointer_timestamp = impl->device_memory.template GetPointer<u8>(cpu_addr + 8);
-    bool is_synced = (Settings::IsGPUFenceBehaviorDefault() ? !Settings::IsGPULevelHigh() : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate()) && is_fence;
-    std::function<void()> operation([this, is_synced, streamer, query_base = query, query_location,
-                                     pointer, pointer_timestamp, cpu_addr, addr, is_fence,
-                                     diag_source, diag_issued] {
+    // EDEN_NX2_QUERY_FENCES=1: a fence's report is written once the host GPU is done.
+    const bool wait_fences = Common::Nx2TestFixes::QueryFences();
+    const bool is_synced = !wait_fences && is_fence &&
+                           (Settings::IsGPUFenceBehaviorDefault()
+                                ? !Settings::IsGPULevelHigh()
+                                : !Settings::IsGPUFenceBehaviorBalanced() &&
+                                      !Settings::IsGPUFenceBehaviorAccurate());
+    std::function<void()> operation([this, is_synced, wait_fences, streamer, query_base = query,
+                                     query_location, pointer, pointer_timestamp, cpu_addr, addr,
+                                     is_fence, diag_source, diag_issued] {
         if (True(query_base->flags & QueryFlagBits::IsInvalidated)) {
             if (!is_synced) [[likely]] {
                 impl->pending_unregister.push_back(query_location);
@@ -311,17 +320,32 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             VideoCore::g_read_checks.load(std::memory_order_relaxed)) [[unlikely]] {
             impl->rasterizer.FinishGpuSideWrite(cpu_addr, 2 * sizeof(u64));
         }
-        if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
-            u64 timestamp = impl->gpu.GetTicks();
-            std::memcpy(pointer_timestamp, &timestamp, sizeof(timestamp));
-            std::memcpy(pointer, &query_base->value, sizeof(query_base->value));
-            if (diag_issued != 0) [[unlikely]] {
-                Nx2ModeDiag::Timestamp(addr, timestamp, static_cast<u32>(query_base->value),
-                                       is_fence, diag_source, diag_issued);
+        {
+            // Against SemiFlushQueryDirty: once written here, a read must not write it again over
+            // what the guest stored since. Against InvalidateRegion: no write once invalidated.
+            std::unique_lock lock(cache_mutex, std::defer_lock);
+            if (wait_fences) {
+                lock.lock();
             }
-        } else {
-            u32 value = static_cast<u32>(query_base->value);
-            std::memcpy(pointer, &value, sizeof(value));
+            if (wait_fences && True(query_base->flags & QueryFlagBits::IsInvalidated)) {
+                impl->pending_unregister.push_back(query_location);
+                return;
+            }
+            if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
+                u64 timestamp = impl->gpu.GetTicks();
+                std::memcpy(pointer_timestamp, &timestamp, sizeof(timestamp));
+                std::memcpy(pointer, &query_base->value, sizeof(query_base->value));
+                if (diag_issued != 0) [[unlikely]] {
+                    Nx2ModeDiag::Timestamp(addr, timestamp, static_cast<u32>(query_base->value),
+                                           is_fence, diag_source, diag_issued);
+                }
+            } else {
+                u32 value = static_cast<u32>(query_base->value);
+                std::memcpy(pointer, &value, sizeof(value));
+            }
+            if (wait_fences) {
+                query_base->flags |= QueryFlagBits::IsGuestSynced;
+            }
         }
         Tegra::Nx2SemaphoreWaiters::Get().OnWrite(cpu_addr, static_cast<u32>(query_base->value),
                                                   Tegra::Nx2LatchSource::QueryFence);
@@ -345,7 +369,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         };
     }
     if (is_fence) {
+        VideoCore::g_signaling_query_report_fence = wait_fences;
         impl->rasterizer.SignalFence(std::move(operation));
+        VideoCore::g_signaling_query_report_fence = false;
     } else {
         if (!Settings::IsGPULevelHigh() && counter_type == QueryType::Payload) {
             if (VideoCore::ReadDownloadsMayCover(cpu_addr, 2 * sizeof(u64)) ||
@@ -386,14 +412,14 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         }
         auto& sub_container = it1.first->second;
         auto it_current = sub_container.find(base);
-        if (it_current == sub_container.end()) {
-            sub_container.insert_or_assign(base, query_location);
-            return;
+        if (it_current != sub_container.end()) {
+            auto* old_query = impl->ObtainQuery(it_current->second);
+            old_query->flags |= QueryFlagBits::IsRewritten;
         }
-        auto* old_query = impl->ObtainQuery(it_current->second);
-        old_query->flags |= QueryFlagBits::IsRewritten;
         sub_container.insert_or_assign(base, query_location);
     }
+    // Publish the query before a guest read can consume its trap.
+    ArmReadTrap(cpu_addr, 2 * sizeof(u64));
 }
 
 template <typename Traits>
@@ -656,7 +682,10 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
     if (!query_base) {
         return false;
     }
-    if (True(query_base->flags & QueryFlagBits::IsFinalValueSynced) &&
+    // A fence's value tells the guest that the work before it is done: only its fence writes it.
+    const bool fence_only = Common::Nx2TestFixes::QueryFences() &&
+                            True(query_base->flags & QueryFlagBits::IsFence);
+    if (!fence_only && True(query_base->flags & QueryFlagBits::IsFinalValueSynced) &&
         False(query_base->flags & QueryFlagBits::IsGuestSynced)) {
         auto* ptr = impl->device_memory.template GetPointer<u8>(query_base->guest_address);
         if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
@@ -674,6 +703,16 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
 template <typename Traits>
 void QueryCacheBase<Traits>::RequestGuestHostSync() {
     impl->rasterizer.ReleaseFences();
+}
+
+template <typename Traits>
+void QueryCacheBase<Traits>::ArmReadTrap(VAddr addr, std::size_t size) {
+    if (Common::Nx2TestFixes::QueryFences() &&
+        Common::Nx2Reactive::SoftwareReadTrapsEnabled(
+            Settings::values.use_reactive_flushing.GetValue(),
+            Settings::values.cpu_backend.GetValue() == Settings::CpuBackend::Nce)) {
+        impl->device_memory.ArmSoftwareReadTraps(addr, size);
+    }
 }
 
 } // namespace VideoCommon

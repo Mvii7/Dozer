@@ -17,6 +17,7 @@
 
 #include "common/nx2_reactive.h"
 #include "common/nx2_sync_serial.h"
+#include "common/nx2_test_fixes.h"
 #include "common/range_sets.inc"
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/buffer_cache/word_manager.h"
@@ -44,7 +45,9 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     gpu_modified_ranges.SetMode(written_filter);
     uncommitted_gpu_modified_ranges.SetMode(written_filter);
     cpu_read_ranges.SetMode(written_filter);
-    VideoCore::DownloadLanding::Enable();
+    if (Common::Nx2TestFixes::CopybackGuard()) {
+        VideoCore::DownloadLanding::Enable();
+    }
     inline_buffer_id = NULL_BUFFER_ID;
 #ifdef YUZU_LEGACY
     immediately_free = (Settings::values.vram_usage_mode.GetValue() == Settings::VramUsageMode::Aggressive);
@@ -251,13 +254,10 @@ void BufferCache<P>::MarkCpuWritten(DAddr device_addr, u64 size, bool engine_wri
     // The first and last page may hold GPU-written bytes next to this write. Untracked, a later
     // CPU write to those goes unseen: the buffer keeps its older bytes, and the next download
     // puts them over the CPU's. Such a page is only marked for upload.
-    // EDEN_NX2_SHARED_PAGE_TRACK=0: untracked, as before.
-    static const bool track_shared = [] {
-        const char* value = std::getenv("EDEN_NX2_SHARED_PAGE_TRACK");
-        return value == nullptr || value[0] != '0';
-    }();
+    // Only with EDEN_NX2_SHARED_PAGE_TRACK=1.
+    const bool track_shared = Common::Nx2TestFixes::SharedPageTrack();
     const auto keep_page = [&](DAddr page) {
-        if (!gpu_modified_ranges.Intersects(page, DEVICE_PAGESIZE)) {
+        if (!track_shared || !gpu_modified_ranges.Intersects(page, DEVICE_PAGESIZE)) {
             return false;
         }
         static u64 kept_pages = 0;
@@ -265,10 +265,8 @@ void BufferCache<P>::MarkCpuWritten(DAddr device_addr, u64 size, bool engine_wri
             LOG_INFO(HW_GPU, "Write {:#x}+{:#x} beside GPU-written bytes of page {:#x} ({} so far)",
                      device_addr, size, page, kept_pages);
         }
-        if (track_shared) {
-            memory_tracker.MarkRegionAsWrittenTracked(page, DEVICE_PAGESIZE);
-        }
-        return track_shared;
+        memory_tracker.MarkRegionAsWrittenTracked(page, DEVICE_PAGESIZE);
+        return true;
     };
     if (begin != device_addr && keep_page(begin)) {
         begin += DEVICE_PAGESIZE;
@@ -1743,7 +1741,7 @@ void BufferCache<P>::PopAsyncFlushes() {
 template <class P>
 Common::RangeSet<DAddr> BufferCache<P>::PendingCpuWrites(DAddr begin, DAddr end) {
     Common::RangeSet<DAddr> writes;
-    if (VideoCore::g_pending_cpu_writes != nullptr) {
+    if (Common::Nx2TestFixes::CopybackGuard() && VideoCore::g_pending_cpu_writes != nullptr) {
         VideoCore::g_pending_cpu_writes(VideoCore::g_pending_cpu_writes_context,
                                         [&](DAddr addr, u64 size) {
                                             if (addr < end && addr + size > begin) {
@@ -3532,9 +3530,11 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     }
     memory_tracker.MarkRegionAsGpuModified(device_addr, size);
     gpu_modified_ranges.Add(device_addr, size);
-    async_downloads.ForEachInRange(device_addr, size, [this](DAddr start, DAddr end, s32) {
-        rewritten_downloads.Add(start, end - start);
-    });
+    if (Common::Nx2TestFixes::CopybackGuard()) {
+        async_downloads.ForEachInRange(device_addr, size, [this](DAddr start, DAddr end, s32) {
+            rewritten_downloads.Add(start, end - start);
+        });
+    }
     if (!read_downloads.empty()) [[unlikely]] {
         // The read downloads over it still land (their reads came before this write), but the
         // bytes stay GPU-modified, so a later read downloads them again.
