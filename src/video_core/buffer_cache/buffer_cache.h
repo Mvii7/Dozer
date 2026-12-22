@@ -2746,7 +2746,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
         if (!found) {
             return;
         }
-        const VirtualSegments segments = *found;
+        const VirtualSegments& segments = *found; // FindBuffer does not touch virtual_ranges
         const u32 first = static_cast<u32>(pool.size());
         const bool prefer_sparse = runtime.PrefersSparseSources();
         for (const VirtualSegment& segment : segments) {

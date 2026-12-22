@@ -83,6 +83,8 @@ and `=0` brings back the 2.0.0 code path.
   frames used goes ahead of the frame's draws, behind one barrier, instead of ending their render
   pass. A buffer used every frame never lost its marks before, so its uploads all stayed among the
   draws. `EDEN_NX2_SLOW_FRAME_MS` lines now count render passes and uploads of both kinds.
+- The storage range cache checks a range against new unmaps when it is next used, not all of its up
+  to 65,536 ranges at each unmap, and its entries are about a third of the size.
 - Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory
   and GPU-only/sparse backing are hinted cold (`VirtualUnlock` on Windows, `MADV_COLD` on Linux)
   only while available host RAM is below 25% and below 4 GiB.
