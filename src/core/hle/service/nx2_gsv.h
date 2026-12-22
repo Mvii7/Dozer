@@ -1366,6 +1366,8 @@ struct Nx2DecoderImageLayout {
     u64 pitch;
     u64 chroma_offset;
     u64 size;
+
+    bool operator==(const Nx2DecoderImageLayout&) const = default;
 };
 
 inline Nx2DecoderImageLayout Nx2CalculateDecoderImageLayout(const u32* preference) {
@@ -3822,6 +3824,12 @@ private:
         u64 pts;
         bool end;
     };
+    struct FrameTarget {
+        Nx2DecoderImageLayout layout;
+        bool block_linear;
+
+        bool operator==(const FrameTarget&) const = default;
+    };
     struct Fence {
         u32 syncpoint;
         u32 value;
@@ -4166,6 +4174,16 @@ private:
         std::vector<u8> bytes;
         std::unique_lock lk{m_mutex};
         while (true) {
+            // Mario Kart World has two images and shows a frame a vblank late when it is not in
+            // the image about 1 ms after its release: convert the next one before that.
+            if (!m_quit && !m_flush && !m_converted && m_target && m_free.empty() && decoder &&
+                !m_decoded.empty() && m_decoded.front().picture) {
+                const auto& picture = *m_decoded.front().picture;
+                lk.unlock();
+                ConvertFrame(*decoder, picture, *m_target, bytes);
+                lk.lock();
+                m_converted = true;
+            }
             m_cv.wait(lk, [&] {
                 return m_quit || m_flush || (!m_decoded.empty() && !m_free.empty()) ||
                        (!m_inputs.Empty() && m_decoded.size() < MaxDecodedAhead);
@@ -4178,6 +4196,7 @@ private:
                 Common::Nx2VdecRecorder::Record("vdec#{} flushed, {} decoded frames dropped", m_id,
                                                 m_decoded.size());
                 m_decoded.clear();
+                m_converted = false;
                 if (decoder) {
                     lk.unlock();
                     decoder->Reset();
@@ -4200,6 +4219,7 @@ private:
                     WaitForRelease(*fence);
                 }
                 const auto [width, height] = WriteImage(decoder.get(), image, frame, bytes);
+                m_converted = false;
                 lk.lock();
                 // Even an image written during a flush counts: the client waits for its value.
                 m_outputs.push_back({image, width, height, frame.pts, frame.end});
@@ -4323,6 +4343,29 @@ private:
         }
     }
 
+    // Converts a decoded frame for an output image, into bytes (block-linear: then into m_tiled).
+    void ConvertFrame(Tegra::Host1x::Nx2VideoDecoder& decoder,
+                      const Tegra::Host1x::Nx2Picture& picture, const FrameTarget& target,
+                      std::vector<u8>& bytes) {
+        const auto& layout = target.layout;
+        // A frame larger than the image is scaled down to it.
+        const u32 width = std::min(picture.width, layout.width);
+        const u32 height = std::min(picture.height, layout.height);
+        bytes.resize(layout.size);
+        if (!target.block_linear) {
+            decoder.Render(picture, layout.format, width, height, layout.pitch,
+                           layout.chroma_offset, bytes);
+            return;
+        }
+        // Read on the GPU: RGBA (the blit's format 0xd5) in the native block-linear layout,
+        // 16-GOB blocks.
+        decoder.Render(picture, Tegra::Host1x::Nx2PictureFormat::Rgba8, width, height,
+                       layout.pitch, 0, bytes);
+        m_tiled.resize(layout.size);
+        Tegra::Texture::SwizzleTexture(m_tiled, bytes, 4, static_cast<u32>(layout.pitch / 4),
+                                       layout.height, 1, 4, 0, 1, true);
+    }
+
     // Writes a decoded frame into an output image; returns the size the frame reports.
     std::pair<u32, u32> WriteImage(Tegra::Host1x::Nx2VideoDecoder* decoder, u32 image_id,
                                    const Decoded& frame, std::vector<u8>& bytes) {
@@ -4352,19 +4395,15 @@ private:
             system.ApplicationProcess() == nullptr) {
             return {std::min(m_width, layout.width), std::min(m_height, layout.height)};
         }
-        // A frame larger than the image is scaled down to it.
         const u32 width = std::min(frame.picture->width, layout.width);
         const u32 height = std::min(frame.picture->height, layout.height);
-        bytes.resize(layout.size);
+        const FrameTarget target{layout, block_linear};
+        if (!m_converted || m_target != target) {
+            ConvertFrame(*decoder, *frame.picture, target, bytes);
+        }
+        m_target = target;
         auto& memory = system.ApplicationMemory();
         if (block_linear) {
-            // Read on the GPU: RGBA (the blit's format 0xd5) in the native block-linear layout,
-            // 16-GOB blocks.
-            decoder->Render(*frame.picture, Tegra::Host1x::Nx2PictureFormat::Rgba8, width, height,
-                            layout.pitch, 0, bytes);
-            m_tiled.resize(layout.size);
-            Tegra::Texture::SwizzleTexture(m_tiled, bytes, 4, static_cast<u32>(layout.pitch / 4),
-                                           layout.height, 1, 4, 0, 1, true);
             memory.WriteBlock(address, m_tiled.data(), m_tiled.size());
             if (const auto device =
                     Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DeviceAddressOf(address)) {
@@ -4372,8 +4411,6 @@ private:
             }
             return {width, height};
         }
-        decoder->Render(*frame.picture, layout.format, width, height, layout.pitch,
-                        layout.chroma_offset, bytes);
         DumpFrame(bytes, layout, width, height);
         memory.WriteBlock(address, bytes.data(), layout.pitch * height);
         if (layout.format == Tegra::Host1x::Nx2PictureFormat::Nv12) {
@@ -4492,7 +4529,9 @@ private:
     std::shared_ptr<ReadyState> m_ready = std::make_shared<ReadyState>();
     std::shared_ptr<Core::Timing::EventType> m_ready_timer;
     u64 m_submitted{};
-    std::vector<u8> m_tiled; ///< Decode thread: block-linear copy of a frame (WriteImage)
+    std::vector<u8> m_tiled; ///< Decode thread: block-linear copy of a frame (ConvertFrame)
+    std::optional<FrameTarget> m_target; ///< Decode thread: of the last frame written
+    bool m_converted{}; ///< Decode thread: the first of m_decoded is converted for m_target
     const u32 m_id = NextSessionId(); ///< Tells sessions apart in the recorder
     u32 m_syncpoint{NoSyncpoint}; ///< Counts finished frames (allocated at the first register)
     u32 m_sync_base{};            ///< Its value before the first frame

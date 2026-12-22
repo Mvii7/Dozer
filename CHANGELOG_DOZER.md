@@ -90,6 +90,8 @@ and `=0` brings back the 2.0.0 code path.
   Longer GPU-written command lists no longer make the front wait there.
   `EDEN_NX2_UBO_KEEP` works there now (it never kept a uniform buffer before), and a draw no longer
   reads the recording thread's position to note its render targets and texture pools.
+- Switch 2 movies: the next frame is converted before the game gives an image back. Mario Kart World
+  could miss it by a fraction of a millisecond, and its race intro then stuttered.
 - An indirect draw record with an impossible instance count is read again, and not drawn if it stays
   so. Donkey Kong Bananza could lose the Vulkan device on such records while loading a level.
 - The storage range cache checks a range against new unmaps when it is next used, not all of its up
