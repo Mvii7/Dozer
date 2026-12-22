@@ -243,17 +243,51 @@ void BufferCache<P>::MarkCpuWritten(DAddr device_addr, u64 size, bool engine_wri
     }();
     if (engine_write && keep_tracked) {
         memory_tracker.MarkRegionAsWrittenTracked(device_addr, size);
-    } else {
-        memory_tracker.MarkRegionAsCpuModified(device_addr, size);
-        // Untracked pages stop being cached, which drops their read traps (Memory's
-        // RasterizerMarkRegionCached): the next GPU write must arm them again.
-        if (!read_trapped_ranges.Empty()) {
-            CheckTrapSetLock("MarkCpuWritten");
-            const DAddr begin = Common::AlignDown(device_addr, DEVICE_PAGESIZE);
-            read_trapped_ranges.Subtract(
-                begin, Common::AlignUp(device_addr + size, DEVICE_PAGESIZE) - begin);
-            ++written_state_epoch;
+        return;
+    }
+    if (size == 0) {
+        return;
+    }
+    DAddr begin = Common::AlignDown(device_addr, DEVICE_PAGESIZE);
+    DAddr end = Common::AlignUp(device_addr + size, DEVICE_PAGESIZE);
+    // The first and last page may hold GPU-written bytes next to this write. Untracked, a later
+    // CPU write to those goes unseen: the buffer keeps its older bytes, and the next download
+    // puts them over the CPU's. Such a page is only marked for upload.
+    // EDEN_NX2_SHARED_PAGE_TRACK=0: untracked, as before.
+    static const bool track_shared = [] {
+        const char* value = std::getenv("EDEN_NX2_SHARED_PAGE_TRACK");
+        return value == nullptr || value[0] != '0';
+    }();
+    const auto keep_page = [&](DAddr page) {
+        if (!gpu_modified_ranges.Intersects(page, DEVICE_PAGESIZE)) {
+            return false;
         }
+        static u64 kept_pages = 0;
+        if (std::has_single_bit(++kept_pages)) {
+            LOG_INFO(HW_GPU, "Write {:#x}+{:#x} beside GPU-written bytes of page {:#x} ({} so far)",
+                     device_addr, size, page, kept_pages);
+        }
+        if (track_shared) {
+            memory_tracker.MarkRegionAsWrittenTracked(page, DEVICE_PAGESIZE);
+        }
+        return track_shared;
+    };
+    if (begin != device_addr && keep_page(begin)) {
+        begin += DEVICE_PAGESIZE;
+    }
+    if (begin < end && end != device_addr + size && keep_page(end - DEVICE_PAGESIZE)) {
+        end -= DEVICE_PAGESIZE;
+    }
+    if (begin >= end) {
+        return;
+    }
+    memory_tracker.MarkRegionAsCpuModified(begin, end - begin);
+    // Untracked pages stop being cached, which drops their read traps (Memory's
+    // RasterizerMarkRegionCached): the next GPU write must arm them again.
+    if (!read_trapped_ranges.Empty()) {
+        CheckTrapSetLock("MarkCpuWritten");
+        read_trapped_ranges.Subtract(begin, end - begin);
+        ++written_state_epoch;
     }
 }
 
