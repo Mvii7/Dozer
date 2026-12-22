@@ -33,6 +33,10 @@
 # stand-in in every title; =stub and =unguarded are the lowering's other modes; any other value
 # emulates them in Yoshi too.
 #EDEN_NX2_TENSOR=off
+# TENSOR_SKIP_UNBUILT: skip a tensor program while the driver still compiles it instead of waiting.
+# On for Tears of the Kingdom, whose first movie otherwise stands still for up to 40 s while its
+# sound goes on, unless asynchronous shaders are off or ASYNC_SKIP=0; =1 on for every title, =0 off.
+#EDEN_NX2_TENSOR_SKIP_UNBUILT=0
 # REJECT_RECHECK (on; =0 off): a rejected native shader is looked at again when its bytes change
 # (Yoshi binds programs before it has finished writing them).
 #EDEN_NX2_REJECT_RECHECK=0
@@ -157,6 +161,11 @@
 #EDEN_NX2_VI2_REPLY=104:1,0,0
 # pace by the swap interval word's refresh rate too (needs EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4)
 #EDEN_NX2_PRESENT_RATE=1
+# the word itself is followed by default in Tears of the Kingdom's Switch 2 Edition only (=0: not)
+#EDEN_NX2_PRESENT_INTERVAL_WORD=0
+# textures whose header asks for the Switch 1 block order: read that way by default in the Zelda
+# Switch 2 Editions; 0 = never, 1 = every Switch 2 title
+#EDEN_NX2_GOB_HINT=0
 # the vi2 session's vblank rate in Hz (the vsync events; the pacing grid stays at 60 Hz): by default 60, or
 # the FPS Limit setting when it is 20-60 with NVIDIA Reflex running; read again on every tick
 #EDEN_NX2_VSYNC_HZ=57
@@ -372,6 +381,10 @@
 # game's present request. Donkey Kong Bananza: 12:16:4 (recommended: the game's own 60/30/20
 # modes keep their speed).
 #EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4
+# RELEASE_PACE: pace the game by its buffers' release fences instead of holding its present call
+# (multicore; not with MODE_PACE or VBLANK_GRID). On for Tears of the Kingdom, which stays at 30 fps
+# otherwise; =1 on for every title, =0 off.
+#EDEN_NX2_RELEASE_PACE=0
 # MODE_PACE: steer Bananza's 60/30/20 fps mode by holding presents (multicore, needs
 # PRESENT_INTERVAL_WORD). 0 off (default), 1 first controller, 2 v2.1 (experimental:
 # one frame over 15 ms can hold the game at 30 fps).
@@ -671,6 +684,17 @@
 #EDEN_NX2_VDEC_EOS_RELEASE_NOW=1
 
 # --- diagnostics and unattended runs (logging only; leave them off for play) ---
+# PIPELINE_BUILD_TRACE=<file>: a BEGIN and an END line, flushed at once, around each driver build
+# of a game pipeline. After a driver crash, a BEGIN without an END names shaders it was building.
+# The file is appended to: delete it before a run.
+#EDEN_NX2_PIPELINE_BUILD_TRACE=C:\dozer-dumps\pipeline_trace.txt
+# PIPELINE_BUILD_SERIAL=1: those driver builds run one at a time, so a crash leaves at most one
+# BEGIN without an END. Slower shader loading.
+#EDEN_NX2_PIPELINE_BUILD_SERIAL=1
+# PIPELINE_NO_OPT=<shader hash>,...: graphics pipelines using one of these shaders (16 hex digits,
+# as in the build trace) are built with driver optimisation off, to get past a compiler crash.
+# Compute pipelines ignore it.
+#EDEN_NX2_PIPELINE_NO_OPT=9b52b05fe8c8aebb
 #EDEN_NX2_PRESENT_DIAG=1
 #EDEN_NX2_MODE_DIAG=1
 #EDEN_NX2_MODE_DIAG_MAX=48

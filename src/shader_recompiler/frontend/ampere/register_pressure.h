@@ -74,6 +74,7 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         break;
     case 0x803: // P2R: Rd and the merge source Ra
     case 0x807:
+    case 0xc07: // SEL with a uniform B
     case 0x808:
     case 0xc08: // FSEL with a uniform B
     case 0x809: // FMNMX: B is an immediate, cbuf or uniform register, never a GPR
@@ -152,6 +153,38 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
     case 0x81a:
         operand(16);
         operand(24);
+        break;
+    case 0x21a:
+        operand(16);
+        operand(24);
+        operand(32);
+        break;
+    case 0x310: // F2F: the F64 side is a pair
+        operand(16, input.Bits(75, 2) == 3 ? 2 : 1);
+        operand(32, input.Bits(84, 2) == 3 ? 2 : 1);
+        break;
+    case 0xa28: // DMUL, DADD, DFMA: every register is a pair
+    case 0x629:
+        operand(16, 2);
+        operand(24, 2);
+        break;
+    case 0x228:
+        operand(16, 2);
+        operand(24, 2);
+        operand(32, 2);
+        break;
+    case 0x229:
+    case 0xa2b:
+    case 0x62b:
+        operand(16, 2);
+        operand(24, 2);
+        operand(64, 2);
+        break;
+    case 0x22b:
+        operand(16, 2);
+        operand(24, 2);
+        operand(32, 2);
+        operand(64, 2);
         break;
     case 0x308:
     case 0x9a8: // ATOMG: the address is a uniform register (bits 64-69), data at bit 32
@@ -338,8 +371,16 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         const u32 channels = static_cast<u32>(std::popcount(input.Bits(72, 4)));
         const bool lod = input.Bits(87, 3) >= 2, planar = input.Bits(61, 3) == 1;
         operand(16, std::min(channels, 2U)); // without a second destination channels 3-4 drop
-        operand(24, !planar || lod || input.Bits(78, 1) ? 2 : 1);
-        operand(32, !planar && lod ? 2 : 1);
+        constexpr std::array<u32, 8> coordinate_count{1, 2, 3, 3, 2, 3, 0, 4};
+        const u32 coordinates = coordinate_count[input.Bits(61, 3)];
+        const u32 count = coordinates + (lod ? 1 : 0) + input.Bits(76, 1) + input.Bits(78, 1);
+        if (count > 4) { // not halved: the coordinates in Ra, the rest in Rb
+            operand(24, coordinates);
+            operand(32, count - coordinates);
+        } else {
+            operand(24, !planar || lod || input.Bits(78, 1) ? 2 : 1);
+            operand(32, !planar && lod ? 2 : 1);
+        }
         if (channels > 2)
             operand(64, channels - 2);
         break;

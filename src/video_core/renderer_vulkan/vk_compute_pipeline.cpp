@@ -12,6 +12,7 @@
 #include <boost/container/small_vector.hpp>
 #include <fmt/format.h>
 
+#include "video_core/renderer_vulkan/pipeline_build_trace.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
 #include "video_core/renderer_vulkan/pipeline_statistics.h"
 #include "video_core/renderer_vulkan/pipeline_stats.h"
@@ -145,6 +146,7 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         try {
             const PipelineStats::ScopedTimer stats_timer{PipelineStats::Kind::Compute,
                                                          PipelineStats::Stage::Driver};
+            const PipelineBuildTrace trace{"compute", shader_hash};
             pipeline = device.GetLogical().CreateComputePipeline(compute_ci, *pipeline_cache);
         } catch (const vk::Exception& exception) {
             LOG_CRITICAL(Render_Vulkan, "Adreno rejected compute shader {:016X}: {}", shader_hash,
@@ -376,6 +378,10 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
     }
 
     buffer_cache.UpdateComputeBuffers();
+    if (unbuilt_policy && skip_unbuilt && !IsBuilt()) {
+        unbuilt_policy->NoteNativeSkip(false);
+        return ConfigureResult::Skipped;
+    }
     // Asked before BindHostComputeBuffers and PushImageDescriptors mark the outputs written.
     if (unbuilt_policy && !IsBuilt() &&
         OutputsHoldGpuData(buffer_cache, texture_cache, std::span(views.data(), views.size())) &&

@@ -37,6 +37,7 @@
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/memory_manager.h"
+#include "video_core/nx2.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
@@ -123,7 +124,7 @@ using VideoCommon::GraphicsEnvironment;
 
 // The disk cache stores lowered native code, so lowering changes need a new version. Ours count
 // from 1000 + upstream's: 2.5.0's 19 is another file layout and must never be read here.
-constexpr u32 CACHE_VERSION = 1025;
+constexpr u32 CACHE_VERSION = 1026;
 constexpr size_t VULKAN_CACHE_FLUSH_PIPELINES = 128;
 constexpr size_t VULKAN_CACHE_FLUSH_MIN_SECONDS = 30;
 constexpr std::array<char, 8> VULKAN_CACHE_MAGIC_NUMBER{'y', 'u', 'z', 'u', 'v', 'k', 'c', 'h'};
@@ -525,6 +526,22 @@ bool WaitsForUnskippablePipelines() {
     return enabled;
 }
 
+// EDEN_NX2_TENSOR_SKIP_UNBUILT=1/0 (unset: only Tears of the Kingdom, and not when native draws wait
+// in full for their pipelines): dispatches of a tensor (HMMA) program are skipped while the driver
+// compiles it, instead of waiting. That compile took 37 s for Tears of the Kingdom's movie network:
+// the picture stood still while the sound went on.
+bool SkipsUnbuiltTensorPrograms(bool waits_in_full) {
+    static const int setting = [] {
+        const char* const value = std::getenv("EDEN_NX2_TENSOR_SKIP_UNBUILT");
+        return value == nullptr || value[0] == '\0' ? -1 : value[0] == '1' ? 1 : 0;
+    }();
+    if (setting >= 0) {
+        return setting != 0;
+    }
+    return !waits_in_full &&
+           Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == 0x0400F2C0115B6001ULL;
+}
+
 // Translation threads also run the driver compile of what they translate. They get half of the
 // pipeline workers' count, so they cannot hold up the driver compiles queued on those (compute
 // pipelines wait for theirs).
@@ -908,6 +925,10 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key) {
     auto& pipeline{pair->second};
     if (is_new) {
         pipeline = CreateComputePipeline(key, shader);
+        if (pipeline && shader->lowered_native && shader->lowered_native->matrix_multiply) {
+            pipeline->skip_unbuilt =
+                SkipsUnbuiltTensorPrograms(native_draw_wait == NativeDrawWait::Full);
+        }
     }
     // A program with an emulated HMMA that fails to build (CreateComputePipeline logs why) gets
     // KeplerCompute's upscale stand-in, which looks for "matrix multiply", as a rejected one does.
