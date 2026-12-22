@@ -100,6 +100,20 @@ public:
         u64& word = words[slot - 1];
         word = (word & (0xffff | DeltaDirty | DeltaChanged)) | bits | (u64{value} << 32);
     }
+    /// Note for a write of another value to a state register, `engine` being Source() already.
+    void NoteState(u32 method, u32 value) {
+        if (method - CbMethod < CbMethodCount && !keep_cb_select) {
+            return;
+        }
+        u16& slot = slots[method];
+        if (slot == 0) {
+            words[count] = MakeDelta(method, value, true, true);
+            slot = static_cast<u16>(++count);
+            return;
+        }
+        u64& word = words[slot - 1];
+        word = (word & 0xffff) | DeltaDirty | DeltaChanged | (u64{value} << 32);
+    }
     /// The engine A's next writes and records are for: when another than Source(), sends
     /// Nx2Stages::PostTarget(Ring::ToB, &engine) (what is pending goes there, for the old one) and
     /// makes it Source(). Note calls it, and Nx2Stages::PostCbData (K6).

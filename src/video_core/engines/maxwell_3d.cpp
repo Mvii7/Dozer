@@ -27,6 +27,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_front_diag_hooks.h"
+#include "video_core/buffer_cache/nx2_draw_memo.h"
 #include "video_core/nx2_cond_diag.h"
 #include "video_core/nx2_front_same.h"
 #include "video_core/nx2_hle_render_enable.h"
@@ -381,6 +382,16 @@ Maxwell3D::Maxwell3D(MemoryManager& memory_manager_)
         method_run_begin = MAXWELL3D_REG_INDEX(const_buffer.buffer);
         method_run_count = 16;
     }
+    // EDEN_NX2_STATE_RUNS=0: each state register write goes through CallMethod's steps alone.
+    static Common::Nx2Switch::Cache<bool> state_runs_cache;
+    state_runs = Common::Nx2Switch::DefaultOnCached(state_runs_cache, "EDEN_NX2_STATE_RUNS");
+    for (u32 method = 0; method < Regs::NUM_REGS; ++method) {
+        const bool plain = !execution_mask[method] && method != RootTables::SelectMethod &&
+                           method != RootTables::LoadMethod &&
+                           method != MAXWELL3D_REG_INDEX(shadow_ram_control);
+        state_classes[method] =
+            static_cast<u16>(g_light_classes[method] | (plain ? PlainState : u16{0}));
+    }
     // Back stages: A runs the executable methods and sends what they do (nx2_stage_api.h).
     stage_maxwell = this;
     InvalidateConstBufferBindTokens();
@@ -642,32 +653,22 @@ size_t Maxwell3D::EstimateIndexBufferSize() {
     // walk, once per indirect draw: ~70,000 a second on Donkey Kong Bananza's wide views). It
     // depends only on the start and the GPU mappings (kind_map, which only PageTableOp and
     // BigPageTableOp change, each bumping MappingEpoch); max_size is not read. The epoch is read
-    // before the lookup, so a change meanwhile leaves a memo no later call matches.
+    // before the lookup, so a change meanwhile leaves a memo no later call matches. An answer
+    // holds for the whole run of the start (LayoutRunMemo): a frame's draws go through many
+    // index buffers.
     static Common::Nx2Switch::Cache<bool> layout_memo_cache;
     const bool layout_memo =
         Common::Nx2Switch::DefaultOnCached(layout_memo_cache, "EDEN_NX2_LAYOUT_MEMO");
     size_t layout_size;
     if (layout_memo) {
-        struct LayoutMemo {
-            size_t owner = ~size_t{0};
-            GPUVAddr address{};
-            u64 epoch{};
-            size_t size{};
-        };
-        // Several: a frame's draws go through many index buffers.
-        thread_local std::array<LayoutMemo, 64> memos;
-        LayoutMemo& memo = memos[((start_address >> 8) ^ (start_address >> 20)) % memos.size()];
+        thread_local VideoCommon::LayoutRunMemo runs;
         const u64 epoch = memory_manager.MappingEpoch();
-        if (memo.owner != memory_manager.GetID() || memo.address != start_address ||
-            memo.epoch != epoch) {
-            memo = LayoutMemo{
-                .owner = memory_manager.GetID(),
-                .address = start_address,
-                .epoch = epoch,
-                .size = memory_manager.GetMemoryLayoutSize(start_address, byte_size * max_size),
-            };
+        u64 run_size{};
+        if (!runs.Find(memory_manager.GetID(), epoch, start_address, run_size)) {
+            run_size = memory_manager.GetMemoryLayoutSize(start_address, byte_size * max_size);
+            runs.Store(memory_manager.GetID(), epoch, start_address, run_size);
         }
-        layout_size = memo.size;
+        layout_size = static_cast<size_t>(run_size);
     } else {
         layout_size = memory_manager.GetMemoryLayoutSize(start_address, byte_size * max_size);
     }
@@ -686,6 +687,17 @@ u32 Maxwell3D::ProcessShadowRam(u32 method, u32 argument) {
 
 void Maxwell3D::ConsumeSinkImpl(Core::System& system) {
     const auto control = shadow_state.shadow_ram_control;
+    if (CanStoreStateRun()) {
+        const auto* const writes = method_sink.data();
+        const u32 count = static_cast<u32>(method_sink.size());
+        u32 same = 0;
+        const u32 stored = StoreStateRun(count, same, [writes](u32 i) { return writes[i]; });
+        if (stored == count) {
+            method_sink.clear();
+            return;
+        }
+        method_sink.erase(method_sink.begin(), method_sink.begin() + stored);
+    }
     // Sunk methods are state writes only (not in execution_mask): skip unchanged values, as
     // CallMethod does.
     const bool skip_same = SkipSameValueWrites();
@@ -707,6 +719,60 @@ void Maxwell3D::ConsumeSinkImpl(Core::System& system) {
             process(method, value);
     }
     method_sink.clear();
+}
+
+bool Maxwell3D::CanStoreStateRun() const {
+    return state_runs && executing_macro == 0 && !draw_manager.HasDeferredDraw() &&
+           shadow_state.shadow_ram_control != Regs::ShadowRamControl::Replay &&
+           (!stage_capture || stage_capture->Source() == this) && SkipSameValueWrites() &&
+           LightTrackingEnabled();
+}
+
+template <typename Write>
+u32 Maxwell3D::StoreStateRun(u32 count, u32& same, Write&& write) {
+    const auto control = shadow_state.shadow_ram_control;
+    const bool track = control == Regs::ShadowRamControl::Track ||
+                       control == Regs::ShadowRamControl::TrackWithFilter;
+    auto* const capture = stage_capture;
+    u32 changes = 0;
+    // The flags of the register before: neighbours mostly share theirs.
+    u32 last_flags = ~0U;
+    u32 done = 0;
+    for (; done < count; ++done) {
+        const auto [method, value] = write(done);
+        if (method >= Regs::NUM_REGS) {
+            break;
+        }
+        const u32 kind = state_classes[method];
+        if ((kind & PlainState) == 0) {
+            break;
+        }
+        if (track) {
+            shadow_state.reg_array[method] = value;
+        }
+        if (regs.reg_array[method] == value) {
+            ++same;
+            continue;
+        }
+        regs.reg_array[method] = value;
+        const u32 first_flag = dirty.tables[0][method];
+        const u32 second_flag = dirty.tables[1][method];
+        if (const u32 both = first_flag | (second_flag << 8); both != last_flags) {
+            last_flags = both;
+            dirty.flags[first_flag] = true;
+            dirty.flags[second_flag] = true;
+        }
+        const u32 light_class = kind & ~u32{PlainState};
+        if ((light_class & ~changes) != 0) {
+            // The first of its class in the run: only it can be the first blocking one.
+            changes |= light_class;
+            NoteLightChange(light_class, method);
+        }
+        if (capture) {
+            capture->NoteState(method, value);
+        }
+    }
+    return done;
 }
 
 void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
@@ -973,6 +1039,43 @@ void Maxwell3D::CallExecutable(Core::System& system, u32 method, u32 argument, b
 }
 
 void Maxwell3D::CallMethodBatch(Core::System& system, const u64* writes, u32 count) {
+    if (!state_runs || record_write_history || g_trace_first_method_writes) {
+        return CallMethodSpan(system, writes, count);
+    }
+    const auto is_plain = [&](u64 write) {
+        const u32 method = static_cast<u32>(write & 0xffff);
+        return method < Regs::NUM_REGS && (state_classes[method] & PlainState) != 0;
+    };
+    const bool profile = VideoCommon::Nx2Profile::Enabled();
+    for (u32 i = 0; i < count;) {
+        if (is_plain(writes[i]) && CanStoreStateRun()) {
+            const u64* const run = writes + i;
+            u32 same = 0;
+            const u32 stored = StoreStateRun(count - i, same, [run](u32 index) {
+                const u64 write = run[index];
+                return std::pair{static_cast<u32>(write & 0xffff),
+                                 static_cast<u32>(write >> 32)};
+            });
+            if (profile) {
+                VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::MethodWrites,
+                                             stored);
+                VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::SameValueWrites,
+                                             same);
+            }
+            i += stored;
+            continue;
+        }
+        // The others up to the next state write, constant buffer data runs whole.
+        u32 end = i + 1;
+        while (end < count && !is_plain(writes[end])) {
+            ++end;
+        }
+        CallMethodSpan(system, writes + i, end - i);
+        i = end;
+    }
+}
+
+void Maxwell3D::CallMethodSpan(Core::System& system, const u64* writes, u32 count) {
     // The split's back takes ~3 million macro writes a second this way (EDEN_NX2_WRITE_BATCH):
     // the same calls as EngineInterface::CallMethodBatch, CallMethod inlined into the loop.
     const bool profile = VideoCommon::Nx2Profile::Enabled();

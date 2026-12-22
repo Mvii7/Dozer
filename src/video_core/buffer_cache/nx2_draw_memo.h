@@ -133,7 +133,7 @@ private:
 /// epoch (bumped after every kind_map change) are the same. Unmapped answers (0) are not kept.
 class LayoutRunMemo {
 public:
-    static constexpr size_t NUM_RUNS = 4;
+    static constexpr size_t NUM_RUNS = 8;
 
     /// The size for `addr` from a remembered run.
     bool Find(size_t owner, u64 epoch, u64 addr, u64& size) const noexcept {

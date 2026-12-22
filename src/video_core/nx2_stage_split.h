@@ -149,6 +149,11 @@ public:
             prune_at = (std::max)(MinPrune, ranges.size() * 2);
         }
         ranges.push_back({.begin = begin, .end = end, .seq = seq});
+        for (u64& page : clear_pages) {
+            if (page != 0 && begin < page << PageBits && (page - 1) << PageBits < end) {
+                page = 0;
+            }
+        }
     }
 
     /// Whether [begin, end) meets a range C may not have run yet.
@@ -156,7 +161,24 @@ public:
         const auto meets = [begin, end](const Range& range) {
             return begin < range.end && range.begin < end;
         };
-        // Asked for every constant buffer write, which nearly never meets one: no Drop then.
+        // Asked for every constant buffer write, which nearly never meets one and mostly comes
+        // to the pages of the last ones: a page no range meets is remembered until one does.
+        const u64 page = begin >> PageBits;
+        if (begin < end && (end - 1) >> PageBits == page) {
+            u64& clear = clear_pages[page % clear_pages.size()];
+            if (clear == page + 1) {
+                return false;
+            }
+            const u64 page_begin = page << PageBits;
+            const u64 page_end = page_begin + (u64{1} << PageBits);
+            if (std::ranges::none_of(ranges, [page_begin, page_end](const Range& range) {
+                    return page_begin < range.end && range.begin < page_end;
+                })) {
+                clear = page + 1;
+                return false;
+            }
+        }
+        // No Drop when it meets none.
         if (!std::ranges::any_of(ranges, meets)) {
             return false;
         }
@@ -201,6 +223,7 @@ private:
     };
     static constexpr size_t RecentLooks = 2;
     static constexpr size_t MinPrune = 16;
+    static constexpr u32 PageBits = 12;
 
     void Drop(u64 ran) {
         std::erase_if(ranges, [ran](const Range& range) { return range.seq <= ran; });
@@ -208,6 +231,7 @@ private:
 
     std::vector<Range> ranges;
     size_t prune_at = MinPrune;
+    std::array<u64, 16> clear_pages{}; ///< Page number + 1 of pages no range meets; 0: none
 };
 
 /// B: whether a draw packet binds every vertex stream again (ForceVertexBinds) instead of only

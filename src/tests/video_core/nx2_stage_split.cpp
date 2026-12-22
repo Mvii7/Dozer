@@ -185,6 +185,23 @@ TEST_CASE("Nx2StageSplit: in-flight ranges keep the last seq of a range", "[vide
     REQUIRE(!pools.Any(0));
 }
 
+TEST_CASE("Nx2StageSplit: a page found clear of in-flight ranges is asked again after one comes",
+          "[video_core]") {
+    InFlightRanges ranges;
+    REQUIRE(!ranges.Overlaps(0x5010, 0x5020, 0));
+    REQUIRE(!ranges.Overlaps(0x6010, 0x6020, 0));
+    // Over the end of the first page only.
+    ranges.Note(0x4000, 0x5018, 1, 0);
+    REQUIRE(ranges.Overlaps(0x5010, 0x5020, 0));
+    REQUIRE(!ranges.Overlaps(0x5020, 0x5030, 0));
+    REQUIRE(!ranges.Overlaps(0x6010, 0x6020, 0));
+    // Another page of the same slot.
+    REQUIRE(!ranges.Overlaps(0x15010, 0x15020, 0));
+    REQUIRE(ranges.Overlaps(0x5010, 0x5020, 0));
+    // Across two pages.
+    REQUIRE(ranges.Overlaps(0x3ff8, 0x4008, 0));
+}
+
 TEST_CASE("Nx2StageSplit: in-flight ranges stay bounded while C runs on", "[video_core]") {
     InFlightRanges ranges;
     // Alternating ranges, C a packet behind: the list is pruned with what C ran.

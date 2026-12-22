@@ -90,6 +90,9 @@ and `=0` brings back the 2.0.0 code path.
   Longer GPU-written command lists no longer make the front wait there.
   `EDEN_NX2_UBO_KEEP` works there now (it never kept a uniform buffer before), and a draw no longer
   reads the recording thread's position to note its render targets and texture pools.
+- State register writes that only set a register are stored in one loop on the back thread
+  (`EDEN_NX2_STATE_RUNS=0`: one by one as before). Index buffer size lookups and the check of constant
+  buffer writes against the texture pools in flight remember their last answers.
 - `EDEN_NX2_FENCES_TO_C=1` (off by default, with `EDEN_NX2_AB_CACHES=0`) also moves fences, semaphore
   releases and the end of a frame to the recording thread. The back thread stopped for it at each.
 - `EDEN_NX2_TRANSCODE_REUSE=1` (off by default): ASTC textures recompressed on the GPU share a few

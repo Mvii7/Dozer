@@ -3459,6 +3459,17 @@ private:
 
     void ConsumeSinkImpl(Core::System& system) override;
 
+    /// Whether StoreStateRun may take the next writes: nothing they do depends on more than the
+    /// register written.
+    [[nodiscard]] bool CanStoreStateRun() const;
+    /// Makes the leading writes of `count` that only set a state register, `write(i)` giving each
+    /// (method, value), as ProcessShadowRam and ProcessDirtyRegisters would one by one. Returns
+    /// how many; `same` counts those that wrote the value held.
+    template <typename Write>
+    u32 StoreStateRun(u32 count, u32& same, Write&& write);
+    /// CallMethodBatch without StoreStateRun.
+    void CallMethodSpan(Core::System& system, const u64* writes, u32 count);
+
     void ProcessMethodCall(u32 method, u32 argument, u32 nonshadow_argument, bool is_last_call);
 
     /// What CallMethod does (inlined into CallMethodBatch).
@@ -3572,6 +3583,10 @@ private:
     std::array<RecentWrite, 48> recent_writes{};
     bool fast_methods{};
     bool fast_cb{};
+    bool state_runs{}; ///< EDEN_NX2_STATE_RUNS (StoreStateRun)
+    /// Per register its LightChange class, and PlainState when a write only sets it.
+    static constexpr u16 PlainState = 1 << 15;
+    std::array<u16, Regs::NUM_REGS> state_classes{};
     size_t recent_write_index = 0;
     const bool record_write_history{
 #ifdef NDEBUG
