@@ -189,7 +189,7 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
     }
     namespace Stages = VideoCommon::Nx2Stages;
     static const bool extended = enabled("EDEN_NX2_LIST_EXTENDED", true);
-    const bool direct = extended && Stages::Active() && Stages::Get().direct_ab;
+    const bool direct = extended && Stages::Active() && (Stages::Get().direct_ab || fused);
     const auto path = ListRead::Select(address, size, first_read, direct);
     if (path == ListRead::Path::Drain) {
         return false;

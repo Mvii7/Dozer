@@ -124,6 +124,8 @@ inline bool g_pinned{};
 /// Back stages (StartFront): the core (CoreIndex, group 0) the front has to itself, 0xff: none;
 /// set before the back (stage B) starts and pins, which keeps the process's threads off it too.
 inline u8 g_front_core{0xff};
+/// EDEN_NX2_RENDER_CPU=1: the core C has to itself, chosen and kept free as the front's.
+inline u8 g_render_core{0xff};
 inline DWORD g_front_thread{};
 
 struct Placement {
@@ -190,7 +192,7 @@ inline void StartBack() {
                 logicals += ' ';
             }
             logicals += std::to_string(u32{set.logical});
-        } else if (set.group != 0 || set.core != g_front_core) {
+        } else if (set.group != 0 || (set.core != g_front_core && set.core != g_render_core)) {
             other_ids.push_back(set.id);
         }
     }
@@ -217,8 +219,9 @@ inline void StartBack() {
 /// Back stages (EDEN_NX2_BACK_STAGES), the front, before stage B starts (Nx2Stages::Start),
 /// modes 1 and 2: the front (the GPU thread, which waits for the stages in Drain) runs on a core
 /// of its own as well (S19), the next one after the back's (EDEN_NX2_FRONT_CORE=<n> picks it by
-/// CoreIndex); StartBack then keeps the process's other threads off both.
-inline void StartFront() {
+/// CoreIndex); StartBack then keeps the process's other threads off both. With `has_render` and
+/// EDEN_NX2_RENDER_CPU=1, C gets the next core as well (StartRender), from 8 cores.
+inline void StartFront(bool has_render) {
     if (Mode() != 1 && Mode() != 2) {
         return;
     }
@@ -273,6 +276,34 @@ inline void StartFront() {
     g_front_core = front;
     g_front_thread = GetCurrentThreadId();
     LOG_INFO(HW_GPU, "GPU back stages: the front runs on core {}", u32{front});
+    const char* const render = std::getenv("EDEN_NX2_RENDER_CPU");
+    if (!has_render || render == nullptr || render[0] != '1' || cores.size() < AutoMinCores) {
+        return;
+    }
+    const auto it = std::find_if(cores.begin() + 1, cores.end(),
+                                 [&](BYTE core) { return core != back && core != front; });
+    g_render_core = *it;
+}
+
+/// C, when it starts: onto the core StartFront kept for it, if any.
+inline void StartRender() {
+    if (g_render_core == 0xff) {
+        return;
+    }
+    std::vector<ULONG> ids;
+    for (const CpuSet& set : ReadCpuSets()) {
+        if (set.group == 0 && set.core == g_render_core) {
+            ids.push_back(set.id);
+        }
+    }
+    if (!SetThreadSelectedCpuSets(GetCurrentThread(), ids.data(),
+                                  static_cast<ULONG>(ids.size()))) {
+        LOG_WARNING(HW_GPU, "GPU back stages: C's CPU Sets were refused (error {})",
+                    GetLastError());
+        return;
+    }
+    LOG_INFO(HW_GPU, "GPU back stages: C runs on core {} (EDEN_NX2_RENDER_CPU=1)",
+             u32{g_render_core});
 }
 
 /// Front, once the back thread ended (GpuSplit::Stop): every core is the process's again.
@@ -288,6 +319,7 @@ inline void StopBack() {
         }
         g_front_core = 0xff;
     }
+    g_render_core = 0xff;
 }
 
 /// Front, when it starts waiting for the back (Drain, WaitForSpace).
@@ -348,7 +380,8 @@ inline void NoteBack() {
 #else
 
 inline void StartBack() {}
-inline void StartFront() {}
+inline void StartFront(bool) {}
+inline void StartRender() {}
 inline void StopBack() {}
 inline void NoteFront() {}
 inline void NoteBack() {}

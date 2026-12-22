@@ -87,6 +87,8 @@ and `=0` brings back the 2.0.0 code path.
   from the back thread to the recording thread. The back thread now works on the engine's own 3D
   registers there and sends only changes, with the direct path's fast constant buffer writes
   (`EDEN_NX2_AB_PRIMARY=0`: on a copy of them), and render target page ranges are kept across frames.
+  Longer GPU-written command lists no longer make the front wait there, and
+  `EDEN_NX2_RENDER_CPU=1` gives the recording thread a physical core of its own (Windows, 8 cores).
 - The storage range cache checks a range against new unmaps when it is next used, not all of its up
   to 65,536 ranges at each unmap, and its entries are about a third of the size.
 - Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory

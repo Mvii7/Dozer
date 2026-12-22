@@ -168,6 +168,7 @@ struct GpuHandler {
             Common::SetCurrentThreadName("GPURec");
             Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
             Common::SetCurrentThreadToPerformanceCores();
+            Nx2BackCpu::StartRender();
         }
         g_system->RegisterHostThread();
     }
@@ -878,7 +879,7 @@ void Start(Core::System& system) {
     // No light draw follows one from before (S18).
     g_real->NoteEngineWork();
     // EDEN_NX2_BACK_CPU: the front on a core of its own too (S19); before B starts and pins.
-    Nx2BackCpu::StartFront();
+    Nx2BackCpu::StartFront(options.cut_c);
     if (options.cut_c && g_hook_begin != nullptr) {
         g_hook_begin(g_hook_context);
     }
@@ -916,10 +917,10 @@ void Start(Core::System& system) {
                  options.direct_calls ? 1 : 0, options.join_deltas ? 1 : 0,
                  options.ab_handoff ? 1 : 0, config.ab_primary ? 1 : 0);
     }
-    // K2 (cut c) runs B | C before T9 classifies the events that need both: a trial of the
+    // K2 (cut c, not AB | C) runs B | C before T9 classifies the events that need both: a trial of the
     // plumbing, not for play or measuring. Once per process (Start runs again after a Stop).
     static std::atomic_flag cut_c_warned{};
-    if (options.cut_c && !cut_c_warned.test_and_set(std::memory_order_relaxed)) {
+    if (options.cut_c && !options.fused && !cut_c_warned.test_and_set(std::memory_order_relaxed)) {
         LOG_WARNING(HW_GPU, "GPU back stages: cut c is a plumbing trial only until T9 "
                             "(EDEN_NX2_BACK_CUTS holds 'c'): not for play or measuring");
     }
