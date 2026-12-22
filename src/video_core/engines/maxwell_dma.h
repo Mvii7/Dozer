@@ -90,6 +90,11 @@ public:
 
     virtual bool BufferToImage(const DMA::ImageCopy& copy_info, const DMA::BufferOperand& src,
                                const DMA::ImageOperand& dst) = 0;
+
+    /// Whether the texture cache reads the image in this range in the Switch 1 GOB order.
+    virtual bool UsesMaxwellGobs(GPUVAddr, size_t) {
+        return false;
+    }
 };
 
 /**
@@ -263,6 +268,9 @@ private:
     void CopyPitchToBlockLinear();
 
     void CopyBlockLinearToBlockLinear();
+
+    /// The GOB order of a block linear range: the Switch 2 one unless its texture says otherwise.
+    [[nodiscard]] bool UsesNativeGobsAt(GPUVAddr address, size_t size);
 
     void ReleaseSemaphore();
 

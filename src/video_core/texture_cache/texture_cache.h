@@ -2030,6 +2030,32 @@ bool TextureCache<P>::IsRegionGpuModified(DAddr addr, size_t size) {
 }
 
 template <class P>
+bool TextureCache<P>::UsesMaxwellGobsAt(GPUVAddr gpu_addr, size_t size) {
+    if (!Tegra::Nx2HonorsGobHint() || !gpu_memory->UsesNativeTiling()) {
+        return false;
+    }
+    const std::optional<DAddr> cpu_addr = ImageCpuAddress(gpu_addr, size);
+    if (!cpu_addr) {
+        return false;
+    }
+    bool maxwell = false;
+    ForEachImageInRegion(*cpu_addr, size, [&maxwell](ImageId, ImageBase& image) {
+        if (True(image.flags & ImageFlagBits::Remapped)) {
+            return false;
+        }
+        if (image.info.maxwell_gobs) {
+            maxwell = true;
+        } else if (True(image.flags & ImageFlagBits::GpuModified)) {
+            // The GPU's own output there is in the Switch 2 order.
+            maxwell = false;
+            return true;
+        }
+        return false;
+    });
+    return maxwell;
+}
+
+template <class P>
 std::pair<typename TextureCache<P>::Image*, BufferImageCopy> TextureCache<P>::DmaBufferImageCopy(
     const Tegra::DMA::ImageCopy& copy_info, const Tegra::DMA::BufferOperand& buffer_operand,
     const Tegra::DMA::ImageOperand& image_operand, ImageId image_id, bool modifies_image) {

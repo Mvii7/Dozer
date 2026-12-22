@@ -1459,4 +1459,9 @@ bool AccelerateDMA::BufferToImage(const Tegra::DMA::ImageCopy& copy_info,
     return DmaBufferImageCopy<true>(copy_info, buffer_operand, image_operand);
 }
 
+bool AccelerateDMA::UsesMaxwellGobs(GPUVAddr address, size_t size) {
+    std::scoped_lock lock{texture_cache.mutex};
+    return texture_cache.UsesMaxwellGobsAt(address, size);
+}
+
 } // namespace OpenGL

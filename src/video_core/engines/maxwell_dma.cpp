@@ -253,7 +253,24 @@ void MaxwellDMA::CopyBlockLinearToPitch() {
 
     UnswizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
                      x_offset, src_params.origin.y, x_elements, regs.line_count, block_height,
-                     block_depth, dst_operand.pitch, memory_manager.UsesNativeTiling());
+                     block_depth, dst_operand.pitch, UsesNativeGobsAt(src_operand.address, src_size));
+}
+
+bool MaxwellDMA::UsesNativeGobsAt(GPUVAddr address, size_t size) {
+    if (!memory_manager.UsesNativeTiling()) {
+        return false;
+    }
+    // Copies into a texture whose header asks for the Switch 1 order (Tears of the Kingdom's movie
+    // frames) must match the order it is read in.
+    if (!rasterizer->AccessAccelerateDMA().UsesMaxwellGobs(address, size)) {
+        return true;
+    }
+    static u32 logged{};
+    if (logged++ < 4) {
+        LOG_INFO(HW_GPU, "nx2 DMA copy at {:#x} ({:#x} bytes) in the Switch 1 block order", address,
+                 size);
+    }
+    return false;
 }
 
 void MaxwellDMA::CopyPitchToBlockLinear() {
@@ -318,7 +335,7 @@ void MaxwellDMA::CopyPitchToBlockLinear() {
     //  If the input is linear and the output is tiled, swizzle the input and copy it over.
     SwizzleSubrect(tmp_write_buffer, tmp_read_buffer, bytes_per_pixel, width, height, depth,
                    x_offset, dst_params.origin.y, x_elements, regs.line_count, block_height,
-                   block_depth, regs.pitch_in, memory_manager.UsesNativeTiling());
+                   block_depth, regs.pitch_in, UsesNativeGobsAt(dst_addr, dst_size));
 }
 
 void MaxwellDMA::CopyBlockLinearToBlockLinear() {
@@ -371,11 +388,13 @@ void MaxwellDMA::CopyBlockLinearToBlockLinear() {
 
     UnswizzleSubrect(intermediate_buffer, tmp_read_buffer, bytes_per_pixel, src_width, src.height,
                      src.depth, src_x_offset, src.origin.y, x_elements, regs.line_count,
-                     src.block_size.height, src.block_size.depth, pitch, memory_manager.UsesNativeTiling());
+                     src.block_size.height, src.block_size.depth, pitch,
+                     UsesNativeGobsAt(regs.offset_in, src_size));
 
     SwizzleSubrect(tmp_write_buffer, intermediate_buffer, bytes_per_pixel, dst_width, dst.height,
                    dst.depth, dst_x_offset, dst.origin.y, x_elements, regs.line_count,
-                   dst.block_size.height, dst.block_size.depth, pitch, memory_manager.UsesNativeTiling());
+                   dst.block_size.height, dst.block_size.depth, pitch,
+                   UsesNativeGobsAt(regs.offset_out, dst_size));
 }
 
 void MaxwellDMA::ReleaseSemaphore() {
