@@ -257,6 +257,10 @@
 # MEMBAR=0: MEM_OP_D MEMBAR and WaitForIdle record no memory barrier, as before. Default: Switch 2
 # games on NVIDIA record one, so draws see what earlier GPU work wrote; =1: every game and GPU.
 #EDEN_NX2_MEMBAR=0
+# COMPUTE_ARGS=0: a compute macro's parameters in a block of their own (an indirect dispatch's
+# size) are read without waiting for queued work that may still write them, as before. Default:
+# they get the wait the 3D macros' parameters get.
+#EDEN_NX2_COMPUTE_ARGS=0
 # PBFLUSH_WINDOW_KIB=<n>: a GPU-written pushbuffer record is flushed with the n KiB window
 # around it (default 256); 0 flushes the record alone.
 #EDEN_NX2_PBFLUSH_WINDOW_KIB=0
@@ -558,6 +562,10 @@
 # flushed as trapped ones; =2: none is, they read what memory holds as without the check (it shows
 # what reads were stale when something looks wrong); =3: only those that may find older data are.
 #EDEN_NX2_TRAP_CHECK=1
+# SHARED_PAGE_TRACK=0: a write to part of a page stops watching the whole page for CPU writes, even
+# with GPU-written bytes left in it. On (unset): the page stays watched, so a later CPU write to
+# those bytes is not overwritten by the GPU's older ones.
+#EDEN_NX2_SHARED_PAGE_TRACK=0
 # COPYBACK_WAIT=0: a read trap that finds GPU writes not in guest memory yet always sync flushes
 # (the CPU waits for the GPU thread to reach it and for a new download). Unset (on): when all of
 # them are in copies back already committed at a fence, it waits for those to land instead
