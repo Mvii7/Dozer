@@ -1653,11 +1653,11 @@ private:
             WaitForFrame(~w[22], w[24]);
         }
         const auto waited = std::chrono::steady_clock::now();
-        const auto release = QueueRelease(w);
+        const auto queued = QueueRelease(w);
         if (!Composite(w[5], ~w[22], w[24], w[6], w[7], w[8],
-                       release ? release->on_composited : std::function<void()>{}) &&
-            release) {
-            release->on_composited(); // nothing will read the image
+                       queued ? queued->on_composited : std::function<void()>{}) &&
+            queued) {
+            queued->on_composited(); // nothing will read the image
         }
         if (m_heartbeat_count < 60 && waited - m_heartbeat_last >= std::chrono::seconds{1}) {
             m_heartbeat_last = waited;
@@ -1671,10 +1671,10 @@ private:
         }
         const auto composited = std::chrono::steady_clock::now();
         const bool pace_one = m_pace_one;
-        if (release) {
-            if (release->hold.count() > 0) {
+        if (queued) {
+            if (queued->hold.count() > 0) {
                 ++m_stats.release_holds;
-                VideoCommon::Nx2ModePace::SleepFor(release->hold, GuestSleeperOrNull());
+                VideoCommon::Nx2ModePace::SleepFor(queued->hold, GuestSleeperOrNull());
             }
         } else if (pace_one) [[unlikely]] {
             if (!m_pace_one_logged) {
@@ -1706,7 +1706,7 @@ private:
             // A buffer paced by its release fence counts as shown at its deadline.
             auto& timing = system.CoreTiming();
             m_recorded_ticks[recorder - 1] = timing.GetClockTicksIn(
-                release ? release->deadline - timing.GetGlobalTimeNs() : std::chrono::nanoseconds{0});
+                queued ? queued->deadline - timing.GetGlobalTimeNs() : std::chrono::nanoseconds{0});
         }
         if (m_vrr_present_timer) {
             PresentVrrVsync();
@@ -1840,7 +1840,7 @@ private:
         constexpr u64 AvailableSlots = 0x7fff;
         TipcReplyWords(ctx, {static_cast<u32>(AvailableSlots),
                              static_cast<u32>(AvailableSlots >> 32),
-                             release ? ~m_release_syncpoint : 0U, 0, release ? release->value : 0U, 0});
+                             queued ? ~m_release_syncpoint : 0U, 0, queued ? queued->value : 0U, 0});
     }
 
     // EDEN_NX2_RELEASE_PACE=1 (off by default): pace the game by its buffers' release fences instead
