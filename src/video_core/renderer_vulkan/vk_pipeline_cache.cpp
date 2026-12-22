@@ -37,6 +37,7 @@
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/memory_manager.h"
+#include "video_core/nx2.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
@@ -525,15 +526,18 @@ bool WaitsForUnskippablePipelines() {
     return enabled;
 }
 
-// EDEN_NX2_TENSOR_SKIP_UNBUILT=1 (off by default): dispatches of a tensor (HMMA) program are skipped
-// while the driver compiles it, instead of waiting. That compile took 37 s for Tears of the
-// Kingdom's movie network: the picture stood still while the sound went on.
+// EDEN_NX2_TENSOR_SKIP_UNBUILT=1/0 (unset: only Tears of the Kingdom): dispatches of a tensor (HMMA)
+// program are skipped while the driver compiles it, instead of waiting. That compile took 37 s for
+// Tears of the Kingdom's movie network: the picture stood still while the sound went on.
 bool SkipsUnbuiltTensorPrograms() {
-    static const bool enabled = [] {
+    static const int setting = [] {
         const char* const value = std::getenv("EDEN_NX2_TENSOR_SKIP_UNBUILT");
-        return value != nullptr && value[0] == '1';
+        return value == nullptr || value[0] == '\0' ? -1 : value[0] == '1' ? 1 : 0;
     }();
-    return enabled;
+    if (setting >= 0) {
+        return setting != 0;
+    }
+    return Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == 0x0400F2C0115B6001ULL;
 }
 
 // Translation threads also run the driver compile of what they translate. They get half of the
