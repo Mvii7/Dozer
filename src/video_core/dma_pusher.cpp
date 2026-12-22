@@ -197,6 +197,14 @@ bool DmaPusher::Step() {
                     FrontQmd::Get().NeedsFirstReadDrain(split, memory_manager, address, bytes)) {
                     VideoCommon::Nx2FrontDiag::CountDrain(
                         split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
+                } else if (split.Active() && words <= 64 && address != split_method_end &&
+                           !IsGpuWrittenRange(address, bytes) &&
+                           FrontQmd::Get().NeedsArgumentDrain(split, memory_manager, address,
+                                                              bytes)) {
+                    // What writes these arguments may still be queued: the page is only known as
+                    // GPU-written once the back ran it.
+                    VideoCommon::Nx2FrontDiag::CountDrain(
+                        split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
                 }
                 // NVN's indexed indirect draw macro, continued by a record the GPU wrote: the
                 // host GPU reads the record itself (Maxwell3D::FrontTakeIndirectRecord).
