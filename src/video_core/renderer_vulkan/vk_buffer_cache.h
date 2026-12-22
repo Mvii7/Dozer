@@ -462,14 +462,11 @@ public:
     }
 
 private:
-    /// EDEN_NX2_UPLOAD_AHEAD=1: an upload to a range only earlier frames used goes ahead of this
-    /// command buffer's draws (CanReorderUpload) instead of ending their render pass.
+    /// EDEN_NX2_UPLOAD_AHEAD (on unless =0): an upload to a range only earlier frames used goes
+    /// ahead of this command buffer's draws (CanReorderUpload), not ending their render pass.
     [[nodiscard]] static bool UploadAheadEnabled() noexcept {
         static Common::Nx2Switch::Cache<bool> cache;
-        return cache.Get([] {
-            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_UPLOAD_AHEAD");
-            return value != nullptr && value[0] == '1';
-        });
+        return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_UPLOAD_AHEAD");
     }
 
     /// A staging range: from B's own pool while staged, else the scheduler's.
