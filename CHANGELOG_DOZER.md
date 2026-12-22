@@ -75,7 +75,8 @@ and `=0` brings back the 2.0.0 code path.
     the shared cache so each block is compiled once instead of once per core.
 - Windows: a low-priority `ZeroTrim` thread in `DeviceMemory` trims all-zero resident guest pages
   out of the process working set (`HostMemory::TrimZeroPages`, ported from Lichii #961 and #1451),
-  reducing RAM usage in Donkey Kong Bananza and other titles without disk paging.
+  reducing RAM usage in Donkey Kong Bananza and other titles without disk paging. Only while host
+  RAM is short.
 - Linux: `HostMemory::ClearBackingRegion` punches holes (`fallocate` `FALLOC_FL_PUNCH_HOLE`) when
   clearing whole dirty granules to zero (`EDEN_PUNCH_HOLE=0` disables it).
 - Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory
