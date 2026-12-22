@@ -203,6 +203,9 @@ public:
     /// words at `submitted`, or guest memory's) were written by work still queued.
     void CheckUnwaitedArguments(GPUVAddr address, u32 count, bool compute,
                                 const CommandHeader* submitted);
+    /// EDEN_NX2_ARG_CHECK: keeps the first words of a block that continues a compute method.
+    void NoteComputeBlock(GPUVAddr address, bool submitted,
+                          std::span<const CommandHeader> commands) const;
     /// Notes the semaphore an engine method sent to the split's back may release
     /// (GpuSplit::NoteSemaphoreWrite): a copy's release, or the reports and macros of the 3D and
     /// compute engines when they run on the back.

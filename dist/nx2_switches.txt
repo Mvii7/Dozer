@@ -572,7 +572,8 @@
 #EDEN_NX2_PAGE_TRAIL=1
 # ARG_CHECK=1 (diagnostic): logs dispatch sizes and draw arguments the front read before the work
 # queued ahead of them had written them ("nx2 arg check" lines), and each of the first dispatches
-# skipped while their pipelines compile. Nothing waits for it.
+# skipped while their pipelines compile. For a dispatch dropped for its size, also where the size
+# was read. Nothing waits for it. "nx2 arg check: on" in the log says it is set.
 #EDEN_NX2_ARG_CHECK=1
 # COPYBACK_WAIT=0: a read trap that finds GPU writes not in guest memory yet always sync flushes
 # (the CPU waits for the GPU thread to reach it and for a new download). Unset (on): when all of
