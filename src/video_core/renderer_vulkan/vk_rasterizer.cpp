@@ -3014,7 +3014,11 @@ void RasterizerVulkan::InnerInvalidation(std::span<const std::pair<DAddr, std::s
 
 void RasterizerVulkan::InvalidateConstantBufferData(
     std::span<const std::pair<DAddr, std::size_t>> sequences) {
-    if (SplitOnB() || split_draws || buffer_cache_runtime.Staged() || !unified_caches ||
+    if (SplitOnB()) {
+        InnerInvalidationB(sequences, true);
+        return;
+    }
+    if (split_draws || buffer_cache_runtime.Staged() || !unified_caches ||
         !VideoCommon::Nx2Stages::OnDirectAB()) {
         InnerInvalidation(sequences);
         return;
@@ -6468,14 +6472,23 @@ void RasterizerVulkan::InlineToMemoryB(GPUVAddr address, size_t copy_size,
 }
 
 void RasterizerVulkan::InnerInvalidationB(
-    std::span<const std::pair<DAddr, std::size_t>> sequences) {
+    std::span<const std::pair<DAddr, std::size_t>> sequences, bool constant_data) {
     // InnerInvalidation's halves: the buffer cache and the shaders here, the texture and query
     // caches C's.
     for (const auto& [addr, size] : sequences) {
         stage_c_ranges.push_back(addr);
         stage_c_ranges.push_back(u64{size} | StageRangeTexture | StageRangeQuery);
     }
-    StageBufferWork([&] { buffer_cache.WriteMemoryRanges(sequences); });
+    const bool reaches_buffers =
+        !constant_data || std::ranges::any_of(sequences, [&](const auto& range) {
+            return buffer_cache.ConstantDataReachesBuffers(range.first, range.second);
+        });
+    if (reaches_buffers) {
+        StageBufferWork([&] { buffer_cache.WriteMemoryRanges(sequences); });
+    } else {
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CbBufferLockSkips, 1);
+        buffer_cache.NoteCbUniformData(sequences);
+    }
     FlushStageCWork();
     for (const auto& [addr, size] : sequences) {
         pipeline_cache.InvalidateRegion(addr, size);

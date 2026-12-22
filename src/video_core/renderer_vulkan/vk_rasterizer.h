@@ -349,7 +349,9 @@ private:
     /// B, inside a packet with the buffer cache locked: AccelerateInlineRuns' memory half.
     void InlineRunsB(std::span<const std::pair<GPUVAddr, u32>> runs, std::span<const u8> data);
     void InlineToMemoryB(GPUVAddr address, size_t copy_size, std::span<const u8> memory);
-    void InnerInvalidationB(std::span<const std::pair<DAddr, std::size_t>> sequences);
+    /// constant_data: only inline constant buffer data was written there.
+    void InnerInvalidationB(std::span<const std::pair<DAddr, std::size_t>> sequences,
+                            bool constant_data = false);
     /// B: the memory manager's guest writes, reads and dirty checks (WriteBlock, ReadBlock,
     /// IsMemoryDirty on B's replicas' memory managers). InvalidateRegionB also takes the CPU's
     /// writes (OnCacheInvalidation; OnCachedWrite: `cached_write`, the buffer cache copying just

@@ -461,6 +461,14 @@ void Nx2StageProxy::InnerInvalidation(std::span<const std::pair<DAddr, std::size
     }
 }
 
+void Nx2StageProxy::InvalidateConstantBufferData(
+    std::span<const std::pair<DAddr, std::size_t>> sequences) {
+    if (!Forwarding()) {
+        return real.InvalidateConstantBufferData(sequences);
+    }
+    InnerInvalidation(sequences);
+}
+
 void Nx2StageProxy::OnCacheInvalidation(PAddr addr, u64 size) {
     if (!Forwarding()) {
         return real.OnCacheInvalidation(addr, size);
