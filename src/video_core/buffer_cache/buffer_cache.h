@@ -7,6 +7,8 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <bit>
 #include <cstring>
 #include <memory>
 #include <numeric>
@@ -1116,6 +1118,16 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     if (!cpu_src_address || !cpu_dest_address) {
         return false;
     }
+    // Separately mapped memory is not adjacent here: the caller copies page by page then.
+    if (!gpu_memory->IsContinuousRange(src_address, amount) ||
+        !gpu_memory->IsContinuousRange(dest_address, amount)) {
+        static std::atomic<u32> split_copies{};
+        if (const u32 count = ++split_copies; std::has_single_bit(count)) {
+            LOG_INFO(HW_GPU, "DMA copy {:#x} -> {:#x}+{:#x} spans separate mappings ({} so far)",
+                     src_address, dest_address, amount, count);
+        }
+        return false;
+    }
     NoteUniformWrite(*cpu_dest_address, amount);
     const bool source_dirty = IsRegionRegistered(*cpu_src_address, amount);
     const bool dest_dirty = IsRegionRegistered(*cpu_dest_address, amount);
@@ -1194,6 +1206,13 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
         return false;
     }
     const size_t size = amount * sizeof(u32);
+    // As in DMACopy; the caller only writes guest memory, so clear each part here.
+    if (const u64 part = gpu_memory->MaxContinuousRange(dst_address, size) / sizeof(u32);
+        part != 0 && part < amount) {
+        const bool first = DMAClear(dst_address, part, value);
+        const bool rest = DMAClear(dst_address + part * sizeof(u32), amount - part, value);
+        return first || rest;
+    }
     NoteUniformWrite(*cpu_dst_address, size);
     const bool dest_dirty = IsRegionRegistered(*cpu_dst_address, size);
     if (!dest_dirty) {
