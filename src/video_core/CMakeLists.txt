@@ -50,6 +50,8 @@ add_library(video_core STATIC
     engines/engine_upload.h
     engines/fermi_2d.cpp
     engines/fermi_2d.h
+    engines/gob_order.h
+    engines/gob_writes.h
     engines/kepler_compute.cpp
     engines/kepler_compute.h
     engines/kepler_memory.cpp
@@ -192,6 +194,7 @@ add_library(video_core STATIC
     renderer_vulkan/nx2_desc_secondary.h
     renderer_vulkan/nx2_record_list.h
     renderer_vulkan/pipeline_helper.h
+    renderer_vulkan/pipeline_build_trace.h
     renderer_vulkan/pipeline_statistics.cpp
     renderer_vulkan/pipeline_statistics.h
     renderer_vulkan/renderer_vulkan.h

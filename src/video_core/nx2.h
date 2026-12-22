@@ -47,6 +47,26 @@ inline bool Nx2MembarEnabled() {
 // The running title, for the few places that must behave differently per game.
 inline std::atomic<u64> g_nx2_program_id{0};
 
+// Whether a texture header's load_store_hint is taken as "this texture is in the Switch 1 GOB order".
+// The Zelda Switch 2 Editions upload their Switch 1 textures that way. EDEN_NX2_GOB_HINT: 0 never,
+// 1 in every Switch 2 title.
+inline bool Nx2HonorsGobHint() {
+    static const int setting = [] {
+        const char* text = std::getenv("EDEN_NX2_GOB_HINT");
+        return text == nullptr || text[0] == '\0' ? -1 : text[0] != '0' ? 1 : 0;
+    }();
+    if (setting >= 0) {
+        return setting != 0;
+    }
+    switch (g_nx2_program_id.load(std::memory_order_relaxed)) {
+    case 0x0400F2C0115B6001ULL: // Tears of the Kingdom
+    case 0x04007EF00011E001ULL: // Breath of the Wild
+        return true;
+    default:
+        return false;
+    }
+}
+
 // Titles whose guest side reads GPU-written buffer data through a path the buffer cache does not
 // see, so their buffers must be copied back to guest memory at every fence
 // (BufferCache::AsyncBufferDownloads, EDEN_NX2_BUFFER_DOWNLOADS). 0400A3A01EE4C000 is Pokemon
@@ -351,6 +371,8 @@ inline void Nx2ClearSemaphoreRegions() {
 using Nx2SparseBackingHandler = std::function<void(u64 gpu_address, u64 size)>;
 inline std::recursive_mutex g_nx2_sparse_backing_mutex;
 inline Nx2SparseBackingHandler g_nx2_sparse_backing;
+/// The handler is running, for the warning about a GPU thread that is stuck.
+inline std::atomic<bool> g_nx2_sparse_backing_busy{};
 inline std::atomic<u64> g_nx2_sparse_low{~u64{0}};
 inline std::atomic<u64> g_nx2_sparse_high{0};
 /// Bumped each time a sparse block gets backing memory (or the backing handler is replaced).
@@ -573,7 +595,9 @@ inline void Nx2BackSparseWrite(u64 gpu_address, u64 size) {
     }
     std::scoped_lock lk{g_nx2_sparse_backing_mutex};
     if (g_nx2_sparse_backing) {
+        g_nx2_sparse_backing_busy.store(true, std::memory_order_relaxed);
         g_nx2_sparse_backing(gpu_address, size);
+        g_nx2_sparse_backing_busy.store(false, std::memory_order_relaxed);
     }
 }
 
