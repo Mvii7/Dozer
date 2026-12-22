@@ -11,7 +11,7 @@ and `=0` brings back the 2.0.0 code path.
 - **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while
   driving): the graphics service could hold a lock the GPU thread needs while it waited for the emulated
   kernel, and the GPU thread waited for the kernel itself when it gave a region memory. Blocks are now
-  prepared ahead on the service's helper thread, and the lock is not held across kernel calls.
+  prepared ahead on the service's helper thread, and the service doesn't hold the lock across kernel calls.
 
 ## Dozer 0.3.1 (`v0.3.1`)
 

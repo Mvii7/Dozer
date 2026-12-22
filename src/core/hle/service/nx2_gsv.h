@@ -390,6 +390,18 @@ public:
     ~INx2GpuSession() override {
         // Waits for a backing the GPU thread may be doing.
         Tegra::Nx2SetSparseBacking({});
+        m_backing_thread.request_stop();
+        m_backing_thread.join();
+        // Blocks the GPU never got go back to the pool. They stay mapped until the process ends,
+        // and its page table has a reference of its own.
+        for (const GpuOnlyRegion& backing : m_reserve) {
+            backing.pages->Close(system.Kernel());
+        }
+        for (const auto& [start, region] : m_sparse_regions) {
+            if (region.last_block) {
+                region.last_block->pages->Close(system.Kernel());
+            }
+        }
         for (auto* event : m_events) {
             if (event != nullptr) {
                 m_context.CloseEvent(event);
@@ -1079,11 +1091,13 @@ private:
             if (region.last_block) {
                 return std::exchange(region.last_block, std::nullopt);
             }
-        } else if (!m_reserve.empty()) {
-            std::optional<GpuOnlyRegion> backing{std::move(m_reserve.back())};
-            m_reserve.pop_back();
-            WakeRefill();
-            return backing;
+        } else {
+            WakeRefill(); // also when empty: an earlier refill may have found the pool dry
+            if (!m_reserve.empty()) {
+                std::optional<GpuOnlyRegion> backing{std::move(m_reserve.back())};
+                m_reserve.pop_back();
+                return backing;
+            }
         }
         return AllocateBacking(size, false, true);
     }
