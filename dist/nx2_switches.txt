@@ -35,7 +35,7 @@
 #EDEN_NX2_TENSOR=off
 # TENSOR_SKIP_UNBUILT: skip a tensor program while the driver still compiles it instead of waiting.
 # On for Tears of the Kingdom, whose first movie otherwise stands still for up to 40 s while its
-# sound goes on; =1 on for every title, =0 off.
+# sound goes on, unless asynchronous shaders are off or ASYNC_SKIP=0; =1 on for every title, =0 off.
 #EDEN_NX2_TENSOR_SKIP_UNBUILT=0
 # REJECT_RECHECK (on; =0 off): a rejected native shader is looked at again when its bytes change
 # (Yoshi binds programs before it has finished writing them).
@@ -691,8 +691,9 @@
 # PIPELINE_BUILD_SERIAL=1: those driver builds run one at a time, so a crash leaves at most one
 # BEGIN without an END. Slower shader loading.
 #EDEN_NX2_PIPELINE_BUILD_SERIAL=1
-# PIPELINE_NO_OPT=<shader hash>,...: game pipelines using one of these shaders (16 hex digits, as
-# in the build trace) are built with driver optimisation off, to get past a compiler crash.
+# PIPELINE_NO_OPT=<shader hash>,...: graphics pipelines using one of these shaders (16 hex digits,
+# as in the build trace) are built with driver optimisation off, to get past a compiler crash.
+# Compute pipelines ignore it.
 #EDEN_NX2_PIPELINE_NO_OPT=9b52b05fe8c8aebb
 #EDEN_NX2_PRESENT_DIAG=1
 #EDEN_NX2_MODE_DIAG=1

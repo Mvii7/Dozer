@@ -526,10 +526,11 @@ bool WaitsForUnskippablePipelines() {
     return enabled;
 }
 
-// EDEN_NX2_TENSOR_SKIP_UNBUILT=1/0 (unset: only Tears of the Kingdom): dispatches of a tensor (HMMA)
-// program are skipped while the driver compiles it, instead of waiting. That compile took 37 s for
-// Tears of the Kingdom's movie network: the picture stood still while the sound went on.
-bool SkipsUnbuiltTensorPrograms() {
+// EDEN_NX2_TENSOR_SKIP_UNBUILT=1/0 (unset: only Tears of the Kingdom, and not when native draws wait
+// in full for their pipelines): dispatches of a tensor (HMMA) program are skipped while the driver
+// compiles it, instead of waiting. That compile took 37 s for Tears of the Kingdom's movie network:
+// the picture stood still while the sound went on.
+bool SkipsUnbuiltTensorPrograms(bool waits_in_full) {
     static const int setting = [] {
         const char* const value = std::getenv("EDEN_NX2_TENSOR_SKIP_UNBUILT");
         return value == nullptr || value[0] == '\0' ? -1 : value[0] == '1' ? 1 : 0;
@@ -537,7 +538,8 @@ bool SkipsUnbuiltTensorPrograms() {
     if (setting >= 0) {
         return setting != 0;
     }
-    return Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == 0x0400F2C0115B6001ULL;
+    return !waits_in_full &&
+           Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == 0x0400F2C0115B6001ULL;
 }
 
 // Translation threads also run the driver compile of what they translate. They get half of the
@@ -924,7 +926,8 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key) {
     if (is_new) {
         pipeline = CreateComputePipeline(key, shader);
         if (pipeline && shader->lowered_native && shader->lowered_native->matrix_multiply) {
-            pipeline->skip_unbuilt = SkipsUnbuiltTensorPrograms();
+            pipeline->skip_unbuilt =
+                SkipsUnbuiltTensorPrograms(native_draw_wait == NativeDrawWait::Full);
         }
     }
     // A program with an emulated HMMA that fails to build (CreateComputePipeline logs why) gets

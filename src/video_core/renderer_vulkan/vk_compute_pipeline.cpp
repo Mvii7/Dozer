@@ -378,10 +378,11 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
     }
 
     buffer_cache.UpdateComputeBuffers();
-    // Asked before BindHostComputeBuffers and PushImageDescriptors mark the outputs written.
     if (unbuilt_policy && skip_unbuilt && !IsBuilt()) {
+        unbuilt_policy->NoteNativeSkip(false);
         return ConfigureResult::Skipped;
     }
+    // Asked before BindHostComputeBuffers and PushImageDescriptors mark the outputs written.
     if (unbuilt_policy && !IsBuilt() &&
         OutputsHoldGpuData(buffer_cache, texture_cache, std::span(views.data(), views.size())) &&
         !unbuilt_policy->WaitForUnbuiltDispatch(*this)) {
