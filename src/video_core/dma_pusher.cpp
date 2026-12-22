@@ -350,6 +350,19 @@ bool DmaPusher::Step() {
                                                                           header.size * sizeof(u32))) &&
                                !(g_nx2_ampere && IsGpuWrittenRange(dma_state.dma_get,
                                                                    header.size * sizeof(u32)));
+        // A block of its own that continues a compute method: a macro's parameters (an indirect
+        // dispatch's grid among them) or an inline upload.
+        const bool compute_block =
+            VideoCommon::Nx2ArgCheck::Enabled() && VideoCommon::GpuSplit::Get().Active() &&
+            command_resume_offset == 0 && dma_state.method_count != 0 &&
+            header.addr != split_method_end &&
+            subchannels[dma_state.subchannel] != nullptr &&
+            subchannel_type[dma_state.subchannel] == Engines::EngineTypes::KeplerCompute;
+        if (compute_block && submitted && unwaited_words == 0) [[unlikely]] {
+            unwaited_words = static_cast<u32>(
+                std::min<size_t>(dma_state.method_count, size_t{header.size}));
+            unwaited_compute = true;
+        }
         if (unwaited_words != 0 && command_resume_offset == 0) [[unlikely]] {
             CheckUnwaitedArguments(
                 dma_state.dma_get, unwaited_words, unwaited_compute,
@@ -362,6 +375,9 @@ bool DmaPusher::Step() {
                 command_list.submitted_words.data() +
                     command_list.submitted_offsets[dma_pushbuffer_subindex],
                 header.size};
+            if (compute_block) [[unlikely]] {
+                NoteComputeBlock(header.addr, true, commands);
+            }
             RecordParsedEntry(header, commands);
             command_resume_offset += ProcessCommands(commands, 0);
         } else if (use_safe) {
@@ -376,6 +392,9 @@ bool DmaPusher::Step() {
             }
             Tegra::Memory::GpuGuestMemory<Tegra::CommandHeader, Tegra::Memory::GuestMemoryFlags::UnsafeRead>headers(memory_manager, dma_state.dma_get, header.size, &command_headers);
             const std::span<const CommandHeader> commands{headers.data(), headers.size()};
+            if (compute_block) [[unlikely]] {
+                NoteComputeBlock(header.addr, false, commands);
+            }
             RecordParsedEntry(header, commands);
             command_resume_offset +=
                 ProcessCommands(commands.subspan(command_resume_offset), command_resume_offset);
@@ -884,9 +903,23 @@ void DmaPusher::CheckUnwaitedArguments(GPUVAddr address, u32 count, bool compute
     }
     const u64 hash = ArgCheck::Hash(std::span<const u32>{words.data(), used});
     split.DeferTo<VideoCommon::DeferTarget::Owner>(
-        [memory = &memory_manager, address, hash, count, compute] {
-            VideoCommon::Nx2ArgCheck::CheckArguments(*memory, address, count, hash, compute);
+        [memory = &memory_manager, address, hash, count, method = dma_state.method, compute] {
+            VideoCommon::Nx2ArgCheck::CheckArguments(*memory, address, count, hash, method,
+                                                     compute);
         });
+}
+
+void DmaPusher::NoteComputeBlock(GPUVAddr address, bool submitted,
+                                 std::span<const CommandHeader> commands) const {
+    std::array<u32, 16> words{};
+    const size_t used = (std::min)(commands.size(), words.size());
+    for (size_t i = 0; i < used; ++i) {
+        words[i] = commands[i].argument;
+    }
+    auto& split = VideoCommon::GpuSplit::Get();
+    VideoCommon::Nx2ArgCheck::ComputeBlocks::Get().Note(
+        address, dma_state.method, submitted, split.PendingPosition() > split.DiagConsumed(),
+        std::span<const u32>{words.data(), used});
 }
 
 bool DmaPusher::IsGpuWrittenRange(GPUVAddr address, size_t size) const {

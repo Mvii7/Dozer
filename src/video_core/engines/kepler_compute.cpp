@@ -646,6 +646,9 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
             LOG_WARNING(HW_GPU, "Native dispatch with grid {}x{}x{} dropped (program {:#x})",
                         qmd[12], qmd[13] & 0xffff, qmd[14] & 0xffff,
                         (u64{qmd[49] & 0x1ffff} << 32) | qmd[48]);
+            if (VideoCommon::Nx2ArgCheck::Enabled()) {
+                VideoCommon::Nx2ArgCheck::ComputeBlocks::Get().ReportGrid(qmd[12]);
+            }
         }
         return true;
     }
