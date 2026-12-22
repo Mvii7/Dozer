@@ -346,6 +346,8 @@ inline void Nx2ClearSemaphoreRegions() {
 using Nx2SparseBackingHandler = std::function<void(u64 gpu_address, u64 size)>;
 inline std::recursive_mutex g_nx2_sparse_backing_mutex;
 inline Nx2SparseBackingHandler g_nx2_sparse_backing;
+/// The handler is running, for the warning about a GPU thread that is stuck.
+inline std::atomic<bool> g_nx2_sparse_backing_busy{};
 inline std::atomic<u64> g_nx2_sparse_low{~u64{0}};
 inline std::atomic<u64> g_nx2_sparse_high{0};
 /// Bumped each time a sparse block gets backing memory (or the backing handler is replaced).
@@ -568,7 +570,9 @@ inline void Nx2BackSparseWrite(u64 gpu_address, u64 size) {
     }
     std::scoped_lock lk{g_nx2_sparse_backing_mutex};
     if (g_nx2_sparse_backing) {
+        g_nx2_sparse_backing_busy.store(true, std::memory_order_relaxed);
         g_nx2_sparse_backing(gpu_address, size);
+        g_nx2_sparse_backing_busy.store(false, std::memory_order_relaxed);
     }
 }
 

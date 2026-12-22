@@ -237,8 +237,11 @@ struct GPU::Impl {
         // A wait stuck for seconds names itself: the GPU thread never ran this request.
         for (u32 stalls = 0; !sync_request_cv.wait_for(lck, std::chrono::seconds{5}, done);) {
             if (++stalls <= 4) {
-                LOG_WARNING(HW_GPU, "sync operation {} not run after {} s (current {})", fence,
-                            stalls * 5, CurrentSyncRequestFence());
+                LOG_WARNING(HW_GPU, "sync operation {} not run after {} s (current {}{})", fence,
+                            stalls * 5, CurrentSyncRequestFence(),
+                            Tegra::g_nx2_sparse_backing_busy.load(std::memory_order_relaxed)
+                                ? ", a sparse block is being backed"
+                                : "");
             }
         }
     }
