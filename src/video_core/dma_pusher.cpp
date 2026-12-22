@@ -175,7 +175,18 @@ bool DmaPusher::Step() {
             const auto engine = subchannel_type[dma_state.subchannel];
             const bool kepler_payload = engine == Engines::EngineTypes::KeplerCompute && dma_state.method == ComputeInline && dma_state.non_incrementing;
             const bool macro_payload = engine == Engines::EngineTypes::Maxwell3D && dma_state.method >= MacroRegistersStart;
-            if (kepler_payload || macro_payload) {
+            // A block of its own that continues any other compute method, e.g. a macro's
+            // parameters: an indirect dispatch's grid. Without the wait here it ran from the words
+            // as submitted, before the GPU wrote them, until its page was known as GPU-written.
+            // EDEN_NX2_COMPUTE_ARGS=0: as before.
+            static const bool wait_compute_arguments = [] {
+                const char* value = std::getenv("EDEN_NX2_COMPUTE_ARGS");
+                return value == nullptr || value[0] != '0';
+            }();
+            const bool compute_arguments =
+                wait_compute_arguments && engine == Engines::EngineTypes::KeplerCompute &&
+                !kepler_payload && header.size <= 64 && header.addr != split_method_end;
+            if (kepler_payload || macro_payload || compute_arguments) {
                 const size_t words = std::min<size_t>(dma_state.method_count, header.size);
                 auto* const engine_state = subchannels[dma_state.subchannel];
                 // Parameters continued in an entry of their own can be arguments the GPU wrote
@@ -246,11 +257,11 @@ bool DmaPusher::Step() {
                     } else if (VideoCommon::Nx2ArgCheck::Enabled() &&
                                VideoCommon::GpuSplit::Get().Active()) [[unlikely]] {
                         unwaited_words = static_cast<u32>(words);
-                        unwaited_compute = kepler_payload;
+                        unwaited_compute = !macro_payload;
                     }
                 }
-                if (indirect_record) {
-                    // Only macros running on the back read current_dirty.
+                if (indirect_record || compute_arguments) {
+                    // Only macros running on the back and compute uploads read current_dirty.
                 } else if (flushed_parameters) {
                     engine_state->current_dirty = false;
                 } else if (back_idle) {
