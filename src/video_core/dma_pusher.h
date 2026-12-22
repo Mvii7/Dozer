@@ -199,6 +199,10 @@ public:
     void FlushGpuWrittenCommands(GPUVAddr address, size_t size);
     /// Whether the GPU wrote a page of the range lately (Tegra::Nx2RecentlyGpuWritten).
     bool IsGpuWrittenRange(GPUVAddr address, size_t size) const;
+    /// EDEN_NX2_ARG_CHECK: has the back check whether arguments read without waiting for it (the
+    /// words at `submitted`, or guest memory's) were written by work still queued.
+    void CheckUnwaitedArguments(GPUVAddr address, u32 count, bool compute,
+                                const CommandHeader* submitted);
     /// Notes the semaphore an engine method sent to the split's back may release
     /// (GpuSplit::NoteSemaphoreWrite): a copy's release, or the reports and macros of the 3D and
     /// compute engines when they run on the back.
