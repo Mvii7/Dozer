@@ -24,10 +24,12 @@ enum class Event : size_t {
     SlotEvent,    ///< An nx2:syncpt event the game waits on was signalled
     HostFence,    ///< The fence thread finished a wait for the host GPU
     PresentReply, ///< The game's present call returned
+    CopyBackRead, ///< A CPU read of the game ended its wait for a copy back
+    ReadFlush,    ///< A CPU read of the game ended its wait for a download of its own
     Count,
 };
 inline constexpr std::array event_names{"syncpoint", "syncpoint event", "host fence",
-                                        "present reply"};
+                                        "present reply", "copy back read", "read flush"};
 static_assert(event_names.size() == static_cast<size_t>(Event::Count));
 
 using Times = std::array<s64, event_names.size()>;
@@ -40,15 +42,34 @@ struct Gap {
     Times events{}; ///< The last of each event before that list
 };
 
+/// A guest CPU read that waited for the copy back of a page the GPU wrote.
+struct CopyBackRead {
+    u64 page{};
+    s64 start{};
+    s64 length{};
+    u32 writes{}; ///< The page's writes in its last frame, as the back came to them; 0: not known
+    s64 first_write{};
+    s64 last_write{};
+    bool dispatch{}; ///< The last one was a dispatch's
+};
+
 inline std::array<std::atomic<s64>, event_names.size()> g_event_ns{};
 inline std::mutex g_mutex;
 inline Gap g_open;    ///< start 0: the back is working
 inline Gap g_longest; ///< Since the last Take
+inline CopyBackRead g_longest_read; ///< Since the last TakeRead
 
 inline void Note(Event event) {
     if (Nx2SlowFrame::Enabled()) {
         g_event_ns[static_cast<size_t>(event)].store(Nx2SlowFrame::NowNs(),
                                                      std::memory_order_relaxed);
+    }
+}
+
+inline void NoteRead(const CopyBackRead& read) {
+    std::scoped_lock lock{g_mutex};
+    if (read.length > g_longest_read.length) {
+        g_longest_read = read;
     }
 }
 
@@ -98,6 +119,26 @@ private:
 [[nodiscard]] inline Gap Take() {
     std::scoped_lock lock{g_mutex};
     return std::exchange(g_longest, {});
+}
+
+/// The longest wait for a copy back since the last call.
+[[nodiscard]] inline CopyBackRead TakeRead() {
+    std::scoped_lock lock{g_mutex};
+    return std::exchange(g_longest_read, {});
+}
+
+/// Times in ms from the read's start: negative before it.
+[[nodiscard]] inline std::string Describe(const CopyBackRead& read) {
+    if (read.length == 0) {
+        return "none";
+    }
+    if (read.writes == 0) {
+        return fmt::format("page {:#x}, writes not followed yet", read.page);
+    }
+    const auto ms = [&](s64 ns) { return static_cast<double>(ns - read.start) / 1e6; };
+    return fmt::format("page {:#x} written {} times, first at {:+.2f}, last at {:+.2f} by a {}",
+                       read.page, read.writes, ms(read.first_write), ms(read.last_write),
+                       read.dispatch ? "dispatch" : "draw or copy");
 }
 
 /// Times in ms from the gap's start: negative before it.

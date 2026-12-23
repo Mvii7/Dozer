@@ -37,6 +37,7 @@
 #include "common/slot_vector.h"
 #include "video_core/buffer_cache/buffer_base.h"
 #include "video_core/buffer_cache/nx2_draw_memo.h"
+#include "video_core/buffer_cache/nx2_late_pages.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/usage_tracker.h"
@@ -709,6 +710,12 @@ public:
         return std::exchange(written_since_indirect, false);
     }
 
+    /// Whether a page guest reads wait for was likely written for the last time in this frame since
+    /// the last call (EDEN_NX2_EARLY_COPY_BACK).
+    [[nodiscard]] bool TakeLateWrite() {
+        return std::exchange(late_write, false);
+    }
+
     [[nodiscard]] std::pair<Buffer*, u32> GetDrawIndirectCount();
 
     /// The vertex streams BindHostVertexBuffers binds (a non-null binding of non-zero size): back
@@ -744,6 +751,7 @@ public:
     Runtime& runtime;
     bool any_buffer_uploaded = false;
     bool written_since_indirect = false; ///< See TakeIndirectBarrier
+    bool late_write = false; ///< See TakeLateWrite
     /// EDEN_NX2_LIGHT_SYNC_SKIP: set by the rasterizer around a plain light draw's
     /// BindHostGeometryBuffers only.
     bool plain_light_draw = false;
@@ -1384,6 +1392,7 @@ private:
     /// Notified after each PopAsyncFlushesBatch that landed a copy back (WaitForCopyBack).
     std::condition_variable_any copy_back_cv;
     u32 copy_back_waiters{};
+    LatePages late_pages; ///< Empty without EDEN_NX2_EARLY_COPY_BACK or EDEN_NX2_SLOW_FRAME_MS
 
     // Async Buffers
     Common::OverlapRangeSet<DAddr> async_downloads;

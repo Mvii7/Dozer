@@ -15,6 +15,7 @@
 #include <vector>
 #include <fmt/ranges.h>
 
+#include "common/nx2_back_gap.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_sync_serial.h"
 #include "common/range_sets.inc"
@@ -2023,6 +2024,17 @@ bool BufferCache<P>::WaitForCopyBack(std::unique_lock<Common::SpinRecursiveMutex
     // flush (or, out of the read trap budget, nothing).
     const bool stats = Common::Nx2Reactive::StatsEnabled();
     const s64 start_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
+    namespace Slow = Common::Nx2SlowFrame;
+    const s64 slow_ns = Slow::Enabled() ? Slow::NowNs() : 0;
+    LatePages::Page late{};
+    if (slow_ns != 0 || LatePages::EarlyCopyBack()) {
+        for (DAddr page = Common::AlignDown(addr, Core::DEVICE_PAGESIZE); page < addr + size;
+             page += Core::DEVICE_PAGESIZE) {
+            if (IsRegionGpuModified(page, Core::DEVICE_PAGESIZE)) {
+                late = late_pages.NoteRead(page, frame_tick);
+            }
+        }
+    }
     ++copy_back_waiters;
     const bool landed = [&] {
         SCOPE_EXIT {
@@ -2031,6 +2043,18 @@ bool BufferCache<P>::WaitForCopyBack(std::unique_lock<Common::SpinRecursiveMutex
         return copy_back_cv.wait_for(lock, timeout, [&] { return !CopyBackCovers(addr, size); });
     }();
     const bool fresh = !IsRegionGpuModified(addr, size);
+    if (slow_ns != 0) {
+        Slow::AddWait(Slow::Counter::CopyBackWaits, Slow::Counter::CopyBackWaitNs,
+                      Slow::Counter::CopyBackWaitMaxNs, slow_ns);
+        Common::Nx2BackGap::Note(Common::Nx2BackGap::Event::CopyBackRead);
+        Common::Nx2BackGap::NoteRead({.page = late.address,
+                                      .start = slow_ns,
+                                      .length = Slow::NowNs() - slow_ns,
+                                      .writes = late.writes,
+                                      .first_write = late.first_write_ns,
+                                      .last_write = late.last_write_ns,
+                                      .dispatch = late.dispatch});
+    }
     if (stats) [[unlikely]] {
         using Common::Nx2Reactive::Counter;
         Common::Nx2Reactive::Add(Counter::CopyBackWaits, 1);
@@ -3641,6 +3665,11 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     }
     if (buffer_id != NULL_BUFFER_ID && size != 0) {
         slot_buffers[buffer_id].content_serial = ++next_content_serial;
+    }
+    if (!late_pages.Empty()) {
+        // needs_sync: a dispatch's storage buffer.
+        late_write |=
+            late_pages.NoteWrite(device_addr, device_addr + size, frame_tick, needs_sync);
     }
     static Common::Nx2Switch::Cache<bool> written_memo_cache;
     const bool written_memo_enabled =

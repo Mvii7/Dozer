@@ -2246,6 +2246,16 @@ void RasterizerVulkan::SendStageDispatch(const ComputePipeline::StageDispatch& h
     Stages::Publish(Stages::Ring::ToC);
 }
 
+void RasterizerVulkan::StageLateCopyBack() {
+    if (!buffer_cache.TakeLateWrite() || !VideoCommon::LatePages::EarlyCopyBack() ||
+        !SplitsFencesNow()) {
+        return;
+    }
+    Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::EarlyCopyBacks, 1);
+    StageFence([this] { SignalReference(); },
+               [this](bool committed) { fence_manager.SignalFence([] {}, committed); }, {}, true);
+}
+
 void RasterizerVulkan::StageDispatchThunk(const u64* payload, [[maybe_unused]] u32 words) {
     ComputePipeline::StageDispatch head;
     std::memcpy(&head, payload, sizeof(head));
@@ -2293,6 +2303,7 @@ void RasterizerVulkan::DispatchCompute() {
                 std::rethrow_exception(error);
             }
         }
+        StageLateCopyBack();
         return;
     }
     NoteLightWork();
@@ -5721,7 +5732,7 @@ void RasterizerVulkan::ReleasePayload(DAddr addr, bool has_timestamp, bool is_fe
 
 template <typename Joined, typename Record>
 void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
-                                  std::optional<DAddr> writes) {
+                                  std::optional<DAddr> writes, bool commit) {
     namespace Profile = VideoCommon::Nx2Profile;
     namespace Stages = VideoCommon::Nx2Stages;
     TickMemoryB();
@@ -5743,7 +5754,7 @@ void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
         if (reports) {
             RecordPayloadSync();
         }
-        committed = fence_manager.CommitBufferStaged(reports);
+        committed = fence_manager.CommitBufferStaged(reports || commit);
     });
     if (writes) {
         // Once the packet has its seq: C runs the record after it.

@@ -2420,6 +2420,7 @@ private:
         namespace Slow = Common::Nx2SlowFrame;
         const auto [c, gpu_waits] = Slow::Take();
         const auto back_gap = Common::Nx2BackGap::Take();
+        const auto copy_back_read = Common::Nx2BackGap::TakeRead();
         const auto by_format = Slow::TakeCpuUnswizzleByFormat();
         const auto cpu = Common::Nx2CpuLoad::Take();
         const Slow::JitCounts jit = Slow::g_take_jit ? Slow::g_take_jit() : Slow::JitCounts{};
@@ -2485,7 +2486,9 @@ private:
                  "{:.2f} us | write traps set {} {:.2f} ms, taken off {} {:.2f} ms"
                  " | made {} decode images {:.2f} ms, {} staging buffers {:.2f} ms"
                  " | others on the front's core {:.1f} ms, on the back's {:.1f} ms"
-                 " | longest back wait {}",
+                 " | longest back wait {}"
+                 " | copy back waits {} {:.2f} ms (max {:.2f}), the longest: {} | early copy backs "
+                 "{}",
                  static_cast<double>(frame_us) / 1e3, m_presents,
                  static_cast<double>(fence_us) / 1e3, static_cast<double>(composite_us) / 1e3,
                  get(Slow::Counter::ImagesCreated), ms(Slow::Counter::ImageCreateNs),
@@ -2527,7 +2530,10 @@ private:
                  get(Slow::Counter::DecodeImages), ms(Slow::Counter::DecodeImageNs),
                  get(Slow::Counter::StagingMade), ms(Slow::Counter::StagingMadeNs),
                  cpu.front_core_other_ms, cpu.back_core_other_ms,
-                 Common::Nx2BackGap::Describe(back_gap));
+                 Common::Nx2BackGap::Describe(back_gap), get(Slow::Counter::CopyBackWaits),
+                 ms(Slow::Counter::CopyBackWaitNs), ms(Slow::Counter::CopyBackWaitMaxNs),
+                 Common::Nx2BackGap::Describe(copy_back_read),
+                 get(Slow::Counter::EarlyCopyBacks));
     }
 
     void DiagPresent(const u32* w, std::chrono::steady_clock::time_point entered,

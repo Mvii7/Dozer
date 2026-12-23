@@ -21,6 +21,7 @@
 
 #include "common/nx2_back_gap.h"
 #include "common/nx2_slow_frame.h"
+#include "video_core/buffer_cache/nx2_late_pages.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/usage_tracker.h"
@@ -403,6 +404,56 @@ TEST_CASE("GPU wait sources partition scheduler time and reset each frame", "[vi
     CHECK(next.values[static_cast<size_t>(Counter::GpuWaitMaxNs)] == 0);
     CHECK(next.values[static_cast<size_t>(Counter::FenceWaits)] == 0);
     CHECK(next.gpu_wait_ns[static_cast<size_t>(GpuWaitSource::Fence)] == 0);
+}
+
+TEST_CASE("Late pages find a frame's last write from the frame before", "[video_core]") {
+    VideoCommon::LatePages pages;
+    CHECK(pages.Empty());
+    CHECK(pages.NoteRead(0x5000, 10).writes == 0);
+
+    // Two writes in the first frame seen: nothing to compare them with yet.
+    CHECK_FALSE(pages.NoteWrite(0x4000, 0x5001, 11, true));
+    CHECK_FALSE(pages.NoteWrite(0x5fff, 0x7000, 11, false));
+    const auto read = pages.NoteRead(0x5000, 11);
+    CHECK(read.writes == 2);
+    CHECK_FALSE(read.dispatch);
+
+    CHECK_FALSE(pages.NoteWrite(0x5000, 0x5010, 14, true));
+    CHECK_FALSE(pages.NoteWrite(0x4000, 0x5000, 14, true)); // the page before
+    CHECK_FALSE(pages.NoteWrite(0x6000, 0x7000, 14, true)); // the page after
+    CHECK(pages.NoteWrite(0x5000, 0x5010, 14, true));
+    CHECK_FALSE(pages.NoteWrite(0x5000, 0x5010, 14, true));
+
+    // Not waited for in a long time: forgotten.
+    CHECK_FALSE(pages.NoteWrite(0, 1, 11 + VideoCommon::LatePages::KeepFrames, true));
+    CHECK_FALSE(pages.Empty());
+    CHECK_FALSE(pages.NoteWrite(0, 1, 12 + VideoCommon::LatePages::KeepFrames, true));
+    CHECK(pages.Empty());
+
+    // Full: the page read longest ago makes room.
+    for (u64 i = 0; i <= VideoCommon::LatePages::MaxPages; ++i) {
+        (void)pages.NoteRead(i * 0x1000, i);
+    }
+    CHECK_FALSE(pages.NoteWrite(0, 0x1000, 40, true));
+    CHECK(pages.NoteRead(0, 40).writes == 0);
+    CHECK_FALSE(pages.NoteWrite(0x2000, 0x3000, 40, true));
+    CHECK(pages.NoteRead(0x2000, 40).writes == 1);
+}
+
+TEST_CASE("The slow frame line describes a read's wait for a copy back", "[video_core]") {
+    using Common::Nx2BackGap::CopyBackRead;
+    using Common::Nx2BackGap::Describe;
+    CHECK(Describe(CopyBackRead{}) == "none");
+    CHECK(Describe(CopyBackRead{.page = 0x5000, .start = 1, .length = 1}) ==
+          "page 0x5000, writes not followed yet");
+    CHECK(Describe(CopyBackRead{.page = 0x5000,
+                                .start = 10'000'000,
+                                .length = 1,
+                                .writes = 2,
+                                .first_write = 5'000'000,
+                                .last_write = 9'500'000,
+                                .dispatch = true}) ==
+          "page 0x5000 written 2 times, first at -5.00, last at -0.50 by a dispatch");
 }
 
 TEST_CASE("Storage binding shares its descriptor read with light draw tracking", "[video_core]") {

@@ -38,6 +38,10 @@ enum class Counter : size_t {
     ReadFlushes,
     ReadFlushNs,
     ReadFlushMaxNs,
+    CopyBackWaits, ///< Guest CPU reads that waited for a copy back on its way
+    CopyBackWaitNs,
+    CopyBackWaitMaxNs,
+    EarlyCopyBacks, ///< Fences made by EDEN_NX2_EARLY_COPY_BACK
     FsReads,
     FsReadBytes,
     FsReadNs,
