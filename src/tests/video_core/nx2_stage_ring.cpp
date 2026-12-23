@@ -3522,10 +3522,25 @@ TEST_CASE("UsageWindows separates this frame's uses from earlier ones", "[video_
     REQUIRE(!usage.IsUsedBefore(0x1000, 0x40));
     REQUIRE(usage.IsUsedBefore(0x3000, 0x40));
     REQUIRE(!usage.IsUsedThisFrame(0x3000, 0x40));
+    // Its marks are gone, but the GPU may still be at command buffer 5.
+    REQUIRE(usage.DroppedTick() == 5);
 
     usage.NextFrame(7);
     REQUIRE(!usage.IsUsedBefore(0x3000, 0x40));
     REQUIRE(usage.BeforeTick() == 0);
+    REQUIRE(usage.DroppedTick() == 6);
+
+    usage.NextFrame(8);
+    REQUIRE(usage.DroppedTick() == 6);
+    usage.DroppedPassed();
+    REQUIRE(usage.DroppedTick() == 0);
+
+    usage.Track(0x1000, 0x40);
+    usage.NextFrame(9);
+    usage.NextFrame(10);
+    REQUIRE(usage.DroppedTick() == 9);
+    usage.Reset();
+    REQUIRE(usage.DroppedTick() == 0);
 }
 
 TEST_CASE("UsageWindows answers as trackers made anew for each frame", "[video_core][nx2]") {

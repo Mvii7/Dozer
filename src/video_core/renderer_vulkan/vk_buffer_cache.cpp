@@ -742,7 +742,12 @@ void BufferCacheRuntime::TickFrame(Common::SlotVector<Buffer>& slot_buffers) noe
     for (auto it = slot_buffers.begin(); it != slot_buffers.end(); it++) {
         if (IsFree(it->LastUsageTick())) {
             it->ResetUsageTracking();
-        } else if (upload_ahead) {
+            continue;
+        }
+        if (const u64 dropped = it->Usage().DroppedTick(); dropped != 0 && IsFree(dropped)) {
+            it->DroppedUsagePassed();
+        }
+        if (upload_ahead) {
             it->NextUsageFrame(scheduler.CurrentTick());
         }
     }
@@ -1036,15 +1041,17 @@ bool BufferCacheRuntime::CanReorderUpload(const Buffer& buffer,
         })) {
         return false;
     }
-    if (std::ranges::none_of(copies, [&](const VideoCommon::BufferCopy& copy) {
-            return usage.IsUsedBefore(copy.dst_offset, copy.size);
-        })) {
+    const bool used_before = std::ranges::any_of(copies, [&](const VideoCommon::BufferCopy& copy) {
+        return usage.IsUsedBefore(copy.dst_offset, copy.size);
+    });
+    if (!used_before && usage.DroppedTick() == 0) {
         return true;
     }
-    // EDEN_NX2_UPLOAD_AHEAD: used by earlier frames only. Once their command buffers are
-    // submitted, one barrier in this one's upload command buffer orders the copy after them.
+    // EDEN_NX2_UPLOAD_AHEAD: used by earlier frames only, or by one whose marks are gone while
+    // the GPU may still read. Once their command buffers are submitted, one barrier in this
+    // one's upload command buffer orders the copy after them.
     const u64 tick = scheduler.CurrentTick();
-    if (staged || target.list != nullptr || tick <= usage.BeforeTick()) {
+    if (staged || target.list != nullptr || (used_before && tick <= usage.BeforeTick())) {
         return false;
     }
     upload_wait |= upload_wait_tick != tick;
