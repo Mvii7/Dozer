@@ -2246,16 +2246,6 @@ void RasterizerVulkan::SendStageDispatch(const ComputePipeline::StageDispatch& h
     Stages::Publish(Stages::Ring::ToC);
 }
 
-void RasterizerVulkan::StageLateCopyBack() {
-    if (!buffer_cache.TakeLateWrite() || !VideoCommon::LatePages::EarlyCopyBack() ||
-        !SplitsFencesNow()) {
-        return;
-    }
-    Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::EarlyCopyBacks, 1);
-    StageFence([this] { SignalReference(); },
-               [this](bool committed) { fence_manager.SignalFence([] {}, committed); }, {}, true);
-}
-
 void RasterizerVulkan::StageDispatchThunk(const u64* payload, [[maybe_unused]] u32 words) {
     ComputePipeline::StageDispatch head;
     std::memcpy(&head, payload, sizeof(head));
@@ -2303,7 +2293,6 @@ void RasterizerVulkan::DispatchCompute() {
                 std::rethrow_exception(error);
             }
         }
-        StageLateCopyBack();
         return;
     }
     NoteLightWork();
@@ -3002,7 +2991,7 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                 const bool budget_timeout = remaining_us < 8000;
                 bool timed_out = false;
                 flush_buffer = !buffer_cache.WaitForCopyBack(
-                    lock, page_start, page_end - page_start,
+                    lock, page_start, page_end - page_start, addr, size,
                     std::chrono::microseconds{(std::min<u64>)(remaining_us, 8000)}, &timed_out);
                 Budget::AddSince(wait_ns);
                 if (budget && budget_timeout && timed_out) {
@@ -3018,13 +3007,16 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                    Settings::values.use_reactive_flushing.GetValue()) {
             // EDEN_NX2_RX_READBACK: reactive flushing downloads GPU-written buffer data on the
             // read too, unless the fences' copies back bring all of it.
-            flush_buffer = buffer_cache.IsRegionGpuModified(page_start, page_end - page_start);
+            flush_buffer =
+                buffer_cache.IsRegionGpuModified(page_start, page_end - page_start) &&
+                !buffer_cache.ReadsOnlyLandedBytes(page_start, page_end, addr, size);
             if (flush_buffer) {
                 buffer_cache.WriteRunReadDownloads(AsyncReadback::Landing::Reader);
                 flush_buffer = buffer_cache.IsRegionGpuModified(page_start, page_end - page_start);
             }
             if (flush_buffer) {
-                flush_buffer = !buffer_cache.WaitForCopyBack(lock, page_start, page_end - page_start);
+                flush_buffer = !buffer_cache.WaitForCopyBack(
+                    lock, page_start, page_end - page_start, addr, size);
             }
             if (flush_buffer && !AsyncReadback::Verify()) {
                 in_flight_point =
@@ -5732,7 +5724,7 @@ void RasterizerVulkan::ReleasePayload(DAddr addr, bool has_timestamp, bool is_fe
 
 template <typename Joined, typename Record>
 void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
-                                  std::optional<DAddr> writes, bool commit) {
+                                  std::optional<DAddr> writes) {
     namespace Profile = VideoCommon::Nx2Profile;
     namespace Stages = VideoCommon::Nx2Stages;
     TickMemoryB();
@@ -5754,7 +5746,7 @@ void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
         if (reports) {
             RecordPayloadSync();
         }
-        committed = fence_manager.CommitBufferStaged(reports || commit);
+        committed = fence_manager.CommitBufferStaged(reports);
     });
     if (writes) {
         // Once the packet has its seq: C runs the record after it.

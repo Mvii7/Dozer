@@ -41,7 +41,7 @@ enum class Counter : size_t {
     CopyBackWaits, ///< Guest CPU reads that waited for a copy back on its way
     CopyBackWaitNs,
     CopyBackWaitMaxNs,
-    EarlyCopyBacks, ///< Fences made by EDEN_NX2_EARLY_COPY_BACK
+    ExactReads, ///< Ones EDEN_NX2_EXACT_READS spared: only other bytes of their page were pending
     FsReads,
     FsReadBytes,
     FsReadNs,

@@ -479,7 +479,8 @@
 # "longest back wait" is the frame's longest sleep of the split back without work, and when the
 # game sent the list that ended it and what it was given before (ms from the start of the sleep).
 # "copy back waits" are the game's CPU reads that waited for a buffer copy back on its way; for the
-# longest, its page and when the frame's GPU work wrote it (ms from the start of the wait).
+# longest, the address and size read, whether these bytes were pending or only others of their page,
+# and when the frame's GPU work last wrote the page and these bytes (ms from the wait's start).
 # On Windows also one "nx2 CPU use:" line a second with the names of the other programs that used
 # the most CPU: look through it before posting a log.
 #EDEN_NX2_SLOW_FRAME_MS=100
@@ -681,10 +682,9 @@
 # (Safe).
 # The reactive stats line shows "coalesce limit N (M reads of held back copies)".
 #EDEN_NX2_RX_COALESCE=32
-# EARLY_COPY_BACK=1 (test, off by default; back stages): a page the game's reads had to wait for is
-# copied back right behind the dispatch that writes it for the last time in a frame, not with the
-# frame's next fences. The game waits less, for a fence and a submission more per frame.
-#EDEN_NX2_EARLY_COPY_BACK=1
+# EXACT_READS=1 (test, off by default; reactive flushing): a CPU read of a page with GPU writes not
+# copied back yet waits only when they are among the bytes it reads, not anywhere in the page.
+#EDEN_NX2_EXACT_READS=1
 # RX_PITCH_FORCED=1: with reactive flushing on, pitch linear images stay downloaded at every
 # bind (as with it off).
 #EDEN_NX2_RX_PITCH_FORCED=1

@@ -218,8 +218,7 @@ public:
     }
 
     /// B with the buffer cache locked: its part of a fence C signals. `reports`: the fence follows
-    /// a semaphore release and takes the copy backs along, or has to. Returns whether it committed
-    /// them.
+    /// a semaphore release and takes the copy backs along. Returns whether it committed them.
     [[nodiscard]] bool CommitBufferStaged(bool reports) {
         if (VideoCommon::Nx2AsyncReadback::EarlyDownloads()) {
             buffer_cache.NoteReadBackPoint();

@@ -32,6 +32,7 @@
 #include "common/lru_cache.h"
 #include "common/range_sets.h"
 #include "common/scope_exit.h"
+#include "common/nx2_slow_frame.h"
 #include "common/nx2_switch.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
@@ -681,12 +682,27 @@ public:
         }
     }
 
+    /// EDEN_NX2_EXACT_READS=1: whether a read of [addr, addr + size) that found GPU writes in its
+    /// pages needs none of them: guest memory has these bytes already. The pages' traps are set
+    /// again, so reads of their other bytes still come here.
+    [[nodiscard]] bool ReadsOnlyLandedBytes(DAddr page_start, DAddr page_end, DAddr addr,
+                                            u64 size) {
+        static const bool enabled = Common::Nx2SwitchMode("EDEN_NX2_EXACT_READS", 0) != 0;
+        if (!enabled || !SoftwareReadTrapsActive() || IsRegionGpuModified(addr, size)) {
+            return false;
+        }
+        Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::ExactReads, 1);
+        ArmReadTraps(page_start, page_end - page_start, "ReadsOnlyLandedBytes");
+        return true;
+    }
+
     /// A read trap found GPU writes here not in guest memory yet. When all of them are in copies
     /// back already committed at a fence, waits for the fence thread to land them instead of a
     /// sync flush (EDEN_NX2_COPYBACK_WAIT=0: never). Returns whether none is left; `timed_out`:
-    /// whether it gave up after `timeout` with copies still on their way.
+    /// whether it gave up after `timeout` with copies still on their way. [read_addr, read_addr +
+    /// read_size): what the read wants of these pages (logged).
     bool WaitForCopyBack(std::unique_lock<Common::SpinRecursiveMutex>& lock, DAddr addr,
-                         u64 size,
+                         u64 size, DAddr read_addr, u64 read_size,
                          std::chrono::microseconds timeout = std::chrono::milliseconds{8},
                          bool* timed_out = nullptr);
 
@@ -708,12 +724,6 @@ public:
     /// an indirect draw must then wait for those writes before it reads its arguments.
     [[nodiscard]] bool TakeIndirectBarrier() {
         return std::exchange(written_since_indirect, false);
-    }
-
-    /// Whether a page guest reads wait for was likely written for the last time in this frame since
-    /// the last call (EDEN_NX2_EARLY_COPY_BACK).
-    [[nodiscard]] bool TakeLateWrite() {
-        return std::exchange(late_write, false);
     }
 
     [[nodiscard]] std::pair<Buffer*, u32> GetDrawIndirectCount();
@@ -751,7 +761,6 @@ public:
     Runtime& runtime;
     bool any_buffer_uploaded = false;
     bool written_since_indirect = false; ///< See TakeIndirectBarrier
-    bool late_write = false; ///< See TakeLateWrite
     /// EDEN_NX2_LIGHT_SYNC_SKIP: set by the rasterizer around a plain light draw's
     /// BindHostGeometryBuffers only.
     bool plain_light_draw = false;
@@ -1392,7 +1401,7 @@ private:
     /// Notified after each PopAsyncFlushesBatch that landed a copy back (WaitForCopyBack).
     std::condition_variable_any copy_back_cv;
     u32 copy_back_waiters{};
-    LatePages late_pages; ///< Empty without EDEN_NX2_EARLY_COPY_BACK or EDEN_NX2_SLOW_FRAME_MS
+    LatePages late_pages; ///< Empty without EDEN_NX2_SLOW_FRAME_MS
 
     // Async Buffers
     Common::OverlapRangeSet<DAddr> async_downloads;

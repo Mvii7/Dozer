@@ -373,9 +373,6 @@ private:
     /// B (EDEN_NX2_COMPUTE_TO_C): DispatchCompute's memory half, the rest sent to C. False: the
     /// dispatch needs a join (see SplitJoins; indirect ones too), nothing was bound.
     [[nodiscard]] bool DispatchComputeB();
-    /// B, after a dispatch (EDEN_NX2_EARLY_COPY_BACK): a fence with the copy backs, where a page
-    /// guest reads wait for was written.
-    void StageLateCopyBack();
     /// The packet: `head`, then stage_dispatch_tail.
     void SendStageDispatch(const ComputePipeline::StageDispatch& head);
     void ClearB(u32 layer_count);
@@ -401,10 +398,8 @@ private:
     void ReleasePayload(DAddr addr, bool has_timestamp, bool is_fence, u32 payload);
     /// B: the buffer cache's part of a fence here, then `record(committed)` on C. After a counter
     /// report or reset `joined`, the old body, in a join. `writes`: what C writes from the fence.
-    /// `commit`: the pending copy backs go with it (EDEN_NX2_RX_COALESCE may leave them else).
     template <typename Joined, typename Record>
-    void StageFence(Joined&& joined, const Record& record, std::optional<DAddr> writes = {},
-                    bool commit = false);
+    void StageFence(Joined&& joined, const Record& record, std::optional<DAddr> writes = {});
     /// AB, before a fence made the old way (in a join) or a WaitForIdle: the noted values synced.
     void SyncPayloads(bool before_fence);
     /// The buffer cache locked: the noted values' copies recorded.

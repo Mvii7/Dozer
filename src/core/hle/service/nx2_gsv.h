@@ -2487,7 +2487,7 @@ private:
                  " | made {} decode images {:.2f} ms, {} staging buffers {:.2f} ms"
                  " | others on the front's core {:.1f} ms, on the back's {:.1f} ms"
                  " | longest back wait {}"
-                 " | copy back waits {} {:.2f} ms (max {:.2f}), the longest: {} | early copy backs "
+                 " | copy back waits {} {:.2f} ms (max {:.2f}), the longest: {} | exact reads "
                  "{}",
                  static_cast<double>(frame_us) / 1e3, m_presents,
                  static_cast<double>(fence_us) / 1e3, static_cast<double>(composite_us) / 1e3,
@@ -2533,7 +2533,7 @@ private:
                  Common::Nx2BackGap::Describe(back_gap), get(Slow::Counter::CopyBackWaits),
                  ms(Slow::Counter::CopyBackWaitNs), ms(Slow::Counter::CopyBackWaitMaxNs),
                  Common::Nx2BackGap::Describe(copy_back_read),
-                 get(Slow::Counter::EarlyCopyBacks));
+                 get(Slow::Counter::ExactReads));
     }
 
     void DiagPresent(const u32* w, std::chrono::steady_clock::time_point entered,

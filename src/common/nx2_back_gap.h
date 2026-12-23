@@ -44,13 +44,15 @@ struct Gap {
 
 /// A guest CPU read that waited for the copy back of a page the GPU wrote.
 struct CopyBackRead {
-    u64 page{};
+    u64 address{}; ///< What it read
+    u64 size{};
     s64 start{};
     s64 length{};
-    u32 writes{}; ///< The page's writes in its last frame, as the back came to them; 0: not known
-    s64 first_write{};
-    s64 last_write{};
-    bool dispatch{}; ///< The last one was a dispatch's
+    bool pending{};    ///< Whether the GPU had written those bytes, not only others of their page
+    u32 writes{};      ///< To the page, in the last frame that wrote it; 0: not followed yet
+    s64 page_write{};  ///< The last one, as the back came to it
+    s64 bytes_write{}; ///< The last one to what the read wants; 0: not among the last few
+    bool dispatch{};   ///< page_write was a dispatch's
 };
 
 inline std::array<std::atomic<s64>, event_names.size()> g_event_ns{};
@@ -132,13 +134,18 @@ private:
     if (read.length == 0) {
         return "none";
     }
+    std::string text =
+        fmt::format("{:#x}+{:#x} ({})", read.address, read.size,
+                    read.pending ? "pending" : "only other bytes of the page pending");
     if (read.writes == 0) {
-        return fmt::format("page {:#x}, writes not followed yet", read.page);
+        return text + ", writes not followed yet";
     }
     const auto ms = [&](s64 ns) { return static_cast<double>(ns - read.start) / 1e6; };
-    return fmt::format("page {:#x} written {} times, first at {:+.2f}, last at {:+.2f} by a {}",
-                       read.page, read.writes, ms(read.first_write), ms(read.last_write),
-                       read.dispatch ? "dispatch" : "draw or copy");
+    text += fmt::format(", page written {} times, last at {:+.2f} by a {}", read.writes,
+                        ms(read.page_write), read.dispatch ? "dispatch" : "draw or copy");
+    return text + (read.bytes_write == 0
+                       ? ", these bytes not lately"
+                       : fmt::format(", these bytes at {:+.2f}", ms(read.bytes_write)));
 }
 
 /// Times in ms from the gap's start: negative before it.
