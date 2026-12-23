@@ -263,9 +263,9 @@
 # SAME_SKIP=0: constant buffer writes of bytes memory already holds are still made (default:
 # skipped).
 #EDEN_NX2_SAME_SKIP=0
-# MEMBAR=0: MEM_OP_D MEMBAR and WaitForIdle record no memory barrier, as before. Default: Switch 2
-# games on NVIDIA record one, so draws see what earlier GPU work wrote; =1: every game and GPU.
-#EDEN_NX2_MEMBAR=0
+# MEMBAR=1: MEM_OP_D MEMBAR and WaitForIdle record a real memory barrier, so draws see what earlier
+# GPU work wrote. Off by default.
+#EDEN_NX2_MEMBAR=1
 # The next twelve are fixes under test with Yoshi and the Mysterious Book: off by default, =1 turns
 # one on in any game.
 # TRAP_FLUSH_WAIT=1: a read of a page that another CPU core's read trap is still flushing waits for

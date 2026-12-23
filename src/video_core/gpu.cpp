@@ -84,7 +84,8 @@ struct GPU::Impl {
     {
         VideoCore::g_pending_cpu_writes_context = this;
         VideoCore::g_pending_cpu_writes = &PendingCpuWrites;
-        LOG_INFO(HW_GPU, "Test fixes on (EDEN_NX2_*): {}", Common::Nx2TestFixes::Enabled());
+        LOG_INFO(HW_GPU, "Test fixes on (EDEN_NX2_*): {}; MEMBAR {}",
+                 Common::Nx2TestFixes::Enabled(), Nx2MembarEnabled() ? "on" : "off");
     }
 
     ~Impl() {
