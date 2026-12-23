@@ -97,6 +97,12 @@ void State::ProcessData(std::span<const u8> read_buffer) {
                                               [&] { ProcessData(read_buffer); });
             return;
         }
+        if (VideoCommon::Nx2Stages::OnStage(VideoCommon::Nx2Stages::Stage::B) &&
+            VideoCommon::Nx2Stages::RecordOwner() == VideoCommon::Nx2Stages::Stage::C) {
+            // EDEN_NX2_COMPUTE_TO_C: C may still upload the image from the bytes before.
+            VideoCommon::Nx2Stages::JoinFromB([&] { ProcessData(read_buffer); });
+            return;
+        }
         u32 width = regs.dest.width;
         u32 x_elements = regs.line_length_in;
         u32 x_offset = regs.dest.x;

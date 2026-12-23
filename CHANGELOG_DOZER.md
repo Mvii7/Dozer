@@ -95,6 +95,8 @@ and `=0` brings back the 2.0.0 code path.
   buffer writes against the texture pools in flight remember their last answers.
 - `EDEN_NX2_FENCES_TO_C=1` (off by default, with `EDEN_NX2_AB_CACHES=0`) also moves fences, semaphore
   releases and the end of a frame to the recording thread. The back thread stopped for it at each.
+- `EDEN_NX2_COMPUTE_TO_C=1` (off by default, with `EDEN_NX2_FENCES_TO_C=1`) sends compute dispatches
+  to the recording thread as well, which was stopped for each group of them.
 - `EDEN_NX2_TRANSCODE_REUSE=1` (off by default): ASTC textures recompressed on the GPU share a few
   larger temporary images instead of needing one of their exact size, which each new size had to
   make on the GPU thread while a course streamed in.

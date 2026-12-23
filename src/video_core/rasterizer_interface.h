@@ -75,6 +75,11 @@ public:
     /// Signal a GPU based semaphore as a fence
     virtual void SignalFence(std::function<void()>&& func) = 0;
 
+    /// SignalFence for a `func` that changes the word at `addr` in guest memory.
+    virtual void SignalFenceWrite([[maybe_unused]] GPUVAddr addr, std::function<void()>&& func) {
+        SignalFence(std::move(func));
+    }
+
     /// Send an operation to be done after a certain amount of flushes.
     virtual void SyncOperation(std::function<void()>&& func) = 0;
 

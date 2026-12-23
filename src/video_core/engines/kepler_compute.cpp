@@ -113,7 +113,7 @@ void KeplerCompute::ProcessNativeReportSemaphore(u32 argument) {
     }
     if ((argument >> 3) & 1) {
         const u32 reduction = (argument >> 9) & 7;
-        rasterizer->SignalFence([this, address, payload, reduction] {
+        rasterizer->SignalFenceWrite(address, [this, address, payload, reduction] {
             const u32 old_value = memory_manager.Read<u32>(address);
             const u32 value = reduction == 0   ? old_value + payload
                               : reduction == 1 ? (std::min)(old_value, payload)
@@ -446,7 +446,7 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                     VideoCommon::Nx2SyncDiag::NoteQmdRelease();
                 }
                 if (flags & (1U << 26)) {
-                    rasterizer->SignalFence([this, address, payload, sync_diag_ns] {
+                    rasterizer->SignalFenceWrite(address, [this, address, payload, sync_diag_ns] {
                         if (sync_diag_ns != 0) {
                             VideoCommon::Nx2SyncDiag::NoteQmdLanded(sync_diag_ns);
                         }
@@ -475,7 +475,7 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                     // NVN2 tracks QMD completion with a max release (bit 19) into a word other
                     // releases also advance: a plain write would move it backwards and leave
                     // GEQ acquires waiting forever.
-                    rasterizer->SignalFence([this, address, payload, sync_diag_ns] {
+                    rasterizer->SignalFenceWrite(address, [this, address, payload, sync_diag_ns] {
                         if (sync_diag_ns != 0) {
                             VideoCommon::Nx2SyncDiag::NoteQmdLanded(sync_diag_ns);
                         }

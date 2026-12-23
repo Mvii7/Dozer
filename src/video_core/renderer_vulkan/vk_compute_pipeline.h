@@ -12,6 +12,8 @@
 #include <condition_variable>
 #include <mutex>
 #include <span>
+#include <utility>
+#include <vector>
 
 #include "common/common_types.h"
 #include "common/thread_worker.h"
@@ -33,6 +35,7 @@ namespace Vulkan {
 class Device;
 class PipelineCache;
 class PipelineStatistics;
+class RecordList;
 class Scheduler;
 
 class ComputePipeline {
@@ -78,6 +81,44 @@ public:
                                             TextureCache& texture_cache, BindState& bind_state,
                                             PipelineCache* unbuilt_policy = nullptr);
 
+    /// EDEN_NX2_COMPUTE_TO_C: a dispatch as B sends it to C: this head, `entries` descriptor
+    /// entries, then `handles` u32 pool indices (per texture its image and sampler, per storage
+    /// image its image).
+    struct StageDispatch {
+        u64 seq{};
+        ComputePipeline* pipeline{};
+        RecordList* records{}; ///< B's Vulkan commands for it, null when there are none
+        GPUVAddr tic_address{};
+        GPUVAddr tsc_address{};
+        u32 tic_limit{};
+        u32 tsc_limit{};
+        std::array<u32, 3> dim{};
+        u32 entries{};
+        u32 handles{};
+        u32 reserved{};
+    };
+    static_assert(sizeof(StageDispatch) % sizeof(u64) == 0);
+    static constexpr size_t StageEntryWords = sizeof(DescriptorUpdateEntry) / sizeof(u64);
+    static_assert(sizeof(DescriptorUpdateEntry) % sizeof(u64) == 0);
+
+    /// Whether a dispatch can't be split: still compiling, or texel buffers (their binds read C's
+    /// image views).
+    [[nodiscard]] bool SplitJoins() const noexcept;
+
+    /// Whether it writes memory the buffer cache does not place.
+    [[nodiscard]] bool WritesMemory() const noexcept;
+
+    /// B, inside a packet: Configure's buffer half. Sets head's pipeline and counts, and tail.
+    void ConfigureBuffers(const Tegra::Engines::KeplerCompute& kepler_compute,
+                          Tegra::MemoryManager& gpu_memory, BufferCache& buffer_cache,
+                          StageDispatch& head, std::vector<u64>& tail);
+
+    /// C: the rest of Configure.
+    [[nodiscard]] ConfigureResult ConfigureTextures(const StageDispatch& head, const u64* tail,
+                                                    Scheduler& scheduler,
+                                                    TextureCache& texture_cache,
+                                                    BindState& bind_state);
+
     /// Records compute pipeline and descriptor binding into `cmdbuf`. Returns false if the
     /// pipeline failed to build.
     bool RecordBind(vk::CommandBuffer cmdbuf, const BindHeader& bind,
@@ -121,6 +162,17 @@ public:
     }
 
 private:
+    /// The image and sampler indices of one handle of `desc`, from guest memory.
+    template <typename Desc>
+    [[nodiscard]] std::pair<u32, u32> ReadHandle(
+        const Desc& desc, u32 index, const Tegra::Engines::KeplerCompute& kepler_compute,
+        Tegra::MemoryManager& gpu_memory) const;
+
+    /// Configure's end, once every descriptor entry is in the guest queue.
+    [[nodiscard]] ConfigureResult FinishBinds(Scheduler& scheduler,
+                                              const RescalingPushConstant& rescaling,
+                                              BindState& bind_state);
+
     [[nodiscard]] bool OutputsHoldGpuData(
         const BufferCache& buffer_cache, const TextureCache& texture_cache,
         std::span<const VideoCommon::ImageViewInOut> views) const;

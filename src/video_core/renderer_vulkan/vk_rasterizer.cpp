@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <exception>
 #include <string>
 #include <tuple>
 #include <set>
@@ -2088,6 +2089,28 @@ RasterizerVulkan::ListSlot* RasterizerVulkan::FindGridSlot(u64 ticket) {
     return nullptr;
 }
 
+namespace {
+/// WaterSurfaceCollisionHeightMap
+constexpr u64 COLLISION_MAP_PROGRAM = 0x6e0ae200ee9aa220ULL;
+
+// Earlier writes must be visible to the dispatch, including its indirect arguments (read at the
+// draw indirect stage, on every GPU), and on AMD what it writes must reach the next render pass.
+constexpr VkMemoryBarrier DISPATCH_READ_BARRIER{
+    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+    .pNext = nullptr,
+    .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+    .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
+};
+constexpr VkPipelineStageFlags DISPATCH_READ_STAGES =
+    VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
+
+bool IsAmdDriver(const Device& device) {
+    const VkDriverId driver_id = device.GetDriverID();
+    return driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
+           driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE || driver_id == VK_DRIVER_ID_MESA_RADV;
+}
+} // Anonymous namespace
+
 bool RasterizerVulkan::WriteGrid(GPUVAddr address, u64 ticket, const u32* expected) {
     namespace Profile = VideoCommon::Nx2Profile;
     constexpr u32 bytes = sizeof(Tegra::ResidentGrid::Dimensions);
@@ -2155,7 +2178,123 @@ bool RasterizerVulkan::WriteGrid(GPUVAddr address, u64 ticket, const u32* expect
     return true;
 }
 
+bool RasterizerVulkan::DispatchComputeB() {
+    namespace Profile = VideoCommon::Nx2Profile;
+    static const bool sync_dispatch = [] {
+        const char* const value = std::getenv("EDEN_NX2_SYNC_DISPATCH");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (sync_dispatch || GpuWorkRing::Enabled() || kepler_compute->GetIndirectComputeAddress() ||
+        kepler_compute->ResidentGridTicket() != 0) {
+        return false;
+    }
+    const auto& qmd{kepler_compute->launch_description};
+    const std::array<u32, 3> dim{qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z};
+    const std::array<u32, 3> max_dim{device.GetMaxComputeWorkGroupCount()};
+    if (dim[0] > max_dim[0] || dim[1] > max_dim[1] || dim[2] > max_dim[2]) {
+        return false;
+    }
+    Profile::Scope profile_scope{Profile::Zone::Compute};
+    gpu_memory->FlushCaching();
+    u64 native_key = 0;
+    ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key)};
+    if (!pipeline || pipeline->SplitJoins() || native_key == COLLISION_MAP_PROGRAM) {
+        return false;
+    }
+    NoteLightWork();
+    Profile::Add(Profile::Counter::ComputeDispatches, 1);
+    Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Dispatches, 1);
+    const auto& regs = kepler_compute->regs;
+    const u32 tsc_limit = qmd.linked_tsc != 0 ? regs.tic.limit : regs.tsc.limit;
+    ComputePipeline::StageDispatch head{
+        .tic_address = regs.tic.Address(),
+        .tsc_address = regs.tsc.Address(),
+        .tic_limit = regs.tic.limit,
+        .tsc_limit = tsc_limit,
+        .dim = dim,
+    };
+    {
+        Nx2Record::CacheLock lock{buffer_cache.mutex};
+        head.seq = buffer_cache_runtime.BeginRecords();
+        pipeline->ConfigureBuffers(*kepler_compute, *gpu_memory, buffer_cache, head,
+                                   stage_dispatch_tail);
+        head.records = buffer_cache_runtime.EndRecords();
+    }
+    if (pipeline->UsesTextures()) {
+        NotePoolB(head.tic_address, head.tic_limit, head.seq);
+        NotePoolB(head.tsc_address, head.tsc_limit, head.seq);
+    }
+    if (pipeline->WritesMemory()) {
+        VideoCommon::Nx2Stages::GpuPages().PreSetAll(head.seq);
+    } else {
+        VideoCommon::Nx2Stages::GpuPages().PreSet(0, 0, head.seq);
+    }
+    SendStageDispatch(head);
+    return true;
+}
+
+void RasterizerVulkan::SendStageDispatch(const ComputePipeline::StageDispatch& head) {
+    namespace Stages = VideoCommon::Nx2Stages;
+    FlushStageCWork();
+    static constexpr size_t head_words = sizeof(head) / sizeof(u64);
+    const size_t tail_words = stage_dispatch_tail.size();
+    u64* const out = Stages::Reserve(Stages::Ring::ToC, &StageDispatchThunk,
+                                     static_cast<u32>(head_words + tail_words));
+    std::memcpy(out, &head, sizeof(head));
+    std::memcpy(out + head_words, stage_dispatch_tail.data(), tail_words * sizeof(u64));
+    Stages::Commit(Stages::Ring::ToC);
+    Stages::Publish(Stages::Ring::ToC);
+}
+
+void RasterizerVulkan::StageDispatchThunk(const u64* payload, [[maybe_unused]] u32 words) {
+    ComputePipeline::StageDispatch head;
+    std::memcpy(&head, payload, sizeof(head));
+    stage_rasterizer->DispatchComputeC(head, payload + sizeof(head) / sizeof(u64));
+}
+
+void RasterizerVulkan::DispatchComputeC(const ComputePipeline::StageDispatch& head,
+                                        const u64* tail) {
+    VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Compute};
+    FlushWork(true);
+    if (head.records != nullptr) {
+        scheduler.Replay(*head.records, head.seq);
+    }
+    std::unique_lock lock{texture_cache.mutex, std::defer_lock};
+    if (head.pipeline->UsesTextures()) {
+        lock.lock();
+    }
+    ComputePipeline::BindState bind_state{};
+    if (head.pipeline->ConfigureTextures(head, tail, scheduler, texture_cache, bind_state) ==
+        ComputePipeline::ConfigureResult::Ready) {
+        RecordDispatch(head.pipeline, bind_state, head.dim);
+    }
+    NoteStageSeq(head.seq);
+}
+
 void RasterizerVulkan::DispatchCompute() {
+    if (SplitOnB()) [[unlikely]] {
+        // EDEN_NX2_COMPUTE_TO_C
+        const bool split = DispatchComputeB();
+        ++(split ? stage_dispatches_split : stage_dispatches_joined);
+        if ((stage_dispatches_split + stage_dispatches_joined) % 262144 == 1) {
+            LOG_INFO(Render_Vulkan, "nx2 compute to C: {} dispatches without a join, {} in one",
+                     stage_dispatches_split, stage_dispatches_joined);
+        }
+        if (!split) {
+            std::exception_ptr error;
+            JoinB([&] {
+                try {
+                    DispatchCompute();
+                } catch (...) {
+                    error = std::current_exception();
+                }
+            });
+            if (error) {
+                std::rethrow_exception(error);
+            }
+        }
+        return;
+    }
     NoteLightWork();
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Compute};
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ComputeDispatches, 1);
@@ -2171,7 +2310,7 @@ void RasterizerVulkan::DispatchCompute() {
     }
     CheckBufferLockOffB("RasterizerVulkan::DispatchCompute");
     const bool needs_texture_lock =
-        pipeline->UsesTextures() || native_key == 0x6e0ae200ee9aa220ULL;
+        pipeline->UsesTextures() || native_key == COLLISION_MAP_PROGRAM;
     std::unique_lock tex_lock{texture_cache.mutex, std::defer_lock};
     std::unique_lock buf_lock{buffer_cache.mutex, std::defer_lock};
     if (needs_texture_lock) {
@@ -2252,7 +2391,7 @@ void RasterizerVulkan::DispatchCompute() {
     // WaterSurfaceCollisionHeightMap publishes a pitch-linear image. Queue it for the next fence
     // instead of idling the GPU (Lichii, no runtime.Finish).
     const auto publish_collision_map = [&] {
-        if (native_key != 0x6e0ae200ee9aa220ULL || (qmd.const_buffer_enable_mask & 1) == 0) {
+        if (native_key != COLLISION_MAP_PROGRAM || (qmd.const_buffer_enable_mask & 1) == 0) {
             return;
         }
         const auto& constants = qmd.const_buffer_config[0];
@@ -2263,20 +2402,6 @@ void RasterizerVulkan::DispatchCompute() {
         const u32 index = Tegra::Texture::TexturePair(handle, qmd.linked_tsc != 0).first;
         texture_cache.PublishComputeCollisionImage(index);
     };
-    // Earlier writes must be visible to the dispatch, including its indirect arguments (read at the
-    // draw indirect stage, on every GPU), and on AMD what it writes must reach the next render pass.
-    const VkDriverId dispatch_driver_id = device.GetDriverID();
-    const bool is_amd_dispatch = dispatch_driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
-                                 dispatch_driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
-                                 dispatch_driver_id == VK_DRIVER_ID_MESA_RADV;
-    static constexpr VkMemoryBarrier READ_BARRIER{
-        .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-        .pNext = nullptr,
-        .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
-        .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT,
-    };
-    static constexpr VkPipelineStageFlags dst_stages =
-        VK_PIPELINE_STAGE_DRAW_INDIRECT_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
     if (indirect_address || resident) {
         VkBuffer indirect_buffer{};
         VkDeviceSize indirect_offset{};
@@ -2301,7 +2426,7 @@ void RasterizerVulkan::DispatchCompute() {
             indirect_offset = offset;
         }
         scheduler.RequestOutsideRenderPassOperationContext();
-        if (is_amd_dispatch) {
+        if (IsAmdDriver(device)) {
             scheduler.NoteComputeWrites();
         }
         const bool bind_descriptor_buffer =
@@ -2314,8 +2439,8 @@ void RasterizerVulkan::DispatchCompute() {
                                           bind_descriptor_buffer)) {
                     return;
                 }
-                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                                       READ_BARRIER);
+                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                       DISPATCH_READ_STAGES, 0, DISPATCH_READ_BARRIER);
                 cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
             });
         } else {
@@ -2324,8 +2449,8 @@ void RasterizerVulkan::DispatchCompute() {
                 if (!pipeline->RecordBind(cmdbuf, bind_header, nullptr, bind_descriptor_buffer)) {
                     return;
                 }
-                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                                       READ_BARRIER);
+                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                       DISPATCH_READ_STAGES, 0, DISPATCH_READ_BARRIER);
                 cmdbuf.DispatchIndirect(indirect_buffer, indirect_offset);
             });
         }
@@ -2344,8 +2469,15 @@ void RasterizerVulkan::DispatchCompute() {
     if (dim[0] > max_dim[0] || dim[1] > max_dim[1] || dim[2] > max_dim[2]) {
         return;
     }
+    RecordDispatch(pipeline, bind_state, dim);
+    publish_collision_map();
+}
+
+void RasterizerVulkan::RecordDispatch(ComputePipeline* pipeline,
+                                      const ComputePipeline::BindState& bind_state,
+                                      const std::array<u32, 3>& dim) {
     scheduler.RequestOutsideRenderPassOperationContext();
-    if (is_amd_dispatch) {
+    if (IsAmdDriver(device)) {
         scheduler.NoteComputeWrites();
     }
     const bool bind_descriptor_buffer =
@@ -2358,8 +2490,8 @@ void RasterizerVulkan::DispatchCompute() {
                                           bind_descriptor_buffer)) {
                     return;
                 }
-                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                                       READ_BARRIER);
+                cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                       DISPATCH_READ_STAGES, 0, DISPATCH_READ_BARRIER);
                 cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
             });
     } else {
@@ -2368,12 +2500,11 @@ void RasterizerVulkan::DispatchCompute() {
             if (!pipeline->RecordBind(cmdbuf, bind_header, nullptr, bind_descriptor_buffer)) {
                 return;
             }
-            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, dst_stages, 0,
-                                   READ_BARRIER);
+            cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                                   DISPATCH_READ_STAGES, 0, DISPATCH_READ_BARRIER);
             cmdbuf.Dispatch(dim[0], dim[1], dim[2]);
         });
     }
-    publish_collision_map();
 
     // Log compute dispatch
     if (GPU::Logging::IsActive() &&
@@ -3232,6 +3363,27 @@ void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
     fence_manager.SignalFence(std::move(func));
 }
 
+void RasterizerVulkan::SignalFenceWrite(GPUVAddr addr, std::function<void()>&& func) {
+    if (SplitOnB() && SplitsFencesNow()) [[unlikely]] {
+        if (const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(addr)) {
+            // Freed where it runs: a record's words are copied as they are.
+            auto* const heap = new std::function<void()>(std::move(func));
+            StageFence(
+                [this, heap] {
+                    SignalFence(std::move(*heap));
+                    delete heap;
+                },
+                [this, heap](bool committed) {
+                    fence_manager.SignalFence(std::move(*heap), committed);
+                    delete heap;
+                },
+                *cpu_addr);
+            return;
+        }
+    }
+    SignalFence(std::move(func));
+}
+
 void RasterizerVulkan::SyncOperation(std::function<void()>&& func) {
     SyncQueryOperation(VideoCommon::FenceOperation::Other, std::move(func));
 }
@@ -3685,6 +3837,11 @@ bool RasterizerVulkan::HasDrawTransformFeedback() {
 bool RasterizerVulkan::AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface& src,
                                              const Tegra::Engines::Fermi2D::Surface& dst,
                                              const Tegra::Engines::Fermi2D::Config& copy_config) {
+    if (SplitOnB()) [[unlikely]] {
+        bool done = false;
+        JoinB([&] { done = AccelerateSurfaceCopy(src, dst, copy_config); });
+        return done;
+    }
     NoteLightWork();
     std::scoped_lock lock{texture_cache.mutex};
     return texture_cache.BlitImage(dst, src, copy_config);
@@ -3723,6 +3880,28 @@ bool InlineDeferEnabled() {
     }();
     return defer;
 }
+
+// InlineMemory uploads only into GPU-written buffer data, and every range the buffer cache
+// records as GPU-written marks its pages in Tegra::g_nx2_gpu_written_pages (never cleared).
+// A deferred write to pages without a mark changes nothing under the lock, and the uniform
+// log hears of it at the next FlushCaching. EDEN_NX2_INLINE_NOLOCK=0: always locked.
+bool InlineSkipsBuffers(DAddr addr, size_t size) {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_INLINE_NOLOCK");
+        return value == nullptr || value[0] != '0';
+    }();
+    if (!enabled || size == 0 || !Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    const DAddr page_end = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE);
+    for (DAddr page = Common::AlignDown(addr, Core::DEVICE_PAGESIZE); page < page_end;
+         page += DAddr{1} << Tegra::Nx2WrittenPageBits) {
+        if (Tegra::Nx2IsGpuWritten(page)) {
+            return false;
+        }
+    }
+    return true;
+}
 } // Anonymous namespace
 
 void RasterizerVulkan::AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
@@ -3748,27 +3927,7 @@ void RasterizerVulkan::AccelerateInlineToMemory(GPUVAddr address, size_t copy_si
     const bool defer = InlineDeferEnabled();
     // One cache at a time: holding both while waiting for either (std::lock) waited longer, the
     // fencing thread and CPU write traps holding one of them most of the time.
-    // InlineMemory uploads only into GPU-written buffer data, and every range the buffer cache
-    // records as GPU-written marks its pages in Tegra::g_nx2_gpu_written_pages (never cleared).
-    // A deferred write to pages without a mark changes nothing under the lock, and the uniform
-    // log hears of it at the next FlushCaching. EDEN_NX2_INLINE_NOLOCK=0: always locked.
-    static const bool nolock_enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_INLINE_NOLOCK");
-        return value == nullptr || value[0] != '0';
-    }();
-    const auto may_be_gpu_written = [&] {
-        const DAddr page_end = Common::AlignUp(*cpu_addr + copy_size, Core::DEVICE_PAGESIZE);
-        for (DAddr page = Common::AlignDown(*cpu_addr, Core::DEVICE_PAGESIZE); page < page_end;
-             page += DAddr{1} << Tegra::Nx2WrittenPageBits) {
-            if (Tegra::Nx2IsGpuWritten(page)) {
-                return true;
-            }
-        }
-        return false;
-    };
-    const bool lock_free = nolock_enabled && defer && copy_size != 0 &&
-                           Tegra::g_nx2_ampere.load(std::memory_order_relaxed) &&
-                           !may_be_gpu_written();
+    const bool lock_free = defer && InlineSkipsBuffers(*cpu_addr, copy_size);
     bool uploaded = false;
     if (!lock_free) {
         CheckBufferLockOffB("RasterizerVulkan::AccelerateInlineToMemory");
@@ -5699,17 +5858,18 @@ void RasterizerVulkan::MarkStreamsB() {
     buffer_cache.MarkVertexStreamsUsed();
 }
 
-void RasterizerVulkan::NotePoolsB(const Tegra::Engines::Maxwell3D& mb, u64 seq) {
+void RasterizerVulkan::NotePoolB(GPUVAddr pool, u32 limit, u64 seq) {
     // The same two pools draw after draw: C's position is only read for others.
-    const auto note = [&](GPUVAddr pool, u32 limit) {
-        const u64 end = VideoCommon::Nx2Stages::PoolEnd(pool, limit);
-        if (pool != 0 && !stage_pools.Renew(pool, end, seq)) {
-            stage_pools.Note(pool, end, seq, VideoCommon::Nx2Stages::GpuPages().RanSeq());
-        }
-    };
+    const u64 end = VideoCommon::Nx2Stages::PoolEnd(pool, limit);
+    if (pool != 0 && !stage_pools.Renew(pool, end, seq)) {
+        stage_pools.Note(pool, end, seq, VideoCommon::Nx2Stages::GpuPages().RanSeq());
+    }
+}
+
+void RasterizerVulkan::NotePoolsB(const Tegra::Engines::Maxwell3D& mb, u64 seq) {
     const auto& regs = mb.regs;
-    note(regs.tex_header.Address(), regs.tex_header.limit);
-    note(regs.tex_sampler.Address(), SamplerPoolLimitB(mb));
+    NotePoolB(regs.tex_header.Address(), regs.tex_header.limit, seq);
+    NotePoolB(regs.tex_sampler.Address(), SamplerPoolLimitB(mb), seq);
 }
 
 u32 RasterizerVulkan::SamplerPoolLimitB(const Tegra::Engines::Maxwell3D& mb) {
@@ -6664,19 +6824,24 @@ void RasterizerVulkan::InlineToMemoryB(GPUVAddr address, size_t copy_size,
                                        std::span<const u8> memory) {
     // AccelerateInlineToMemory's halves: guest memory, the buffer cache and the shaders here,
     // the query and texture invalidations C's (in ring 3's order, before anything after).
+    namespace Stages = VideoCommon::Nx2Stages;
+    const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(address);
     {
         // eszaman-4 / omur-1: C reads the texture header and sampler pools from guest memory for
         // draws B sent before this write (the pools they used: stage_pools; B's current ones).
         // One into them is made in a join: C parked having run those, the old body here, its
-        // invalidations in order. Not covered here: images C uploads from guest memory (a
-        // summary of their pages from C). Constant buffer data B writes: CbWriteJoinsB.
-        if (WritesAnyPoolB(EngineB(), address, copy_size)) {
+        // invalidations in order. The same for pages of images, which C may still upload from
+        // the bytes before (EDEN_NX2_COMPUTE_TO_C: without it C is done with its work here).
+        // Constant buffer data B writes: CbWriteJoinsB.
+        const bool meets_image = Stages::ComputeToC() && cpu_addr &&
+                                 MayHoldImages(*cpu_addr, copy_size) &&
+                                 Stages::GpuPages().RanSeq() + 1 < NextStageSeq();
+        if (meets_image || WritesAnyPoolB(EngineB(), address, copy_size)) {
             JoinB([&] { AccelerateInlineToMemory(address, copy_size, memory); });
             return;
         }
     }
     NoteLightWork();
-    const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(address);
     GuardQueryWritesB(cpu_addr, copy_size, true);
     if (!cpu_addr) [[unlikely]] {
         // WriteBlock would invalidate C's caches from here: written now, every cache told at
@@ -6687,6 +6852,13 @@ void RasterizerVulkan::InlineToMemoryB(GPUVAddr address, size_t copy_size,
     }
     gpu_memory->WriteBlockUnsafe(address, memory.data(), copy_size, true);
     const bool defer = InlineDeferEnabled();
+    if (Stages::ComputeToC() && defer && InlineSkipsBuffers(*cpu_addr, copy_size)) {
+        stage_c_ranges.push_back(*cpu_addr);
+        stage_c_ranges.push_back(u64{copy_size} | StageRangeQuery);
+        gpu_memory->AccumulateInvalidation(address, copy_size);
+        FlushStageCWork();
+        return;
+    }
     bool deferred = false;
     StageBufferWork([&] {
         const bool uploaded = buffer_cache.InlineMemory(*cpu_addr, copy_size, memory);

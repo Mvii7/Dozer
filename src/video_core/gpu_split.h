@@ -434,6 +434,7 @@ private:
     Tegra::Engines::EngineInterface* stage_engine_sent{};
     /// EDEN_NX2_STAGE_COMPUTE=1 with stages (=1) and cut a alone: KeplerCompute on BC.
     bool stage_compute{};
+    bool compute_to_c{}; ///< Nx2Stages::ComputeToC, read when the back starts
 
     static GpuSplit instance;
 

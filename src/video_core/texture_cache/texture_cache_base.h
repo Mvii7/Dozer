@@ -325,6 +325,10 @@ public:
     /// Refresh the state for graphics/compute image view and sampler descriptors
     void SynchronizeDescriptors(bool compute);
 
+    /// The compute half of it, with the pools given.
+    void SynchronizeComputeDescriptors(GPUVAddr tic_address, u32 tic_limit, GPUVAddr tsc_address,
+                                       u32 tsc_limit);
+
     /// Updates the Render Targets if they can be rescaled
     /// @retval True if the Render Targets have been rescaled.
     bool RescaleRenderTargets();

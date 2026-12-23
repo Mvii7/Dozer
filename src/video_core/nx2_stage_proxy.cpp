@@ -325,6 +325,13 @@ void Nx2StageProxy::SignalFence(std::function<void()>&& func) {
     });
 }
 
+void Nx2StageProxy::SignalFenceWrite(GPUVAddr addr, std::function<void()>&& func) {
+    if (!Forwarding()) {
+        return real.SignalFenceWrite(addr, std::move(func));
+    }
+    SignalFence(std::move(func));
+}
+
 void Nx2StageProxy::SyncOperation(std::function<void()>&& func) {
     if (!Forwarding()) {
         return real.SyncOperation(std::move(func));

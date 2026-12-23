@@ -59,6 +59,10 @@ const Config& Get();
 /// frame go to C in records; AB does the buffer cache's part and does not wait for C.
 bool FencesToC();
 
+/// EDEN_NX2_COMPUTE_TO_C=1 (off by default, needs FencesToC): the compute engine runs on AB without
+/// a join; a dispatch goes to C in a record, as a draw does.
+bool ComputeToC();
+
 namespace Detail {
 inline std::atomic<bool> g_active{};
 inline constexpr u8 NoStage = 0xff;

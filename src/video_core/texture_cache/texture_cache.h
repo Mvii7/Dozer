@@ -1022,19 +1022,25 @@ typename P::Sampler& TextureCache<P>::GetSampler(SamplerId id) noexcept {
 }
 
 template <class P>
+void TextureCache<P>::SynchronizeComputeDescriptors(GPUVAddr tic_address, u32 tic_limit,
+                                                    GPUVAddr tsc_address, u32 tsc_limit) {
+    const bool samplers_changed =
+        channel_state->compute_sampler_table.Synchronize(tsc_address, tsc_limit);
+    const bool images_changed =
+        channel_state->compute_image_table.Synchronize(tic_address, tic_limit);
+    if (samplers_changed || images_changed) {
+        ++texture_bindings_serial;
+    }
+}
+
+template <class P>
 void TextureCache<P>::SynchronizeDescriptors(bool compute) {
     if (compute) {
         const bool linked_tsc = kepler_compute->launch_description.linked_tsc;
         const u32 tic_limit = kepler_compute->regs.tic.limit;
         const u32 tsc_limit = linked_tsc ? tic_limit : kepler_compute->regs.tsc.limit;
-        bool bindings_changed = false;
-        if (channel_state->compute_sampler_table.Synchronize(kepler_compute->regs.tsc.Address(), tsc_limit))
-            bindings_changed = true;
-        if (channel_state->compute_image_table.Synchronize(kepler_compute->regs.tic.Address(), tic_limit))
-            bindings_changed = true;
-        if (bindings_changed) {
-            ++texture_bindings_serial;
-        }
+        SynchronizeComputeDescriptors(kepler_compute->regs.tic.Address(), tic_limit,
+                                      kepler_compute->regs.tsc.Address(), tsc_limit);
     } else {
         const bool linked_tsc = maxwell3d->regs.sampler_binding == Tegra::Engines::Maxwell3D::Regs::SamplerBinding::ViaHeaderBinding;
         const u32 tic_limit = maxwell3d->regs.tex_header.limit;

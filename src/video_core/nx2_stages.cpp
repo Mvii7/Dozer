@@ -482,6 +482,14 @@ bool FencesToC() {
     return enabled && Get().cut_c;
 }
 
+bool ComputeToC() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_COMPUTE_TO_C");
+        return value != nullptr && value[0] == '1';
+    }();
+    return enabled && FencesToC() && Get().mode == 1 && Get().fused && Get().ab_primary;
+}
+
 const Config& Get() {
     static std::mutex mutex;
     static std::atomic<u32> cached_gen{0};

@@ -160,6 +160,7 @@ public:
     void UnmapMemory(DAddr addr, u64 size) override;
     void ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) override;
     void SignalFence(std::function<void()>&& func) override;
+    void SignalFenceWrite(GPUVAddr addr, std::function<void()>&& func) override;
     void SyncOperation(std::function<void()>&& func) override;
     void SyncQueryOperation(VideoCommon::FenceOperation op, std::function<void()>&& func) override;
     void SignalSyncPoint(u32 value) override;
@@ -366,6 +367,11 @@ private:
     /// Nx2Stages::MayTakeBufferLock): whether the buffer cache holds GPU-written data at
     /// [addr, addr + size), without waiting for it. None: B holds it.
     [[nodiscard]] std::optional<bool> BufferGpuModifiedNoWait(DAddr addr, u64 size);
+    /// B (EDEN_NX2_COMPUTE_TO_C): DispatchCompute's memory half, the rest sent to C. False: the
+    /// dispatch needs a join (see SplitJoins; indirect ones too), nothing was bound.
+    [[nodiscard]] bool DispatchComputeB();
+    /// The packet: `head`, then stage_dispatch_tail.
+    void SendStageDispatch(const ComputePipeline::StageDispatch& head);
     void ClearB(u32 layer_count);
     void DrawTextureB();
     void WaitForIdleB();
@@ -441,6 +447,7 @@ private:
     /// B (omur-1): the texture header and sampler pools C reads for work `seq` (a packet, or
     /// DrawTexture before the next one), kept until C ran it.
     void NotePoolsB(const Tegra::Engines::Maxwell3D& mb, u64 seq);
+    void NotePoolB(GPUVAddr pool, u32 limit, u64 seq);
     /// B: whether a write of [address, address + size) hits a pool C may still read for work
     /// B sent (the ones C ran dropped first).
     [[nodiscard]] bool WritesPoolsB(GPUVAddr address, u64 size);
@@ -466,6 +473,8 @@ private:
 
     /// C: ring 3's records.
     static void StageDrawThunk(const u64* payload, u32 words);
+    static void StageDispatchThunk(const u64* payload, u32 words);
+    void DispatchComputeC(const ComputePipeline::StageDispatch& head, const u64* tail);
     static void StageInvalidateThunk(const u64* payload, u32 words);
     void PrepareDrawC(const StageDrawReader& in, const StageDrawParams& params);
     void RunStageRecords(RecordList* records, u64 seq);
@@ -496,6 +505,9 @@ private:
     /// `followed`: drawn without a setup (a light draw that needed no repair).
     void CheckSplitSetup(GraphicsPipeline& pipeline, std::span<const u32> handles, bool is_indexed,
                          bool light, bool followed, const SplitCheckBase& base);
+
+    void RecordDispatch(ComputePipeline* pipeline, const ComputePipeline::BindState& bind_state,
+                        const std::array<u32, 3>& dim);
 
     /// `ends_pass`: this call is a compute dispatch, which closes the graphics pass.
     void FlushWork(bool ends_pass = false);
@@ -652,6 +664,9 @@ private:
     std::vector<StagePayload> stage_payloads;
     u64 stage_fences_split{};  ///< B: fences sent to C (logged)
     u64 stage_fences_joined{}; ///< B: the ones that joined all the same
+    u64 stage_dispatches_split{};         ///< B: dispatches sent to C (logged)
+    u64 stage_dispatches_joined{};        ///< B: the ones made in a join
+    std::vector<u64> stage_dispatch_tail; ///< B: scratch for DispatchComputeB
     std::atomic<bool> tick_memory_due{}; ///< C ran TickRecording: B owes TickMemory
     /// B's copy of light_epoch (S12): moved by B's events and other threads' notes, not by C's.
     std::atomic<u64> light_epoch_b{};

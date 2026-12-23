@@ -794,6 +794,9 @@ bool GpuSplit::StagedJoinContinues(const u64* entry) const {
             return false;
         }
         if (EntryExecutes(engine, head, entry, static_cast<Kind>(head & 0xf) == Kind::Batch)) {
+            if (compute_to_c && engine.stage_is_compute) {
+                return false; // It needs no join.
+            }
             CountJoinCandidate(engine);
         }
         return true;
@@ -842,8 +845,12 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
         // Unified AB executes compute at the original command position with local
         // ownership. Only a separate BC thread needs forwarded compute ranges.
         stage_compute = wanted && !fused && Nx2Stages::Get().mode == 1 && !Nx2Stages::Get().cut_c;
+        compute_to_c = Nx2Stages::ComputeToC();
         if (unified) {
             LOG_INFO(HW_GPU, "GPU back stages: compute on the unified cache owner");
+        } else if (compute_to_c) {
+            LOG_INFO(HW_GPU, "GPU back stages: compute engine on AB, its dispatches sent to C "
+                             "(EDEN_NX2_COMPUTE_TO_C=1)");
         } else if (wanted) {
             LOG_INFO(HW_GPU, "GPU back stages: compute engine {} (EDEN_NX2_STAGE_COMPUTE=0: off)",
                      stage_compute ? "on BC, in order, without a join"
@@ -945,16 +952,24 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
             }
             Nx2Stages::JoinReason reason{};
             if (StagedJoinStarts(&ring[index], reason)) [[unlikely]] {
-                // With the stages parked: this entry and what follows of the engines whose
-                // methods do not run on A, and of Call entries tagged Join (S9/2).
-                Nx2Stages::JoinFromA(reason, [&] {
-                    do {
-                        const size_t at = read_position & RingMask;
-                        const size_t size = ExecuteStagedA(&ring[at], available - read_position);
-                        read_position += size != 0 ? size : RingWords - at;
-                    } while (read_position != available &&
-                             StagedJoinContinues(&ring[read_position & RingMask]));
-                });
+                const bool ran_on_b =
+                    compute_to_c && reason == Nx2Stages::JoinReason::Engine &&
+                    back_engine->stage_is_compute && Nx2Stages::TryRunB([&] {
+                        read_position += Execute(&ring[index], available - read_position);
+                    });
+                if (!ran_on_b) {
+                    // With the stages parked: this entry and what follows of the engines whose
+                    // methods do not run on A, and of Call entries tagged Join (S9/2).
+                    Nx2Stages::JoinFromA(reason, [&] {
+                        do {
+                            const size_t at = read_position & RingMask;
+                            const size_t size =
+                                ExecuteStagedA(&ring[at], available - read_position);
+                            read_position += size != 0 ? size : RingWords - at;
+                        } while (read_position != available &&
+                                 StagedJoinContinues(&ring[read_position & RingMask]));
+                    });
+                }
             } else {
                 const size_t size = ExecuteStagedA(&ring[index], available - read_position);
                 read_position += size != 0 ? size : RingWords - index;
