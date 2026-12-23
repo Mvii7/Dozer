@@ -94,10 +94,10 @@ inline thread_local DeferredPageCaching* t_deferred_page_caching{};
     static Common::Nx2Switch::Cache<bool> cache;
     return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_SYNC_EXACT");
 }
-/// EDEN_NX2_WRITE_RUNS (WriteRuns): 1 opens and uploads runs, 2 only opens them. Off by default.
+/// EDEN_NX2_WRITE_RUNS (WriteRuns): on unless =0, 2 only opens runs.
 [[nodiscard]] inline int Nx2WriteRunsMode() noexcept {
     static Common::Nx2Switch::Cache<s8> cache;
-    return cache.Get([] { return static_cast<s8>(Common::Nx2SwitchMode("EDEN_NX2_WRITE_RUNS", 0)); });
+    return cache.Get([] { return static_cast<s8>(Common::Nx2SwitchMode("EDEN_NX2_WRITE_RUNS", 1)); });
 }
 
 template <class DeviceTracker, size_t stack_words, size_t size_bytes>

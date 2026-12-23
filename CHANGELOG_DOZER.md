@@ -13,6 +13,9 @@ and `=0` brings back the 2.0.0 code path.
   kernel, and the GPU thread waited for the kernel itself when it gave a region memory. Blocks are now
   prepared ahead on the service's helper thread, and the service doesn't hold the lock across kernel calls.
 
+- Windows builds, releases included, are made with Clang and link-time optimization (ThinLTO) instead
+  of MSVC.
+
 ## Dozer 0.3.1 (`v0.3.1`)
 
 - **Fixed a regression from 0.3.0's restart-free game switching** (`#285`): the Dynamic FPS flags were
@@ -90,24 +93,24 @@ and `=0` brings back the 2.0.0 code path.
   frames used goes ahead of the frame's draws, behind one barrier, instead of ending their render
   pass. A buffer used every frame never lost its marks before, so its uploads all stayed among the
   draws. `EDEN_NX2_SLOW_FRAME_MS` lines now count render passes and uploads of both kinds.
-- `EDEN_NX2_AB_CACHES=0` (off by default) moves the texture cache, descriptors and render targets
-  from the back thread to the recording thread. The back thread now works on the engine's own 3D
-  registers there and sends only changes, with the direct path's fast constant buffer writes
-  (`EDEN_NX2_AB_PRIMARY=0`: on a copy of them), and render target page ranges are kept across frames.
-  Longer GPU-written command lists no longer make the front wait there.
+- The split GPU thread now leaves the texture cache, descriptors and render targets to the recording
+  thread (`EDEN_NX2_AB_CACHES=1`: the back thread owns every cache). The back thread now works on
+  the engine's own 3D registers there and sends only changes, with the direct path's fast constant
+  buffer writes (`EDEN_NX2_AB_PRIMARY=0`: on a copy of them), and render target page ranges are kept
+  across frames. Longer GPU-written command lists no longer make the front wait there.
   `EDEN_NX2_UBO_KEEP` works there now (it never kept a uniform buffer before), and a draw no longer
   reads the recording thread's position to note its render targets and texture pools.
 - State register writes that only set a register are stored in one loop on the back thread
   (`EDEN_NX2_STATE_RUNS=0`: one by one as before). Index buffer size lookups and the check of constant
   buffer writes against the texture pools in flight remember their last answers.
-- `EDEN_NX2_FENCES_TO_C=1` (off by default, with `EDEN_NX2_AB_CACHES=0`) also moves fences, semaphore
-  releases and the end of a frame to the recording thread. The back thread stopped for it at each.
-- `EDEN_NX2_COMPUTE_TO_C=1` (off by default, with `EDEN_NX2_FENCES_TO_C=1`) sends compute dispatches
-  to the recording thread as well, which was stopped for each group of them.
-- `EDEN_NX2_COND_AHEAD=1` (off by default, with `EDEN_NX2_AB_CACHES=0`): conditional rendering that
-  reads memory no longer waits for everything the recording thread has queued.
-- `EDEN_NX2_WRITE_RUNS=1` (off by default): buffer pages the game rewrites together each frame are
-  opened by its first write to one of them, and uploaded together, instead of page by page.
+- Fences, semaphore releases and the end of a frame go to the recording thread too
+  (`EDEN_NX2_FENCES_TO_C=0`: as before). The back thread stopped for it at each.
+- Compute dispatches are sent to the recording thread as well, which was stopped for each group of
+  them (`EDEN_NX2_COMPUTE_TO_C=0`: as before).
+- Conditional rendering that reads memory no longer waits for everything the recording thread has
+  queued (`EDEN_NX2_COND_AHEAD=0`: as before).
+- Buffer pages the game rewrites together each frame are opened by its first write to one of them, and
+  uploaded together, instead of page by page (`EDEN_NX2_WRITE_RUNS=0`: as before).
 - `EDEN_NX2_TRANSCODE_REUSE=1` (off by default): ASTC textures recompressed on the GPU share a few
   larger temporary images instead of needing one of their exact size, which each new size had to
   make on the GPU thread while a course streamed in.
@@ -115,8 +118,6 @@ and `=0` brings back the 2.0.0 code path.
   Kart World race both split GPU threads slowed down with it.
 - Switch 2 movies: the next frame is converted before the game gives an image back. Mario Kart World
   could miss it by a fraction of a millisecond, and its race intro then stuttered.
-- An indirect draw record with an impossible instance count is read again, and not drawn if it stays
-  so. Donkey Kong Bananza could lose the Vulkan device on such records while loading a level.
 - The storage range cache checks a range against new unmaps when it is next used, not all of its up
   to 65,536 ranges at each unmap, and its entries are about a third of the size.
 - Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory

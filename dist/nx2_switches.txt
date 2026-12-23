@@ -192,7 +192,8 @@
 # BACK_STAGES: the split back as a pipeline of stages. 0 off (default), 1 on, 2 verify
 # (lockstep, replicas compared; slow), 3 pass-through. Recommended: 1 with BACK_CUTS=a.
 #EDEN_NX2_BACK_STAGES=1
-# BACK_CUTS: which cuts with BACK_STAGES. a: A | BC (the default with stages on);
+# BACK_CUTS: which cuts with BACK_STAGES. a: AB | C (the default with stages on; A | BC with
+# STAGE_A_BUFFERS=0);
 # c: A | B | C (experimental, not for play or measuring).
 #EDEN_NX2_BACK_CUTS=a
 # BACK_STAGES_EVERY=<n>: with BACK_STAGES=2, compare every n-th record (default 1).
@@ -201,32 +202,34 @@
 #EDEN_NX2_STAGE_CHECK=1
 # BACK_STAGES_LIGHT=0: with cut c every draw is set up in full (default: light decision on B).
 #EDEN_NX2_BACK_STAGES_LIGHT=0
-# AB_CACHES=0: AB | C. The recording thread owns the texture cache, descriptors and render
-# targets, the back thread only the buffer cache and pipeline lookup (default: the back thread
-# owns them all). AB_PRIMARY=0 with it: B on a copy of the 3D registers (default: the engine's own).
-#EDEN_NX2_AB_CACHES=0
+# AB_CACHES=1: the back thread owns every cache. Default with BACK_STAGES=1: AB | C, the recording
+# thread owns the texture cache, descriptors and render targets, the back thread only the buffer
+# cache and pipeline lookup. The four below need the default.
+# AB_PRIMARY=0: B on a copy of the 3D registers (default: the engine's own).
+#EDEN_NX2_AB_CACHES=1
 #EDEN_NX2_AB_PRIMARY=0
-# FENCES_TO_C=1 (off by default, needs AB_CACHES=0): fences, semaphore releases, syncpoints and the
-# end of a frame (its image, the texture cache's upkeep) go to the recording thread in order. The
-# back thread does only the buffer cache's part and no longer waits for the recording thread there.
+# FENCES_TO_C=0: the back thread waits for the recording thread at fences, semaphore releases,
+# syncpoints and the end of a frame (its image, the texture cache's upkeep). Default: they go to the
+# recording thread in order, the back thread does only the buffer cache's part.
 # Not with high GPU accuracy or a GPU fence behaviour other than Default. "nx2 fences to C" in the
 # log counts them.
-#EDEN_NX2_FENCES_TO_C=1
-# COMPUTE_TO_C=1 (off by default, needs AB_CACHES=0 and FENCES_TO_C=1): the back thread runs the
-# compute engine without stopping the recording thread, and sends it each dispatch as a record.
+#EDEN_NX2_FENCES_TO_C=0
+# COMPUTE_TO_C=0: compute stops the recording thread. Default (not with FENCES_TO_C=0 or
+# AB_PRIMARY=0): the back thread runs the compute engine and sends it each dispatch as a record.
 # Indirect dispatches, texel buffers and pipelines still compiling stop it as before. "nx2 compute
 # to C" in the log counts both.
-#EDEN_NX2_COMPUTE_TO_C=1
-# COND_AHEAD=1 (off by default, needs AB_CACHES=0): a render enable that reads memory waits for the
-# recording thread only when that still has a write of those words to make, not for all it was sent.
+#EDEN_NX2_COMPUTE_TO_C=0
+# COND_AHEAD=0: a render enable that reads memory waits for all the recording thread was sent
+# (default: only when that still has a write of those words to make).
 # STAGE_A_READ=2 with it checks every read against the old way and logs those that differ.
 # "nx2 cond ahead" in the log counts the reads and why the others waited.
-#EDEN_NX2_COND_AHEAD=1
-# WRITE_RUNS=1 (off by default): the game's first write to a protected buffer page opens the pages it
-# rewrote together with that one last time, and an upload takes the rest of such a run along. Each
-# saves a fault or a page protection change, which stop every core for a moment. =2 only opens them.
-# "nx2 write runs" in the log counts them every 600 frames, the slow frame lines the changes left.
-#EDEN_NX2_WRITE_RUNS=1
+#EDEN_NX2_COND_AHEAD=0
+# WRITE_RUNS=0: buffer pages are opened and uploaded one by one. Default: the game's first write to a
+# protected page opens the pages it rewrote together with that one last time, and an upload takes the
+# rest of such a run along. Each saves a fault or a page protection change, which stop every core for
+# a moment. =2 only opens them. "nx2 write runs" in the log counts them every 600 frames, the slow
+# frame lines the changes left.
+#EDEN_NX2_WRITE_RUNS=0
 # GEOMETRY_MIRROR=0: with cut c, B does not mirror vertex and index binds to C (default on).
 #EDEN_NX2_GEOMETRY_MIRROR=0
 # BACK_CPU: the split back, and with the back stages the front, each on a physical core of

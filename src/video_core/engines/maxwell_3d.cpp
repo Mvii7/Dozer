@@ -2032,9 +2032,6 @@ bool IndirectTopologySafe(u32 topology) {
     return topology <= 6 || (topology >= 0xa && topology <= 0xe);
 }
 
-// More instances than this in a record are other data: the macro would reach its step limit.
-constexpr u32 IndirectMaxInstances = 0x10000;
-
 // The writes NVN's indexed indirect draw macro makes for its parameters {topology, index count,
 // instance count 1, first index, base vertex, base instance}: index_buffer.first, vertex_id_base,
 // global_base_vertex_index and global_base_instance_index, the base vertex and instance into
@@ -2598,7 +2595,6 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
     }
     const u32 method = fs.executing_macro;
     fs.executing_macro = 0;
-    const GPUVAddr parameter_record = std::exchange(front_record, GPUVAddr{0});
     auto& engine = GetNativeMacroEngine();
     const auto positions = GetNativeMacroPositions();
     const u32 start = positions[((method - MacroRegistersStart) >> 1) % positions.size()];
@@ -2754,13 +2750,6 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
             fs.decided_checks.fill({});
         }
         fs.indirect_generation = engine.native_code_generation;
-    }
-    if (fs.parameters.size() == 6 && fs.parameters[2] > IndirectMaxInstances) {
-        const auto it = fs.indirect_checks.find(start);
-        if (it != fs.indirect_checks.end() && !it->second.failed &&
-            it->second.matches >= FrontState::IndirectCheck::Needed) {
-            FrontRereadRecord(split, fs, start, parameter_record);
-        }
     }
     FrontState::IndirectCheck* check = nullptr;
     if ((fs.macro_lean ? fs.hle_indirect : HleIndirectEnabled()) && fs.parameters.size() == 6 &&
@@ -2928,14 +2917,8 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
         }
         if (!result.success) {
             engine.native_execution_failed = true;
-            LOG_ERROR(HW_GPU,
-                      "Native MME (JIT, split front) failed: start={:#x}, consumed={}/{}, "
-                      "error={}, parameters {:x} from {:#x}",
-                      start, result.consumed, parameter_count, result.error,
-                      fmt::join(std::span{fs.parameters}.first(
-                                    (std::min)(fs.parameters.size(), size_t{8})),
-                                " "),
-                      parameter_record);
+            LOG_ERROR(HW_GPU, "Native MME (JIT, split front) failed: start={:#x}, consumed={}/{}, error={}",
+                      start, result.consumed, parameter_count, result.error);
         }
         if (check != nullptr) {
             const auto expected = IndirectDrawWrites(fs.parameters);
@@ -3124,44 +3107,6 @@ void Maxwell3D::FrontVerify(VideoCommon::GpuSplit& split, FrontState& fs) {
     if ((checks & 63) == 1) {
         LOG_INFO(HW_GPU, "Split front register checks: {} done, {} differences", checks, differences);
     }
-}
-
-void Maxwell3D::FrontRereadRecord(VideoCommon::GpuSplit& split, FrontState& fs, u32 start,
-                                  GPUVAddr record) {
-    // Donkey Kong Bananza, loading a level: records full of other data, each one a draw of up to
-    // a million macro steps' instances, until the host GPU timed out.
-    constexpr size_t RecordBytes = 5 * sizeof(u32);
-    std::array<u32, 5> before{};
-    std::copy_n(fs.parameters.begin() + 1, before.size(), before.begin());
-    std::array<u32, 5> after = before;
-    bool written = false;
-    bool newer = false;
-    if (record != 0) {
-        const auto device = memory_manager.GpuToCpuAddress(record);
-        written = device && Tegra::Nx2IsGpuWritten(*device);
-        // As FrontDmaRead: the dispatch that fills the record in may still be queued.
-        VideoCommon::Nx2FrontDiag::CountDrain(split,
-                                              VideoCommon::Nx2Profile::DrainSite::FrontDmaRead);
-        newer = memory_manager.IsMemoryDirty(record, RecordBytes,
-                                             VideoCommon::CacheType::BufferCache);
-        if (newer) {
-            memory_manager.FlushRegion(record, RecordBytes, VideoCommon::CacheType::BufferCache);
-        }
-        memory_manager.ReadBlockUnsafe(record, after.data(), RecordBytes);
-    }
-    const bool valid = after[1] <= IndirectMaxInstances;
-    static std::atomic<u32> logs{};
-    if (logs.fetch_add(1, std::memory_order_relaxed) < 32) {
-        LOG_WARNING(HW_GPU,
-                    "Indirect draw macro {:#x}: record {:#x} read as {:x}, then as {:x} (page "
-                    "GPU-written before: {}, newer in the buffer cache: {}): {}",
-                    start, record, fmt::join(before, " "), fmt::join(after, " "), written, newer,
-                    valid ? "drawn as read again" : "not drawn");
-    }
-    if (!valid) {
-        after = {0, 1, 0, 0, 0};
-    }
-    std::copy(after.begin(), after.end(), fs.parameters.begin() + 1);
 }
 
 bool Maxwell3D::FrontTakeIndirectRecord(Core::System& system, VideoCommon::GpuSplit& split,
@@ -3365,11 +3310,10 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
                 const auto device = memory_manager.GpuToCpuAddress(address);
                 const bool mapped =
                     device && memory_manager.MaxContinuousRange(address, bytes) == bytes;
-                // EDEN_NX2_COND_AHEAD=1: C is waited for only if it has yet to write the words.
-                static const bool ahead = [] {
-                    const char* value = std::getenv("EDEN_NX2_COND_AHEAD");
-                    return value != nullptr && value[0] == '1';
-                }();
+                // C is waited for only if it has yet to write the words (EDEN_NX2_COND_AHEAD=0:
+                // for all it was sent).
+                static const bool ahead =
+                    Stages::PipelineOption(true, std::getenv("EDEN_NX2_COND_AHEAD"));
                 const bool held = mapped && fused && !direct_ab &&
                                   Stages::GpuPages().Holds(*device, bytes) &&
                                   !(ahead && rasterizer->RecordsSpareMemory(*device, bytes));

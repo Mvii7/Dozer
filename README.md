@@ -51,7 +51,7 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Yoshi and the Mysterious Book</td>
 <td>60</td>
-<td></td>
+<td>Breaks after some time. Fix is being worked on.</td>
 </tr>
 <tr>
 <td>Nintendo Switch Sports Resort</td>

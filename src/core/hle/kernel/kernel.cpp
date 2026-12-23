@@ -79,6 +79,10 @@ struct KernelCore::Impl {
     // And we have the guarantee that the data won't move out of the way so we can safely
     // take a reference to it. This isn't always universally true but this is "global" data
     // so it will be statically given a TLS slot anyways.
+    //
+    // A guest thread can resume on another host thread after a fiber switch. MSVC has /GT for that;
+    // Clang may keep the TLS address across the switch if it inlines an access, so the functions
+    // guest threads use are YUZU_NO_INLINE.
     static thread_local ThreadLocalData tls_data;
 
     explicit Impl(Core::System& system_, KernelCore& kernel_) : system{system_} {
@@ -397,7 +401,7 @@ struct KernelCore::Impl {
     }
 
     /// Gets the host thread ID for the caller
-    u32 GetHostThreadId() const {
+    YUZU_NO_INLINE u32 GetHostThreadId() const {
         return tls_data.host_thread_id;
     }
 
@@ -436,10 +440,10 @@ struct KernelCore::Impl {
     }
 
     // Forces singlecore
-    bool IsPhantomModeForSingleCore() const {
+    YUZU_NO_INLINE bool IsPhantomModeForSingleCore() const {
         return tls_data.is_phantom_mode_for_singlecore;
     }
-    void SetIsPhantomModeForSingleCore(bool value) {
+    YUZU_NO_INLINE void SetIsPhantomModeForSingleCore(bool value) {
         ASSERT(!is_multicore);
         tls_data.is_phantom_mode_for_singlecore = value;
     }
@@ -452,7 +456,7 @@ struct KernelCore::Impl {
         return t.current_thread ? t.current_thread : (t.current_thread = GetHostDummyThread(t, nullptr));
     }
 
-    void SetCurrentEmuThread(KThread* thread) {
+    YUZU_NO_INLINE void SetCurrentEmuThread(KThread* thread) {
         tls_data.current_thread = thread;
     }
 
@@ -1164,7 +1168,7 @@ u32 KernelCore::GetCurrentHostThreadID() const {
     return impl->GetCurrentHostThreadID();
 }
 
-KThread* KernelCore::GetCurrentEmuThread() const {
+YUZU_NO_INLINE KThread* KernelCore::GetCurrentEmuThread() const {
     return impl->GetCurrentEmuThread(Impl::tls_data);
 }
 

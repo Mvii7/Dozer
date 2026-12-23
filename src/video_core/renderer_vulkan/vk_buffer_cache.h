@@ -88,6 +88,11 @@ public:
         tracker.NextFrame(tick);
     }
 
+    /// The GPU finished the command buffers of the uses NextUsageFrame dropped.
+    void DroppedUsagePassed() noexcept {
+        tracker.DroppedPassed();
+    }
+
     [[nodiscard]] u64 LastUsageTick() const noexcept {
         return last_usage_tick;
     }

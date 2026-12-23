@@ -44,6 +44,8 @@ struct Config {
     bool fused{};        ///< A runs B inline. With no cut c, B owns all caches.
     bool direct_ab{};    ///< The back runs primary engines without the stage proxy or replicas.
     bool ab_primary{};   ///< AB | C: B uses the primary Maxwell3D too, only C keeps a replica.
+    bool fences_to_c{};  ///< FencesToC
+    bool compute_to_c{}; ///< ComputeToC
     bool check{};        ///< EDEN_NX2_STAGE_CHECK=1: owner checks and hazard counters at full speed
     u32 verify_every{1}; ///< EDEN_NX2_BACK_STAGES_EVERY: =2 compares every n-th record
 
@@ -55,11 +57,11 @@ struct Config {
 /// Read once, at the first call (GpuSplit::MaybeStart).
 const Config& Get();
 
-/// EDEN_NX2_FENCES_TO_C=1 (off by default), AB | C: fences, semaphore releases and the end of a
+/// EDEN_NX2_FENCES_TO_C (on unless =0), AB | C: fences, semaphore releases and the end of a
 /// frame go to C in records; AB does the buffer cache's part and does not wait for C.
 bool FencesToC();
 
-/// EDEN_NX2_COMPUTE_TO_C=1 (off by default, needs FencesToC): the compute engine runs on AB without
+/// EDEN_NX2_COMPUTE_TO_C (on unless =0, needs FencesToC): the compute engine runs on AB without
 /// a join; a dispatch goes to C in a record, as a draw does.
 bool ComputeToC();
 

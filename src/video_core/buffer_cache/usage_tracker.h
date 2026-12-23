@@ -233,17 +233,19 @@ public:
             before->Reset();
             before_tick = 0;
         }
+        dropped_tick = 0;
     }
 
     /// Starts a new frame; `tick` is the open command buffer's. What is marked now may still be in
-    /// it. Marks from before the last call are dropped once that command buffer was submitted.
+    /// it. Marks from before the last call are dropped once that command buffer was submitted;
+    /// the GPU may still be at it (DroppedTick).
     void NextFrame(u64 tick) {
         if (before_tick != 0) {
             if (tick <= before_tick) {
                 return;
             }
             before->Reset();
-            before_tick = 0;
+            dropped_tick = std::exchange(before_tick, 0);
         }
         if (!current.Tracked()) {
             return;
@@ -268,6 +270,16 @@ public:
         return before_tick;
     }
 
+    /// The last command buffer that may hold a use NextFrame dropped, 0 if none or passed.
+    [[nodiscard]] u64 DroppedTick() const noexcept {
+        return dropped_tick;
+    }
+
+    /// The GPU finished command buffer DroppedTick.
+    void DroppedPassed() noexcept {
+        dropped_tick = 0;
+    }
+
     [[nodiscard]] u64 Generation() const noexcept {
         return current.Generation();
     }
@@ -276,6 +288,7 @@ private:
     UsageTracker current;
     std::optional<UsageTracker> before;
     u64 before_tick{}; ///< 0: `before` is empty
+    u64 dropped_tick{};
 };
 
 /// Back stages, cut c (BufferCache::MarkVertexStreamsUsed): what one vertex stream tracked last,
