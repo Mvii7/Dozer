@@ -145,9 +145,11 @@ void BufferCache<P>::TickFrame() {
                  fmt::join(largest.begin(), largest.begin() + std::min<size_t>(6, largest.size()), ", "));
         if (Nx2WriteRunsMode() != 0) {
             LOG_INFO(HW_GPU,
-                     "nx2 write runs: {} guest writes opened {} more pages, {} uploads took {} more",
+                     "nx2 write runs: {} guest writes opened {} more pages, {} uploads took {} "
+                     "more; {} writes to pages tracked again before their bytes landed",
                      write_run_stats.writes, write_run_stats.opened, write_run_stats.uploads,
-                     write_run_stats.uploaded);
+                     write_run_stats.uploaded,
+                     Common::Nx2Reactive::g_writes_told_again.exchange(0));
             write_run_stats = {};
         }
     }
