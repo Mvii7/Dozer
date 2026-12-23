@@ -1,7 +1,8 @@
 name: release-binaries
 
-# Every push builds Windows, with clang-cl and ThinLTO. A push to main also builds Linux and macOS,
-# and so does a manual run with "all_platforms" ticked (to try them on another branch before merging).
+# Every push builds Windows. A push to main also builds Linux and macOS, and so does a manual run
+# with "all_platforms" ticked (to try them on another branch before merging). All three are built
+# with Clang and ThinLTO (src/ alone, DOZER_SRC_COMPILE_OPTIONS).
 # macOS is experimental: the project's docs call it largely untested, so a macOS failure does not
 # fail the run.
 #
@@ -211,6 +212,25 @@ jobs:
             libboost-dev libboost-fiber-dev libboost-context-dev \
             libopus-dev libasound2-dev
 
+      # The LLVM the Windows build uses. llvm-ar and llvm-ranlib: GNU ar can't index bitcode.
+      - name: Install LLVM
+        shell: bash
+        env:
+          LLVM_MAJOR: '22'
+          LLVM_KEY_SHA256: '8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d'
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/llvm.asc"
+          curl -fsSL --retry 3 -o "$key" https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "$LLVM_KEY_SHA256  $key" | sha256sum -c -
+          sudo install -m 644 "$key" /etc/apt/keyrings/llvm.asc
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-$LLVM_MAJOR main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends "clang-$LLVM_MAJOR" "lld-$LLVM_MAJOR" "llvm-$LLVM_MAJOR"
+          "/usr/lib/llvm-$LLVM_MAJOR/bin/clang++" --version
+          echo "LLVM_BIN=/usr/lib/llvm-$LLVM_MAJOR/bin" >> "$GITHUB_ENV"
+
       - name: Install Qt on Linux
         uses: jurplel/install-qt-action@v4
         with:
@@ -239,6 +259,12 @@ jobs:
         run: >-
           cmake -S . -B build/release -G Ninja
           -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_C_COMPILER="$LLVM_BIN/clang"
+          -DCMAKE_CXX_COMPILER="$LLVM_BIN/clang++"
+          -DCMAKE_AR="$LLVM_BIN/llvm-ar"
+          -DCMAKE_RANLIB="$LLVM_BIN/llvm-ranlib"
+          -DCMAKE_EXE_LINKER_FLAGS="-fuse-ld=lld -flto=thin"
+          -DDOZER_SRC_COMPILE_OPTIONS=-flto=thin
           -DCMAKE_C_COMPILER_LAUNCHER=sccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           -DBUILD_TESTING=OFF
@@ -308,6 +334,8 @@ jobs:
             --plugin qt \
             --output appimage
           test -s "$LDAI_OUTPUT"
+          # linuxdeploy stripped and patched it: does it still start?
+          AppDir/usr/bin/dozer-cli --version
           ls -la "$LDAI_OUTPUT"
 
       - name: Add the user folder
@@ -375,6 +403,8 @@ jobs:
         run: >-
           cmake -S . -B build/release -G Ninja
           -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_EXE_LINKER_FLAGS=-flto=thin
+          -DDOZER_SRC_COMPILE_OPTIONS=-flto=thin
           -DCMAKE_C_COMPILER_LAUNCHER=sccache
           -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
           -DBUILD_TESTING=OFF
@@ -414,6 +444,7 @@ jobs:
             exit 1
           fi
           echo "bundle: $app"
+          build/release/bin/dozer-cli --version
           macdeployqt "$app" -codesign=-
           ditto -c -k --sequesterRsrc --keepParent "$app" "dozer-${GITHUB_SHA}-macos-arm64.zip"
           # Portable user folder beside the app, with a placeholder so the zip keeps it.
