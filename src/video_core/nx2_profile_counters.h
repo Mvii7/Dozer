@@ -232,6 +232,10 @@ enum class Counter : u32 {
     CbBufferLockSkips,     ///< CB-only invalidations that did not need it
     WrittenMemoHits,
     WrittenMemoMisses,     ///< Written buffers marked in full, memoizable or not
+    WrittenMemoMissRange,  ///< of those, the slot held no memo over the range
+    WrittenMemoMissChange, ///< the state under it changed (EDEN_NX2_WRITTEN_MEMO_LOCAL)
+    WrittenMemoMissFence,  ///< it is copied back to the CPU and a fence came since
+    WrittenMemoMissCpu,    ///< a CPU write in its 4 MiB region, or aged out
     UniformKept,           ///< Streamed uniform binds kept without reading guest memory
     UniformReused,         ///< ... whose bytes matched an earlier slice
     UniformStreamed,       ///< ... copied into a new slice
