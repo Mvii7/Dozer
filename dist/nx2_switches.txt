@@ -266,7 +266,7 @@
 # MEMBAR=1: MEM_OP_D MEMBAR and WaitForIdle record a real memory barrier, so draws see what earlier
 # GPU work wrote. Off by default.
 #EDEN_NX2_MEMBAR=1
-# The next twelve are fixes under test with Yoshi and the Mysterious Book: off by default, =1 turns
+# The next thirteen are fixes under test with Yoshi and the Mysterious Book: off by default, =1 turns
 # one on in any game.
 # TRAP_FLUSH_WAIT=1: a read of a page that another CPU core's read trap is still flushing waits for
 # the new data too, and the whole page is flushed.
@@ -280,6 +280,9 @@
 # STORE_AFTER=1: single stores tell the GPU again once their bytes land, as BLOCK_WRITE_AFTER does
 # for block writes.
 #EDEN_NX2_STORE_AFTER=1
+# BLOCK_WRITE_ALL=1: block writes (memcpy, file reads) to a page the GPU has written are told to the
+# GPU also when it does not watch that page, so an old GPU copy does not land over them. Can cost FPS.
+#EDEN_NX2_BLOCK_WRITE_ALL=1
 # ACQUIRE_WRITES=1: guest writes held back for the GPU are applied when a semaphore wait ends.
 #EDEN_NX2_ACQUIRE_WRITES=1
 # COPYBACK_GUARD=1: GPU data copied back does not land over pending guest writes, and bytes the GPU
@@ -305,6 +308,8 @@
 # PAGE_TRAIL=1 (diagnostic, slow, ~340 MB of RAM): remembers the last writers of each page of guest
 # memory. "Old GPU ... over newer guest data" lines report GPU buffer data landing on bytes the game
 # wrote later; "Rejected program ..., its pages" lines who wrote a shader that could not be translated.
+# With BLOCK_WRITE_ALL, "missed the GPU's watch" and "of an unwatched page" lines report the writes it
+# caught.
 #EDEN_NX2_PAGE_TRAIL=1
 # PBFLUSH_WINDOW_KIB=<n>: a GPU-written pushbuffer record is flushed with the n KiB window
 # around it (default 256); 0 flushes the record alone.

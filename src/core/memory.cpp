@@ -46,6 +46,7 @@
 #include "video_core/gpu.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/host1x/host1x.h"
+#include "video_core/nx2.h"
 #include "video_core/rasterizer_download_area.h"
 
 namespace Core::Memory {
@@ -383,7 +384,8 @@ struct Memory::Impl {
         },
         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
-            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestBlock, ptr, copy_amount);
+            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestBlockUnwatched, ptr,
+                                       copy_amount);
             if (after) {
                 HandleCachedDuringWrite(GetInteger(addr) + offset, copy_amount);
             }
@@ -408,7 +410,8 @@ struct Memory::Impl {
         },
         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memset(ptr, 0, copy_amount);
-            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestBlock, ptr, copy_amount);
+            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestBlockUnwatched, ptr,
+                                       copy_amount);
             if (after) {
                 HandleCachedDuringWrite(GetInteger(addr) + offset, copy_amount);
             }
@@ -1371,6 +1374,55 @@ struct Memory::Impl {
         if (std::as_const(current_page_table->entries)[v_address >> YUZU_PAGEBITS].Type() ==
                 Common::PageType::RasterizerCachedMemory) {
             HandleRasterizerWrite(v_address, size);
+        } else if (Common::Nx2TestFixes::BlockWriteAll()) {
+            ReportUnwatchedWrite(v_address, size);
+        }
+    }
+
+    /// BLOCK_WRITE_ALL: a write to a page the GPU has written and does not watch. What the buffer
+    /// cache still holds as GPU-written there would land over it later.
+    void ReportUnwatchedWrite(VAddr v_address, size_t size) {
+        if (!Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
+            return;
+        }
+        const u8* const p = GetPointerImpl(v_address, [] {}, [] {});
+        if (p == nullptr) {
+            return;
+        }
+        constexpr size_t sys_core = Core::Hardware::NUM_CPU_CORES - 1;
+        const size_t core = (std::min)(system.GetCurrentHostThreadID(), sys_core);
+        if (!gpu_device_memory) {
+            gpu_device_memory = &system.Host1x().MemoryManager();
+        }
+        std::unique_lock sys_lock{sys_core_guard, std::defer_lock};
+        if (core == sys_core) {
+            sys_lock.lock();
+        }
+        DAddr missed = 0;
+        u32 mappings = 0;
+        gpu_device_memory->ApplyOpOnPointer(p, scratch_buffers[core], [&](DAddr address) {
+            ++mappings;
+            if (!Tegra::Nx2IsGpuWritten(address) || !system.GPU().OnCPUWrite(address, size)) {
+                return;
+            }
+            gpu_dirty_managers[core].Collect(address, size);
+            VideoCore::DownloadLanding::Await(address, size);
+            missed = address;
+        });
+        if (missed == 0) {
+            return;
+        }
+        // The buffer cache counts the page as watched and GPU-written.
+        static std::atomic<u64> count{};
+        if (const u64 number = ++count; number <= 16 || std::has_single_bit(number)) {
+            const bool watched = std::as_const(current_page_table->entries)[v_address >> YUZU_PAGEBITS]
+                                     .Type() == Common::PageType::RasterizerCachedMemory;
+            LOG_WARNING(HW_Memory,
+                        "Guest write {:#x}+{:#x} (device {:#x}) missed the GPU's watch: watched {} "
+                        "times, {} device mappings, page {} now ({} so far); page: {}",
+                        v_address, size, missed, gpu_device_memory->WatchCount(missed), mappings,
+                        watched ? "watched" : "not watched", number,
+                        Common::Nx2PageTrail::Describe(p));
         }
     }
 

@@ -32,10 +32,11 @@ enum class Kind : u64 {
     DeviceWrite, ///< Other writes at a device address (GPU copies, queries)
     EngineWrite, ///< Writes at a GPU address (GPU engines, image downloads)
     KernelClear, ///< Pages cleared when the kernel hands them out
+    GuestBlockUnwatched, ///< As GuestBlock, on a page the GPU does not cache
 };
-constexpr std::array<const char*, 7> KindNames{
+constexpr std::array<const char*, 8> KindNames{
     "?",           "guest store",  "guest block write", "GPU read-back",
-    "device write", "engine write", "kernel clear"};
+    "device write", "engine write", "kernel clear",      "guest block write to an unwatched page"};
 
 inline bool Enabled() {
     static const bool enabled = Common::Nx2SwitchMode("EDEN_NX2_PAGE_TRAIL", 0) != 0;
@@ -127,7 +128,8 @@ inline void NoteSlow(Kind kind, const void* host, size_t size) {
         u64 first = offset;
         u64 last = offset + length - 1;
         Slot& slot = TakeSlot(page);
-        if (kind == Kind::GuestStore || kind == Kind::GuestBlock) {
+        if (kind == Kind::GuestStore || kind == Kind::GuestBlock ||
+            kind == Kind::GuestBlockUnwatched) {
             slot.guest.store(PackRange(now_us, first, last), std::memory_order_relaxed);
         }
         const u64 newest = slot.events[0].load(std::memory_order_relaxed);

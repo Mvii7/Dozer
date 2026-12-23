@@ -37,6 +37,12 @@ namespace Common::Nx2TestFixes {
     return IsOn(cache, "EDEN_NX2_STORE_AFTER");
 }
 
+/// Block writes to pages the GPU has written are told to the GPU also while it does not watch them.
+[[nodiscard]] inline bool BlockWriteAll() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_BLOCK_WRITE_ALL");
+}
+
 /// Collected guest writes are applied when an acquire is met.
 [[nodiscard]] inline bool AcquireWrites() noexcept {
     static Nx2Switch::Cache<bool> cache;
@@ -107,6 +113,7 @@ namespace Common::Nx2TestFixes {
     add(TrapRearmFull(), "TRAP_REARM_FULL");
     add(ReadOrderFull(), "READ_ORDER_FULL");
     add(StoreAfter(), "STORE_AFTER");
+    add(BlockWriteAll(), "BLOCK_WRITE_ALL");
     add(AcquireWrites(), "ACQUIRE_WRITES");
     add(CopybackGuard(), "COPYBACK_GUARD");
     add(ImageGuard(), "IMAGE_GUARD");

@@ -138,6 +138,14 @@ public:
     // New batch API to update multiple ranges with a single lock acquisition.
     void UpdatePagesCachedBatch(std::span<const std::pair<DAddr, size_t>> ranges, s32 delta);
 
+    /// How many times the GPU's caches watch the page of `addr` for guest writes.
+    [[nodiscard]] u32 WatchCount(DAddr addr) const {
+        const size_t page = addr >> page_bits;
+        return cached_pages->at(page >> subentries_shift)
+            .Count(page)
+            .load(std::memory_order_relaxed);
+    }
+
     /// Held by a thread from before it drops the lock it untracked pages under until it has
     /// applied their count changes (RasterizerVulkan::OnCPUWrite). Unmap waits for every holder
     /// after invalidating the range: a change applied once the page has no backing is lost, and

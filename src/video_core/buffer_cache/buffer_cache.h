@@ -347,6 +347,16 @@ bool BufferCache<P>::OnCPUWrite(DAddr device_addr, u64 size) {
     if (memory_tracker.IsRegionGpuModified(device_addr, size)) {
         return true;
     }
+    if (Common::Nx2PageTrail::Enabled() && device_memory.WatchCount(device_addr) == 0 &&
+        IsRegionGpuModified(device_addr, size)) {
+        static u64 unwatched = 0;
+        if (const u64 number = ++unwatched; number <= 16 || std::has_single_bit(number)) {
+            LOG_WARNING(HW_GPU,
+                        "Guest write {:#x}+{:#x} over GPU-written bytes of an unwatched page ({} "
+                        "so far)",
+                        device_addr, size, number);
+        }
+    }
     WriteMemory(device_addr, size);
     return false;
 }
