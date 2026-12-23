@@ -61,6 +61,12 @@ namespace Common::Nx2TestFixes {
     return IsOn(cache, "EDEN_NX2_SHARED_PAGE_TRACK");
 }
 
+/// A guest page several device pages map stays watched while a cache watches one of them.
+[[nodiscard]] inline bool MultiWatch() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_MULTI_WATCH");
+}
+
 /// Macro arguments wait for queued work that may still write them.
 [[nodiscard]] inline bool ComputeArgs() noexcept {
     static Nx2Switch::Cache<bool> cache;
@@ -118,6 +124,7 @@ namespace Common::Nx2TestFixes {
     add(CopybackGuard(), "COPYBACK_GUARD");
     add(ImageGuard(), "IMAGE_GUARD");
     add(SharedPageTrack(), "SHARED_PAGE_TRACK");
+    add(MultiWatch(), "MULTI_WATCH");
     add(SplitCopies(), "SPLIT_COPIES");
     add(ComputeArgs(), "COMPUTE_ARGS");
     add(QueryFences(), "QUERY_FENCES");

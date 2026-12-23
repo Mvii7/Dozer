@@ -203,6 +203,10 @@ private:
     // Internal helper that performs the update assuming the caller already holds the necessary lock.
     void UpdatePagesCachedCountNoLock(DAddr addr, size_t size, s32 delta);
 
+    /// Whether another device page mapping the same guest page is still watched
+    /// (multi_watch_guard held).
+    [[nodiscard]] bool WatchedByOtherMapping(size_t page);
+
 private:
     static constexpr size_t device_virtual_bits = Traits::device_virtual_bits;
     static constexpr size_t device_as_size = 1ULL << device_virtual_bits;
@@ -306,6 +310,7 @@ private:
     using CachedPages = std::array<CounterEntry, num_counter_entries>;
     std::unique_ptr<CachedPages> cached_pages;
     Common::RangeMutex counter_guard;
+    std::mutex multi_watch_guard; ///< MULTI_WATCH: counter_guard doesn't cover other mappings
     std::mutex mapping_guard;
     std::atomic<u32> deferred_cached_updates{};
 

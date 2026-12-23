@@ -266,7 +266,7 @@
 # MEMBAR=1: MEM_OP_D MEMBAR and WaitForIdle record a real memory barrier, so draws see what earlier
 # GPU work wrote. Off by default.
 #EDEN_NX2_MEMBAR=1
-# The next thirteen are fixes under test with Yoshi and the Mysterious Book: off by default, =1 turns
+# The next fourteen are fixes under test with Yoshi and the Mysterious Book: off by default, =1 turns
 # one on in any game.
 # TRAP_FLUSH_WAIT=1: a read of a page that another CPU core's read trap is still flushing waits for
 # the new data too, and the whole page is flushed.
@@ -283,6 +283,9 @@
 # BLOCK_WRITE_ALL=1: block writes (memcpy, file reads) to a page the GPU has written are told to the
 # GPU also when it does not watch that page, so an old GPU copy does not land over them. Can cost FPS.
 #EDEN_NX2_BLOCK_WRITE_ALL=1
+# MULTI_WATCH=1: a page the game maps several times for the GPU stays watched for its writes and reads
+# until none of the mappings needs it. Before, the first one done with it ended it for all.
+#EDEN_NX2_MULTI_WATCH=1
 # ACQUIRE_WRITES=1: guest writes held back for the GPU are applied when a semaphore wait ends.
 #EDEN_NX2_ACQUIRE_WRITES=1
 # COPYBACK_GUARD=1: GPU data copied back does not land over pending guest writes, and bytes the GPU
