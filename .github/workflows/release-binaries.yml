@@ -159,7 +159,8 @@ jobs:
               throw "build/release/bin/$exe was not produced"
             }
           }
-          # The line tables (EDEN_NX2_SAMPLE_LOG, crash addresses) are uploaded on their own.
+          # The line tables (EDEN_NX2_SAMPLE_LOG, crash addresses) are uploaded on their own, and
+          # attached to a release as a separate zip.
           New-Item -ItemType Directory -Force build/symbols | Out-Null
           foreach ($pdb in 'dozer.pdb', 'dozer-cli.pdb') {
             Get-ChildItem build/release -Recurse -Filter $pdb | Move-Item -Destination build/symbols
@@ -501,6 +502,12 @@ jobs:
           else
             echo "no macOS artifact in that run: releasing without it"
           fi
+          # Kept with the release: the artifact is gone after 7 days.
+          if ls dl/dozer-symbols-windows-x86_64-*/*.pdb >/dev/null 2>&1; then
+            zip -qj "release/$win-symbols.zip" dl/dozer-symbols-windows-x86_64-*/*.pdb
+          else
+            echo "no Windows symbols in that run: releasing without them"
+          fi
           (cd release && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: Create the draft release
@@ -515,6 +522,7 @@ jobs:
             echo "Support is limited, and more games may be added later."
             echo "Not affiliated with Nintendo or the Eglantine project. See README.md and GUIDE_DOZER.md in the zip."
             echo "The macOS build is experimental and has never been run."
+            echo "The symbols zip is only for reading crash addresses; it is not needed to play."
           } > notes.md
           flags=(--draft --target "$SHA" --title "Dozer $VERSION" --notes-file notes.md)
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi
