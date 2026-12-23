@@ -9,6 +9,7 @@
 #include <thread>
 
 #include "common/assert.h"
+#include "common/nx2_back_gap.h"
 #include "common/nx2_cpu_load.h"
 #include "common/nx2_slow_frame.h"
 #include "common/scope_exit.h"
@@ -271,6 +272,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
 }
 
 void ThreadManager::SubmitList(s32 channel, Tegra::CommandList&& entries, bool is_async) {
+    Common::Nx2BackGap::NoteList();
     PushCommand(SubmitListCommand(channel, std::move(entries)), false, is_async);
 }
 

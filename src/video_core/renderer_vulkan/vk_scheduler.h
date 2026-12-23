@@ -17,6 +17,7 @@
 
 #include "common/alignment.h"
 #include "common/common_types.h"
+#include "common/nx2_back_gap.h"
 #include "common/nx2_slow_frame.h"
 #include "common/polyfill_thread.h"
 #include "common/settings.h"
@@ -156,6 +157,7 @@ public:
         const s64 start = Slow::Enabled() && !master_semaphore->IsFree(tick) ? Slow::NowNs() : 0;
         master_semaphore->Wait(tick);
         Slow::AddGpuWait(GpuWaitSource::Fence, start);
+        Common::Nx2BackGap::Note(Common::Nx2BackGap::Event::HostFence);
     }
 
     /// Send work to a separate thread.

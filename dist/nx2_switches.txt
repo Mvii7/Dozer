@@ -476,6 +476,8 @@
 # sleep. Last, whether the CPU was short (Windows): CPU time of Dozer and of everything else, how
 # long the two GPU threads were on a core, a fixed calculation (longer at a lower clock) and a
 # fixed set of cache lines (longer when the caches are crowded), and the page protection calls.
+# "longest back wait" is the frame's longest sleep of the split back without work, and when the
+# game sent the list that ended it and what it was given before (ms from the start of the sleep).
 # On Windows also one "nx2 CPU use:" line a second with the names of the other programs that used
 # the most CPU: look through it before posting a log.
 #EDEN_NX2_SLOW_FRAME_MS=100

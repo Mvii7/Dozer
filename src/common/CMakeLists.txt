@@ -87,6 +87,7 @@ add_library(
     nx2_cpu_load.h
     nx2_guest_recorder.h
     nx2_rtss_osd.h
+    nx2_back_gap.h
     nx2_slow_frame.h
     nx2_switch.h
     nx2_sync_diag.h
