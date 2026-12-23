@@ -676,7 +676,7 @@ public:
         CheckTrapSetLock("ForgetReadTraps");
         if (Nx2Reactive::TrapRearm()) {
             read_trapped_ranges.Subtract(device_addr, size);
-            NoteWrittenChange(device_addr, size);
+            ++written_state_epoch;
         }
     }
 
@@ -1293,17 +1293,6 @@ private:
     std::array<WrittenMemoEntry, WRITTEN_MEMO_SIZE> written_memo{};
     u64 written_state_epoch = 1;
     u64 written_flush_epoch = 1;
-    /// EDEN_NX2_WRITTEN_MEMO_LOCAL=1: a change drops only the memos over it (default: all of them)
-    const bool written_memo_local = Common::Nx2SwitchMode("EDEN_NX2_WRITTEN_MEMO_LOCAL", 0) != 0;
-    WrittenChangeStamps written_changes;
-
-    /// What a written memo relies on changed in [addr, addr + size).
-    void NoteWrittenChange(DAddr addr, u64 size) noexcept {
-        ++written_state_epoch;
-        if (written_memo_local) {
-            written_changes.Note(addr, size, written_state_epoch);
-        }
-    }
 
     [[nodiscard]] bool SkipEarlyCopyBack() const {
         namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;

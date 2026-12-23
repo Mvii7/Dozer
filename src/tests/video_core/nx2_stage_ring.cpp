@@ -545,26 +545,6 @@ TEST_CASE("GPU write collisions require matching ownership and tracking epochs",
     CHECK(entry.Covers(tracker, 100, 200, 1, 4, 2));
 }
 
-TEST_CASE("Written memo changes are kept to the memory they touched", "[video_core]") {
-    constexpr u64 GRANULE = u64{1} << VideoCommon::WrittenChangeStamps::GRANULE_BITS;
-    constexpr u64 SPAN = GRANULE * VideoCommon::WrittenChangeStamps::SLOTS;
-    VideoCommon::WrittenChangeStamps stamps;
-    CHECK(stamps.UnchangedSince(0, SPAN, 1));
-    stamps.Note(3 * GRANULE - 1, 2, 5);
-    CHECK_FALSE(stamps.UnchangedSince(2 * GRANULE, 4, 4));
-    CHECK_FALSE(stamps.UnchangedSince(3 * GRANULE, 4, 4));
-    CHECK_FALSE(stamps.UnchangedSince(0, 8 * GRANULE, 4));
-    CHECK(stamps.UnchangedSince(2 * GRANULE, 4, 5));
-    CHECK(stamps.UnchangedSince(0, 2 * GRANULE, 4));
-    CHECK(stamps.UnchangedSince(4 * GRANULE, GRANULE, 4));
-    stamps.Note(4 * GRANULE, 0, 6);
-    CHECK(stamps.UnchangedSince(4 * GRANULE, GRANULE, 5));
-    // Larger than the table: everything changed
-    stamps.Note(0, 2 * SPAN, 7);
-    CHECK_FALSE(stamps.UnchangedSince(9 * GRANULE, 1, 6));
-    CHECK_FALSE(stamps.UnchangedSince(0, 4 * SPAN, 6));
-}
-
 TEST_CASE("Active render targets preserve color then depth order", "[video_core]") {
     for (u32 mask = 0; mask < 512; ++mask) {
         std::vector<size_t> expected;

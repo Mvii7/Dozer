@@ -244,7 +244,7 @@ void BufferCache<P>::WriteMemory(DAddr device_addr, u64 size, bool engine_write)
     if (IsRegionGpuModified(device_addr, size)) {
         ClearDownload(device_addr, size);
         gpu_modified_ranges.Subtract(device_addr, size);
-        NoteWrittenChange(device_addr, size);
+        ++written_state_epoch;
     }
     MarkCpuWritten(device_addr, size, engine_write);
 }
@@ -263,7 +263,7 @@ void BufferCache<P>::MarkCpuWritten(DAddr device_addr, u64 size, bool engine_wri
             const DAddr begin = Common::AlignDown(device_addr, DEVICE_PAGESIZE);
             read_trapped_ranges.Subtract(
                 begin, Common::AlignUp(device_addr + size, DEVICE_PAGESIZE) - begin);
-            NoteWrittenChange(device_addr, size);
+            ++written_state_epoch;
         }
     }
 }
@@ -849,8 +849,10 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                         }
                     });
             });
+            if (!landed.empty()) {
+                ++written_state_epoch;
+            }
             for (const auto& [start, end] : landed) {
-                NoteWrittenChange(start, end - start);
                 gpu_modified_ranges.Subtract(start, end - start);
                 if (download.early && AsyncReadback::Verify()) [[unlikely]] {
                     early_landed_ranges.Add(start, end - start);
@@ -1178,11 +1180,7 @@ void BufferCache<P>::ClearDownload(DAddr device_addr, u64 size) {
     }
     NoteGuestChange(device_addr, size);
     uncommitted_gpu_modified_ranges.Subtract(device_addr, size);
-    if (written_memo_local) {
-        NoteWrittenChange(device_addr, size);
-    } else {
-        ++written_flush_epoch;
-    }
+    ++written_flush_epoch;
     for (auto& interval_set : committed_gpu_modified_ranges) {
         interval_set.Subtract(device_addr, size);
     }
@@ -1234,7 +1232,7 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     gpu_modified_ranges.ForEachInRange(*cpu_src_address, amount, mirror);
     // This subtraction in this order is important for overlapping copies.
     gpu_modified_ranges.Subtract(*cpu_dest_address, amount);
-    NoteWrittenChange(*cpu_dest_address, amount);
+    ++written_state_epoch;
     const bool has_new_downloads = tmp_intervals.size() != 0;
     for (const auto& pair : tmp_intervals) {
         gpu_modified_ranges.Add(pair.first, pair.second);
@@ -1280,7 +1278,7 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
     FinishReadDownloads(*cpu_dst_address, size, VideoCommon::Nx2AsyncReadback::Landing::Gpu);
     ClearDownload(*cpu_dst_address, size);
     gpu_modified_ranges.Subtract(*cpu_dst_address, size);
-    NoteWrittenChange(*cpu_dst_address, size);
+    ++written_state_epoch;
 
     const BufferId buffer = FindBuffer(*cpu_dst_address, static_cast<u32>(size), false);
     Buffer& dest_buffer = slot_buffers[buffer];
@@ -1325,7 +1323,7 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
         FinishReadDownloads(device_addr, size, VideoCommon::Nx2AsyncReadback::Landing::Gpu);
         ClearDownload(device_addr, size);
         gpu_modified_ranges.Subtract(device_addr, size);
-        NoteWrittenChange(device_addr, size);
+        ++written_state_epoch;
         break;
     }
     case ObtainBufferOperation::MarkQuery:
@@ -1845,6 +1843,7 @@ bool BufferCache<P>::PopAsyncFlushesBatch(size_t count) {
     const bool stats = Common::Nx2Reactive::StatsEnabled();
     const bool disarm_traps = ReadTrapsActive() && Nx2Reactive::TrapPopDisarm();
     bool any_written = false;
+    bool any_unmodified = false;
     bool any_popped = false;
     u64 total_copies = 0;
     u64 read_downloads_ns = 0;
@@ -1891,7 +1890,7 @@ bool BufferCache<P>::PopAsyncFlushesBatch(size_t count) {
                 },
                 [&](DAddr start, DAddr end) {
                     gpu_modified_ranges.Subtract(start, end - start);
-                    NoteWrittenChange(start, end - start);
+                    any_unmodified = true;
                 });
         }
         total_copies += downloads.size();
@@ -1908,6 +1907,9 @@ bool BufferCache<P>::PopAsyncFlushesBatch(size_t count) {
     }
     if (any_written) {
         Common::Nx2SyncSerial::Bump();
+    }
+    if (any_unmodified) {
+        ++written_state_epoch;
     }
     if (stats && any_popped) {
         using Common::Nx2Reactive::Counter;
@@ -1987,12 +1989,14 @@ void BufferCache<P>::DisarmCopiedReadTraps(DAddr addr, u64 size) {
     for (const auto& [run_begin, run_end] : runs) {
         device_memory.DisarmReadTraps(run_begin, run_end - run_begin);
         read_trapped_ranges.Subtract(run_begin, run_end - run_begin);
-        NoteWrittenChange(run_begin, run_end - run_begin);
         pages += (run_end - run_begin) / Core::DEVICE_PAGESIZE;
     }
-    if (pages != 0 && Common::Nx2Reactive::StatsEnabled()) {
-        Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::TrapsDisarmedAtCopyBack, pages);
-        Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::PopDisarmRuns, runs.size());
+    if (pages != 0) {
+        ++written_state_epoch;
+        if (Common::Nx2Reactive::StatsEnabled()) {
+            Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::TrapsDisarmedAtCopyBack, pages);
+            Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::PopDisarmRuns, runs.size());
+        }
     }
 }
 
@@ -2115,7 +2119,7 @@ bool BufferCache<P>::NoteCpuRead(DAddr addr, size_t size) {
     }
     cpu_read_ranges.Add(addr, size);
     cpu_read_bitmap.SetPages(addr, size);
-    NoteWrittenChange(addr, size);
+    ++written_state_epoch;
     if (Nx2Profile::Enabled()) {
         static u64 noted{};
         if ((++noted & 255) == 1) {
@@ -2137,7 +2141,6 @@ void BufferCache<P>::AgeCpuReads() {
     const u64 dropped = read_page_ages.Expire(frame_tick, age, [this, sw_skip](DAddr page) {
         cpu_read_bitmap.ClearPages(page, DEVICE_PAGESIZE);
         cpu_read_ranges.Subtract(page, DEVICE_PAGESIZE);
-        NoteWrittenChange(page, DEVICE_PAGESIZE);
         if (!sw_skip) {
             // Neither copied back nor trapped any more: the next GPU write traps it again.
             CheckTrapSetLock("AgeCpuReads");
@@ -2147,8 +2150,11 @@ void BufferCache<P>::AgeCpuReads() {
     if (!sw_skip) {
         Common::Nx2Reactive::BumpReadAreaEpoch();
     }
-    if (dropped != 0 && Common::Nx2Reactive::StatsEnabled()) {
-        Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::LatchPagesDropped, dropped);
+    if (dropped != 0) {
+        ++written_state_epoch;
+        if (Common::Nx2Reactive::StatsEnabled()) {
+            Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::LatchPagesDropped, dropped);
+        }
     }
 }
 
@@ -3652,12 +3658,7 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
         recent_set = Tegra::g_nx2_recent_set.load(std::memory_order_acquire);
         const size_t slot = ((device_addr >> 6) ^ (device_addr >> 14)) & (WRITTEN_MEMO_SIZE - 1);
         memo_entry = &written_memo[slot];
-        const u64 state_epoch =
-            written_memo_local &&
-                    written_changes.UnchangedSince(device_addr, size, memo_entry->state_epoch)
-                ? memo_entry->state_epoch
-                : written_state_epoch;
-        if (memo_entry->Covers(memory_tracker, device_addr, end, state_epoch, recent_set,
+        if (memo_entry->Covers(memory_tracker, device_addr, end, written_state_epoch, recent_set,
                                written_flush_epoch)) {
             Nx2Profile::Add(Nx2Profile::Counter::WrittenMemoHits, 1);
             if (SoftwareReadTrapsActive()) {
@@ -3665,17 +3666,6 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
             }
             written_since_indirect = true;
             return;
-        }
-        if (Nx2Profile::Enabled()) {
-            using Nx2Profile::Counter;
-            Nx2Profile::Add(memo_entry->begin > device_addr || end > memo_entry->end
-                                ? Counter::WrittenMemoMissRange
-                            : memo_entry->state_epoch != state_epoch ? Counter::WrittenMemoMissChange
-                            : memo_entry->has_cpu_read &&
-                                    memo_entry->flush_epoch != written_flush_epoch
-                                ? Counter::WrittenMemoMissFence
-                                : Counter::WrittenMemoMissCpu,
-                            1);
         }
     }
     Nx2Profile::Add(Nx2Profile::Counter::WrittenMemoMisses, 1);
@@ -4282,7 +4272,7 @@ void BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, size_t copy_
                                                 std::span<const u8> inlined_buffer) {
     ClearDownload(dest_address, copy_size);
     gpu_modified_ranges.Subtract(dest_address, copy_size);
-    NoteWrittenChange(dest_address, copy_size);
+    ++written_state_epoch;
 
     BufferId buffer_id = FindBuffer(dest_address, static_cast<u32>(copy_size), false);
     auto& buffer = slot_buffers[buffer_id];
@@ -4336,7 +4326,7 @@ bool BufferCache<P>::InlineMemoryBatched(DAddr dest_address, size_t copy_size,
     Nx2UniformCensus::Add(Nx2UniformCensus::InlineGpuWritten, 1);
     ClearDownload(dest_address, copy_size);
     gpu_modified_ranges.Subtract(dest_address, copy_size);
-    NoteWrittenChange(dest_address, copy_size);
+    ++written_state_epoch;
 
     // FindBuffer's own test for a buffer holding the range (it makes one otherwise).
     const BufferId held = page_table[dest_address >> CACHING_PAGEBITS];
@@ -4441,7 +4431,7 @@ void BufferCache<P>::DownloadBuffersMemory(std::span<const BufferId> buffer_ids)
                 });
                 ClearDownload(device_addr_out, range_size);
                 gpu_modified_ranges.Subtract(device_addr_out, range_size);
-                NoteWrittenChange(device_addr_out, range_size);
+                ++written_state_epoch;
             });
     }
     if (total_size_bytes == 0) {
@@ -4495,7 +4485,7 @@ void BufferCache<P>::DownloadBufferMemory(Buffer& buffer, DAddr device_addr, u64
             gpu_modified_ranges.ForEachInRange(device_addr_out, range_size, add_download);
             ClearDownload(device_addr_out, range_size);
             gpu_modified_ranges.Subtract(device_addr_out, range_size);
-            NoteWrittenChange(device_addr_out, range_size);
+            ++written_state_epoch;
         });
     if (total_size_bytes == 0) {
         return;
@@ -4550,7 +4540,7 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
         cpu_read_ranges.Subtract(slot_buffers[buffer_id].CpuAddr(),
                                  slot_buffers[buffer_id].SizeBytes());
     }
-    NoteWrittenChange(slot_buffers[buffer_id].CpuAddr(), slot_buffers[buffer_id].SizeBytes());
+    ++written_state_epoch;
     bool dirty_index{false};
     boost::container::small_vector<u64, NUM_VERTEX_BUFFERS> dirty_vertex_buffers;
     const auto scalar_replace = [buffer_id](Binding& binding) {

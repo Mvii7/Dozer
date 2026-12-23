@@ -230,10 +230,6 @@
 # a moment. =2 only opens them. "nx2 write runs" in the log counts them every 600 frames, the slow
 # frame lines the changes left.
 #EDEN_NX2_WRITE_RUNS=0
-# WRITTEN_MEMO_LOCAL=1: a buffer the GPU writes again and again is marked as written in full only
-# after something changed in the same 64 KiB of memory. Default: after a change anywhere.
-# "written memo" in EDEN_NX2_GPU_PROFILE's lines counts the full marks and why.
-#EDEN_NX2_WRITTEN_MEMO_LOCAL=1
 # GEOMETRY_MIRROR=0: with cut c, B does not mirror vertex and index binds to C (default on).
 #EDEN_NX2_GEOMETRY_MIRROR=0
 # BACK_CPU: the split back, and with the back stages the front, each on a physical core of

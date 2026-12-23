@@ -968,14 +968,9 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::CbBufferLocks));
     }
     if (any(Counter::WrittenMemoHits, Counter::WrittenMemoMisses)) {
-        line += fmt::format(" | written memo hits {:.0f}/s, misses {:.0f}/s (other range {:.0f}, "
-                            "changed {:.0f}, fence {:.0f}, CPU write {:.0f})",
+        line += fmt::format(" | written memo hits {:.0f}/s, misses {:.0f}/s",
                             counter(Counter::WrittenMemoHits),
-                            counter(Counter::WrittenMemoMisses),
-                            counter(Counter::WrittenMemoMissRange),
-                            counter(Counter::WrittenMemoMissChange),
-                            counter(Counter::WrittenMemoMissFence),
-                            counter(Counter::WrittenMemoMissCpu));
+                            counter(Counter::WrittenMemoMisses));
     }
     if (any(Counter::UniformKept, Counter::UniformStreamed)) {
         line += fmt::format(" | uniform binds kept {:.0f}/s, reused {:.0f}/s, streamed {:.0f}/s",
