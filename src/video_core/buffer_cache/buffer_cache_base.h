@@ -1145,6 +1145,11 @@ public:
         return sync_downloads_in_flight.load(std::memory_order_acquire) == 0;
     }
 
+    /// Whether [addr, addr + size) surely holds no GPU-modified bytes. Any thread, no lock.
+    [[nodiscard]] bool IsCleanLockFree(DAddr addr, u64 size) const noexcept {
+        return gpu_modified_ranges.IsDefinitelyCleanLockFree(addr, size);
+    }
+
 private:
     /// EDEN_NX2_RX_NO_COPYBACK (diagnostic: no CPU-read page, no copy back)
     const bool no_copy_back = Nx2Reactive::NoCopyBack();

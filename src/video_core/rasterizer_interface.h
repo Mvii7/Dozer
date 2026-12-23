@@ -108,6 +108,12 @@ public:
         return true;
     }
 
+    /// EDEN_NX2_TRAP_CHECK: false when no buffer or image on the area's pages surely holds data
+    /// newer than guest memory's. Any thread, without locks; queries are not looked at.
+    virtual bool MayHoldNewerData([[maybe_unused]] DAddr addr, [[maybe_unused]] u64 size) {
+        return true;
+    }
+
     /// EDEN_NX2_LIGHT_DRAW: another engine is about to change memory (DMA, some of whose writes
     /// reach no cache).
     virtual void NoteEngineWork() {}

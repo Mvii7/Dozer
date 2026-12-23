@@ -708,8 +708,11 @@ struct Memory::Impl {
     /// A read read traps would have let through: logged when the GPU holds newer data there.
     /// Returns what Nx2NewerDataHeld found.
     u32 TrapCheckRead(u64 vaddr, DAddr address, size_t size) {
+        return NoteTrapCheck(vaddr, address, size, system.GPU().Nx2NewerDataHeld(address, size));
+    }
+
+    u32 NoteTrapCheck(u64 vaddr, DAddr address, size_t size, u32 held) {
         const u64 reads = trap_check_reads.fetch_add(1, std::memory_order_relaxed) + 1;
-        const u32 held = system.GPU().Nx2NewerDataHeld(address, size);
         if (held != 0) {
             const char* kind;
             if ((held & 1) != 0) {
@@ -852,10 +855,39 @@ struct Memory::Impl {
     /// Whether a read of rasterizer cached memory has to ask the GPU for its data. Without
     /// software read traps every one does. The order matters: a disarmed trap has published its
     /// flush.
-    [[nodiscard]] bool CachedReadMustFlush(u64 vaddr, size_t size) const {
-        return !SoftwareReadTrapsEnabled() || SoftwareReadTrapArmed(vaddr, size) ||
-               SoftwareReadTrapFlushing(vaddr, size) ||
-               (Common::Nx2TestFixes::TrapOrdered() && system.GPU().OrderedReads());
+    [[nodiscard]] bool CachedReadMustFlush(u64 vaddr, size_t size) {
+        if (!SoftwareReadTrapsEnabled() || SoftwareReadTrapArmed(vaddr, size) ||
+            SoftwareReadTrapFlushing(vaddr, size)) {
+            return true;
+        }
+        const bool stale = TrapCheck() && SoftwareTrapCheck(vaddr, size);
+        return stale || (Common::Nx2TestFixes::TrapOrdered() && system.GPU().OrderedReads());
+    }
+
+    /// EDEN_NX2_TRAP_CHECK for software read traps: a read no trap caught, looked at without
+    /// locks unless a cache may hold newer data. Returns whether to flush it after all.
+    bool SoftwareTrapCheck(u64 vaddr, size_t size) {
+        const u8* const p = GetPointerImpl(
+            vaddr, []() {}, []() {});
+        if (p == nullptr || size == 0) {
+            return false;
+        }
+        static thread_local Common::ScratchBuffer<u32> scratch;
+        bool flush = false;
+        auto& gpu = system.GPU();
+        system.Host1x().MemoryManager().ApplyOpOnPointer(p, scratch, [&](DAddr address) {
+            const u32 held =
+                gpu.Nx2MayHoldNewerData(address, size) ? gpu.Nx2NewerDataHeld(address, size) : 0;
+            // Written since the traps were looked at: they caught it.
+            if (held != 0 &&
+                (SoftwareReadTrapArmed(vaddr, size) || SoftwareReadTrapFlushing(vaddr, size))) {
+                flush = true;
+                return;
+            }
+            NoteTrapCheck(vaddr, address, size, held);
+            flush |= held != 0 && TrapCheckMode() != 2;
+        });
+        return flush;
     }
 
     void DisarmSoftwareReadTraps(u64 vaddr, size_t size) {
