@@ -11,6 +11,7 @@
 #include <memory>
 #include <numeric>
 #include <stdexcept>
+#include <tuple>
 #include <vector>
 #include <fmt/ranges.h>
 
@@ -141,6 +142,13 @@ void BufferCache<P>::TickFrame() {
                           largest.end(), std::greater<>{});
         LOG_INFO(HW_GPU, "Buffer cache: {} buffers {} MiB; largest {}", count, total >> 20,
                  fmt::join(largest.begin(), largest.begin() + std::min<size_t>(6, largest.size()), ", "));
+        if (Nx2WriteRunsMode() != 0) {
+            LOG_INFO(HW_GPU,
+                     "nx2 write runs: {} guest writes opened {} more pages, {} uploads took {} more",
+                     write_run_stats.writes, write_run_stats.opened, write_run_stats.uploads,
+                     write_run_stats.uploaded);
+            write_run_stats = {};
+        }
     }
 
     // Calculate hits and shots and move hit bits to the right
@@ -317,6 +325,16 @@ bool BufferCache<P>::OnCPUWrite(DAddr device_addr, u64 size) {
     }
     if (memory_tracker.IsRegionGpuModified(device_addr, size)) {
         return true;
+    }
+    if (Nx2WriteRunsMode() != 0) {
+        ++write_run_stats.writes;
+        const auto [begin, bytes] = memory_tracker.OpenRun(device_addr, size, frame_tick);
+        // The GPU's data in the rest of the run may not be back in guest memory yet.
+        if (bytes > size && !IsRegionGpuModified(begin, bytes)) {
+            write_run_stats.opened += bytes / DEVICE_PAGESIZE - 1;
+            WriteMemory(begin, bytes);
+            return false;
+        }
     }
     WriteMemory(device_addr, size);
     return false;
@@ -3942,6 +3960,43 @@ void BufferCache<P>::TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
 }
 
 template <class P>
+std::pair<DAddr, u64> BufferCache<P>::UploadRun(Buffer& buffer, DAddr device_addr, u64 size) {
+    const auto [run_addr, run_size] = memory_tracker.UploadRun(device_addr, size);
+    if (run_size <= size) {
+        return {device_addr, size};
+    }
+    const DAddr buffer_begin = buffer.CpuAddr();
+    DAddr begin = (std::max)(static_cast<DAddr>(run_addr), buffer_begin);
+    DAddr end = (std::min)(static_cast<DAddr>(run_addr + run_size),
+                           static_cast<DAddr>(buffer_begin + buffer.SizeBytes()));
+    // Bytes this frame's draws read already would keep the whole upload behind them.
+    const auto can_take = [&](DAddr first, DAddr last) {
+        const std::array<BufferCopy, 1> copy{BufferCopy{
+            .src_offset = 0,
+            .dst_offset = first - buffer_begin,
+            .size = last - first,
+        }};
+        return !IsRegionGpuModified(first, last - first) && runtime.CanReorderUpload(buffer, copy);
+    };
+    const DAddr first_page = Common::AlignDown(device_addr, DEVICE_PAGESIZE);
+    const DAddr last_page = Common::AlignUp(device_addr + size, DEVICE_PAGESIZE);
+    if (begin >= first_page || !can_take(begin, first_page)) {
+        begin = device_addr;
+    }
+    if (end <= last_page || !can_take(last_page, end)) {
+        end = device_addr + size;
+    }
+    if (begin != device_addr || end != device_addr + size) {
+        ++write_run_stats.uploads;
+        write_run_stats.uploaded += (Common::AlignUp(end, DEVICE_PAGESIZE) -
+                                     Common::AlignDown(begin, DEVICE_PAGESIZE) -
+                                     (last_page - first_page)) /
+                                    DEVICE_PAGESIZE;
+    }
+    return {begin, end - begin};
+}
+
+template <class P>
 bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size) {
 #ifdef __ANDROID__
     const bool use_optimized_vertex_buffers = Settings::values.use_optimized_vertex_buffers.GetValue();
@@ -4044,7 +4099,12 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
             total_size_bytes += range_size;
             largest_copy = (std::max)(largest_copy, range_size);
         };
-        memory_tracker.ForEachUploadRange(device_addr, size, [&](u64 device_addr_out, u64 range_size) {
+        DAddr upload_begin = device_addr;
+        u64 upload_size = size;
+        if (Nx2WriteRunsMode() == 1) {
+            std::tie(upload_begin, upload_size) = UploadRun(buffer, device_addr, size);
+        }
+        memory_tracker.ForEachUploadRange(upload_begin, upload_size, [&](u64 device_addr_out, u64 range_size) {
             DAddr upload_start = device_addr_out;
             gpu_modified_ranges.ForEachInRange(device_addr_out, range_size, [&](DAddr gpu_start, DAddr gpu_end) {
                 add_upload(upload_start, gpu_start);

@@ -4,6 +4,7 @@ on:
     paths:
       - 'src/video_core/buffer_cache/storage_descriptor.h'
       - 'src/video_core/buffer_cache/usage_tracker.h'
+      - 'src/video_core/buffer_cache/write_runs.h'
       - 'src/video_core/buffer_cache/tracked_write_stamps.h'
       - 'src/video_core/delayed_destruction_ring.h'
       - 'src/video_core/nx2_draw_options.h'

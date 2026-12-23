@@ -106,6 +106,8 @@ and `=0` brings back the 2.0.0 code path.
   them (`EDEN_NX2_COMPUTE_TO_C=0`: as before).
 - Conditional rendering that reads memory no longer waits for everything the recording thread has
   queued (`EDEN_NX2_COND_AHEAD=0`: as before).
+- Buffer pages the game rewrites together each frame are opened by its first write to one of them, and
+  uploaded together, instead of page by page (`EDEN_NX2_WRITE_RUNS=0`: as before).
 - `EDEN_NX2_TRANSCODE_REUSE=1` (off by default): ASTC textures recompressed on the GPU share a few
   larger temporary images instead of needing one of their exact size, which each new size had to
   make on the GPU thread while a course streamed in.
