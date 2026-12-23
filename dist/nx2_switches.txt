@@ -222,6 +222,11 @@
 # STAGE_A_READ=2 with it checks every read against the old way and logs those that differ.
 # "nx2 cond ahead" in the log counts the reads and why the others waited.
 #EDEN_NX2_COND_AHEAD=1
+# WRITE_RUNS=1 (off by default): the game's first write to a protected buffer page opens the pages it
+# rewrote together with that one last time, and an upload takes the rest of such a run along. Each
+# saves a fault or a page protection change, which stop every core for a moment. =2 only opens them.
+# "nx2 write runs" in the log counts them every 600 frames, the slow frame lines the changes left.
+#EDEN_NX2_WRITE_RUNS=1
 # GEOMETRY_MIRROR=0: with cut c, B does not mirror vertex and index binds to C (default on).
 #EDEN_NX2_GEOMETRY_MIRROR=0
 # BACK_CPU: the split back, and with the back stages the front, each on a physical core of

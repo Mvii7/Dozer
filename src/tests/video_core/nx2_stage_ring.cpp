@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -22,6 +23,7 @@
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/usage_tracker.h"
+#include "video_core/buffer_cache/write_runs.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/delayed_destruction_ring.h"
 #include "video_core/gpu_command_completion.h"
@@ -3508,6 +3510,53 @@ TEST_CASE("UsageWindows separates this frame's uses from earlier ones", "[video_
     usage.NextFrame(7);
     REQUIRE(!usage.IsUsedBefore(0x3000, 0x40));
     REQUIRE(usage.BeforeTick() == 0);
+}
+
+TEST_CASE("WriteRuns opens and uploads the pages a game rewrites together", "[video_core][nx2]") {
+    using Pages = std::pair<size_t, size_t>;
+    VideoCommon::WriteRuns<256> runs;
+    std::array<bool, 256> open{};
+    const auto can_open = [&](size_t page) { return !open[page]; };
+    const auto is_written = [&](size_t page) { return open[page]; };
+    const auto write = [&](size_t page, u64 frame) {
+        const Pages pages = runs.Open(page, frame, can_open);
+        std::fill(open.begin() + pages.first, open.begin() + pages.second, true);
+        return pages;
+    };
+
+    // Pages 10-13 written in one frame and 14-15 in the next: two runs.
+    for (size_t page = 10; page < 16; ++page) {
+        REQUIRE(write(page, page < 14 ? 1 : 2) == Pages{page, page + 1});
+    }
+    REQUIRE(runs.Upload(11, 12, is_written) == Pages{10, 14});
+    REQUIRE(runs.Upload(13, 15, is_written) == Pages{10, 16});
+    open[12] = false;
+    REQUIRE(runs.Upload(10, 11, is_written) == Pages{10, 12});
+    REQUIRE(runs.Upload(12, 13, is_written) == Pages{12, 13});
+
+    open.fill(false);
+    REQUIRE(write(11, 4) == Pages{10, 14});
+    REQUIRE(write(14, 4) == Pages{14, 16});
+    // Uploaded and written again in the same frame: only that page.
+    open.fill(false);
+    REQUIRE(write(12, 4) == Pages{12, 13});
+
+    // Only pages 40 and 41 are still written: 42 drops out of the run.
+    for (size_t page = 40; page < 43; ++page) {
+        write(page, 10);
+    }
+    size_t opened_unwritten = 0;
+    for (u64 frame = 11; frame < 100; ++frame) {
+        open.fill(false);
+        for (size_t page = 40; page < 42; ++page) {
+            if (!open[page]) {
+                write(page, frame);
+            }
+        }
+        opened_unwritten += open[42] ? 1 : 0;
+    }
+    REQUIRE(opened_unwritten != 0);
+    REQUIRE(opened_unwritten < 24);
 }
 
 TEST_CASE("UsageWindows answers as trackers made anew for each frame", "[video_core][nx2]") {
