@@ -13,6 +13,9 @@ and `=0` brings back the 2.0.0 code path.
   kernel, and the GPU thread waited for the kernel itself when it gave a region memory. Blocks are now
   prepared ahead on the service's helper thread, and the service doesn't hold the lock across kernel calls.
 
+- Windows builds, releases included, are made with Clang and link-time optimization (ThinLTO) instead
+  of MSVC.
+
 ## Dozer 0.3.1 (`v0.3.1`)
 
 - **Fixed a regression from 0.3.0's restart-free game switching** (`#285`): the Dynamic FPS flags were
