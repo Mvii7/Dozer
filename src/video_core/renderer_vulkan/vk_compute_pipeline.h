@@ -152,6 +152,9 @@ public:
     /// When a dispatch was first skipped for want of the build (GPU thread only).
     std::optional<std::chrono::steady_clock::time_point> first_skip;
 
+    /// Skip every dispatch while still compiling, whatever its outputs hold (GPU thread only).
+    bool skip_unbuilt{};
+
     [[nodiscard]] bool UsesDescriptorBuffer() const noexcept {
         return uses_descriptor_buffer;
     }

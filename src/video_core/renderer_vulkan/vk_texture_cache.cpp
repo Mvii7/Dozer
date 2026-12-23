@@ -300,7 +300,7 @@ constexpr std::array<VkFormat, 2> OpaqueAstcViewFormats{VK_FORMAT_BC1_RGBA_UNORM
     // own mips are used, so nothing is resampled. EDEN_NS2_FULL_TEXTURES=1 keeps them whole.
     constexpr u32 MaxNativeSize = 2048;
     static const bool full_textures = std::getenv("EDEN_NS2_FULL_TEXTURES") != nullptr;
-    if (info.native_tiling && !full_textures) {
+    if ((info.native_tiling || info.maxwell_gobs) && !full_textures) {
         while (level_offset + 1 < levels &&
                (std::max)(info.size.width >> level_offset, info.size.height >> level_offset) >
                    MaxNativeSize) {

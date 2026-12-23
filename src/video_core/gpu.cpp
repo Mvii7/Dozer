@@ -241,9 +241,12 @@ struct GPU::Impl {
         for (u32 stalls = 0; !sync_request_cv.wait_for(lck, std::chrono::seconds{5}, done);) {
             if (++stalls <= 4) {
                 LOG_WARNING(HW_GPU, "sync operation {} not run after {} s (current {}, requested {}, "
-                            "still queued {})",
+                            "still queued {}{})",
                             fence, stalls * 5, CurrentSyncRequestFence(), last_sync_fence,
-                            sync_requests.size());
+                            sync_requests.size(),
+                            Tegra::g_nx2_sparse_backing_busy.load(std::memory_order_relaxed)
+                                ? ", a sparse block is being backed"
+                                : "");
             }
         }
     }
@@ -584,7 +587,8 @@ struct GPU::Impl {
         gpu_thread.FlushAndInvalidateRegion(addr, size, is_async);
     }
 
-    void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers, std::vector<Service::Nvidia::NvFence>&& fences) {
+    void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers, std::vector<Service::Nvidia::NvFence>&& fences,
+                          std::function<void()> on_composited) {
         const size_t num_fences{fences.size()};
         size_t current_request_counter{};
         if (num_fences != 0) {
@@ -600,14 +604,17 @@ struct GPU::Impl {
         }
         pending_composite_fence = RequestSyncOperation(
             [this, current_request_counter, num_fences, composite_layers = std::move(layers),
-             composite_fences = std::move(fences)] {
+             composite_fences = std::move(fences), done = std::move(on_composited)] {
                 VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkComposites, 1);
                 if (num_fences == 0) {
                     renderer->Composite(composite_layers);
+                    if (done) {
+                        done();
+                    }
                     return;
                 }
                 auto& syncpoint_manager = system.Host1x().GetSyncpointManager();
-                const auto executer = [this, current_request_counter, composite_layers]() {
+                const auto executer = [this, current_request_counter, composite_layers, done]() {
                     {
                         std::unique_lock<std::mutex> lk(request_swap_mutex);
                         if (--request_swap_counters[current_request_counter] != 0) {
@@ -616,6 +623,9 @@ struct GPU::Impl {
                         free_swap_counters.push_back(current_request_counter);
                     }
                     renderer->Composite(composite_layers);
+                    if (done) {
+                        done();
+                    }
                 };
                 for (size_t i = 0; i < num_fences; i++) {
                     syncpoint_manager.RegisterGuestAction(composite_fences[i].id,
@@ -813,8 +823,9 @@ const VideoCore::ShaderNotify& GPU::ShaderNotify() const {
 }
 
 void GPU::RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers,
-                           std::vector<Service::Nvidia::NvFence>&& fences) {
-    impl->RequestComposite(std::move(layers), std::move(fences));
+                           std::vector<Service::Nvidia::NvFence>&& fences,
+                           std::function<void()> on_composited) {
+    impl->RequestComposite(std::move(layers), std::move(fences), std::move(on_composited));
 }
 
 void GPU::WaitForComposite() {
