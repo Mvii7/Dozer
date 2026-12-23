@@ -52,6 +52,7 @@
 #include "video_core/nx2_async_readback.h"
 #include "video_core/rasterizer_download_area.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_qmd_check.h"
 #include "video_core/nx2_read_budget.h"
 #include "video_core/nx2_busy_clock.h"
 #include "video_core/nx2_mode_gov.h"
@@ -85,9 +86,10 @@ struct GPU::Impl {
     {
         VideoCore::g_pending_cpu_writes_context = this;
         VideoCore::g_pending_cpu_writes = &PendingCpuWrites;
-        LOG_INFO(HW_GPU, "Test fixes on (EDEN_NX2_*): {}; MEMBAR {}; PAGE_TRAIL {}",
+        LOG_INFO(HW_GPU, "Test fixes on (EDEN_NX2_*): {}; MEMBAR {}; PAGE_TRAIL {}; QMD_CHECK {}",
                  Common::Nx2TestFixes::Enabled(), Nx2MembarEnabled() ? "on" : "off",
-                 Common::Nx2PageTrail::Enabled() ? "on" : "off");
+                 Common::Nx2PageTrail::Enabled() ? "on" : "off",
+                 Nx2QmdCheck::Enabled() ? "on" : "off");
     }
 
     ~Impl() {

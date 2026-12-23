@@ -28,6 +28,7 @@
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_mode_diag.h"
+#include "video_core/nx2_qmd_check.h"
 #include "video_core/nx2_sync_diag.h"
 #include "video_core/engines/fermi_2d.h"
 #include "video_core/engines/kepler_compute.h"
@@ -392,6 +393,7 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
         const auto error = native_qmd.Signal(qmd_address, argument,
             [&](u64 address, NativeQmdScheduler::Descriptor& descriptor) {
                 if (!memory_manager.IsFullyMappedRange(address, sizeof(descriptor))) return false;
+                const bool from_memory = !inline_root;
                 if (inline_root) {
                     inline_root = false;
                     std::copy_n(native_registers.begin() + 0xc8, descriptor.size(), descriptor.begin());
@@ -414,6 +416,10 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                                                            sizeof(descriptor));
                         }
                     }
+                }
+                if (Nx2QmdCheck::Enabled()) [[unlikely]] {
+                    Nx2QmdCheck::JobChecker::Get().NoteRead(memory_manager, address, descriptor,
+                                                            from_memory);
                 }
                 if (static u32 logged{}; (descriptor[53] & (1U << 23)) && logged < 8) {
                     ++logged;
@@ -516,6 +522,15 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                     dispatch_ticket = 0;
                 }
                 SCOPE_EXIT { dispatch_ticket = ticket; };
+                const bool check = Nx2QmdCheck::Enabled();
+                if (check) [[unlikely]] {
+                    Nx2QmdCheck::JobChecker::Get().BeginRun(memory_manager, descriptor);
+                }
+                SCOPE_EXIT {
+                    if (check) [[unlikely]] {
+                        Nx2QmdCheck::JobChecker::Get().EndRun();
+                    }
+                };
                 if (dispatch_ticket && VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
                     auto& stats = VideoCommon::Nx2Profile::t_data;
                     const auto classified = [&] {
