@@ -32,7 +32,6 @@
 #include "common/lru_cache.h"
 #include "common/range_sets.h"
 #include "common/scope_exit.h"
-#include "common/nx2_slow_frame.h"
 #include "common/nx2_switch.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
@@ -682,25 +681,11 @@ public:
         }
     }
 
-    /// EDEN_NX2_EXACT_READS=1: whether a read of [addr, addr + size) that found GPU writes in its
-    /// pages needs none of them: guest memory has these bytes already. The pages' traps are set
-    /// again, so reads of their other bytes still come here.
-    [[nodiscard]] bool ReadsOnlyLandedBytes(DAddr page_start, DAddr page_end, DAddr addr,
-                                            u64 size) {
-        static const bool enabled = Common::Nx2SwitchMode("EDEN_NX2_EXACT_READS", 0) != 0;
-        if (!enabled || !SoftwareReadTrapsActive() || IsRegionGpuModified(addr, size)) {
-            return false;
-        }
-        Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::ExactReads, 1);
-        ArmReadTraps(page_start, page_end - page_start, "ReadsOnlyLandedBytes");
-        return true;
-    }
-
     /// A read trap found GPU writes here not in guest memory yet. When all of them are in copies
     /// back already committed at a fence, waits for the fence thread to land them instead of a
     /// sync flush (EDEN_NX2_COPYBACK_WAIT=0: never). Returns whether none is left; `timed_out`:
     /// whether it gave up after `timeout` with copies still on their way. [read_addr, read_addr +
-    /// read_size): what the read wants of these pages (logged).
+    /// read_size): the read itself (logged).
     bool WaitForCopyBack(std::unique_lock<Common::SpinRecursiveMutex>& lock, DAddr addr,
                          u64 size, DAddr read_addr, u64 read_size,
                          std::chrono::microseconds timeout = std::chrono::milliseconds{8},

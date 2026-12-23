@@ -406,33 +406,25 @@ TEST_CASE("GPU wait sources partition scheduler time and reset each frame", "[vi
     CHECK(next.gpu_wait_ns[static_cast<size_t>(GpuWaitSource::Fence)] == 0);
 }
 
-TEST_CASE("Late pages keep the last writes to a page and to its bytes", "[video_core]") {
+TEST_CASE("Late pages follow the writes to the pages reads wait for", "[video_core]") {
     VideoCommon::LatePages pages;
     CHECK(pages.Empty());
     CHECK(pages.NoteRead(0x5000, 10).writes == 0);
 
-    pages.NoteWrite({.begin = 0x4000, .end = 0x5000, .time_ns = 1}, 11); // the page before
-    pages.NoteWrite({.begin = 0x6000, .end = 0x7000, .time_ns = 2}, 11); // the page after
+    pages.NoteWrite(0x4000, 0x5000, 11, 1, false); // the page before
+    pages.NoteWrite(0x6000, 0x7000, 11, 2, false); // the page after
     CHECK(pages.NoteRead(0x5000, 11).writes == 0);
 
-    pages.NoteWrite({.begin = 0x4000, .end = 0x5010, .time_ns = 3, .dispatch = true}, 11);
-    pages.NoteWrite({.begin = 0x5100, .end = 0x5200, .time_ns = 4}, 11);
+    pages.NoteWrite(0x5100, 0x5200, 11, 3, false);
+    pages.NoteWrite(0x4000, 0x5010, 11, 4, true);
     const auto page = pages.NoteRead(0x5000, 11);
     CHECK(page.writes == 2);
-    CHECK(page.LastWrite(0x5000, 0x6000).time_ns == 4);
-    CHECK(page.LastWrite(0x5008, 0x500c).time_ns == 3);
-    CHECK(page.LastWrite(0x5008, 0x500c).dispatch);
-    CHECK(page.LastWrite(0x5010, 0x5100).time_ns == 0);
+    CHECK(page.last_write_ns == 4);
+    CHECK(page.dispatch);
 
-    // A new frame counts anew and keeps the writes before it, up to eight.
-    pages.NoteWrite({.begin = 0x5100, .end = 0x5200, .time_ns = 5}, 12);
+    // A new frame counts anew.
+    pages.NoteWrite(0x5100, 0x5200, 12, 5, false);
     CHECK(pages.NoteRead(0x5000, 12).writes == 1);
-    CHECK(pages.NoteRead(0x5000, 12).LastWrite(0x5008, 0x500c).time_ns == 3);
-    for (s64 i = 6; i < 12; ++i) {
-        pages.NoteWrite({.begin = 0x5100, .end = 0x5200, .time_ns = i}, 12);
-    }
-    CHECK(pages.NoteRead(0x5000, 12).LastWrite(0x5008, 0x500c).time_ns == 0);
-    CHECK(pages.NoteRead(0x5000, 12).LastWrite(0x5000, 0x6000).time_ns == 11);
 
     // Full: the page read longest ago makes room.
     for (u64 i = 0; i < VideoCommon::LatePages::MaxPages; ++i) {
@@ -446,17 +438,15 @@ TEST_CASE("The slow frame line describes a read's wait for a copy back", "[video
     using Common::Nx2BackGap::Describe;
     CHECK(Describe(CopyBackRead{}) == "none");
     CopyBackRead read{.address = 0x5008, .size = 4, .start = 10'000'000, .length = 1};
-    CHECK(Describe(read) ==
-          "0x5008+0x4 (only other bytes of the page pending), writes not followed yet");
-    read.pending = true;
+    CHECK(Describe(read) == "0x5008+0x4, writes not followed yet");
     read.writes = 2;
-    read.page_write = 9'500'000;
+    read.last_write = 9'500'000;
     read.dispatch = true;
-    CHECK(Describe(read) == "0x5008+0x4 (pending), page written 2 times, last at -0.50 by a "
-                            "dispatch, these bytes not lately");
-    read.bytes_write = 5'000'000;
-    CHECK(Describe(read) == "0x5008+0x4 (pending), page written 2 times, last at -0.50 by a "
-                            "dispatch, these bytes at -5.00");
+    CHECK(Describe(read) == "0x5008+0x4, page written 2 times, last at -0.50 by a dispatch");
+    read.submission = {.time = 10'250'000, .took = 100'000, .previous = 9'000'000, .behind = 1};
+    CHECK(Describe(read) == "0x5008+0x4, page written 2 times, last at -0.50 by a dispatch; last "
+                            "submit +0.25 (took 0.10, 1 unfinished before it, the previous one "
+                            "-1.00)");
 }
 
 TEST_CASE("Storage binding shares its descriptor read with light draw tracking", "[video_core]") {

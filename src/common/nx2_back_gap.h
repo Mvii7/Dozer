@@ -42,17 +42,24 @@ struct Gap {
     Times events{}; ///< The last of each event before that list
 };
 
+/// Work given to the host GPU.
+struct Submission {
+    s64 time{}; ///< When the call began
+    s64 took{};
+    s64 previous{}; ///< The time of the one before
+    u64 behind{};   ///< Earlier ones the host GPU had not finished
+};
+
 /// A guest CPU read that waited for the copy back of a page the GPU wrote.
 struct CopyBackRead {
     u64 address{}; ///< What it read
     u64 size{};
     s64 start{};
     s64 length{};
-    bool pending{};    ///< Whether the GPU had written those bytes, not only others of their page
-    u32 writes{};      ///< To the page, in the last frame that wrote it; 0: not followed yet
-    s64 page_write{};  ///< The last one, as the back came to it
-    s64 bytes_write{}; ///< The last one to what the read wants; 0: not among the last few
-    bool dispatch{};   ///< page_write was a dispatch's
+    u32 writes{};     ///< To the page, in the last frame that wrote it; 0: not followed yet
+    s64 last_write{}; ///< As the back came to it
+    bool dispatch{};  ///< last_write was a dispatch's
+    Submission submission{}; ///< The last one before the wait's end
 };
 
 inline std::array<std::atomic<s64>, event_names.size()> g_event_ns{};
@@ -60,6 +67,7 @@ inline std::mutex g_mutex;
 inline Gap g_open;    ///< start 0: the back is working
 inline Gap g_longest; ///< Since the last Take
 inline CopyBackRead g_longest_read; ///< Since the last TakeRead
+inline Submission g_submission;     ///< The last one
 
 inline void Note(Event event) {
     if (Nx2SlowFrame::Enabled()) {
@@ -72,7 +80,16 @@ inline void NoteRead(const CopyBackRead& read) {
     std::scoped_lock lock{g_mutex};
     if (read.length > g_longest_read.length) {
         g_longest_read = read;
+        g_longest_read.submission = g_submission;
     }
+}
+
+inline void NoteSubmission(s64 time, u64 behind) {
+    std::scoped_lock lock{g_mutex};
+    g_submission = {.time = time,
+                    .took = Nx2SlowFrame::NowNs() - time,
+                    .previous = g_submission.time,
+                    .behind = behind};
 }
 
 /// The game sent a command list.
@@ -134,18 +151,20 @@ private:
     if (read.length == 0) {
         return "none";
     }
-    std::string text =
-        fmt::format("{:#x}+{:#x} ({})", read.address, read.size,
-                    read.pending ? "pending" : "only other bytes of the page pending");
-    if (read.writes == 0) {
-        return text + ", writes not followed yet";
-    }
     const auto ms = [&](s64 ns) { return static_cast<double>(ns - read.start) / 1e6; };
-    text += fmt::format(", page written {} times, last at {:+.2f} by a {}", read.writes,
-                        ms(read.page_write), read.dispatch ? "dispatch" : "draw or copy");
-    return text + (read.bytes_write == 0
-                       ? ", these bytes not lately"
-                       : fmt::format(", these bytes at {:+.2f}", ms(read.bytes_write)));
+    std::string text = fmt::format("{:#x}+{:#x}, ", read.address, read.size);
+    text += read.writes == 0
+                ? "writes not followed yet"
+                : fmt::format("page written {} times, last at {:+.2f} by a {}", read.writes,
+                              ms(read.last_write), read.dispatch ? "dispatch" : "draw or copy");
+    const Submission& last = read.submission;
+    if (last.previous == 0) {
+        return text;
+    }
+    return text + fmt::format("; last submit {:+.2f} (took {:.2f}, {} unfinished before it, the "
+                              "previous one {:+.2f})",
+                              ms(last.time), static_cast<double>(last.took) / 1e6, last.behind,
+                              ms(last.previous));
 }
 
 /// Times in ms from the gap's start: negative before it.

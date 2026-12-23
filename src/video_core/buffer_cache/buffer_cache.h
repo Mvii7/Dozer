@@ -2030,15 +2030,12 @@ bool BufferCache<P>::WaitForCopyBack(std::unique_lock<Common::SpinRecursiveMutex
     if (slow_ns != 0) {
         const auto page = late_pages.NoteRead(
             Common::AlignDown(read_addr, Core::DEVICE_PAGESIZE), frame_tick);
-        const auto last = page.LastWrite(page.address, page.address + LatePages::PageBytes);
         late = {.address = read_addr,
                 .size = read_size,
                 .start = slow_ns,
-                .pending = IsRegionGpuModified(read_addr, read_size),
                 .writes = page.writes,
-                .page_write = last.time_ns,
-                .bytes_write = page.LastWrite(read_addr, read_addr + read_size).time_ns,
-                .dispatch = last.dispatch};
+                .last_write = page.last_write_ns,
+                .dispatch = page.dispatch};
     }
     ++copy_back_waiters;
     const bool landed = [&] {
@@ -3668,11 +3665,8 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     }
     if (size != 0 && !late_pages.Empty()) {
         // needs_sync: a dispatch's storage buffer.
-        late_pages.NoteWrite({.begin = device_addr,
-                              .end = device_addr + size,
-                              .time_ns = Common::Nx2SlowFrame::NowNs(),
-                              .dispatch = needs_sync},
-                             frame_tick);
+        late_pages.NoteWrite(device_addr, device_addr + size, frame_tick,
+                             Common::Nx2SlowFrame::NowNs(), needs_sync);
     }
     static Common::Nx2Switch::Cache<bool> written_memo_cache;
     const bool written_memo_enabled =

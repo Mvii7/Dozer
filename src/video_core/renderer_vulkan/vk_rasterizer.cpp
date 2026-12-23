@@ -3007,9 +3007,7 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                    Settings::values.use_reactive_flushing.GetValue()) {
             // EDEN_NX2_RX_READBACK: reactive flushing downloads GPU-written buffer data on the
             // read too, unless the fences' copies back bring all of it.
-            flush_buffer =
-                buffer_cache.IsRegionGpuModified(page_start, page_end - page_start) &&
-                !buffer_cache.ReadsOnlyLandedBytes(page_start, page_end, addr, size);
+            flush_buffer = buffer_cache.IsRegionGpuModified(page_start, page_end - page_start);
             if (flush_buffer) {
                 buffer_cache.WriteRunReadDownloads(AsyncReadback::Landing::Reader);
                 flush_buffer = buffer_cache.IsRegionGpuModified(page_start, page_end - page_start);
