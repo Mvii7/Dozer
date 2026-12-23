@@ -844,7 +844,8 @@ struct Memory::Impl {
     /// flush.
     [[nodiscard]] bool CachedReadMustFlush(u64 vaddr, size_t size) const {
         return !SoftwareReadTrapsEnabled() || SoftwareReadTrapArmed(vaddr, size) ||
-               SoftwareReadTrapFlushing(vaddr, size);
+               SoftwareReadTrapFlushing(vaddr, size) ||
+               (Common::Nx2TestFixes::TrapOrdered() && system.GPU().OrderedReads());
     }
 
     void DisarmSoftwareReadTraps(u64 vaddr, size_t size) {

@@ -22,6 +22,13 @@ namespace Common::Nx2TestFixes {
     return IsOn(cache, "EDEN_NX2_TRAP_FLUSH_WAIT");
 }
 
+/// Where a title's reads run behind the queued GPU work (GPU::OrderedReads), reads of cached pages
+/// without a read trap do too: a write still queued has armed none yet.
+[[nodiscard]] inline bool TrapOrdered() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_TRAP_ORDERED");
+}
+
 /// Single guest stores tell the GPU again once their bytes are in place.
 [[nodiscard]] inline bool StoreAfter() noexcept {
     static Nx2Switch::Cache<bool> cache;

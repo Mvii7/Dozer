@@ -266,11 +266,14 @@
 # MEMBAR=0: MEM_OP_D MEMBAR and WaitForIdle record no memory barrier, as before. Default: Switch 2
 # games on NVIDIA record one, so draws see what earlier GPU work wrote; =1: every game and GPU.
 #EDEN_NX2_MEMBAR=0
-# The next seven are fixes under test with Yoshi and the Mysterious Book: off by default, =1 turns
+# The next eight are fixes under test with Yoshi and the Mysterious Book: off by default, =1 turns
 # one on in any game.
 # TRAP_FLUSH_WAIT=1: a read of a page that another CPU core's read trap is still flushing waits for
 # the new data too, and the whole page is flushed.
 #EDEN_NX2_TRAP_FLUSH_WAIT=1
+# TRAP_ORDERED=1: with read traps on, ORDERED_READS also covers reads of pages without a trap (a GPU
+# write still queued has armed none yet), as with read traps off. Can cost FPS.
+#EDEN_NX2_TRAP_ORDERED=1
 # QUERY_FENCES=1: query reports that tell the game its GPU work is done are written once the host GPU
 # finished it, also at Low accuracy, and reads of them trap. Can cost FPS.
 #EDEN_NX2_QUERY_FENCES=1

@@ -910,6 +910,10 @@ u64 GPU::ReadAreaEpoch() const {
     return impl->ReadAreaEpoch();
 }
 
+bool GPU::OrderedReads() const {
+    return impl->OrderedReads();
+}
+
 VideoCore::RasterizerDownloadArea GPU::OnCPURead(PAddr addr, u64 size) {
     return impl->OnCPURead(addr, size);
 }

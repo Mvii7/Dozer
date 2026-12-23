@@ -259,6 +259,9 @@ public:
     /// area.
     [[nodiscard]] u64 ReadAreaEpoch() const;
 
+    /// Whether guest CPU reads of cached memory run behind the queued work (EDEN_NX2_ORDERED_READS).
+    [[nodiscard]] bool OrderedReads() const;
+
     /// EDEN_NX2_TRAP_CHECK: whether guest memory may be older than the GPU's data here, without
     /// flushing: bit 0 the buffer cache holds newer bytes of the range, bit 1 its pages hold
     /// GPU-written data (HoldsGpuWrittenData: images, queries, or buffer bytes elsewhere), bit 2
