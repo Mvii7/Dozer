@@ -13,6 +13,11 @@ and `=0` brings back the 2.0.0 code path.
   kernel, and the GPU thread waited for the kernel itself when it gave a region memory. Blocks are now
   prepared ahead on the service's helper thread, and the service doesn't hold the lock across kernel calls.
 
+- **Fixed CPU writes the GPU could miss**: a single guest write to memory the GPU uses told the GPU thread
+  before its bytes were stored. If the page was uploaded in between, the GPU kept the old bytes until the
+  next write there, which could show as misplaced or badly animated models. It is now told again afterwards,
+  as block writes already do (`EDEN_NX2_BLOCK_WRITE_AFTER=0`: as before).
+
 - All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
   MSVC and Linux GCC, macOS had no link-time optimization.
 
