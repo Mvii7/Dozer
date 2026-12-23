@@ -113,8 +113,6 @@ and `=0` brings back the 2.0.0 code path.
   Kart World race both split GPU threads slowed down with it.
 - Switch 2 movies: the next frame is converted before the game gives an image back. Mario Kart World
   could miss it by a fraction of a millisecond, and its race intro then stuttered.
-- An indirect draw record with an impossible instance count is read again, and not drawn if it stays
-  so. Donkey Kong Bananza could lose the Vulkan device on such records while loading a level.
 - The storage range cache checks a range against new unmaps when it is next used, not all of its up
   to 65,536 ranges at each unmap, and its entries are about a third of the size.
 - Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory
