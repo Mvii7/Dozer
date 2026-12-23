@@ -1,7 +1,7 @@
 name: release-binaries
 
-# Every push builds Windows. A push to main also builds Linux and macOS, and so does a manual run
-# with "all_platforms" ticked (to try them on another branch before merging).
+# Every push builds Windows, with clang-cl and ThinLTO. A push to main also builds Linux and macOS,
+# and so does a manual run with "all_platforms" ticked (to try them on another branch before merging).
 # macOS is experimental: the project's docs call it largely untested, so a macOS failure does not
 # fail the run.
 #
@@ -53,8 +53,29 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v4
 
+      # clang-cl uses the MSVC headers, libraries and SDK; the compiler, linker and archiver are
+      # the LLVM installed below.
       - name: Set up MSVC
         uses: ilammy/msvc-dev-cmd@v1
+
+      - name: Install LLVM
+        shell: pwsh
+        env:
+          LLVM_VERSION: '22.1.8'
+          LLVM_SHA256: '16e5709785fef73c854646241c4a92c5cd574318d1b33c63330dd7721903e55c'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = "$env:RUNNER_TEMP/llvm.exe"
+          curl.exe -fsSL --retry 3 -o $installer "https://github.com/llvm/llvm-project/releases/download/llvmorg-$env:LLVM_VERSION/LLVM-$env:LLVM_VERSION-win64.exe"
+          if ((Get-FileHash -Algorithm SHA256 $installer).Hash -ne $env:LLVM_SHA256) {
+            throw 'LLVM installer checksum mismatch'
+          }
+          Start-Process -Wait -FilePath $installer -ArgumentList '/S', "/D=$env:RUNNER_TEMP\llvm"
+          Remove-Item $installer
+          $root = "$env:RUNNER_TEMP/llvm".Replace('\', '/')
+          & "$root/bin/clang-cl.exe" --version
+          & "$root/bin/lld-link.exe" --version
+          "LLVM_ROOT=$root" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
 
       - name: Install Qt on Windows
         uses: jurplel/install-qt-action@v4
@@ -87,31 +108,43 @@ jobs:
       - name: Set up sccache
         uses: mozilla-actions/sccache-action@v0.0.9
 
+      # Only src/ is built as bitcode (DOZER_SRC_COMPILE_OPTIONS). MSYS_NO_PATHCONV keeps Git Bash
+      # from rewriting the /OPT flags as paths.
       - name: Configure Windows
         shell: bash
         env:
           SCCACHE_GHA_ENABLED: 'true'
-        run: >-
-          cmake -S . -B build/release -G Ninja
-          -DCMAKE_BUILD_TYPE=Release
-          -DCMAKE_C_COMPILER_LAUNCHER=sccache
-          -DCMAKE_CXX_COMPILER_LAUNCHER=sccache
-          -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded
-          -DBUILD_TESTING=OFF
-          -DYUZU_TESTS=OFF
-          -DYUZU_CMD=ON
-          -DYUZU_ROOM=OFF
-          -DYUZU_ROOM_STANDALONE=OFF
-          -DYUZU_USE_BUNDLED_QT=OFF
-          -DYUZU_USE_BUNDLED_SDL3=ON
-          -DENABLE_UPDATE_CHECKER=ON
-          -DUSE_DISCORD_PRESENCE=OFF
+          MSYS_NO_PATHCONV: '1'
+        run: |
+          llvm="$LLVM_ROOT/bin"
+          cmake -S . -B build/release -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            "-DCMAKE_C_COMPILER=$llvm/clang-cl.exe" \
+            "-DCMAKE_CXX_COMPILER=$llvm/clang-cl.exe" \
+            "-DCMAKE_LINKER=$llvm/lld-link.exe" \
+            "-DCMAKE_AR=$llvm/llvm-lib.exe" \
+            -DCMAKE_C_COMPILER_LAUNCHER=sccache \
+            -DCMAKE_CXX_COMPILER_LAUNCHER=sccache \
+            "-DCMAKE_C_FLAGS=-DWIN32 -D_WINDOWS -DNOMINMAX -w" \
+            "-DCMAKE_CXX_FLAGS=-EHsc -DWIN32 -D_WINDOWS -DNOMINMAX -w" \
+            "-DCMAKE_EXE_LINKER_FLAGS=/DEBUG /OPT:REF /OPT:ICF" \
+            "-DDOZER_SRC_COMPILE_OPTIONS=-flto=thin -GS- -gline-tables-only" \
+            -DBUILD_TESTING=OFF \
+            -DYUZU_TESTS=OFF \
+            -DYUZU_CMD=ON \
+            -DYUZU_ROOM=OFF \
+            -DYUZU_ROOM_STANDALONE=OFF \
+            -DYUZU_USE_BUNDLED_QT=OFF \
+            -DYUZU_USE_BUNDLED_SDL3=ON \
+            -DENABLE_UPDATE_CHECKER=ON \
+            -DUSE_DISCORD_PRESENCE=OFF
 
+      # -k 0: one run lists every file clang refuses.
       - name: Build
         shell: bash
         env:
           SCCACHE_GHA_ENABLED: 'true'
-        run: cmake --build build/release --target yuzu yuzu-cmd --parallel
+        run: cmake --build build/release --target yuzu yuzu-cmd --parallel -- -k 0
 
       - name: sccache statistics
         if: always()
@@ -126,6 +159,12 @@ jobs:
               throw "build/release/bin/$exe was not produced"
             }
           }
+          # The line tables (EDEN_NX2_SAMPLE_LOG, crash addresses) are uploaded on their own, and
+          # attached to a release as a separate zip.
+          New-Item -ItemType Directory -Force build/symbols | Out-Null
+          foreach ($pdb in 'dozer.pdb', 'dozer-cli.pdb') {
+            Get-ChildItem build/release -Recurse -Filter $pdb | Move-Item -Destination build/symbols
+          }
           windeployqt --release --no-translations build/release/bin/dozer.exe
           # upload-artifact drops empty folders, so the portable user folder carries a visible placeholder (upload-artifact also skips hidden files).
           New-Item -ItemType Directory -Force build/release/bin/user | Out-Null
@@ -138,6 +177,15 @@ jobs:
         with:
           name: dozer-windows-x86_64-${{ github.sha }}
           path: build/release/bin/
+          if-no-files-found: error
+          retention-days: 7
+
+      # Not named dozer-windows-x86_64-*: the publish job packs everything that matches that.
+      - name: Upload Windows symbols
+        uses: actions/upload-artifact@v4
+        with:
+          name: dozer-symbols-windows-x86_64-${{ github.sha }}
+          path: build/symbols/
           if-no-files-found: error
           retention-days: 7
 
@@ -454,6 +502,12 @@ jobs:
           else
             echo "no macOS artifact in that run: releasing without it"
           fi
+          # Kept with the release: the artifact is gone after 7 days.
+          if ls dl/dozer-symbols-windows-x86_64-*/*.pdb >/dev/null 2>&1; then
+            zip -qj "release/$win-symbols.zip" dl/dozer-symbols-windows-x86_64-*/*.pdb
+          else
+            echo "no Windows symbols in that run: releasing without them"
+          fi
           (cd release && sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt)
 
       - name: Create the draft release
@@ -468,6 +522,7 @@ jobs:
             echo "Support is limited, and more games may be added later."
             echo "Not affiliated with Nintendo or the Eglantine project. See README.md in the zip."
             echo "The macOS build is experimental and has never been run."
+            echo "The symbols zip is only for reading crash addresses; it is not needed to play."
           } > notes.md
           flags=(--draft --target "$SHA" --title "Dozer $VERSION" --notes-file notes.md)
           if [ "$PRERELEASE" = "true" ]; then flags+=(--prerelease); fi

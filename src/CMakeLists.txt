@@ -154,6 +154,9 @@ else()
             $<$<COMPILE_LANGUAGE:C,CXX>:-pipe>
             # Disable RTTI (C++ only)
             $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+    else()
+        # clang-cl ignores a plain -fwrapv
+        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/clang:-fwrapv>)
     endif()
 
     if (ENABLE_WERROR)
