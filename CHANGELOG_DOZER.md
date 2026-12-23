@@ -26,6 +26,8 @@ and `=0` brings back the 2.0.0 code path.
   MSVC and Linux GCC, macOS had no link-time optimization.
 - Windows builds, releases included, are made with Clang and link-time optimization (ThinLTO) instead
   of MSVC.
+- All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
+  MSVC and Linux GCC, macOS had no link-time optimization.
 
 ## Dozer 0.3.1 (`v0.3.1`)
 

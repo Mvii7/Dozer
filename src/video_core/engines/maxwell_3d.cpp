@@ -2919,6 +2919,10 @@ void Maxwell3D::FinishFrontMacro(Core::System& system) {
 static_assert(VideoCommon::Nx2RegReplica::NumRegs == Maxwell3D::Regs::NUM_REGS);
 static_assert(VideoCommon::Nx2RegReplica::CbDataMethod == MAXWELL3D_REG_INDEX(const_buffer.buffer));
 static_assert(VideoCommon::Nx2RegReplica::CbDataCount == Maxwell3D::Regs::NumCBData);
+static_assert(VideoCommon::Nx2RegReplica::CbMethod == MAXWELL3D_REG_INDEX(const_buffer));
+static_assert(VideoCommon::Nx2RegReplica::CbMethod + VideoCommon::Nx2RegReplica::CbMethodCount ==
+              MAXWELL3D_REG_INDEX(bind_groups) +
+                  sizeof(Maxwell3D::Regs::bind_groups) / (sizeof(u32)));
 static_assert(std::is_same_v<VideoCommon::Nx2RegReplica::DirtyFlags, Maxwell3D::DirtyState::Flags>);
 static_assert(std::is_same_v<VideoCommon::Nx2RegReplica::DirtyTables, Maxwell3D::DirtyState::Tables>);
 
