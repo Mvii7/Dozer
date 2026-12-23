@@ -16,7 +16,9 @@
 #include "common/common_types.h"
 #include "common/container/unordered_map.h"
 #include "common/nx2_switch.h"
+#include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/memory_manager.h"
+#include "video_core/nx2_profile.h"
 
 namespace VideoCommon {
 
@@ -26,7 +28,8 @@ struct VirtualSegment {
     u32 size;
 };
 
-using VirtualSegments = boost::container::small_vector<VirtualSegment, 8>;
+/// Nearly every range has one segment, and the cache keeps up to 65,536 of these.
+using VirtualSegments = boost::container::small_vector<VirtualSegment, 1>;
 
 /// EDEN_NX2_SSBO_MEMO=0: storage buffer bindings and their virtual ranges are resolved again for
 /// every draw, as before.
@@ -47,13 +50,13 @@ public:
             ApplyDeferred();
         }
         if (entries.size() > MAX_ENTRIES) {
-            entries.clear();
-            ++changes;
+            Clear();
         }
         const size_t as_id = memory.GetID();
         const u64 key = MakeKey(as_id, gpu_addr);
         const auto it = entries.find(key);
-        if (it != entries.end() && it->second.as_id == as_id && it->second.gpu_addr == gpu_addr) {
+        if (it != entries.end() && it->second.as_id == as_id && it->second.gpu_addr == gpu_addr &&
+            StillMapped(it->second)) {
             const Entry& cached = it->second;
             // Titles bind one address with several sizes. Keep the page table walk of the
             // longest: its prefixes are contiguous too (one segment may then cover more than asked).
@@ -65,6 +68,7 @@ public:
         entry.as_id = as_id;
         entry.gpu_addr = gpu_addr;
         entry.size = size;
+        entry.unmaps_seen = static_cast<u32>(applied.size());
         const auto ranges = memory.GetSubmappedRange(gpu_addr, size);
         GPUVAddr expected = gpu_addr;
         bool contiguous = true;
@@ -104,7 +108,7 @@ public:
     /// while no entry was added, replaced or dropped, the map is untouched, so Query's lookup
     /// would find the same entry at the same place and return the same segments.
     const VirtualSegments* QueryMultiRange(Tegra::MemoryManager& memory, GPUVAddr gpu_addr,
-                                           u32 size) {
+                                           u32 size, bool reuse_single = false) {
         if (!Nx2SsboMemo()) {
             const VirtualSegments* const found = Query(memory, gpu_addr, size);
             return found != nullptr && found->size() >= 2 ? found : nullptr;
@@ -114,10 +118,22 @@ public:
             ApplyDeferred();
         }
         if (entries.size() > MAX_ENTRIES) {
-            entries.clear();
-            ++changes;
+            Clear();
         }
         const size_t as_id = memory.GetID();
+        // Like Lichii, retain single-range results across unrelated map insertions.
+        // Only store values here. Pointers into entries still require the changes check.
+        SingleStorageRange* single = nullptr;
+        u64 epoch{};
+        const u64 serial = unmaps;
+        if (reuse_single) {
+            epoch = memory.MappingEpoch();
+            single = &single_ranges[(gpu_addr * 0x9e3779b97f4a7c15ULL) >> 55];
+            if (single->Covers(gpu_addr, as_id, epoch, serial, size)) {
+                Nx2Profile::Add(Nx2Profile::Counter::SingleStorageHits, 1);
+                return nullptr;
+            }
+        }
         FrontEntry& front =
             front_entries[static_cast<size_t>((gpu_addr >> 8) ^ (gpu_addr >> 20)) &
                           (FRONT_SIZE - 1)];
@@ -126,6 +142,9 @@ public:
             return front.multi;
         }
         const VirtualSegments* const found = Query(memory, gpu_addr, size);
+        if (single && found && found->size() == 1) {
+            *single = {gpu_addr, as_id, epoch, serial, size};
+        }
         const VirtualSegments* const multi =
             found != nullptr && found->size() >= 2 ? found : nullptr;
         // The count after Query: the entry it returned stays where it is until the count moves.
@@ -173,6 +192,7 @@ private:
         size_t as_id{};
         GPUVAddr gpu_addr{};
         u32 size{};
+        u32 unmaps_seen{}; ///< How many of `applied` this entry is known to survive
     };
 
     struct DeferredUnmap {
@@ -185,44 +205,39 @@ private:
         return (static_cast<u64>(as_id) << 48) ^ gpu_addr;
     }
 
+    void Clear() {
+        entries.clear();
+        applied.clear();
+        ++changes;
+    }
+
+    /// Entries are checked against new unmaps when they are next looked up: walking all of them
+    /// for each unmap stalled the frame it came in.
     void ApplyDeferred() {
-        std::vector<DeferredUnmap> pending;
-        bool overflow = false;
-        {
-            std::scoped_lock lock{deferred_mutex};
-            has_deferred.store(false, std::memory_order_release);
-            pending.swap(deferred);
-            overflow = deferred_overflow;
-            deferred_overflow = false;
+        ++unmaps;
+        ++changes;
+        std::scoped_lock lock{deferred_mutex};
+        has_deferred.store(false, std::memory_order_release);
+        if (deferred_overflow || applied.size() + deferred.size() > MAX_DEFERRED) {
+            Clear();
+        } else if (!entries.empty()) {
+            applied.insert(applied.end(), deferred.begin(), deferred.end());
         }
-        if (overflow) {
-            entries.clear();
-            ++changes;
-            return;
-        }
-        if (pending.empty() || entries.empty()) {
-            return;
-        }
-        for (auto it = entries.begin(); it != entries.end();) {
-            const Entry& entry = it->second;
-            const GPUVAddr entry_end = entry.gpu_addr + entry.size;
-            bool overlaps = false;
-            for (const DeferredUnmap& unmap : pending) {
-                if (unmap.as_id != entry.as_id) {
-                    continue;
-                }
-                if (entry.gpu_addr < unmap.gpu_addr + unmap.size && unmap.gpu_addr < entry_end) {
-                    overlaps = true;
-                    break;
-                }
-            }
-            if (overlaps) {
-                it = entries.erase(it);
-                ++changes;
-            } else {
-                ++it;
+        deferred.clear();
+        deferred_overflow = false;
+    }
+
+    /// Whether no unmap since the entry was made or last checked touches it.
+    bool StillMapped(Entry& entry) const {
+        const GPUVAddr entry_end = entry.gpu_addr + entry.size;
+        for (; entry.unmaps_seen < applied.size(); ++entry.unmaps_seen) {
+            const DeferredUnmap& unmap = applied[entry.unmaps_seen];
+            if (unmap.as_id == entry.as_id && entry.gpu_addr < unmap.gpu_addr + unmap.size &&
+                unmap.gpu_addr < entry_end) {
+                return false;
             }
         }
+        return true;
     }
 
     /// A QueryMultiRange answer (EDEN_NX2_SSBO_MEMO), valid while changes holds.
@@ -236,10 +251,13 @@ private:
     static constexpr size_t FRONT_SIZE = 128;
 
     ::Common::unordered_map<u64, Entry> entries;
-    /// Bumped whenever entries gains, replaces or loses an entry (clear included). Starts above
-    /// the zero of unused front entries.
+    /// Bumped whenever entries gains, replaces or loses an entry (clear included) or an unmap may
+    /// have outdated one. Starts above the zero of unused front entries.
     u64 changes = 1;
+    u64 unmaps{};
+    std::array<SingleStorageRange, 512> single_ranges{};
     std::array<FrontEntry, FRONT_SIZE> front_entries{};
+    std::vector<DeferredUnmap> applied; ///< Unmaps since entries was last cleared
     std::vector<DeferredUnmap> deferred;
     std::mutex deferred_mutex;
     std::atomic<bool> has_deferred{false};

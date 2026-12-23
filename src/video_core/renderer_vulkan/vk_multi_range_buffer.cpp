@@ -5,6 +5,7 @@
 #include <mutex>
 #include <utility>
 
+#include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/renderer_vulkan/vk_multi_range_buffer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -74,15 +75,6 @@ u64 MultiRangeBufferCache::HashSources(std::span<const MultiRangeSource> sources
         mix(u64(source.handle));
         mix(u64(source.offset));
         mix(u64(source.size));
-    }
-    return hash;
-}
-
-u64 MultiRangeBufferCache::HashContent(std::span<const MultiRangeSource> sources) const {
-    u64 hash = 0xcbf29ce484222325ULL;
-    for (const MultiRangeSource& source : sources) {
-        hash ^= source.write_tick;
-        hash *= 0x100000001b3ULL;
     }
     return hash;
 }
@@ -217,7 +209,7 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
         DrainRetired(scheduler);
     }
     const u64 geometry = HashSources(sources);
-    const u64 content = HashContent(sources);
+    const u64 content = VideoCommon::GatherContentKey(sources);
     const auto it = entries.find(key);
     if (it != entries.end() && it->second.geometry == geometry && it->second.size == total) {
         Entry& entry = it->second;

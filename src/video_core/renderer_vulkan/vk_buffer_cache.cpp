@@ -17,6 +17,7 @@
 
 #include "common/logging.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
+#include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
@@ -209,7 +210,7 @@ public:
             return;
         }
 
-        scheduler.Finish();
+        scheduler.Finish({}, {}, GpuWaitSource::BufferFinish);
 
         num_indices = num_indices_;
         index_type = IndexTypeFromNumElements(device, num_indices);
@@ -542,8 +543,7 @@ u32 BufferCacheRuntime::GetUniformBufferAlignment() const {
 
 const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
     size_t stage, u32 index, const UniformSlice& slice, DAddr device_addr, const u8* bytes,
-    u32 size) {
-    const u64 tick = scheduler.CurrentTick();
+    u32 size, u64 tick) {
     if (!UniformStageEnabled()) {
         if (slice.tick == tick && slice.device_addr == device_addr && slice.size == size &&
             std::memcmp(slice.bytes.data(), bytes, size) == 0) {
@@ -593,12 +593,18 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
     return nullptr;
 }
 
-void BufferCacheRuntime::NoteStageUniform(size_t stage, u32 index, const UniformSlice& slice) {
+void BufferCacheRuntime::NoteStageUniform(size_t stage, u32 index, const UniformSlice& slice,
+                                          DAddr addr, u32 size, u64 sync, u64 writes,
+                                          u64 cb_writes) {
     if (stage < UNIFORM_STAGES && index < UNIFORM_STAGE_SLOTS) {
-        stage_uniforms[stage][index] = StageUniform{
-            .serial = slice.serial,
-            .slot = static_cast<u32>(&slice - uniform_slices.data()),
-        };
+        StageUniform& su = stage_uniforms[stage][index];
+        su.serial = slice.serial;
+        su.slot = static_cast<u32>(&slice - uniform_slices.data());
+        su.keep_size = size;
+        su.keep_addr = addr;
+        su.keep_sync = sync;
+        su.keep_writes = writes;
+        su.keep_cb_writes = cb_writes;
     }
 }
 
@@ -606,7 +612,7 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::KeptUniform(size_t s
                                                                          DAddr device_addr,
                                                                          u32 size,
                                                                          u64 sync_serial) const {
-    if (staged || size == 0 || stage >= UNIFORM_STAGES || index >= UNIFORM_STAGE_SLOTS) {
+    if (size == 0 || stage >= UNIFORM_STAGES || index >= UNIFORM_STAGE_SLOTS) {
         return nullptr;
     }
     const StageUniform& last = stage_uniforms[stage][index];
@@ -615,91 +621,52 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::KeptUniform(size_t s
         return nullptr;
     }
     const UniformSlice& slice = uniform_slices[last.slot];
-    if (slice.serial != last.serial || slice.tick != scheduler.CurrentTick() || slice.size < size) {
+    const u64 tick = staged ? StagedUniformTick() : scheduler.CurrentTick();
+    if (slice.serial != last.serial || slice.tick != tick || slice.size < size) {
         return nullptr;
     }
     return &slice;
 }
 
 void BufferCacheRuntime::BindKeptUniform(size_t stage, u32 index, const UniformSlice& slice,
-                                         u32 size, u64 writes) {
-    guest_descriptor_queue.AddBuffer(slice.buffer, slice.buffer_address, slice.offset, size);
-    stage_uniforms[stage][index].keep_writes = writes;
-}
-
-void BufferCacheRuntime::NoteUniformKeep(size_t stage, u32 index, DAddr device_addr, u32 size,
-                                         u64 sync_serial, u64 writes) {
-    if (staged || stage >= UNIFORM_STAGES || index >= UNIFORM_STAGE_SLOTS) {
-        return;
+                                         u32 size, u64 writes, u64 cb_writes) {
+    if (staged) {
+        stage_pool->HoldStream(slice.offset, size);
     }
-    StageUniform& last = stage_uniforms[stage][index];
-    last.keep_size = size;
-    last.keep_addr = device_addr;
-    last.keep_sync = sync_serial;
-    last.keep_writes = writes;
+    descriptor_queue->AddBuffer(slice.buffer, slice.buffer_address, slice.offset, size);
+    StageUniform& su = stage_uniforms[stage][index];
+    su.keep_writes = writes;
+    su.keep_cb_writes = cb_writes;
 }
 
 bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, DAddr device_addr,
-                                                      u32 size) {
-    if (staged) [[unlikely]] {
-        return BindMappedUniformBufferReuseStaged(stage, index, device_addr,
-                                                  uniform_reuse_scratch.data(), size, true);
+                                                      u32 size, const u8* guest, u64 sync_serial,
+                                                      u64 writes, u64 cb_writes) {
+    const u8* const bytes = guest ? guest : uniform_reuse_scratch.data();
+    if (staged) {
+        return BindMappedUniformBufferReuseStaged(stage, index, device_addr, bytes, size, !guest,
+                                                  sync_serial, writes, cb_writes);
     }
-    // A slice is reused only in the tick that streamed it: the stream buffer hands a range out
-    // again once the host GPU passed the tick its region was stamped with (at least the tick it
-    // was requested in, StagingBufferPool::GetStreamBuffer), staging buffers once IsFree(tick);
-    // draws of one tick go into the same submission. Uniform buffers start on 256-byte
-    // boundaries.
-    UniformSlice& slice =
-        uniform_slices[((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> (64 - UNIFORM_SLICE_BITS)];
-    const u8* const bytes = uniform_reuse_scratch.data();
-    if (const UniformSlice* const found =
-            FindUniformSlice(stage, index, slice, device_addr, bytes, size)) {
-        guest_descriptor_queue.AddBuffer(found->buffer, found->buffer_address, found->offset,
-                                         size);
-        NoteStageUniform(stage, index, *found);
+    const auto slot = ((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> (64 - UNIFORM_SLICE_BITS);
+    UniformSlice& slice = uniform_slices[slot];
+    const u64 tick = scheduler.CurrentTick();
+    if (const auto* found = FindUniformSlice(stage, index, slice, device_addr, bytes, size, tick)) {
+        guest_descriptor_queue.AddBuffer(found->buffer, found->buffer_address, found->offset, size);
+        // A larger slice or one from another address may have supplied this binding.
+        NoteStageUniform(stage, index, *found, device_addr, size, sync_serial, writes, cb_writes);
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformReused, 1);
         return true;
     }
-    const StagingBufferRef ref = staging_pool.Request(size, MemoryUsage::Upload);
-    guest_descriptor_queue.AddBuffer(ref.buffer, ref.device_address,
-                                     static_cast<u32>(ref.offset), size);
-    std::memcpy(ref.mapped_span.data(), bytes, size);
-    // The scratch becomes this slice's copy of the bytes; the old copy is the next scratch.
-    slice.bytes.swap(uniform_reuse_scratch);
-    slice.device_addr = device_addr;
-    slice.tick = scheduler.CurrentTick();
-    slice.buffer = ref.buffer;
-    slice.buffer_address = ref.device_address;
-    slice.offset = static_cast<u32>(ref.offset);
-    slice.size = size;
-    slice.serial = ++uniform_serial;
-    NoteStageUniform(stage, index, slice);
-    return false;
-}
 
-bool BufferCacheRuntime::BindMappedUniformBufferReuseFrom(size_t stage, u32 index,
-                                                          DAddr device_addr, const u8* guest,
-                                                          u32 size) {
-    // EDEN_NX2_UBO_DIRECT: BindMappedUniformBufferReuse with the bytes read from guest memory in
-    // place. A new slice copies them into its own record first and streams the record, never
-    // guest memory again: the guest may write between two reads, and the stream must hold
-    // exactly the bytes later binds compare against (guest -> record -> stream, as before).
-    if (staged) [[unlikely]] {
-        return BindMappedUniformBufferReuseStaged(stage, index, device_addr, guest, size, false);
+    // Stream the exact snapshot that subsequent binds compare, even if the guest writes again.
+    if (guest) {
+        if (slice.bytes.size() < size) {
+            slice.bytes.resize((std::max<size_t>)(size, 4096));
+        }
+        std::memcpy(slice.bytes.data(), guest, size);
+    } else {
+        slice.bytes.swap(uniform_reuse_scratch);
     }
-    UniformSlice& slice =
-        uniform_slices[((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> (64 - UNIFORM_SLICE_BITS)];
-    if (const UniformSlice* const found =
-            FindUniformSlice(stage, index, slice, device_addr, guest, size)) {
-        guest_descriptor_queue.AddBuffer(found->buffer, found->buffer_address, found->offset,
-                                         size);
-        NoteStageUniform(stage, index, *found);
-        return true;
-    }
-    if (slice.bytes.size() < size) {
-        slice.bytes.resize((std::max<size_t>)(size, 4096));
-    }
-    std::memcpy(slice.bytes.data(), guest, size);
     const StagingBufferRef ref = staging_pool.Request(size, MemoryUsage::Upload);
     guest_descriptor_queue.AddBuffer(ref.buffer, ref.device_address,
                                      static_cast<u32>(ref.offset), size);
@@ -711,68 +678,34 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuseFrom(size_t stage, u32 inde
     slice.offset = static_cast<u32>(ref.offset);
     slice.size = size;
     slice.serial = ++uniform_serial;
-    NoteStageUniform(stage, index, slice);
+    NoteStageUniform(stage, index, slice, device_addr, size, sync_serial, writes, cb_writes);
+    VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformStreamed, 1);
     return false;
+}
+
+u64 BufferCacheRuntime::StagedUniformTick() const noexcept {
+    constexpr u64 STAGE_EPOCH_BIT = u64{1} << 62;
+    return STAGE_EPOCH_BIT | stage_pool->StreamEpoch();
 }
 
 bool BufferCacheRuntime::BindMappedUniformBufferReuseStaged(size_t stage, u32 index,
                                                             DAddr device_addr, const u8* bytes,
-                                                            u32 size, bool from_scratch) {
-    // BindMappedUniformBufferReuse(From) while staged (cut c): B cannot tell the tick a slice
+                                                            u32 size, bool from_scratch,
+                                                            u64 sync_serial, u64 writes,
+                                                            u64 cb_writes) {
+    // BindMappedUniformBufferReuse while staged (cut c): B cannot tell the tick a slice
     // goes into. A slice of B's stream buffer keeps its bytes for the stream epoch it was
     // handed out in (the buffer hands ranges out in order and wraps once per epoch), and a
     // reuse holds its regions until the reuse is done, so "streamed in this tick" becomes
     // "streamed in this epoch". Slices from a staging buffer (the stream was busy) are not
     // reused.
-    constexpr u64 STAGE_EPOCH_BIT = u64{1} << 62;
-    const u64 epoch = STAGE_EPOCH_BIT | stage_pool->StreamEpoch();
+    const u64 epoch = StagedUniformTick();
     UniformSlice& slice =
         uniform_slices[((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> (64 - UNIFORM_SLICE_BITS)];
-    const auto plain_match = [&] {
-        return slice.tick == epoch && slice.device_addr == device_addr && slice.size == size &&
-               std::memcmp(slice.bytes.data(), bytes, size) == 0;
-    };
-    const UniformSlice* found = nullptr;
-    if (!UniformStageEnabled()) {
-        if (plain_match()) {
-            found = &slice;
-        }
-    } else {
-        bool slice_differs = false;
-        if (size != 0 && stage < UNIFORM_STAGES && index < UNIFORM_STAGE_SLOTS) {
-            const StageUniform& last = stage_uniforms[stage][index];
-            const UniformSlice& candidate = uniform_slices[last.slot];
-            if (last.serial != 0 && candidate.serial == last.serial && candidate.tick == epoch &&
-                candidate.size >= size) {
-                if (std::memcmp(candidate.bytes.data(), bytes, size) == 0) {
-                    if ((&candidate != &slice || candidate.device_addr != device_addr ||
-                         candidate.size != size) &&
-                        !plain_match()) {
-                        ++uniform_stage_reuses;
-                        VideoCommon::Nx2Profile::Add(
-                            VideoCommon::Nx2Profile::Counter::UniformStageReuses, 1);
-                    }
-                    found = &candidate;
-                } else {
-                    slice_differs = &candidate == &slice;
-                }
-            }
-        }
-        if (found == nullptr && !slice_differs && slice.tick == epoch &&
-            slice.device_addr == device_addr &&
-            slice.size >= size && std::memcmp(slice.bytes.data(), bytes, size) == 0) {
-            if (slice.size != size) {
-                ++uniform_stage_reuses;
-                VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformStageReuses,
-                                             1);
-            }
-            found = &slice;
-        }
-    }
-    if (found != nullptr) {
+    if (const auto* found = FindUniformSlice(stage, index, slice, device_addr, bytes, size, epoch)) {
         stage_pool->HoldStream(found->offset, size);
         descriptor_queue->AddBuffer(found->buffer, found->buffer_address, found->offset, size);
-        NoteStageUniform(stage, index, *found);
+        NoteStageUniform(stage, index, *found, device_addr, size, sync_serial, writes, cb_writes);
         return true;
     }
     const StagingBufferRef ref = stage_pool->Request(size, MemoryUsage::Upload);
@@ -796,7 +729,7 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuseStaged(size_t stage, u32 in
     slice.offset = static_cast<u32>(ref.offset);
     slice.size = size;
     slice.serial = ++uniform_serial;
-    NoteStageUniform(stage, index, slice);
+    NoteStageUniform(stage, index, slice, device_addr, size, sync_serial, writes, cb_writes);
     return false;
 }
 
@@ -805,10 +738,17 @@ u32 BufferCacheRuntime::GetStorageBufferAlignment() const {
 }
 
 void BufferCacheRuntime::TickFrame(Common::SlotVector<Buffer>& slot_buffers) noexcept {
-    multi_range_buffers.TickFrame(scheduler);
+    const bool upload_ahead = !staged && UploadAheadEnabled();
     for (auto it = slot_buffers.begin(); it != slot_buffers.end(); it++) {
         if (IsFree(it->LastUsageTick())) {
             it->ResetUsageTracking();
+            continue;
+        }
+        if (const u64 dropped = it->Usage().DroppedTick(); dropped != 0 && IsFree(dropped)) {
+            it->DroppedUsagePassed();
+        }
+        if (upload_ahead) {
+            it->NextUsageFrame(scheduler.CurrentTick());
         }
     }
     if (stage_pool != nullptr) [[unlikely]] {
@@ -838,7 +778,7 @@ void BufferCacheRuntime::Wait(u64 tick) {
         WaitStaged(tick);
         return;
     }
-    scheduler.Wait(tick);
+    scheduler.Wait(tick, GpuWaitSource::BufferReuse);
 }
 
 void BufferCacheRuntime::Finish() {
@@ -847,10 +787,12 @@ void BufferCacheRuntime::Finish() {
         // the GPU meanwhile (K3 (a)): a download belongs outside the packet (T9a, STAGE_CHECK).
         VideoCommon::Nx2Stages::ReportStageHazard("download inside B's packet (buffer runtime "
                                                   "Finish)");
-        JoinRecordOwner(StageJoin::Finish, [this] { scheduler.Finish(); });
+        JoinRecordOwner(StageJoin::Finish, [this] {
+            scheduler.Finish({}, {}, GpuWaitSource::BufferFinish);
+        });
         return;
     }
-    scheduler.Finish();
+    scheduler.Finish({}, {}, GpuWaitSource::BufferFinish);
 }
 
 u64 BufferCacheRuntime::ReadTick() const {
@@ -866,6 +808,7 @@ bool BufferCacheRuntime::IsSubmittedForRead(u64 tick) const {
 }
 
 void BufferCacheRuntime::WaitForRead(u64 tick) {
+    Common::Nx2SlowFrame::Timer timer{Common::Nx2SlowFrame::Counter::ReadTickNs};
     scheduler.GetMasterSemaphore().Wait(tick);
 }
 
@@ -891,15 +834,16 @@ void BufferCacheRuntime::WaitStaged(u64 tick) {
     };
     if (const std::optional<u64> known = recorded(); known && *known < scheduler.CurrentTick()) {
         // Submitted, or being submitted by the worker: a wait records nothing.
+        Common::Nx2SlowFrame::Timer timer{Common::Nx2SlowFrame::Counter::ReadTickNs};
         scheduler.GetMasterSemaphore().Wait(*known);
         return;
     }
     const auto wait = [&] {
         if (const std::optional<u64> known = recorded()) {
-            scheduler.Wait(*known);
+            scheduler.Wait(*known, GpuWaitSource::BufferReuse);
         } else {
             // B's own packet: replayed by now, in the current tick or before it.
-            scheduler.Finish();
+            scheduler.Finish({}, {}, GpuWaitSource::BufferFinish);
         }
     };
     if (target.list != nullptr) {
@@ -1091,11 +1035,27 @@ bool BufferCacheRuntime::CanReorderUpload(const Buffer& buffer,
     if (Settings::values.disable_buffer_reorder) {
         return false;
     }
-    const bool can_use_upload_cmdbuf =
-        std::ranges::all_of(copies, [&](const VideoCommon::BufferCopy& copy) {
-            return !buffer.IsRegionUsed(copy.dst_offset, copy.size);
-        });
-    return can_use_upload_cmdbuf;
+    const VideoCommon::UsageWindows& usage = buffer.Usage();
+    if (std::ranges::any_of(copies, [&](const VideoCommon::BufferCopy& copy) {
+            return usage.IsUsedThisFrame(copy.dst_offset, copy.size);
+        })) {
+        return false;
+    }
+    const bool used_before = std::ranges::any_of(copies, [&](const VideoCommon::BufferCopy& copy) {
+        return usage.IsUsedBefore(copy.dst_offset, copy.size);
+    });
+    if (!used_before && usage.DroppedTick() == 0) {
+        return true;
+    }
+    // EDEN_NX2_UPLOAD_AHEAD: used by earlier frames only, or by one whose marks are gone while
+    // the GPU may still read. Once their command buffers are submitted, one barrier in this
+    // one's upload command buffer orders the copy after them.
+    const u64 tick = scheduler.CurrentTick();
+    if (staged || target.list != nullptr || (used_before && tick <= usage.BeforeTick())) {
+        return false;
+    }
+    upload_wait |= upload_wait_tick != tick;
+    return true;
 }
 
 void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
@@ -1120,7 +1080,23 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
     // Measuring a popular game, this number never exceeds the specified size once data is warmed up
     boost::container::small_vector<VkBufferCopy, 16> vk_copies(copies.size());
     std::ranges::transform(copies, vk_copies.begin(), MakeBufferCopy);
+    namespace Slow = Common::Nx2SlowFrame;
     if (IsStreamBuffer(src_buffer) && can_reorder_upload) {
+        Slow::Add(Slow::Counter::UploadsAhead, 1);
+        if (upload_wait) {
+            upload_wait = false;
+            upload_wait_tick = scheduler.CurrentTick();
+            scheduler.RecordWithUploadBuffer([](vk::CommandBuffer, vk::CommandBuffer upload_cmdbuf) {
+                static constexpr VkMemoryBarrier WAIT_BARRIER{
+                    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+                    .pNext = nullptr,
+                    .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+                    .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_TRANSFER_WRITE_BIT,
+                };
+                upload_cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                                              VK_PIPELINE_STAGE_TRANSFER_BIT, 0, WAIT_BARRIER);
+            });
+        }
         target.RecordWithUploadBuffer(
             [src_buffer, dst_buffer, vk_copies = std::move(vk_copies)](
                 vk::CommandBuffer, vk::CommandBuffer upload_cmdbuf) {
@@ -1129,6 +1105,10 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
         return;
     }
 
+    if (barrier && Slow::Enabled() && target.list == nullptr) {
+        Slow::Add(Slow::Counter::CopiesInOrder, 1);
+        Slow::Add(Slow::Counter::CopyPassEnds, scheduler.IsRenderPassActive() ? 1 : 0);
+    }
     target.RequestOutsideRenderPassOperationContext();
     target.Record(
         [src_buffer, dst_buffer, vk_copies = std::move(vk_copies), barrier](
@@ -1143,6 +1123,40 @@ void BufferCacheRuntime::CopyBuffer(VkBuffer dst_buffer, VkBuffer src_buffer,
                                        vk::PIPELINE_STAGE_GRAPHICS_COMPUTE, 0, WRITE_BARRIER);
             }
         });
+}
+
+bool BufferCacheRuntime::BindGridUniform(DAddr address, u32 size,
+                                         Tegra::MaxwellDeviceMemoryManager& memory) {
+    constexpr u32 bytes = 3 * sizeof(u32);
+    const auto& grid = grid_uniform;
+    if (!grid.source || size < bytes || grid.address < address ||
+        grid.address - address > size - bytes || ((grid.address - address) & 3) ||
+        target.list != nullptr) {
+        return false;
+    }
+    // A later upload or CPU store may have superseded the original dispatch parameters.
+    std::array<u8, bytes> current{};
+    memory.ReadBlockUnsafe(grid.address, current.data(), bytes);
+    if (std::memcmp(current.data(), grid.source->mapped_span.data(), bytes) != 0) {
+        return false;
+    }
+    const u32 prefix = static_cast<u32>(grid.address - address);
+    const u32 suffix = prefix + bytes;
+    const StagingBufferRef dst = RequestStaging(size, MemoryUsage::Upload);
+    if (prefix) {
+        memory.ReadBlockUnsafe(address, dst.mapped_span.data(), prefix);
+    }
+    if (suffix < size) {
+        memory.ReadBlockUnsafe(address + suffix, dst.mapped_span.data() + suffix, size - suffix);
+    }
+    const std::array copies{VideoCommon::BufferCopy{grid.source->offset, dst.offset + prefix, bytes}};
+    CopyBuffer(dst.buffer, grid.source->buffer, copies, true);
+    *grid.retire = scheduler.CurrentTick();
+    descriptor_queue->AddBuffer(dst.buffer, dst.device_address, static_cast<u32>(dst.offset), size);
+    if (VideoCommon::Nx2Profile::GpfifoProfileEnabled()) {
+        ++VideoCommon::Nx2Profile::t_data.grid_patched;
+    }
+    return true;
 }
 
 void BufferCacheRuntime::PreCopyBarrier() {

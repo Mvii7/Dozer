@@ -34,6 +34,7 @@ UNIFORM(4) uint x_shift;
 UNIFORM(5) uint block_height;
 UNIFORM(6) uint block_height_mask;
 UNIFORM(7) uint native_tiling;
+UNIFORM(8) uvec2 level_extent; // Of the decoded level when the image is larger, else 0
 END_PUSH_CONSTANTS
 
 struct EncodingData {
@@ -1434,6 +1435,9 @@ void main() {
 
     const ivec3 coord = ivec3(gl_GlobalInvocationID * uvec3(block_dims, 1));
     image_extent = imageSize(dest_image);
+    if (level_extent.x != 0u) {
+        image_extent.xy = min(image_extent.xy, ivec2(level_extent));
+    }
     if (any(greaterThanEqual(coord, image_extent))) {
         return;
     }

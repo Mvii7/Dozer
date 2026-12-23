@@ -13,6 +13,9 @@ and `=0` brings back the 2.0.0 code path.
   kernel, and the GPU thread waited for the kernel itself when it gave a region memory. Blocks are now
   prepared ahead on the service's helper thread, and the service doesn't hold the lock across kernel calls.
 
+- All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
+  MSVC and Linux GCC, macOS had no link-time optimization.
+
 ## Dozer 0.3.1 (`v0.3.1`)
 
 - **Fixed a regression from 0.3.0's restart-free game switching** (`#285`): the Dynamic FPS flags were
@@ -82,9 +85,41 @@ and `=0` brings back the 2.0.0 code path.
     the shared cache so each block is compiled once instead of once per core.
 - Windows: a low-priority `ZeroTrim` thread in `DeviceMemory` trims all-zero resident guest pages
   out of the process working set (`HostMemory::TrimZeroPages`, ported from Lichii #961 and #1451),
-  reducing RAM usage in Donkey Kong Bananza and other titles without disk paging.
+  reducing RAM usage in Donkey Kong Bananza and other titles without disk paging. Only while host
+  RAM is short.
 - Linux: `HostMemory::ClearBackingRegion` punches holes (`fallocate` `FALLOC_FL_PUNCH_HOLE`) when
   clearing whole dirty granules to zero (`EDEN_PUNCH_HOLE=0` disables it).
+- `EDEN_NX2_UPLOAD_AHEAD` (on unless `=0`): a buffer upload to bytes only earlier
+  frames used goes ahead of the frame's draws, behind one barrier, instead of ending their render
+  pass. A buffer used every frame never lost its marks before, so its uploads all stayed among the
+  draws. `EDEN_NX2_SLOW_FRAME_MS` lines now count render passes and uploads of both kinds.
+- The split GPU thread now leaves the texture cache, descriptors and render targets to the recording
+  thread (`EDEN_NX2_AB_CACHES=1`: the back thread owns every cache). The back thread now works on
+  the engine's own 3D registers there and sends only changes, with the direct path's fast constant
+  buffer writes (`EDEN_NX2_AB_PRIMARY=0`: on a copy of them), and render target page ranges are kept
+  across frames. Longer GPU-written command lists no longer make the front wait there.
+  `EDEN_NX2_UBO_KEEP` works there now (it never kept a uniform buffer before), and a draw no longer
+  reads the recording thread's position to note its render targets and texture pools.
+- State register writes that only set a register are stored in one loop on the back thread
+  (`EDEN_NX2_STATE_RUNS=0`: one by one as before). Index buffer size lookups and the check of constant
+  buffer writes against the texture pools in flight remember their last answers.
+- Fences, semaphore releases and the end of a frame go to the recording thread too
+  (`EDEN_NX2_FENCES_TO_C=0`: as before). The back thread stopped for it at each.
+- Compute dispatches are sent to the recording thread as well, which was stopped for each group of
+  them (`EDEN_NX2_COMPUTE_TO_C=0`: as before).
+- Conditional rendering that reads memory no longer waits for everything the recording thread has
+  queued (`EDEN_NX2_COND_AHEAD=0`: as before).
+- Buffer pages the game rewrites together each frame are opened by its first write to one of them, and
+  uploaded together, instead of page by page (`EDEN_NX2_WRITE_RUNS=0`: as before).
+- ASTC textures recompressed on the GPU share a few larger temporary images instead of needing one of
+  their exact size, which each new size had to make on the GPU thread while a course streamed in
+  (`EDEN_NX2_TRANSCODE_REUSE=0`: as before).
+- `EDEN_NX2_SLOW_FRAME_MS` logs once a second which other programs use the CPU (Windows). In a Mario
+  Kart World race both split GPU threads slowed down with it.
+- Switch 2 movies: the next frame is converted before the game gives an image back. Mario Kart World
+  could miss it by a fraction of a millisecond, and its race intro then stuttered.
+- The storage range cache checks a range against new unmaps when it is next used, not all of its up
+  to 65,536 ranges at each unmap, and its entries are about a third of the size.
 - Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory
   and GPU-only/sparse backing are hinted cold (`VirtualUnlock` on Windows, `MADV_COLD` on Linux)
   only while available host RAM is below 25% and below 4 GiB.
@@ -127,7 +162,7 @@ and `=0` brings back the 2.0.0 code path.
   starts.
   `EDEN_NX2_REFLEX=0/1/2` overrides it. Needs a restart.
 - **FPS Limit** setting under it (0, no limit, by default; grayed out while Reflex is Off): a
-  frame cap held where the Reflex sleep is, counted from the previous frame's start, and it can be changed while a game runs.
+  frame cap held where the Reflex sleep is, on a fixed schedule that lets a slow frame catch up at most one frame, and it can be changed while a game runs.
 - A Switch 2 game's vblank rate follows an FPS Limit of 20-60 (the vsync events tick at it, read again
   on every tick; the pacing grid stays at 60 Hz), so a capped cutscene stays with its audio.
   `EDEN_NX2_VSYNC_HZ` sets it instead; above 60 stays at 60 Hz. Both stay on while a VP9 video

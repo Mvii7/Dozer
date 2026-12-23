@@ -6,14 +6,14 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
-#include <condition_variable>
 #include <cstddef>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <utility>
-#include <queue>
 
 #include "common/alignment.h"
 #include "common/common_types.h"
@@ -22,6 +22,8 @@
 #include "common/settings.h"
 #include "video_core/gpu_split.h"
 #include "video_core/renderer_vulkan/nx2_record_list.h"
+#include "video_core/renderer_vulkan/recording_queue.h"
+#include "video_core/renderer_vulkan/nx2_submission_queue.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
@@ -31,6 +33,8 @@ class QueryCacheBase;
 }
 
 namespace Vulkan {
+
+using Common::Nx2SlowFrame::GpuWaitSource;
 
 class CommandPool;
 class Device;
@@ -64,11 +68,15 @@ public:
     u64 Flush(VkSemaphore signal_semaphore = {}, VkSemaphore wait_semaphore = {});
 
     /// Sends the current execution context to the GPU and waits for it to complete.
-    void Finish(VkSemaphore signal_semaphore = {}, VkSemaphore wait_semaphore = {});
+    void Finish(VkSemaphore signal_semaphore = {}, VkSemaphore wait_semaphore = {},
+                GpuWaitSource source = GpuWaitSource::Finish);
 
     /// Waits for the worker thread to finish executing everything. After this function returns it's
     /// safe to touch worker resources.
     void WaitWorker();
+
+    /// Wait only for the recorder to finish consuming CPU-side descriptor payloads.
+    void WaitForRecording();
 
     /// Sends currently recorded work to the worker thread.
     void DispatchWork();
@@ -129,7 +137,25 @@ public:
 
     // Registers a callback to perform on queue submission.
     void RegisterOnSubmit(std::function<void()>&& func) {
+        std::scoped_lock lock{callback_mutex};
         on_submit = std::move(func);
+    }
+
+    [[nodiscard]] bool SeparateSubmission() const noexcept {
+        return submission_queue != nullptr;
+    }
+
+    // Presentation and latency markers must stay ordered with queue submissions.
+    void RecordSubmissionEvent(std::function<void()> event);
+
+    void WaitSubmittedFence(u64 tick) {
+        namespace Slow = Common::Nx2SlowFrame;
+        if (tick == 0) {
+            return;
+        }
+        const s64 start = Slow::Enabled() && !master_semaphore->IsFree(tick) ? Slow::NowNs() : 0;
+        master_semaphore->Wait(tick);
+        Slow::AddGpuWait(GpuWaitSource::Fence, start);
     }
 
     /// Send work to a separate thread.
@@ -201,7 +227,7 @@ public:
     /// into the current chunk while that thread does (corrupt command buffers, crashes). They
     /// wait for the recording thread to submit the tick instead, and give up after 20 ms (it may
     /// be waiting for them).
-    void Wait(u64 tick, double target_fps = 0.0, bool may_flush = true) {
+    void Wait(u64 tick, GpuWaitSource source, double target_fps = 0.0, bool may_flush = true) {
         if (tick > 0 && (may_flush || WaitForSubmission(tick))) {
             namespace Slow = Common::Nx2SlowFrame;
             const s64 slow_start =
@@ -210,8 +236,7 @@ public:
                 Flush();
             }
             master_semaphore->Wait(tick);
-            Slow::AddWait(Slow::Counter::GpuWaits, Slow::Counter::GpuWaitNs,
-                          Slow::Counter::GpuWaitMaxNs, slow_start);
+            Slow::AddGpuWait(source, slow_start);
         }
         if (Settings::values.use_speed_limit.GetValue() && target_fps > 0.0) {
             auto now = std::chrono::steady_clock::now();
@@ -390,6 +415,9 @@ private:
     void RealizeDeferredClear();
 
     void WorkerThread(std::stop_token stop_token);
+    void MonitorProgress(std::stop_token stop_token);
+    void SubmitRecorded(vk::CommandBuffer cmdbuf, vk::CommandBuffer upload_cmdbuf,
+                        VkSemaphore signal, VkSemaphore wait, u64 tick);
 
     void AllocateWorkerCommandBuffer();
 
@@ -401,7 +429,7 @@ private:
 
     void EndRenderPass();
 
-    void AcquireNewChunk();
+    void DrainWorker(bool wait_for_submission);
 
     const Device& device;
     StateTracker& state_tracker;
@@ -424,6 +452,7 @@ private:
     u64 render_pass_begins{}; ///< See RenderPassBegins
     std::chrono::steady_clock::time_point last_flush{std::chrono::steady_clock::now()};
     std::chrono::steady_clock::time_point next_idle_gpu_check{};
+    std::mutex callback_mutex;
     std::function<void()> on_submit;
 
     State state;
@@ -432,18 +461,20 @@ private:
     std::array<VkImage, 9> renderpass_images{};
     std::array<VkImageSubresourceRange, 9> renderpass_image_ranges{};
 
-    std::queue<std::unique_ptr<CommandChunk>> work_queue;
-    std::vector<std::unique_ptr<CommandChunk>> chunk_reserve;
-    std::mutex execution_mutex;
-    std::mutex reserve_mutex;
-    std::mutex queue_mutex;
-    std::condition_variable_any event_cv;
+    RecordingQueue<CommandChunk> recording_queue;
     bool compute_writes_pending{};
-    bool worker_waiting{}; ///< The worker is waiting for work (guarded by queue_mutex)
     bool wake_next_dispatch{}; ///< The last dispatched chunk was a submission (recording thread)
     u32 dispatch_count{};      ///< Dispatched chunks (recording thread, for the wake log)
     u32 wake_count{};          ///< Worker wakes since the last wake log (recording thread)
+    // GPURender only. Includes backpressure when the submit queue is full.
+    u64 submit_enqueue_ns{};
+    SubmissionQueue::FullWaits submit_full{};
+    size_t peak_submit_depth{};
+    std::unique_ptr<SubmissionQueue> submission_queue;
     std::jthread worker_thread;
+    std::atomic<u64> recorded_tick{};
+    std::atomic<u64> submitted_tick{};
+    std::jthread progress_monitor;
 
     std::chrono::steady_clock::duration frame_interval{};
     std::chrono::steady_clock::time_point start_time{};

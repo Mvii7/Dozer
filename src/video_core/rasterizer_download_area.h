@@ -27,6 +27,8 @@ struct RasterizerDownloadArea {
     bool read_trap = false;
     /// Covered by an already-submitted async read-back: OnCPURead waits directly without waking GPU.
     bool in_flight = false;
+    /// Overlapping textures are already preemptive/forced_flushed; flush buffers only.
+    bool skip_texture = false;
     ReadPoint read_point{};
 };
 

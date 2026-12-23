@@ -156,7 +156,12 @@ u32 RunStream(bool skip_same, u64 strip, u32 seed) {
         }
         bool light = false;
         if (OldWrite(setup, reference[engine], method, value, skip_same, light)) {
-            capture.Note(Engine(engine), method, value, true, light);
+            if (noted && light && !setup.executable[method] &&
+                capture.Source() == &Engine(engine)) {
+                capture.NoteState(method, value);
+            } else {
+                capture.Note(Engine(engine), method, value, true, light);
+            }
             // Left out, constant buffer data does not make the engine the source.
             differences += noted && capture.Source() != &Engine(engine) ? 1 : 0;
         }

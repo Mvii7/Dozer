@@ -7,8 +7,6 @@
 #pragma once
 
 #include <functional>
-#include <atomic>
-#include <condition_variable>
 #include <mutex>
 #include <optional>
 #include <thread>
@@ -18,6 +16,7 @@
 #include "common/polyfill_thread.h"
 #include "video_core/dma_pusher.h"
 #include "video_core/framebuffer_config.h"
+#include "video_core/gpu_command_completion.h"
 
 namespace Tegra {
 struct FramebufferConfig;
@@ -103,12 +102,12 @@ struct CommandDataContainer {
 struct SynchState final {
     using CommandQueue = Common::SPSCQueue<CommandDataContainer>;
     std::mutex write_lock;
+    bool closed{};
     CommandQueue queue;
     u64 last_fence{};
-    std::atomic<u64> signaled_fence{};
+    CommandCompletion completion;
     /// Moves with each command pushed other than ticks and reads: work that may write guest memory.
     std::atomic<u64> work_pushed{};
-    std::condition_variable_any cv;
 };
 
 /// Class used to manage the GPU thread

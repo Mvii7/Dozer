@@ -19,7 +19,7 @@
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "video_core/dirty_flags.h"
-#include "video_core/engines/maxwell_3d.h"
+#include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/nx2_reg_replica.h"
 #include "video_core/gpu.h"
@@ -27,6 +27,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_front_diag_hooks.h"
+#include "video_core/buffer_cache/nx2_draw_memo.h"
 #include "video_core/nx2_cond_diag.h"
 #include "video_core/nx2_front_same.h"
 #include "video_core/nx2_hle_render_enable.h"
@@ -35,8 +36,10 @@
 #include "video_core/nx2_indirect_diag.h"
 #include "video_core/nx2_mode_diag.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_gpu_pages.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/nx2_uniform_census.h"
+#include "video_core/rasterizer_download_area.h"
 #include "video_core/rasterizer_interface.h"
 #include "shader_recompiler/ir_opt/nx2_root.h"
 #include "video_core/textures/texture.h"
@@ -60,6 +63,32 @@ constexpr u32 MacroRegistersStart = 0xE00;
 #endif
 
 namespace {
+
+// Dispatch only after shadow RAM, register bookkeeping and the executable-method check.
+// Lichii's CallMethodFastExecutable also dispatches common draw and CB writes directly.
+enum class MethodAction : u8 { General, StateOnly, Begin, End, Indexed, Data, Bind };
+
+constexpr size_t FirstBind = MAXWELL3D_REG_INDEX(bind_groups[0].raw_config);
+constexpr size_t BindStride = sizeof(Maxwell3D::Regs::BindGroup) / sizeof(u32);
+static_assert(FirstBind + (Maxwell3D::Regs::MaxShaderStage - 1) * BindStride ==
+              MAXWELL3D_REG_INDEX(bind_groups[4].raw_config));
+constexpr auto MethodActions = [] {
+    std::array<MethodAction, MacroRegistersStart> actions{};
+    actions[MAXWELL3D_REG_INDEX(draw.begin)] = MethodAction::Begin;
+    actions[MAXWELL3D_REG_INDEX(draw.end)] = MethodAction::End;
+    actions[MAXWELL3D_REG_INDEX(index_buffer.count)] = MethodAction::Indexed;
+    actions[MAXWELL3D_REG_INDEX(index_buffer.first)] = MethodAction::StateOnly;
+    actions[MAXWELL3D_REG_INDEX(vertex_buffer.first)] = MethodAction::StateOnly;
+    actions[MAXWELL3D_REG_INDEX(vertex_buffer.count)] = MethodAction::StateOnly;
+    actions[MAXWELL3D_REG_INDEX(topology_override)] = MethodAction::StateOnly;
+    for (size_t i = 0; i < Maxwell3D::Regs::NumCBData; ++i) {
+        actions[MAXWELL3D_REG_INDEX(const_buffer.buffer) + i] = MethodAction::Data;
+    }
+    for (size_t i = 0; i < Maxwell3D::Regs::MaxShaderStage; ++i) {
+        actions[FirstBind + i * BindStride] = MethodAction::Bind;
+    }
+    return actions;
+}();
 
 // EDEN_NX2_LIGHT_DRAW=0: every draw is set up in full (vk_rasterizer.cpp). Its changes are still
 // tracked while profiling (EDEN_NX2_GPU_PROFILE), for the "draw changes" counts.
@@ -92,6 +121,11 @@ const std::array<u16, Maxwell3D::Regs::NUM_REGS>& LightClasses() {
             // legacy layout): what a stream move writes besides the address. Read only for the
             // vertex buffer ranges and vertex count estimates, as the limits.
             fill(0x600 / sizeof(u32) + i * 2, 2, LightChange::VertexStreams);
+        }
+        const char* vertex = std::getenv("EDEN_NX2_AB_LIGHT_VERTEX");
+        if (!vertex || *vertex != '0') {
+            fill(MAXWELL3D_REG_INDEX(vertex_attrib_format), Maxwell3D::Regs::NumVertexAttributes,
+                 LightChange::VertexFormat);
         }
         // Start and limit. EDEN_NX2_LIGHT_INDEX (on): the format too. The index bind reads the
         // current format, and it is not in the pipeline key. =0 leaves the format as State.
@@ -348,8 +382,19 @@ Maxwell3D::Maxwell3D(MemoryManager& memory_manager_)
         method_run_begin = MAXWELL3D_REG_INDEX(const_buffer.buffer);
         method_run_count = 16;
     }
+    // EDEN_NX2_STATE_RUNS=0: each state register write goes through CallMethod's steps alone.
+    static Common::Nx2Switch::Cache<bool> state_runs_cache;
+    state_runs = Common::Nx2Switch::DefaultOnCached(state_runs_cache, "EDEN_NX2_STATE_RUNS");
+    for (u32 method = 0; method < Regs::NUM_REGS; ++method) {
+        const bool plain = !execution_mask[method] && method != RootTables::SelectMethod &&
+                           method != RootTables::LoadMethod &&
+                           method != MAXWELL3D_REG_INDEX(shadow_ram_control);
+        state_classes[method] =
+            static_cast<u16>(g_light_classes[method] | (plain ? PlainState : u16{0}));
+    }
     // Back stages: A runs the executable methods and sends what they do (nx2_stage_api.h).
-    stage_methods_on_a = true;
+    stage_maxwell = this;
+    InvalidateConstBufferBindTokens();
 }
 
 Maxwell3D::~Maxwell3D() = default;
@@ -357,6 +402,7 @@ Maxwell3D::~Maxwell3D() = default;
 void Maxwell3D::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) {
     rasterizer = rasterizer_;
     upload_state.BindRasterizer(rasterizer_);
+    InvalidateConstBufferBindTokens();
 }
 
 void Maxwell3D::InitializeRegisterDefaults() {
@@ -607,30 +653,22 @@ size_t Maxwell3D::EstimateIndexBufferSize() {
     // walk, once per indirect draw: ~70,000 a second on Donkey Kong Bananza's wide views). It
     // depends only on the start and the GPU mappings (kind_map, which only PageTableOp and
     // BigPageTableOp change, each bumping MappingEpoch); max_size is not read. The epoch is read
-    // before the lookup, so a change meanwhile leaves a memo no later call matches.
+    // before the lookup, so a change meanwhile leaves a memo no later call matches. An answer
+    // holds for the whole run of the start (LayoutRunMemo): a frame's draws go through many
+    // index buffers.
     static Common::Nx2Switch::Cache<bool> layout_memo_cache;
     const bool layout_memo =
         Common::Nx2Switch::DefaultOnCached(layout_memo_cache, "EDEN_NX2_LAYOUT_MEMO");
     size_t layout_size;
     if (layout_memo) {
-        struct LayoutMemo {
-            size_t owner = ~size_t{0};
-            GPUVAddr address{};
-            u64 epoch{};
-            size_t size{};
-        };
-        thread_local LayoutMemo memo;
+        thread_local VideoCommon::LayoutRunMemo runs;
         const u64 epoch = memory_manager.MappingEpoch();
-        if (memo.owner != memory_manager.GetID() || memo.address != start_address ||
-            memo.epoch != epoch) {
-            memo = LayoutMemo{
-                .owner = memory_manager.GetID(),
-                .address = start_address,
-                .epoch = epoch,
-                .size = memory_manager.GetMemoryLayoutSize(start_address, byte_size * max_size),
-            };
+        u64 run_size{};
+        if (!runs.Find(memory_manager.GetID(), epoch, start_address, run_size)) {
+            run_size = memory_manager.GetMemoryLayoutSize(start_address, byte_size * max_size);
+            runs.Store(memory_manager.GetID(), epoch, start_address, run_size);
         }
-        layout_size = memo.size;
+        layout_size = static_cast<size_t>(run_size);
     } else {
         layout_size = memory_manager.GetMemoryLayoutSize(start_address, byte_size * max_size);
     }
@@ -649,6 +687,17 @@ u32 Maxwell3D::ProcessShadowRam(u32 method, u32 argument) {
 
 void Maxwell3D::ConsumeSinkImpl(Core::System& system) {
     const auto control = shadow_state.shadow_ram_control;
+    if (CanStoreStateRun()) {
+        const auto* const writes = method_sink.data();
+        const u32 count = static_cast<u32>(method_sink.size());
+        u32 same = 0;
+        const u32 stored = StoreStateRun(count, same, [writes](u32 i) { return writes[i]; });
+        if (stored == count) {
+            method_sink.clear();
+            return;
+        }
+        method_sink.erase(method_sink.begin(), method_sink.begin() + stored);
+    }
     // Sunk methods are state writes only (not in execution_mask): skip unchanged values, as
     // CallMethod does.
     const bool skip_same = SkipSameValueWrites();
@@ -672,6 +721,60 @@ void Maxwell3D::ConsumeSinkImpl(Core::System& system) {
     method_sink.clear();
 }
 
+bool Maxwell3D::CanStoreStateRun() const {
+    return state_runs && executing_macro == 0 && !draw_manager.HasDeferredDraw() &&
+           shadow_state.shadow_ram_control != Regs::ShadowRamControl::Replay &&
+           (!stage_capture || stage_capture->Source() == this) && SkipSameValueWrites() &&
+           LightTrackingEnabled();
+}
+
+template <typename Write>
+u32 Maxwell3D::StoreStateRun(u32 count, u32& same, Write&& write) {
+    const auto control = shadow_state.shadow_ram_control;
+    const bool track = control == Regs::ShadowRamControl::Track ||
+                       control == Regs::ShadowRamControl::TrackWithFilter;
+    auto* const capture = stage_capture;
+    u32 changes = 0;
+    // The flags of the register before: neighbours mostly share theirs.
+    u32 last_flags = ~0U;
+    u32 done = 0;
+    for (; done < count; ++done) {
+        const auto [method, value] = write(done);
+        if (method >= Regs::NUM_REGS) {
+            break;
+        }
+        const u32 kind = state_classes[method];
+        if ((kind & PlainState) == 0) {
+            break;
+        }
+        if (track) {
+            shadow_state.reg_array[method] = value;
+        }
+        if (regs.reg_array[method] == value) {
+            ++same;
+            continue;
+        }
+        regs.reg_array[method] = value;
+        const u32 first_flag = dirty.tables[0][method];
+        const u32 second_flag = dirty.tables[1][method];
+        if (const u32 both = first_flag | (second_flag << 8); both != last_flags) {
+            last_flags = both;
+            dirty.flags[first_flag] = true;
+            dirty.flags[second_flag] = true;
+        }
+        const u32 light_class = kind & ~u32{PlainState};
+        if ((light_class & ~changes) != 0) {
+            // The first of its class in the run: only it can be the first blocking one.
+            changes |= light_class;
+            NoteLightChange(light_class, method);
+        }
+        if (capture) {
+            capture->NoteState(method, value);
+        }
+    }
+    return done;
+}
+
 void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
     // The instances after the first are drawn together once their loop ends, and they must see
     // the state they were begun with: NVN's draw macros reset the base instance (and its copy in
@@ -679,7 +782,6 @@ void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
     if (draw_manager.HasDeferredDraw() && !DrawManager::IsInstanceLoopMethod(method)) [[unlikely]] {
         draw_manager.DrawDeferred(*this, true);
     }
-    if (stage_capture) [[unlikely]] StageNoteWrite(method, argument);
     // A state register written with the value it holds changes nothing a draw reads (its dirty
     // flags only make the next full setup redo the same); executable methods act whatever their
     // value. With EDEN_NX2_SKIP_SAME such writes do not get here (CallMethod, ConsumeSinkImpl).
@@ -689,11 +791,12 @@ void Maxwell3D::ProcessDirtyRegisters(u32 method, u32 argument) {
             NoteRootWrite(method, argument);
         }
     }
-    const bool changed = regs.reg_array[method] != argument;
-    regs.reg_array[method] = argument;
-    for (auto const& table : dirty.tables)
-        dirty.flags[table[method]] = true;
-    if (LightTrackingEnabled() && (changed || execution_mask[method])) {
+    const bool light_change = regs.reg_array[method] != argument || execution_mask[method];
+    if (stage_capture) {
+        stage_capture->Note(*this, method, argument, true, light_change);
+    }
+    StoreRegister(method, argument);
+    if (light_change && LightTrackingEnabled()) {
         NoteLightChange(g_light_classes[method], method);
     }
 }
@@ -853,6 +956,7 @@ void Maxwell3D::TraceFirstMethodWrite(u32 method, u32 argument) {
     }
 }
 
+template <bool Executable>
 MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 method,
                                                       u32 method_argument, bool is_last_call) {
     // It is an error to write to a register other than the current macro's ARG register before
@@ -876,8 +980,12 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 
     }
 
     ASSERT(method < Regs::NUM_REGS && "Invalid Maxwell3D register, increase the size of the Regs structure");
+    const bool executable = Executable || execution_mask[method];
     if (VideoCommon::Nx2Profile::Enabled()) [[unlikely]] {
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::MethodWrites, 1);
+        if (executable && fast_methods && MethodActions[method] != MethodAction::General) {
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FastMethods, 1);
+        }
         if (regs.reg_array[method] == method_argument) {
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::SameValueWrites, 1);
         }
@@ -892,7 +1000,7 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 
     // million 3D register writes a second, ~60% of them same-value, most from macro replays.
     // Methods with side effects (execution_mask: draws, clears, constant buffer data and
     // binds, semaphores, ...) always run. EDEN_NX2_SKIP_SAME=0 turns it off.
-    if (!execution_mask[method]) {
+    if (!executable) {
         // ProcessMethodCall (and the draw manager behind it) acts only on executable methods.
         if (!SkipSameValueWrites() || regs.reg_array[method] != argument) {
             ProcessDirtyRegisters(method, argument);
@@ -900,6 +1008,25 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CallMethodImpl(Core::System& system, u32 
         return;
     }
     ProcessDirtyRegisters(method, argument);
+    if (fast_methods) {
+        switch (MethodActions[method]) {
+        case MethodAction::StateOnly:
+            return;
+        case MethodAction::Begin:
+            return draw_manager.DrawBegin(*this);
+        case MethodAction::End:
+            return draw_manager.DrawEnd(*this);
+        case MethodAction::Indexed:
+            draw_manager.draw_state.draw_indexed = true;
+            return;
+        case MethodAction::Data:
+            return ProcessCBData(argument);
+        case MethodAction::Bind:
+            return ProcessCBBind((method - FirstBind) / BindStride);
+        case MethodAction::General:
+            break;
+        }
+    }
     ProcessMethodCall(method, argument, method_argument, is_last_call);
 }
 
@@ -907,9 +1034,106 @@ void Maxwell3D::CallMethod(Core::System& system, u32 method, u32 method_argument
     CallMethodImpl(system, method, method_argument, is_last_call);
 }
 
+void Maxwell3D::CallExecutable(Core::System& system, u32 method, u32 argument, bool is_last) {
+    CallMethodImpl<true>(system, method, argument, is_last);
+}
+
 void Maxwell3D::CallMethodBatch(Core::System& system, const u64* writes, u32 count) {
+    if (!state_runs || record_write_history || g_trace_first_method_writes) {
+        return CallMethodSpan(system, writes, count);
+    }
+    const auto is_plain = [&](u64 write) {
+        const u32 method = static_cast<u32>(write & 0xffff);
+        return method < Regs::NUM_REGS && (state_classes[method] & PlainState) != 0;
+    };
+    const bool profile = VideoCommon::Nx2Profile::Enabled();
+    for (u32 i = 0; i < count;) {
+        if (is_plain(writes[i]) && CanStoreStateRun()) {
+            const u64* const run = writes + i;
+            u32 same = 0;
+            const u32 stored = StoreStateRun(count - i, same, [run](u32 index) {
+                const u64 write = run[index];
+                return std::pair{static_cast<u32>(write & 0xffff),
+                                 static_cast<u32>(write >> 32)};
+            });
+            if (profile) {
+                VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::MethodWrites,
+                                             stored);
+                VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::SameValueWrites,
+                                             same);
+            }
+            i += stored;
+            continue;
+        }
+        // The others up to the next state write, constant buffer data runs whole.
+        u32 end = i + 1;
+        while (end < count && !is_plain(writes[end])) {
+            ++end;
+        }
+        CallMethodSpan(system, writes + i, end - i);
+        i = end;
+    }
+}
+
+void Maxwell3D::CallMethodSpan(Core::System& system, const u64* writes, u32 count) {
     // The split's back takes ~3 million macro writes a second this way (EDEN_NX2_WRITE_BATCH):
     // the same calls as EngineInterface::CallMethodBatch, CallMethod inlined into the loop.
+    const bool profile = VideoCommon::Nx2Profile::Enabled();
+    const bool trace = g_trace_first_method_writes;
+    const bool history = record_write_history;
+    const bool skip_same = SkipSameValueWrites();
+    if (!profile && !trace && !history) {
+        ForEachBatchWrite(
+            writes, count,
+            [&](u32 method, u32 method_argument) {
+                if (executing_macro != 0) {
+                    return CallMethodImpl(system, method, method_argument, true);
+                }
+                if (method >= MacroRegistersStart) {
+                    ProcessMacro(system, method, &method_argument, 1, true);
+                    return;
+                }
+                ASSERT(method < Regs::NUM_REGS &&
+                       "Invalid Maxwell3D register, increase the size of the Regs structure");
+                const bool executable = execution_mask[method];
+                if (method == MAXWELL3D_REG_INDEX(shadow_ram_control) && front_macros) {
+                    back_control_writes[back_control_count++ % back_control_writes.size()] = {
+                        method_argument, static_cast<u32>(shadow_state.shadow_ram_control), 1U};
+                }
+                const u32 argument = ProcessShadowRam(method, method_argument);
+                if (!executable) {
+                    if (!skip_same || regs.reg_array[method] != argument) {
+                        ProcessDirtyRegisters(method, argument);
+                    }
+                    return;
+                }
+                ProcessDirtyRegisters(method, argument);
+                if (fast_methods) {
+                    switch (MethodActions[method]) {
+                    case MethodAction::StateOnly:
+                        return;
+                    case MethodAction::Begin:
+                        return draw_manager.DrawBegin(*this);
+                    case MethodAction::End:
+                        return draw_manager.DrawEnd(*this);
+                    case MethodAction::Indexed:
+                        draw_manager.draw_state.draw_indexed = true;
+                        return;
+                    case MethodAction::Data:
+                        return ProcessCBData(argument);
+                    case MethodAction::Bind:
+                        return ProcessCBBind((method - FirstBind) / BindStride);
+                    case MethodAction::General:
+                        break;
+                    }
+                }
+                ProcessMethodCall(method, argument, method_argument, true);
+            },
+            [&](const u32* methods, const u32* arguments, u32 run) {
+                CallMethodRun(system, methods, arguments, run);
+            });
+        return;
+    }
     ForEachBatchWrite(
         writes, count,
         [&](u32 method, u32 argument) { CallMethodImpl(system, method, argument, true); },
@@ -937,22 +1161,56 @@ void Maxwell3D::CallMethodRun(Core::System& system, const u32* methods, const u3
         }
         return;
     }
+    // Only CB data registers enter a run. Their light change is recorded once by
+    // CbWriteImpl. Keep the general path when the first word must finish an instance loop.
+    const bool direct = fast_cb && OwnsCbData() && !draw_manager.HasDeferredDraw();
+    const bool profile = VideoCommon::Nx2Profile::Enabled();
+    const bool trace = g_trace_first_method_writes;
+    const bool history = record_write_history;
+    if (direct && !profile && !trace && !history) {
+        const auto control = shadow_state.shadow_ram_control;
+        if (control == Regs::ShadowRamControl::Passthrough) {
+            for (u32 i = 0; i < count; ++i) {
+                StoreRegister(methods[i], arguments[i]);
+            }
+            ProcessCBMultiData(arguments, count);
+            return;
+        }
+        if (control == Regs::ShadowRamControl::Track ||
+            control == Regs::ShadowRamControl::TrackWithFilter) {
+            for (u32 i = 0; i < count; ++i) {
+                shadow_state.reg_array[methods[i]] = arguments[i];
+                StoreRegister(methods[i], arguments[i]);
+            }
+            ProcessCBMultiData(arguments, count);
+            return;
+        }
+    }
+    if (direct) {
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::DirectCbWords, count);
+    }
     std::array<u32, MaxMethodRun> values;
     for (u32 i = 0; i < count; ++i) {
         const u32 method = methods[i];
         const u32 method_argument = arguments[i];
-        RecordWrite(method, method_argument, 1, 1);
-        if (g_trace_first_method_writes) [[unlikely]] {
+        if (history) {
+            RecordWrite(method, method_argument, 1, 1);
+        }
+        if (trace) {
             TraceFirstMethodWrite(method, method_argument);
         }
-        if (VideoCommon::Nx2Profile::Enabled()) [[unlikely]] {
+        if (profile) {
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::MethodWrites, 1);
             if (regs.reg_array[method] == method_argument) {
                 VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::SameValueWrites, 1);
             }
         }
         const u32 argument = ProcessShadowRam(method, method_argument);
-        ProcessDirtyRegisters(method, argument);
+        if (direct) {
+            StoreRegister(method, argument);
+        } else {
+            ProcessDirtyRegisters(method, argument);
+        }
         values[i] = argument;
     }
     ProcessCBMultiData(values.data(), count);
@@ -1112,8 +1370,8 @@ namespace {
 // without a join.
 bool CondPostEnabled() {
     static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_COND_POST");
-        const bool on = value != nullptr && value[0] == '1';
+        namespace Stages = VideoCommon::Nx2Stages;
+        const bool on = Stages::PipelineOption(Stages::Get().fused, std::getenv("EDEN_NX2_COND_POST"));
         if (on) {
             LOG_INFO(HW_GPU, "Render enable without memory reads: no join (EDEN_NX2_COND_POST=1)");
         }
@@ -1124,7 +1382,8 @@ bool CondPostEnabled() {
 } // namespace
 
 void Maxwell3D::ProcessQueryCondition() {
-    if (stage_capture && VideoCommon::Nx2Stages::Forwarding()) {
+    const bool forwarding = stage_capture && VideoCommon::Nx2Stages::Forwarding();
+    if (forwarding || VideoCommon::Nx2Stages::OnDirectAB()) {
         if (CondPostEnabled()) {
             using Override = Regs::RenderEnable::Override;
             using Mode = Regs::RenderEnable::Mode;
@@ -1144,7 +1403,9 @@ void Maxwell3D::ProcessQueryCondition() {
                 return;
             }
         }
-        return StageQueryCondition();
+        if (forwarding) {
+            return StageQueryCondition();
+        }
     }
     if (rasterizer->AccelerateConditionalRendering()) {
         execute_on = true;
@@ -1237,26 +1498,36 @@ void Maxwell3D::ProcessCBBind(size_t stage_index) {
         LOG_INFO(HW_GPU, "Constant buffer bind: stage {} slot {} address {:#x} size {:#x}", stage_index,
                  bind_data.shader_slot.Value(), regs.const_buffer.Address(), regs.const_buffer.size);
     }
-    if (bind_data.shader_slot >= Regs::MaxConstBuffers) {
+    const u32 slot = bind_data.shader_slot;
+    if (slot >= Regs::MaxConstBuffers) {
         return; // slot field is 5 bits; the state array holds 18
     }
-    auto& buffer = state.shader_stages[stage_index].const_buffers[bind_data.shader_slot];
-    if (buffer.enabled != (bind_data.valid.Value() != 0) ||
-        buffer.address != regs.const_buffer.Address() || buffer.size != regs.const_buffer.size) {
-        light.rebound[stage_index] |= 1u << bind_data.shader_slot;
-    }
-    buffer.enabled = bind_data.valid.Value() != 0;
-    buffer.address = regs.const_buffer.Address();
-    buffer.size = regs.const_buffer.size;
-
     const bool is_enabled = bind_data.valid.Value() != 0;
-    if (!is_enabled) {
-        rasterizer->DisableGraphicsUniformBuffer(stage_index, bind_data.shader_slot);
-        return;
-    }
     const GPUVAddr gpu_addr = regs.const_buffer.Address();
     const u32 size = regs.const_buffer.size;
-    rasterizer->BindGraphicsUniformBuffer(stage_index, bind_data.shader_slot, gpu_addr, size);
+    auto& buffer = state.shader_stages[stage_index].const_buffers[slot];
+    const bool can_skip =
+        memory_manager.UsesNativeTiling() &&
+        (stage_capture ? OwnsCbData() : VideoCommon::Nx2Stages::OnDirectAB());
+    const u64 token = can_skip ? memory_manager.MappingEpoch() : ~u64{0};
+    if (buffer.enabled == is_enabled && buffer.address == gpu_addr && buffer.size == size) {
+        if (can_skip && const_buffer_bind_tokens[stage_index][slot] == token) {
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::CbBindSkips, 1);
+            return;
+        }
+    } else {
+        light.rebound[stage_index] |= 1u << slot;
+        buffer.enabled = is_enabled;
+        buffer.address = gpu_addr;
+        buffer.size = size;
+    }
+
+    if (!is_enabled) {
+        rasterizer->DisableGraphicsUniformBuffer(stage_index, slot);
+    } else {
+        rasterizer->BindGraphicsUniformBuffer(stage_index, slot, gpu_addr, size);
+    }
+    const_buffer_bind_tokens[stage_index][slot] = can_skip ? token : ~u64{0};
 }
 
 // ProcessCBMultiData's write (CbWriteImpl) and the light helpers it calls are forced inline:
@@ -1283,11 +1554,128 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::NoteLightWrite(GPUVAddr address, u32 size
     light.written_count = (std::min)(light.written_count + 1, static_cast<u32>(written.size()) + 1);
 }
 
+MAXWELL3D_FORCE_INLINE bool Maxwell3D::TryFastCbWrite(GPUVAddr address, const u32* start_base,
+                                                      u32 amount) {
+    const size_t copy_size = amount * sizeof(u32);
+    if (copy_size == 0 || ((address ^ (address + copy_size - 1)) >> 12) != 0 ||
+        memory_manager.HasPendingWrites() ||
+        VideoCore::g_read_checks.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    if (address + copy_size > Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed) &&
+        address < Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    const GPUVAddr cb_base = regs.const_buffer.Address();
+    const u32 cb_size = regs.const_buffer.size;
+    if (cb_base == 0 || cb_size == 0 || address < cb_base ||
+        address - cb_base > cb_size || copy_size > cb_size - (address - cb_base)) {
+        return false;
+    }
+    const u64 map_epoch = memory_manager.MappingEpoch();
+    BoundConstantBuffer* slot = nullptr;
+    BoundConstantBuffer* lru = &bound_cb_cache[0];
+    for (auto& entry : bound_cb_cache) {
+        if (entry.map_epoch == map_epoch && entry.gpu_base == cb_base && entry.size == cb_size) {
+            slot = &entry;
+            break;
+        }
+        if (entry.last_use < lru->last_use) {
+            lru = &entry;
+        }
+    }
+    if (!slot) {
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FastCbLookups, 1);
+        if (!memory_manager.IsDeviceRangeWritable(cb_base, cb_size)) {
+            return false;
+        }
+        const std::optional<DAddr> dev_base = memory_manager.GpuToCpuAddress(cb_base);
+        if (!dev_base) {
+            return false;
+        }
+        slot = lru;
+        slot->gpu_base = cb_base;
+        slot->size = cb_size;
+        slot->device_base = *dev_base;
+        slot->map_epoch = map_epoch;
+        slot->trans_gen = ~u64{0};
+        slot->last_page = ~DAddr{0};
+        slot->last_ptr = nullptr;
+    }
+    slot->last_use = ++bound_cb_use;
+    const DAddr device_addr = slot->device_base + (address - cb_base);
+    if (VideoCore::ReadDownloadsMayCover(device_addr, copy_size)) {
+        return false;
+    }
+    const u64 trans_gen = memory_manager.TranslationGeneration();
+    const DAddr page = device_addr & ~DAddr{0xfff};
+    if (slot->trans_gen != trans_gen || slot->last_page != page || slot->last_ptr == nullptr) {
+        u8* const ptr = memory_manager.GetDevicePointer(page);
+        if (ptr == nullptr) {
+            return false;
+        }
+        slot->trans_gen = trans_gen;
+        slot->last_page = page;
+        slot->last_ptr = ptr;
+    }
+    u8* const dst = slot->last_ptr + (device_addr & DAddr{0xfff});
+    bool skip_write = false;
+    if (LightTrackingEnabled()) {
+        const bool may_be_light = light.armed && (light.changes & ~LightChange::Light) == 0;
+        const u64 same_writes = light.same_writes;
+        bool same = false;
+        if ((may_be_light || VideoCommon::Nx2Profile::Enabled()) &&
+            std::memcmp(dst, start_base, copy_size) == 0) {
+            same = true;
+            if (may_be_light) {
+                bool untracked{};
+                MAXWELL3D_INLINE_CALLS untracked = Tegra::Nx2UntrackedWritten(device_addr, copy_size);
+                if (untracked) {
+                    VideoCommon::Nx2Profile::Add(
+                        VideoCommon::Nx2Profile::Counter::SameWritesUntracked, 1);
+                } else if (!rasterizer->HoldsGpuWrittenData(device_addr, copy_size)) {
+                    ++light.same_writes;
+                    light.same_device = device_addr;
+                }
+            }
+        }
+        NoteLightChange(same ? LightChange::UniformSame : LightChange::UniformData,
+                        MAXWELL3D_REG_INDEX(const_buffer.buffer));
+        bool skip = SameSkipEnabled() && light.same_writes != same_writes;
+        if (skip && !memory_manager.NoteSkippedWrite(address, device_addr,
+                                                     static_cast<u32>(copy_size))) {
+            skip = false;
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::SameWritesMade, 1);
+        }
+        if (skip) {
+            light.same_writes = same_writes;
+            skip_write = true;
+        } else {
+            NoteLightWrite(address, static_cast<u32>(copy_size));
+        }
+    }
+    if (skip_write) {
+        NoteSameWriteSkipped();
+    } else {
+        std::memcpy(dst, start_base, copy_size);
+        memory_manager.WriteConstantBufferDevice(device_addr, copy_size);
+    }
+    return true;
+}
+
 MAXWELL3D_FORCE_INLINE void Maxwell3D::CbWriteImpl(GPUVAddr address, const u32* start_base,
                                                    u32 amount) {
     const size_t copy_size = amount * sizeof(u32);
     VideoCommon::Nx2UniformCensus::Add(VideoCommon::Nx2UniformCensus::CbWrites, 1);
     VideoCommon::Nx2UniformCensus::Add(VideoCommon::Nx2UniformCensus::CbWriteBytes, copy_size);
+    if (fast_cb && OwnsCbData() && memory_manager.UsesNativeTiling()) {
+        if (TryFastCbWrite(address, start_base, amount)) {
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FastCbWrites, 1);
+            regs.const_buffer.offset += static_cast<u32>(copy_size);
+            return;
+        }
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FastCbDeclined, 1);
+    }
     bool skip_write = false;
     if (LightTrackingEnabled()) {
         const u64 same_writes = light.same_writes;
@@ -1334,7 +1722,9 @@ MAXWELL3D_FORCE_INLINE void Maxwell3D::CbWriteImpl(GPUVAddr address, const u32* 
 }
 
 void Maxwell3D::ProcessCBMultiData(const u32* start_base, u32 amount) {
-    if (stage_capture) [[unlikely]] return StageCbForward(start_base, amount);
+    if (!OwnsCbData()) {
+        return StageCbForward(start_base, amount);
+    }
     // Write the input value to the current const buffer at the current position.
     const GPUVAddr buffer_address = regs.const_buffer.Address();
     ASSERT(buffer_address != 0);
@@ -1342,7 +1732,11 @@ void Maxwell3D::ProcessCBMultiData(const u32* start_base, u32 amount) {
     // Don't allow writing past the end of the buffer.
     ASSERT(regs.const_buffer.offset <= regs.const_buffer.size);
 
-    CbWriteImpl(buffer_address + regs.const_buffer.offset, start_base, amount);
+    const GPUVAddr address = buffer_address + regs.const_buffer.offset;
+    if (stage_capture) {
+        return StageCbAsB(address, start_base, amount);
+    }
+    CbWriteImpl(address, start_base, amount);
 }
 
 void Maxwell3D::ProcessCBData(u32 value) {
@@ -1366,7 +1760,9 @@ MAXWELL3D_FORCE_INLINE bool Maxwell3D::IsLightSameWrite(GPUVAddr address, const 
     if (!may_be_light && !VideoCommon::Nx2Profile::Enabled()) {
         return false;
     }
-    const u8* const memory = memory_manager.GetSpan(address, size);
+    DAddr device{};
+    const u8* const memory = fast_cb ? memory_manager.GetSpan(address, size, &device)
+                                     : memory_manager.GetSpan(address, size);
     if (memory == nullptr || std::memcmp(memory, data, size) != 0) {
         return false;
     }
@@ -1375,7 +1771,8 @@ MAXWELL3D_FORCE_INLINE bool Maxwell3D::IsLightSameWrite(GPUVAddr address, const 
         address + size > Tegra::g_nx2_sparse_low.load(std::memory_order_relaxed) &&
         address < Tegra::g_nx2_sparse_high.load(std::memory_order_relaxed);
     if (may_be_light && !sparse) {
-        const std::optional<DAddr> device_address = memory_manager.GpuToCpuAddress(address);
+        const auto device_address =
+            fast_cb ? std::optional<DAddr>{device} : memory_manager.GpuToCpuAddress(address);
         bool untracked{};
         // Inlined into ProcessCBMultiData as when this function was not forced inline.
         MAXWELL3D_INLINE_CALLS untracked =
@@ -2193,6 +2590,9 @@ void Maxwell3D::FrontCallMultiMethod(Core::System& system, VideoCommon::GpuSplit
 void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split,
                               FrontState& fs) {
 #ifdef ARCHITECTURE_x86_64
+    if (grid_owner) {
+        grid_owner->ResolveFrontGrid("3D macro", fs.executing_macro, true);
+    }
     const u32 method = fs.executing_macro;
     fs.executing_macro = 0;
     auto& engine = GetNativeMacroEngine();
@@ -2577,6 +2977,9 @@ void Maxwell3D::FrontDmaRead(VideoCommon::GpuSplit& split, FrontState& fs, u32 m
     const auto cond_start = fs.cond_call ? std::chrono::steady_clock::now()
                                          : std::chrono::steady_clock::time_point{};
     const GPUVAddr source = (GPUVAddr{fs.regs[0x154] & 0x1ffffff} << 32) | fs.regs[0x155];
+    if (grid_owner && method != 0x158) {
+        grid_owner->ResolveFrontGrid("3D DMA", method, true);
+    }
     const u32 ram = fs.regs[0x156];
     const u32 words = std::min<u32>(count, 0x1000);
     const size_t read_bytes = size_t{words} * sizeof(u32);
@@ -2869,19 +3272,92 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
                                  u32 expected) {
     namespace Hle = VideoCommon::Nx2HleRenderEnable;
     ConsumeSink(system);
-    // As FrontDmaRead reads them after its drain: the stages parked, as ProcessQueryCondition.
+    namespace Stages = VideoCommon::Nx2Stages;
+    namespace Profile = VideoCommon::Nx2Profile;
     std::array<u32, Hle::ReadWords> words{};
-    const auto read = [&] {
-        constexpr size_t bytes = sizeof(words);
-        if (memory_manager.IsMemoryDirty(address, bytes, VideoCommon::CacheType::BufferCache)) {
-            memory_manager.FlushRegion(address, bytes, VideoCommon::CacheType::BufferCache);
-        }
+    constexpr size_t bytes = sizeof(words);
+    const auto load_words = [&] {
         for (u32 i = 0; i < Hle::ReadWords; ++i) {
             words[i] = memory_manager.Read<u32>(address + u64{i} * sizeof(u32));
         }
     };
-    if (stage_capture && VideoCommon::Nx2Stages::Forwarding()) {
-        VideoCommon::Nx2Stages::JoinFromA(VideoCommon::Nx2Stages::JoinReason::Condition, read);
+    bool gpu_dirty = false;
+    const auto read = [&] {
+        gpu_dirty = memory_manager.IsMemoryDirty(address, bytes,
+                                                 VideoCommon::CacheType::BufferCache);
+        if (gpu_dirty) {
+            memory_manager.FlushRegion(address, bytes, VideoCommon::CacheType::BufferCache);
+        }
+        load_words();
+    };
+    const bool direct_ab = Stages::OnDirectAB();
+    if (direct_ab || (stage_capture && Stages::Forwarding())) {
+        static const int stage_read = [] {
+            const char* value = std::getenv("EDEN_NX2_STAGE_A_READ");
+            if (!value && Stages::Get().fused) {
+                return 1;
+            }
+            return value && (*value == '1' || *value == '2') ? *value - '0' : 0;
+        }();
+        const bool profile = Profile::Enabled();
+        auto& stats = Profile::t_data.render_reads;
+        bool clean = false;
+        if (stage_read) {
+            // In fused mode every buffer write has reached the cache already. C may
+            // still have image or query work pending, including untracked guest writes.
+            const bool fused = Stages::Get().fused;
+            if (fused || Stages::BcCaughtUp()) {
+                const auto device = memory_manager.GpuToCpuAddress(address);
+                const bool mapped =
+                    device && memory_manager.MaxContinuousRange(address, bytes) == bytes;
+                // C is waited for only if it has yet to write the words (EDEN_NX2_COND_AHEAD=0:
+                // for all it was sent).
+                static const bool ahead =
+                    Stages::PipelineOption(true, std::getenv("EDEN_NX2_COND_AHEAD"));
+                const bool held = mapped && fused && !direct_ab &&
+                                  Stages::GpuPages().Holds(*device, bytes) &&
+                                  !(ahead && rasterizer->RecordsSpareMemory(*device, bytes));
+                const bool retired = held && Stages::FusedRetired();
+                clean = mapped && (!held || retired) &&
+                        rasterizer->BufferDefinitelyClean(*device, bytes);
+                if (profile) {
+                    stats.downstream += held && !retired;
+                    stats.retired += retired && clean;
+                    stats.buffer_unknown += mapped && (!held || retired) && !clean;
+                }
+                if (clean) {
+                    load_words();
+                }
+                if (profile) {
+                    ++(clean ? stats.clean : stats.unknown);
+                }
+            } else if (profile) {
+                ++stats.busy;
+            }
+        }
+        if (!clean || stage_read == 2) {
+            // Verification always uses the joined result, even on a mismatch.
+            const auto candidate = words;
+            constexpr auto reason = Stages::JoinReason::Condition;
+            const auto& wait = Profile::t_data.join_wait_ns[static_cast<size_t>(reason)];
+            const u64 before = profile ? wait : 0;
+            if (direct_ab) {
+                read();
+            } else {
+                Stages::JoinFromA(reason, read);
+            }
+            if (profile) {
+                stats.dirty += gpu_dirty;
+                (gpu_dirty ? stats.dirty_wait_ns : stats.clean_wait_ns) += wait - before;
+            }
+            if (clean) {
+                ++stats.checked;
+                if ((gpu_dirty || candidate != words) && ++stats.mismatches <= 4) {
+                    LOG_ERROR(HW_GPU, "Stage A render read at {:#x} disagreed with BC (dirty {})",
+                              address, gpu_dirty);
+                }
+            }
+        }
     } else {
         read();
     }
@@ -2919,14 +3395,12 @@ void Maxwell3D::FinishFrontMacro(Core::System& system) {
 static_assert(VideoCommon::Nx2RegReplica::NumRegs == Maxwell3D::Regs::NUM_REGS);
 static_assert(VideoCommon::Nx2RegReplica::CbDataMethod == MAXWELL3D_REG_INDEX(const_buffer.buffer));
 static_assert(VideoCommon::Nx2RegReplica::CbDataCount == Maxwell3D::Regs::NumCBData);
+static_assert(VideoCommon::Nx2RegReplica::CbMethod == MAXWELL3D_REG_INDEX(const_buffer));
+static_assert(VideoCommon::Nx2RegReplica::CbMethod + VideoCommon::Nx2RegReplica::CbMethodCount ==
+              MAXWELL3D_REG_INDEX(bind_groups) +
+                  sizeof(Maxwell3D::Regs::bind_groups) / (sizeof(u32)));
 static_assert(std::is_same_v<VideoCommon::Nx2RegReplica::DirtyFlags, Maxwell3D::DirtyState::Flags>);
 static_assert(std::is_same_v<VideoCommon::Nx2RegReplica::DirtyTables, Maxwell3D::DirtyState::Tables>);
-
-MAXWELL3D_NOINLINE void Maxwell3D::StageNoteWrite(u32 method, u32 argument) {
-    // ProcessDirtyRegisters' write: its dirty flags always, a light change as it notes one.
-    stage_capture->Note(*this, method, argument, true,
-                        regs.reg_array[method] != argument || execution_mask[method]);
-}
 
 MAXWELL3D_NOINLINE void Maxwell3D::StageNoteDirect(u32 method, bool note_primary_light) {
     // A write ProcessDirtyRegisters does not make (the register holds it already), or a light
@@ -2951,6 +3425,12 @@ MAXWELL3D_NOINLINE void Maxwell3D::StageCbForward(const u32* start_base, u32 amo
     regs.const_buffer.offset += amount * static_cast<u32>(sizeof(u32));
     VideoCommon::Nx2Stages::PostCbData(VideoCommon::Nx2Stages::Ring::ToB, *this, address,
                                        start_base, amount);
+}
+
+MAXWELL3D_NOINLINE void Maxwell3D::StageCbAsB(GPUVAddr address, const u32* start_base,
+                                               u32 amount) {
+    VideoCommon::Nx2Stages::RunCbData(*this, address, amount,
+                                      [&] { CbWriteImpl(address, start_base, amount); });
 }
 
 MAXWELL3D_NOINLINE void Maxwell3D::StageQueryCondition() {
@@ -3003,6 +3483,14 @@ void Maxwell3D::StageCopyFrom(Maxwell3D& primary, VideoCore::RasterizerInterface
 
 void Maxwell3D::StageBegin(VideoCommon::Nx2RegReplica::RegCapture* capture,
                            std::array<Maxwell3D*, 2> replicas) {
+    stage_replicas = replicas;
+    stage_capture = capture;
+    light.armed = false;
+    InvalidateConstBufferBindTokens();
+    if (OwnsCbData()) {
+        // B draws with this engine: its dirty flags, light and side state stay here.
+        return;
+    }
     auto sent = std::make_unique<StageSent>();
     std::memcpy(&sent->const_buffers, &state.shader_stages, sizeof(sent->const_buffers));
     sent->engine_state = engine_state;
@@ -3031,9 +3519,6 @@ void Maxwell3D::StageBegin(VideoCommon::Nx2RegReplica::RegCapture* capture,
     light.changes = 0;
     light.first_blocking = 0;
     light.first_blocking_uniform = 0;
-    light.armed = false;
-    stage_replicas = replicas;
-    stage_capture = capture;
 }
 
 void Maxwell3D::StageEnd() {
@@ -3043,6 +3528,7 @@ void Maxwell3D::StageEnd() {
     // The caches read the primary again: everything set up anew, no light draw (S18).
     dirty.flags.set();
     light.armed = false;
+    InvalidateConstBufferBindTokens();
 }
 
 u32 Maxwell3D::StageSideWords() {
@@ -3115,6 +3601,89 @@ u32 Maxwell3D::StageSideWords() {
     sent.parts = parts;
     sent.words = words;
     return words;
+}
+
+void Maxwell3D::StageTransferSide(Maxwell3D& replica, bool check) {
+    using namespace VideoCommon::Nx2RegReplica;
+    auto& sent = *stage_sent;
+    const u32 parts = sent.parts;
+    replica.stage_side_applied = true;
+    if ((parts & SideConstBuffers) != 0) {
+        for (u32 i = 0; i < sent.cb_count; ++i) {
+            const u32 stage = sent.cb_slots[i] / Regs::MaxConstBuffers;
+            const u32 slot = sent.cb_slots[i] % Regs::MaxConstBuffers;
+            replica.state.shader_stages[stage].const_buffers[slot] =
+                state.shader_stages[stage].const_buffers[slot];
+        }
+        replica.InvalidateConstBufferBindTokens();
+        std::memcpy(&sent.const_buffers, &state.shader_stages, sizeof(sent.const_buffers));
+    }
+    // The replica can also have accumulated changes while processing earlier commands.
+    if ((parts & SideRebound) != 0) {
+        for (size_t i = 0; i < light.rebound.size(); ++i) {
+            replica.light.rebound[i] |= light.rebound[i];
+        }
+    }
+    if ((parts & SideEngineState) != 0) {
+        replica.engine_state = sent.engine_state = engine_state;
+    }
+    if ((parts & SideReplaceTable) != 0) {
+        sent.replace_table = replace_table;
+        replica.replace_table = replace_table;
+    }
+    if ((parts & SideExecuteOn) != 0) {
+        replica.execute_on = sent.execute_on = execute_on;
+    }
+    if ((parts & SideDrawState) != 0) {
+        sent.draw_state = draw_manager.draw_state;
+        replica.draw_manager.draw_state = sent.draw_state;
+    }
+    if ((parts & SideIndirectState) != 0) {
+        sent.indirect_state = draw_manager.indirect_state;
+        replica.draw_manager.indirect_state = sent.indirect_state;
+    }
+    if ((parts & SideDrawTexture) != 0) {
+        sent.draw_texture_state = draw_manager.draw_texture_state;
+        replica.draw_manager.draw_texture_state = sent.draw_texture_state;
+    }
+    if ((parts & SideDirtyFlags) != 0) {
+        replica.dirty.flags |= dirty.flags;
+    }
+    if (check) {
+        // Check before the draw can mutate the replica. Unchanged parts can contain
+        // B-local state, so compare only the fields this draw transmitted.
+        bool same = (replica.dirty.flags & dirty.flags) == dirty.flags;
+        for (size_t i = 0; i < light.rebound.size(); ++i) {
+            same &= (replica.light.rebound[i] & light.rebound[i]) == light.rebound[i];
+        }
+        for (u32 i = 0; i < sent.cb_count; ++i) {
+            const u32 stage = sent.cb_slots[i] / Regs::MaxConstBuffers;
+            const u32 slot = sent.cb_slots[i] % Regs::MaxConstBuffers;
+            same &= SameConstBuffer(state.shader_stages[stage].const_buffers[slot],
+                                    replica.state.shader_stages[stage].const_buffers[slot]);
+        }
+        same &= !(parts & SideEngineState) || engine_state == replica.engine_state;
+        same &= !(parts & SideReplaceTable) || replace_table == replica.replace_table;
+        same &= !(parts & SideExecuteOn) || execute_on == replica.execute_on;
+        same &= !(parts & SideDrawState) ||
+                SameDrawState(draw_manager.draw_state, replica.draw_manager.draw_state);
+        same &= !(parts & SideIndirectState) ||
+                SameIndirect(draw_manager.indirect_state, replica.draw_manager.indirect_state);
+        same &= !(parts & SideDrawTexture) ||
+                std::memcmp(&draw_manager.draw_texture_state, &replica.draw_manager.draw_texture_state,
+                            sizeof(DrawTextureState)) == 0;
+        VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::VerifyChecks, 1);
+        if (!same) {
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::VerifyMismatches, 1);
+            if (LogStageDifference()) {
+                LOG_ERROR(HW_GPU, "Fused draw side state mismatch, parts {:#x}", parts);
+            }
+        }
+    }
+    light.rebound.fill(0);
+    dirty.flags.reset();
+    sent.parts = 0;
+    sent.words = 0;
 }
 
 void Maxwell3D::StageWriteSide(u64* out) {
@@ -3204,6 +3773,7 @@ void Maxwell3D::StageApplySide(const u64* words, u32 count) {
             buffer.size = static_cast<u32>(word >> 32);
             buffer.address = *in++;
         }
+        InvalidateConstBufferBindTokens();
     }
     if ((parts & SideRebound) != 0) {
         light.rebound[0] |= static_cast<u32>(in[0]);

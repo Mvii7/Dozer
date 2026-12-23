@@ -82,6 +82,14 @@ TEST_CASE("Nx2StageSplit: the puller's fences run in a join from B", "[video_cor
     REQUIRE(FenceJoinsB(FenceCall::Release, false, false));
 }
 
+TEST_CASE("Nx2StageSplit: fences split only where their callback runs at once", "[video_core]") {
+    REQUIRE(SplitsFences(true, false, false, true));
+    REQUIRE(!SplitsFences(false, false, false, true));
+    REQUIRE(!SplitsFences(true, true, false, true));
+    REQUIRE(!SplitsFences(true, false, true, true));
+    REQUIRE(!SplitsFences(true, false, false, false));
+}
+
 TEST_CASE("Nx2StageSplit: a cached write's texture half goes to C, its buffer half to B",
           "[video_core]") {
     // T9c (R2c review): OnCachedWrite / OnCacheInvalidation on B outside a join.
@@ -175,6 +183,23 @@ TEST_CASE("Nx2StageSplit: in-flight ranges keep the last seq of a range", "[vide
     pools.Note(0x1000, 0x2000, 13, 12);
     pools.Clear();
     REQUIRE(!pools.Any(0));
+}
+
+TEST_CASE("Nx2StageSplit: a page found clear of in-flight ranges is asked again after one comes",
+          "[video_core]") {
+    InFlightRanges ranges;
+    REQUIRE(!ranges.Overlaps(0x5010, 0x5020, 0));
+    REQUIRE(!ranges.Overlaps(0x6010, 0x6020, 0));
+    // Over the end of the first page only.
+    ranges.Note(0x4000, 0x5018, 1, 0);
+    REQUIRE(ranges.Overlaps(0x5010, 0x5020, 0));
+    REQUIRE(!ranges.Overlaps(0x5020, 0x5030, 0));
+    REQUIRE(!ranges.Overlaps(0x6010, 0x6020, 0));
+    // Another page of the same slot.
+    REQUIRE(!ranges.Overlaps(0x15010, 0x15020, 0));
+    REQUIRE(ranges.Overlaps(0x5010, 0x5020, 0));
+    // Across two pages.
+    REQUIRE(ranges.Overlaps(0x3ff8, 0x4008, 0));
 }
 
 TEST_CASE("Nx2StageSplit: in-flight ranges stay bounded while C runs on", "[video_core]") {

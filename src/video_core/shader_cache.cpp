@@ -62,14 +62,9 @@ void ShaderCache::InvalidateRegion(VAddr addr, size_t size) {
 }
 
 void ShaderCache::InvalidateRegions(std::span<const std::pair<DAddr, size_t>> sequences) {
-    if (sequences.empty()) {
-        return;
-    }
-    std::scoped_lock lock{invalidation_mutex};
     for (const auto& [addr, size] : sequences) {
-        InvalidatePagesInRegion(addr, size);
+        InvalidateRegion(addr, size);
     }
-    RemovePendingShaders();
 }
 
 void ShaderCache::OnCacheInvalidation(VAddr addr, size_t size) {

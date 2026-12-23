@@ -7,6 +7,14 @@
 # Enable modules to include each other's files
 include_directories(.)
 
+# Extra options for this directory's targets alone, such as -flto=thin for clang-cl without
+# building the externals as bitcode too.
+set(DOZER_SRC_COMPILE_OPTIONS "" CACHE STRING "Extra C/C++ compile options for src/ only")
+if (DOZER_SRC_COMPILE_OPTIONS)
+    string(APPEND CMAKE_C_FLAGS " ${DOZER_SRC_COMPILE_OPTIONS}")
+    string(APPEND CMAKE_CXX_FLAGS " ${DOZER_SRC_COMPILE_OPTIONS}")
+endif()
+
 # Dynarmic
 if ((ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64 OR ARCHITECTURE_riscv64 OR ARCHITECTURE_loongarch64) AND NOT YUZU_STATIC_ROOM)
     add_subdirectory(dynarmic)
@@ -154,6 +162,9 @@ else()
             $<$<COMPILE_LANGUAGE:C,CXX>:-pipe>
             # Disable RTTI (C++ only)
             $<$<COMPILE_LANGUAGE:CXX>:-fno-rtti>)
+    else()
+        # clang-cl ignores a plain -fwrapv
+        add_compile_options($<$<COMPILE_LANGUAGE:C,CXX>:/clang:-fwrapv>)
     endif()
 
     if (ENABLE_WERROR)

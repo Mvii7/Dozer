@@ -66,6 +66,7 @@
 #include "common/host_memory.h"
 #include "common/logging.h"
 #include "common/nx2_page_trail.h"
+#include "common/nx2_slow_frame.h"
 
 #if defined(__ANDROID__) && __ANDROID_API__ < 30
 #include <sys/syscall.h>
@@ -860,6 +861,9 @@ void HostMemory::Protect(size_t virtual_offset, size_t length, MemoryPermission 
     const bool read = True(perm & MemoryPermission::Read);
     const bool write = True(perm & MemoryPermission::Write);
     const bool execute = True(perm & MemoryPermission::Execute);
+    using Common::Nx2SlowFrame::Counter;
+    Common::Nx2SlowFrame::Timer timer{write ? Counter::ProtectOpenNs : Counter::ProtectCloseNs};
+    Common::Nx2SlowFrame::Add(write ? Counter::ProtectOpen : Counter::ProtectClose, 1);
     impl->Protect(virtual_offset + virtual_base_offset, length, read, write, execute);
 #endif
 }

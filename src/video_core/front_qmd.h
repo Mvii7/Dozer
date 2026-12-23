@@ -25,6 +25,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/native_qmd.h"
 #include "video_core/nx2.h"
+#include "video_core/nx2_list_read.h"
 #include "video_core/nx2_profile.h"
 
 namespace Tegra {
@@ -78,7 +79,8 @@ public:
 
     YUZU_NO_INLINE void NoteUploadMethod(VideoCommon::GpuSplit& split,
                                          const MemoryManager& memory_manager, const void* engine,
-                                         u32 method, u32 argument, bool is_last_call = true) {
+                                         u32 method, u32 argument, bool is_last_call = true,
+                                         bool unknown = false) {
         if (method < 0x60 || method > 0x6d || !UploadOverlayEnabled()) {
             return;
         }
@@ -105,7 +107,7 @@ public:
             cursor.staging_offset = 0;
             return;
         case 0x6d:
-            StageSingleUploadWord(split, memory_manager, cursor, argument, is_last_call);
+            StageSingleUploadWord(split, memory_manager, cursor, argument, is_last_call, unknown);
             return;
         default:
             return;
@@ -124,19 +126,29 @@ public:
         RecordUpload(split, memory_manager, cursor, words, count);
     }
 
-    /// Returns true the first time `DmaPusher` reads an unseen 4 KiB device page while a compute
-    /// QMD launch is still queued on the back thread, so the compute shader can run and mark
-    /// `g_nx2_gpu_written_pages` before `DmaPusher` reads it.
+    /// Order first visits to a page behind queued QMD launches until the back has had a
+    /// chance to mark GPU writes. Other channels can run while a visit is suspended.
     bool NeedsFirstReadDrain(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
                              GPUVAddr address, std::size_t size) {
         if (size == 0 || !Enabled() || address + size < address) {
             return false;
         }
         SyncSession(split);
-        if (last_launch_position <= split.DiagConsumed()) {
+        const u64 consumed = split.DiagConsumed();
+        first_read_pages.Retire(consumed);
+        if (last_launch_position <= consumed) {
             return false;
         }
-        return MarkUnseen(seen_pb_bits, memory_manager, address, size);
+        bool unseen = false;
+        const GPUVAddr end = address + size;
+        for (GPUVAddr page = address & ~GPUVAddr{0xfff}; page < end; page += 0x1000) {
+            const auto device = memory_manager.GpuToCpuAddress(page);
+            if (!device) {
+                continue;
+            }
+            unseen |= first_read_pages.NeedsCapture(*device >> 12, last_launch_position);
+        }
+        return unseen;
     }
 
     /// Arguments read from outside the command list (an indirect dispatch's grid, a draw record):
@@ -568,7 +580,7 @@ private:
     }
 
     void StageSingleUploadWord(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
-                               UploadCursor& cursor, u32 word, bool is_last_call) {
+                               UploadCursor& cursor, u32 word, bool is_last_call, bool unknown) {
         if (!cursor.linear || cursor.write_offset >= cursor.copy_size) {
             return;
         }
@@ -581,6 +593,7 @@ private:
                 ((GPUVAddr{cursor.dest_high} << 32) | cursor.dest_low) + cursor.write_offset;
         }
         cursor.write_offset += bytes;
+        cursor.staging_overflow |= unknown;
         if (!cursor.staging_overflow) {
             if (cursor.staging.size() + bytes <= MaxBufferedUploadBytes) {
                 const std::size_t prev = cursor.staging.size();
@@ -784,7 +797,7 @@ private:
         upload_slab.clear();
         upload_slab_limit = MaxUploadSlabBytes;
         large_uploads.clear();
-        seen_pb_bits.clear();
+        first_read_pages.Reset();
         seen_argument_bits.clear();
         last_launch_position = 0;
     }
@@ -842,7 +855,7 @@ private:
     std::size_t upload_slab_limit{MaxUploadSlabBytes};
     std::deque<LargeUpload> large_uploads;
     u64 last_launch_position{};
-    std::vector<u64> seen_pb_bits;
+    ListRead::FirstReadPages first_read_pages;
     std::vector<u64> seen_argument_bits;
     u32 seen_argument_set{};
     std::size_t peak_blocks{};

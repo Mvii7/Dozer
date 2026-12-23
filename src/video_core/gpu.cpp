@@ -223,6 +223,9 @@ struct GPU::Impl {
     template <typename Func>
     [[nodiscard]] u64 RequestSyncOperation(Func&& action) {
         std::unique_lock lck{sync_request_mutex};
+        if (sync_closed) {
+            return 0;
+        }
         const u64 fence = ++last_sync_fence;
         sync_requests.emplace_back(std::forward<Func>(action));
         requested_sync_fence.store(fence, std::memory_order_release);
@@ -239,13 +242,15 @@ struct GPU::Impl {
     void WaitForSyncOperation(const u64 fence) {
         std::unique_lock lck{sync_request_mutex};
         const auto done = [this, fence] {
-            return CurrentSyncRequestFence() >= fence || sync_requests_dropped;
+            return sync_closed || CurrentSyncRequestFence() >= fence;
         };
         // A wait stuck for seconds names itself: the GPU thread never ran this request.
         for (u32 stalls = 0; !sync_request_cv.wait_for(lck, std::chrono::seconds{5}, done);) {
             if (++stalls <= 4) {
-                LOG_WARNING(HW_GPU, "sync operation {} not run after {} s (current {}{})", fence,
-                            stalls * 5, CurrentSyncRequestFence(),
+                LOG_WARNING(HW_GPU, "sync operation {} not run after {} s (current {}, requested {}, "
+                            "still queued {}{})",
+                            fence, stalls * 5, CurrentSyncRequestFence(), last_sync_fence,
+                            sync_requests.size(),
                             Tegra::g_nx2_sparse_backing_busy.load(std::memory_order_relaxed)
                                 ? ", a sparse block is being backed"
                                 : "");
@@ -266,45 +271,31 @@ struct GPU::Impl {
         // far has run when the two counts are equal (one is counted as queued before its lock is
         // released, as run after it ran); then the lock would find nothing. A request queued
         // meanwhile runs at the next tick, as one queued just after the lock was taken does.
-        if (tick_skip && requested_sync_fence.load(std::memory_order_acquire) ==
-                             current_sync_fence.load(std::memory_order_acquire)) {
+        const bool idle = requested_sync_fence.load(std::memory_order_acquire) ==
+                          current_sync_fence.load(std::memory_order_acquire);
+        if (tick_skip && idle) {
             return;
         }
-        if (VideoCommon::Nx2Stages::Active()) [[unlikely]] {
-            // Back stages, cut c: on C at a record boundary in a ParkB, else left for one (R2 F4);
-            // nothing for an empty queue, whatever EDEN_NX2_TICK_SKIP says (no ParkB per draw).
-            const bool idle = requested_sync_fence.load(std::memory_order_acquire) ==
-                              current_sync_fence.load(std::memory_order_acquire);
-            if (VideoCommon::Nx2Stages::StageTickWork(idle, [this] { RunSyncRequests(); })) {
-                return;
-            }
+        namespace Stages = VideoCommon::Nx2Stages;
+        if (Stages::Active() && Stages::Get().cut_c &&
+            Stages::StageTickWork(idle, [this] { RunSyncRequests(); })) {
+            return;
         }
-        std::unique_lock lck{sync_request_mutex};
-        while (!sync_requests.empty()) {
-            auto request = std::move(sync_requests.front());
-            sync_requests.pop_front();
-            sync_request_mutex.unlock();
-            request();
-            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkRequests, 1);
-            current_sync_fence.fetch_add(1, std::memory_order_release);
-            sync_request_mutex.lock();
-            sync_request_cv.notify_all();
-        }
+        RunSyncRequests();
     }
 
-    /// TickWork's requests, for the back stages (StageTickWork: cut c runs them on C at a record
-    /// boundary, B parked and C caught up with it, so they see B's buffer cache and C's caches
-    /// and scheduler at one point of the stream).
+    // Direct AB owns the caches. Split caches run these at a record boundary with B parked.
     void RunSyncRequests() {
+        VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::SyncRequests};
         std::unique_lock lck{sync_request_mutex};
         while (!sync_requests.empty()) {
             auto request = std::move(sync_requests.front());
             sync_requests.pop_front();
-            sync_request_mutex.unlock();
+            lck.unlock();
             request();
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkRequests, 1);
             current_sync_fence.fetch_add(1, std::memory_order_release);
-            sync_request_mutex.lock();
+            lck.lock();
             sync_request_cv.notify_all();
         }
     }
@@ -368,20 +359,14 @@ struct GPU::Impl {
 
     void NotifyShutdown() {
         gpu_thread.NotifyShutdown();
+        // Requests can borrow the waiter's stack. Only cancel after both consumers joined.
+        decltype(sync_requests) cancelled;
         {
-            // The GPU threads stopped: no sync operation runs anymore. Guest threads still run
-            // until the kernel suspends them, and one waiting for a read's flush (OnCPURead)
-            // would wait forever, in host code where the kernel cannot suspend it
-            // (KernelCore::SuspendEmulation then waits for it forever). Drop the requests, which
-            // may refer to their waiters' frames, and release the waiters.
-            std::scoped_lock requests_lock{sync_request_mutex};
-            sync_requests.clear();
-            sync_requests_dropped = true;
+            std::scoped_lock lock{sync_request_mutex};
+            sync_closed = true;
+            cancelled.swap(sync_requests);
         }
         sync_request_cv.notify_all();
-        std::unique_lock lk{sync_mutex};
-        shutting_down.store(true, std::memory_order::relaxed);
-        sync_cv.notify_all();
     }
 
     /// Obtain the CPU Context
@@ -540,7 +525,10 @@ struct GPU::Impl {
         if (raster_area.in_flight && !order_full) {
             read_point = raster_area.read_point;
         } else {
-            RunReadFlush([this, &raster_area, area_size, &read_point, order_full]() {
+            const VideoCommon::CacheType which =
+                raster_area.skip_texture && !order_full ? VideoCommon::CacheType::NoTextureCache
+                                                        : VideoCommon::CacheType::All;
+            RunReadFlush([this, &raster_area, area_size, which, &read_point, order_full]() {
                 VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkFlushes, 1);
                 if (order_full) {
                     // Collected guest writes first: a flushed image would land over them.
@@ -548,9 +536,10 @@ struct GPU::Impl {
                 }
                 if (AsyncReadback::Enabled()) {
                     read_point = renderer->ReadRasterizer()->FlushRegionForRead(
-                        raster_area.start_address, area_size);
+                        raster_area.start_address, area_size, which);
                 } else {
-                    renderer->ReadRasterizer()->FlushRegion(raster_area.start_address, area_size);
+                    renderer->ReadRasterizer()->FlushRegion(raster_area.start_address, area_size,
+                                                            which);
                 }
             });
         }
@@ -674,9 +663,6 @@ struct GPU::Impl {
             return;
         }
         pending_composite_fence = 0;
-        if (shutting_down.load(std::memory_order_relaxed)) {
-            return;
-        }
         WaitForSyncOperation(fence);
     }
 
@@ -706,17 +692,12 @@ struct GPU::Impl {
     s32 new_channel_id{1};
     /// Shader build notifier
     VideoCore::ShaderNotify shader_notify;
-    /// When true, we are about to shut down emulation session, so terminate outstanding tasks
-    std::atomic_bool shutting_down{};
 
     std::array<std::atomic<u32>, Service::Nvidia::MaxSyncPoints> syncpoints{};
 
     std::array<std::list<u32>, Service::Nvidia::MaxSyncPoints> syncpt_interrupts;
 
-    std::mutex sync_mutex;
     std::mutex device_mutex;
-
-    std::condition_variable sync_cv;
 
     std::list<std::function<void()>> sync_requests;
     std::atomic<u64> current_sync_fence{};
@@ -729,9 +710,9 @@ struct GPU::Impl {
         return value == nullptr || value[0] != '0';
     }();
     std::mutex sync_request_mutex;
-    std::condition_variable sync_request_cv;
     /// The GPU threads stopped and the requests were dropped (NotifyShutdown, under the mutex).
-    bool sync_requests_dropped{};
+    bool sync_closed{};
+    std::condition_variable sync_request_cv;
 
     const bool is_async;
 

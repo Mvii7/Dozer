@@ -24,8 +24,8 @@
 // their writes hold the register's value already and are dropped (EDEN_NX2_JIT_SAME), so the
 // JIT's run around them is most of their cost. A macro is taken only when its code hashes to
 // one of the versions written here (EDEN_NX2_MACRO_DUMP logged them), whatever its position.
-// =1 on, =2 verify (every call runs on the JIT; one in 8 also runs in C++ on a copy first and is
-// compared with the interpreter's writes and data RAM), 0 or unset off.
+// =1 or unset on, =2 verify (every call runs on the JIT; one in 8 also runs in C++
+// on a copy first and is compared with the interpreter's writes and data RAM), 0 off.
 namespace VideoCommon::Nx2HleDirect {
 
 using Word = u32;
@@ -43,7 +43,10 @@ enum class Kind : u8 {
 inline u32 Mode() {
     static const u32 mode = [] {
         const char* value = std::getenv("EDEN_NX2_HLE_DIRECT");
-        if (value == nullptr || (value[0] != '1' && value[0] != '2')) {
+        if (!value || !*value) {
+            return 1U;
+        }
+        if (value[0] != '1' && value[0] != '2') {
             return 0U;
         }
         return static_cast<u32>(value[0] - '0');

@@ -5,9 +5,12 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <chrono>
+#include <cstdlib>
 #include <thread>
 
 #include "common/assert.h"
+#include "common/nx2_cpu_load.h"
+#include "common/nx2_slow_frame.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/thread.h"
@@ -22,26 +25,13 @@
 #include "video_core/nx2_busy_clock.h"
 #include "video_core/nx2_front_diag_hooks.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_stages.h"
 #include "video_core/nx2_sync_diag.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/renderer_base.h"
+#include "video_core/nx2_thread_sampler.h"
 
 namespace VideoCommon::GPUThread {
-
-namespace {
-
-// Tells a CPU thread waiting in PushCommand that its command ran.
-void SignalCommand(SynchState& state, u64 fence, bool block) {
-    state.signaled_fence.store(fence);
-    if (block) {
-        // We have to lock the write_lock to ensure that the condition_variable wait not get a
-        // race between the check and the lock itself.
-        std::scoped_lock lk{state.write_lock};
-        state.cv.notify_all();
-    }
-}
-
-} // Anonymous namespace
 
 ThreadManager::ThreadManager(Core::System& system_)
     : system{system_}
@@ -56,6 +46,8 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
         Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
         system.RegisterHostThread();
 
+        const Nx2ThreadSampler::ThreadSampler sampler{"front"};
+        Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Front);
         auto current_context = context.Acquire();
         CommandDataContainer next;
         // When a pending channel last moved or a command arrived (see the waits below).
@@ -67,6 +59,8 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
         constexpr std::chrono::nanoseconds PendingPollPeriod = std::chrono::microseconds{20};
         constexpr std::chrono::nanoseconds WordCheckPeriod = std::chrono::microseconds{2};
         const bool pending_wake = Tegra::Nx2PendingWake::Enabled();
+        const char* list_poll = std::getenv("EDEN_NX2_LIST_POLL");
+        const bool poll_lists = Nx2Stages::PipelineOption(Nx2Stages::Get().fused, list_poll);
         auto& wake = Tegra::Nx2PendingWake::Get();
         auto& waiters = Tegra::Nx2SemaphoreWaiters::Get();
         namespace Profile = VideoCommon::Nx2Profile;
@@ -122,10 +116,15 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                     // words, then block in the OS for 500 us at a time. A full poll every 20 us
                     // catches what sends no wake and changes no word.
                     Profile::Scope scope{Profile::Zone::PendingSleep};
+                    Common::Nx2SlowFrame::Timer held{Common::Nx2SlowFrame::Counter::FrontHeldNs};
                     const auto now = std::chrono::steady_clock::now();
-                    if (now - last_progress < PendingPoll) {
+                    // Keep checking a submitted snapshot for up to 2 ms after recording.
+                    // Without this, a late submission can immediately hit the 500 us sleep.
+                    const bool snapshot = poll_lists && scheduler.WantsListPoll(Profile::Now());
+                    if (snapshot || now - last_progress < PendingPoll) {
                         const auto poll_end =
-                            (std::min)(now + PendingPollPeriod, last_progress + PendingPoll);
+                            snapshot ? now + PendingPollPeriod
+                                     : (std::min)(now + PendingPollPeriod, last_progress + PendingPoll);
                         auto until = now;
                         do {
                             until = (std::min)(std::chrono::steady_clock::now() + WordCheckPeriod,
@@ -157,6 +156,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                     // millisecond before sleeping, or every wait also waits out a host sleep
                     // (title 1 waits ~25 times a second).
                     Profile::Scope scope{Profile::Zone::PendingSleep};
+                    Common::Nx2SlowFrame::Timer held{Common::Nx2SlowFrame::Counter::FrontHeldNs};
                     if (std::chrono::steady_clock::now() - last_progress <
                         std::chrono::microseconds{500}) {
                         std::this_thread::yield();
@@ -171,6 +171,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                 }
             } else {
                 Profile::Scope scope{Profile::Zone::Idle};
+                Common::Nx2SlowFrame::Timer idle{Common::Nx2SlowFrame::Counter::FrontIdleNs};
                 if (busy_clock) {
                     // EDEN_NX2_GPU_BUSY_CLOCK: idle from here if the back caught up too.
                     VideoCommon::Nx2BusyClock::FrontWaits(true);
@@ -186,7 +187,7 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
             last_progress = std::chrono::steady_clock::now();
             if (split.Active()) {
                 // Only command lists are parsed here; everything else runs on the back thread
-                // in order, and so does the signal that the command ran.
+                // in order, including completion signals for blocking commands.
                 auto* const rasterizer_ptr = renderer.ReadRasterizer();
                 namespace Diag = VideoCommon::Nx2FrontDiag;
                 const bool diag = Diag::Tracking();
@@ -230,9 +231,11 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                 } else {
                     ASSERT(false);
                 }
-                split.Defer([state_ptr = &state, fence = next.fence, block = next.block] {
-                    SignalCommand(*state_ptr, fence, block);
-                });
+                if (next.block) {
+                    split.Defer([completion = &state.completion, fence = next.fence] {
+                        completion->Signal(fence);
+                    });
+                }
                 split.Publish();
                 continue;
             }
@@ -260,7 +263,9 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
             } else {
                 ASSERT(false);
             }
-            SignalCommand(state, next.fence, next.block);
+            if (next.block) {
+                state.completion.Signal(next.fence);
+            }
         }
     });
 }
@@ -325,29 +330,38 @@ u64 ThreadManager::PushCommand(CommandData&& command_data, bool block, bool is_a
         block = true;
     }
 
-    std::unique_lock lk(state.write_lock);
-    const u64 fence{++state.last_fence};
-    if (is_work && !std::holds_alternative<GPUTickCommand>(command_data)) {
-        state.work_pushed.fetch_add(1, std::memory_order_acq_rel);
+    u64 fence;
+    {
+        std::scoped_lock lock{state.write_lock};
+        if (state.closed) {
+            return 0;
+        }
+        fence = ++state.last_fence;
+        if (is_work && !std::holds_alternative<GPUTickCommand>(command_data)) {
+            state.work_pushed.fetch_add(1, std::memory_order_acq_rel);
+        }
+        state.queue.EmplaceWait(std::move(command_data), fence, block);
+        Tegra::Nx2PendingWake::Get().Notify();
     }
-    state.queue.EmplaceWait(std::move(command_data), fence, block);
-    Tegra::Nx2PendingWake::Get().Notify();
-
-    if (block) {
-        state.cv.wait(lk, thread.get_stop_token(), [this, fence] {
-            return fence <= state.signaled_fence.load(std::memory_order_relaxed);
-        });
+    if (block && !state.completion.Wait(fence)) {
+        return 0;
     }
-
     return fence;
 }
 
 void ThreadManager::NotifyShutdown() {
+    // Finish any bounded enqueue while its consumer can still make space.
+    {
+        std::scoped_lock lock{state.write_lock};
+        state.closed = true;
+    }
     if (thread.joinable()) {
         thread.request_stop();
+        Tegra::Nx2PendingWake::Get().Notify();
         thread.join();
     }
     VideoCommon::GpuSplit::Get().Stop();
+    state.completion.Cancel();
 }
 
 } // namespace VideoCommon::GPUThread

@@ -28,6 +28,7 @@ struct MultiRangeSource {
     VkDeviceSize offset{};
     VkDeviceSize size{};
     u64 write_tick{};
+    u64 content_serial{};
     u32 memory_type{};
 };
 
@@ -86,7 +87,6 @@ private:
 
     [[nodiscard]] u64 HashSources(std::span<const MultiRangeSource> sources) const;
 
-    [[nodiscard]] u64 HashContent(std::span<const MultiRangeSource> sources) const;
 
     [[nodiscard]] bool CanBindSparse(std::span<const MultiRangeSource> sources) const;
 

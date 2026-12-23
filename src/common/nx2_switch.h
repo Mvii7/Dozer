@@ -15,14 +15,19 @@ namespace Common {
 
 namespace Nx2Switch {
 
-inline std::atomic<u32> g_generation{1};
+/// On a cache line of its own: every switch check reads it, many times a draw, and a counter
+/// another thread writes must not share the line.
+struct alignas(64) GenerationLine {
+    std::atomic<u32> value{1};
+};
+inline GenerationLine g_generation;
 
 [[nodiscard]] inline u32 Generation() noexcept {
-    return g_generation.load(std::memory_order_acquire);
+    return g_generation.value.load(std::memory_order_acquire);
 }
 
 inline void BumpGeneration() noexcept {
-    g_generation.fetch_add(1, std::memory_order_release);
+    g_generation.value.fetch_add(1, std::memory_order_release);
 }
 
 [[nodiscard]] inline const char* GetEnv(const char* name) noexcept {
