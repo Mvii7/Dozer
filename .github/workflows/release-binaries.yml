@@ -291,6 +291,13 @@ jobs:
         shell: bash
         run: sccache --show-stats || true
 
+      - name: TEMPORARY unstripped binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: tmp-linux-unstripped
+          path: build/release/bin/dozer
+          retention-days: 1
+
       # A self-contained AppImage: linuxdeploy bundles every library the two programs need except
       # the base system ones (glibc, X11/Wayland client libraries, the GPU driver and Vulkan loader),
       # and its Qt plugin adds the Qt libraries and platform plugins. Runs on glibc 2.39+ systems.
