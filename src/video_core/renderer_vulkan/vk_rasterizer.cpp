@@ -2248,7 +2248,7 @@ void RasterizerVulkan::SendStageDispatch(const ComputePipeline::StageDispatch& h
 
 void RasterizerVulkan::StageDispatchThunk(const u64* payload, [[maybe_unused]] u32 words) {
     ComputePipeline::StageDispatch head;
-    std::memcpy(&head, payload, sizeof(head));
+    std::memcpy(static_cast<void*>(&head), payload, sizeof(head));
     stage_rasterizer->DispatchComputeC(head, payload + sizeof(head) / sizeof(u64));
 }
 
