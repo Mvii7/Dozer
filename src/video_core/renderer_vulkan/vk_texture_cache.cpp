@@ -3985,7 +3985,11 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     };
     const u32 class_width = size_class(width);
     const u32 class_height = size_class(height);
-    const bool shared = reuse_larger && u64{class_width} * class_height * layers <= MaxSharedTexels;
+    const u32 class_levels =
+        static_cast<u32>(std::bit_width((std::max)(class_width, class_height)));
+    // A texture may declare more levels than its size has.
+    const bool shared = reuse_larger && levels <= class_levels &&
+                        u64{class_width} * class_height * layers <= MaxSharedTexels;
     auto scratch_it = transcode_scratch.end();
     if (shared) {
         const auto texels = [](const TranscodeScratch& s) {
@@ -4010,9 +4014,7 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
         Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::DecodeImages, 1);
         const u32 image_width = shared ? class_width : width;
         const u32 image_height = shared ? class_height : height;
-        const u32 image_levels =
-            shared ? static_cast<u32>(std::bit_width((std::max)(class_width, class_height)))
-                   : levels;
+        const u32 image_levels = shared ? class_levels : levels;
         TranscodeScratch created{
             .width = image_width,
             .height = image_height,
