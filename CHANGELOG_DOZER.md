@@ -13,8 +13,8 @@ and `=0` brings back the 2.0.0 code path.
   kernel, and the GPU thread waited for the kernel itself when it gave a region memory. Blocks are now
   prepared ahead on the service's helper thread, and the service doesn't hold the lock across kernel calls.
 
-- Windows builds, releases included, are made with Clang and link-time optimization (ThinLTO) instead
-  of MSVC.
+- All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
+  MSVC and Linux GCC, macOS had no link-time optimization.
 
 ## Dozer 0.3.1 (`v0.3.1`)
 
