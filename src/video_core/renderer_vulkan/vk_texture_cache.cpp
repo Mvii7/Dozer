@@ -3973,11 +3973,11 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     // and a view per level for each one, most of the GPU thread's upload time. One image per
     // shape is reused instead. Sub-allocated, not dedicated; VMA still gives large ones their
     // own block.
-    // EDEN_NX2_TRANSCODE_REUSE=1: exact shapes seldom match while a course streams in, so the
-    // image is made a size class larger and the smallest one that fits is used.
+    // Exact shapes seldom match while a course streams in, so the image is made a size class
+    // larger and the smallest one that fits is used (EDEN_NX2_TRANSCODE_REUSE=0: exact shapes).
     static const bool reuse_larger = [] {
         const char* value = std::getenv("EDEN_NX2_TRANSCODE_REUSE");
-        return value != nullptr && value[0] == '1';
+        return value == nullptr || value[0] != '0';
     }();
     constexpr u64 MaxSharedTexels = u64{8} << 20;
     const auto size_class = [](u32 size) {

@@ -149,10 +149,10 @@
 #EDEN_NX2_TC_EXPECTED_MIB=21322
 #EDEN_NX2_TC_CRITICAL_MIB=22346
 #EDEN_NX2_TC_STALE_COSTLY=150
-# TRANSCODE_REUSE=1 (off by default): ASTC textures recompressed on the GPU go through temporary
+# TRANSCODE_REUSE=0 (on by default): ASTC textures recompressed on the GPU go through temporary
 # images a size class larger, which any texture that fits reuses, instead of one image per exact
 # size. A course that streams in makes far fewer of them. The slow frame line counts them.
-#EDEN_NX2_TRANSCODE_REUSE=1
+#EDEN_NX2_TRANSCODE_REUSE=0
 
 # --- on by default (=0 turns off; multicore) ---
 # PACE_GUEST_SLEEP: the vblank pacing sleeps in the guest kernel; the host sleep held emulated
