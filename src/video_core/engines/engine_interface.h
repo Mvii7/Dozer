@@ -27,6 +27,8 @@ enum class EngineTypes : u32 {
     KeplerMemory,
 };
 
+class Maxwell3D;
+
 class EngineInterface {
 public:
     virtual ~EngineInterface() = default;
@@ -73,12 +75,12 @@ public:
     /// Back stages (nx2_stages.h): the engine's executable methods run on A as they come
     /// (Maxwell3D, which sends what they do to the stages); otherwise A runs them with the
     /// stages parked (a join).
-    bool stage_methods_on_a{};
+    Maxwell3D* stage_maxwell{};
     /// KeplerCompute: with EDEN_NX2_STAGE_COMPUTE=1 its entries run on BC (GpuSplit::StageExecute)
     /// instead of in a join.
     bool stage_is_compute{};
     /// Methods whose consecutive macro writes go to CallMethodRun together (none by default).
-    static constexpr u32 MaxMethodRun = 32;
+    static constexpr u32 MaxMethodRun = 64;
     u32 method_run_begin{};
     u32 method_run_count{};
 protected:

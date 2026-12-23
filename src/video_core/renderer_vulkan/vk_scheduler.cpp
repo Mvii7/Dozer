@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2019 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <memory>
@@ -21,6 +22,8 @@
 #include "common/thread.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_stages.h"
+#include "video_core/renderer_vulkan/nx2_submission_queue.h"
 #include "video_core/renderer_vulkan/vk_command_pool.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
@@ -70,12 +73,64 @@ Scheduler::Scheduler(const Device& device_, StateTracker& state_tracker_)
       master_semaphore{std::make_unique<MasterSemaphore>(device)},
       command_pool{std::make_unique<CommandPool>(*master_semaphore, device)} {
 
-    AcquireNewChunk();
+    chunk = std::make_unique<CommandChunk>();
     AllocateWorkerCommandBuffer();
+    if (VideoCommon::Nx2Stages::Get().Unified()) {
+        submission_queue = std::make_unique<SubmissionQueue>([] {
+            Common::SetCurrentThreadName("VulkanSubmit");
+            Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
+            Common::SetCurrentThreadToPerformanceCores();
+        });
+    }
     worker_thread = std::jthread([this](std::stop_token token) { WorkerThread(token); });
+    if (Common::Nx2SlowFrame::Enabled()) {
+        progress_monitor = std::jthread([this](std::stop_token token) { MonitorProgress(token); });
+    }
 }
 
-Scheduler::~Scheduler() = default;
+Scheduler::~Scheduler() {
+    worker_thread.request_stop();
+    worker_thread.join();
+    submission_queue.reset();
+}
+
+// A blocked thread cannot report its own wait. Sample only atomics, without taking
+// queue locks or calling into Vulkan. The cached GPU tick can lag actual completion.
+void Scheduler::MonitorProgress(std::stop_token token) {
+    Common::SetCurrentThreadName("GPUProgress");
+    const auto& split = VideoCommon::GpuSplit::Get();
+    u64 last_consumed = 0;
+    u64 last_tick = 0;
+    u32 unchanged = 0;
+    while (Common::StoppableTimedWait(token, std::chrono::seconds{1})) {
+        const u64 consumed = split.DiagConsumed();
+        const u64 issued = CurrentTick() - 1;
+        if (!split.Active() || consumed != last_consumed || issued != last_tick) {
+            last_consumed = consumed;
+            last_tick = issued;
+            unchanged = 0;
+            continue;
+        }
+        const u64 published = split.DiagPublished();
+        if (++unchanged == 2 && (issued != 0 || published != consumed)) {
+            LOG_INFO(Render_Vulkan,
+                     "GPU progress unchanged for two samples: ring consumed {}/{} words, "
+                     "ticks issued {} recorded {} submitted {} last known GPU {}",
+                     consumed, published, issued, recorded_tick.load(std::memory_order_relaxed),
+                     submitted_tick.load(std::memory_order_relaxed), master_semaphore->KnownGpuTick());
+        }
+    }
+}
+
+void Scheduler::RecordSubmissionEvent(std::function<void()> event) {
+    Record([this, event = std::move(event)](vk::CommandBuffer) {
+        if (submission_queue) {
+            submission_queue->Push(event, VideoCommon::Nx2Profile::Enabled() ? &submit_full : nullptr);
+        } else {
+            event();
+        }
+    });
+}
 
 u64 Scheduler::Flush(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore) {
     if (VideoCommon::GpuSplit::check_owner) [[unlikely]] {
@@ -87,34 +142,36 @@ u64 Scheduler::Flush(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore) {
     return signal_value;
 }
 
-void Scheduler::Finish(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore) {
+void Scheduler::Finish(VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
+                       GpuWaitSource source) {
     if (VideoCommon::GpuSplit::check_owner) [[unlikely]] {
         VideoCommon::GpuSplit::CheckOwner("Scheduler::Finish");
     }
     // When finishing, we need to wait for the submission to have executed on the device.
     const u64 presubmit_tick = CurrentTick();
     SubmitExecution(signal_semaphore, wait_semaphore);
-    Wait(presubmit_tick);
+    Wait(presubmit_tick, source);
     AllocateNewContext();
 }
 
 void Scheduler::WaitWorker() {
+    DrainWorker(true);
+}
+
+void Scheduler::WaitForRecording() {
+    DrainWorker(false);
+}
+
+void Scheduler::DrainWorker(bool wait_for_submission) {
+    VideoCommon::Nx2Profile::Scope scope{VideoCommon::Nx2Profile::Zone::WorkerDrain};
     namespace Slow = Common::Nx2SlowFrame;
     const s64 slow_start = Slow::Enabled() ? Slow::NowNs() : 0;
     DispatchWork();
 
-    // Ensure the queue is drained.
-    {
-        std::unique_lock ql{queue_mutex};
-        // DispatchWork may have left chunks queued for the sleeping worker (EDEN_NX2_NOTIFY_LAZY).
-        if (worker_waiting && !work_queue.empty()) {
-            event_cv.notify_all();
-        }
-        event_cv.wait(ql, [this] { return work_queue.empty(); });
+    recording_queue.Drain();
+    if (wait_for_submission && submission_queue) {
+        submission_queue->Drain();
     }
-
-    // Now wait for execution to finish.
-    std::scoped_lock el{execution_mutex};
     Slow::AddWait(Slow::Counter::WorkerWaits, Slow::Counter::WorkerWaitNs,
                   Slow::Counter::WorkerWaitMaxNs, slow_start);
 }
@@ -125,24 +182,16 @@ void Scheduler::DispatchWork() {
     }
     if (chunk && !chunk->Empty()) {
         // Waking the worker is a system call (~2.7% of the GPU thread): skip it while the worker
-        // is still busy, it pops the queue before waiting. EDEN_NX2_NOTIFY_LAZY: while it sleeps,
+        // is still busy, it checks for more work before waiting. EDEN_NX2_NOTIFY_LAZY: while it sleeps,
         // also let a few chunks queue up and wake it once for all of them (it is idle ~75% of
-        // the time). A submission, the chunk after one (the present hand-off) and WaitWorker
+        // the time). A submission, the chunk after one (the present hand-off) and drains
         // always wake it, so a GPU tick or a presented frame never waits on a sleeping worker.
         static Common::Nx2Switch::Cache<size_t> lazy_depth_cache;
         const size_t lazy_depth = lazy_depth_cache.Get([] { return NotifyLazyDepth(); });
         const bool has_submit = chunk->HasSubmit();
         const bool urgent = has_submit || wake_next_dispatch;
         wake_next_dispatch = has_submit;
-        bool wake;
-        {
-            std::scoped_lock ql{queue_mutex};
-            work_queue.push(std::move(chunk));
-            wake = worker_waiting && (urgent || work_queue.size() >= lazy_depth);
-        }
-        if (wake) {
-            event_cv.notify_all();
-        }
+        const bool wake = recording_queue.Dispatch(chunk, urgent, lazy_depth);
         ++dispatch_count;
         wake_count += wake ? 1 : 0;
         if ((dispatch_count & 0xffff) == 0) {
@@ -150,13 +199,13 @@ void Scheduler::DispatchWork() {
                      wake_count, lazy_depth);
             wake_count = 0;
         }
-        AcquireNewChunk();
     }
 }
 
 void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass renderpass,
                                     const VkClearValue* clear_values, u32 clear_value_count) {
     ++render_pass_begins;
+    Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::RenderPasses, 1);
     const VkFramebuffer framebuffer_handle = framebuffer->Handle();
     const VkExtent2D render_area = framebuffer->RenderArea();
     state.renderpass = renderpass;
@@ -343,60 +392,47 @@ bool Scheduler::UpdateDescriptorBufferChunk(u32 descriptor_chunk) {
 }
 
 void Scheduler::WorkerThread(std::stop_token stop_token) {
-    Common::SetCurrentThreadName("VulkanWorker");
+    Common::SetCurrentThreadName(submission_queue ? "GPURender" : "VulkanWorker");
     Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
     Common::SetCurrentThreadToPerformanceCores();
 
-    const auto TryPopQueue{[this](auto& work) -> bool {
-        if (work_queue.empty()) {
-            return false;
+    namespace Profile = VideoCommon::Nx2Profile;
+    const bool profile = submission_queue && Profile::Enabled();
+    u64 start = profile ? Profile::Now() : 0;
+    u64 active_ns{}, chunks{}, submits{};
+    size_t max_depth{};
+    size_t depth{};
+    while (auto* work = recording_queue.Next(stop_token, depth)) {
+        if (profile) {
+            max_depth = (std::max)(max_depth, depth);
         }
+        const u64 begin = profile ? Profile::Now() : 0;
+        const bool has_submit = work->HasSubmit();
+        work->ExecuteAll(current_cmdbuf, current_upload_cmdbuf);
 
-        work = std::move(work_queue.front());
-        work_queue.pop();
-        event_cv.notify_all();
-        return true;
-    }};
-
-    while (!stop_token.stop_requested()) {
-        std::unique_ptr<CommandChunk> work;
-
-        {
-            std::unique_lock lk{queue_mutex};
-
-            // Wait for work.
-            event_cv.wait(lk, stop_token, [&] {
-                worker_waiting = !TryPopQueue(work);
-                return !worker_waiting;
-            });
-            worker_waiting = false;
-
-            // If we've been asked to stop, we're done.
-            if (stop_token.stop_requested()) {
-                return;
-            }
-
-            // Exchange lock ownership so that we take the execution lock before
-            // the queue lock goes out of scope. This allows us to force execution
-            // to complete in the next step.
-            void(std::exchange(lk, std::unique_lock{execution_mutex}));
-
-            // Perform the work, tracking whether the chunk was a submission
-            // before executing.
-            const bool has_submit = work->HasSubmit();
-            work->ExecuteAll(current_cmdbuf, current_upload_cmdbuf);
-
-            // If the chunk was a submission, reallocate the command buffer.
-            if (has_submit) {
-                AllocateWorkerCommandBuffer();
-            }
+        // If the chunk was a submission, reallocate the command buffer.
+        if (has_submit) {
+            AllocateWorkerCommandBuffer();
         }
-
-        {
-            std::scoped_lock rl{reserve_mutex};
-
-            // Recycle the chunk back to the reserve.
-            chunk_reserve.emplace_back(std::move(work));
+        if (profile) {
+            ++chunks;
+            submits += has_submit;
+            const u64 now = Profile::Now();
+            active_ns += now - begin;
+            if (now - start >= 10'000'000'000ULL) {
+                const double seconds = static_cast<double>(now - start) / 1e9;
+                LOG_INFO(Render_Vulkan,
+                         "GPURender: {:.1f} ms/s recording including handoff, {:.0f} chunks/s, "
+                         "{:.0f} submits/s, peak queue {} chunks, submit depth {}, "
+                         "submit enqueue {:.2f} ms/s, queue full {} waits {:.2f} ms/s",
+                         active_ns / 1e6 / seconds, chunks / seconds, submits / seconds,
+                         max_depth, peak_submit_depth, submit_enqueue_ns / 1e6 / seconds,
+                         submit_full.count, submit_full.ns / 1e6 / seconds);
+                submit_full = {};
+                start = now;
+                active_ns = chunks = submits = submit_enqueue_ns = 0;
+                max_depth = peak_submit_depth = 0;
+            }
         }
     }
 }
@@ -438,27 +474,25 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
         upload_cmdbuf.End();
         cmdbuf.End();
 
-        if (on_submit) {
-            on_submit();
+        if (Common::Nx2SlowFrame::Enabled()) {
+            recorded_tick.store(signal_value, std::memory_order_relaxed);
         }
-
-        std::scoped_lock lock{submit_mutex};
-        switch (const VkResult result = master_semaphore->SubmitQueue(
-                    cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore, signal_value)) {
-        case VK_SUCCESS:
-            // Log successful queue submission
-            if (GPU::Logging::IsActive() &&
-                Settings::values.gpu_log_vulkan_calls.GetValue()) {
-                GPU::Logging::GPULogger::GetInstance().LogVulkanCall(
-                    "vkQueueSubmit", "", VK_SUCCESS);
+        // These are non-owning handles. The pool recycles them only after the
+        // corresponding GPU tick, which cannot complete before this submission.
+        const auto submit = [this, cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore,
+                             signal_value] {
+            SubmitRecorded(cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore, signal_value);
+        };
+        if (submission_queue) {
+            const bool profile = VideoCommon::Nx2Profile::Enabled();
+            const u64 begin = profile ? VideoCommon::Nx2Profile::Now() : 0;
+            const size_t depth = submission_queue->Push(submit, profile ? &submit_full : nullptr);
+            if (profile) {
+                peak_submit_depth = (std::max)(peak_submit_depth, depth);
+                submit_enqueue_ns += VideoCommon::Nx2Profile::Now() - begin;
             }
-            break;
-        case VK_ERROR_DEVICE_LOST:
-            device.ReportLoss("Scheduler::SubmitQueue");
-            [[fallthrough]];
-        default:
-            vk::Check(result);
-            break;
+        } else {
+            submit();
         }
     });
     chunk->MarkSubmit();
@@ -466,6 +500,39 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
     commands_submitted = commands_recorded;
     last_flush = std::chrono::steady_clock::now();
     return signal_value;
+}
+
+void Scheduler::SubmitRecorded(vk::CommandBuffer cmdbuf, vk::CommandBuffer upload_cmdbuf,
+                               VkSemaphore signal_semaphore, VkSemaphore wait_semaphore,
+                               u64 signal_value) {
+    {
+        std::scoped_lock callback_lock{callback_mutex};
+        if (on_submit) {
+            on_submit();
+        }
+    }
+
+    std::scoped_lock lock{submit_mutex};
+    switch (const VkResult result = master_semaphore->SubmitQueue(
+                cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore, signal_value)) {
+    case VK_SUCCESS:
+        if (Common::Nx2SlowFrame::Enabled()) {
+            submitted_tick.store(signal_value, std::memory_order_relaxed);
+        }
+        // Log successful queue submission
+        if (GPU::Logging::IsActive() &&
+            Settings::values.gpu_log_vulkan_calls.GetValue()) {
+            GPU::Logging::GPULogger::GetInstance().LogVulkanCall(
+                "vkQueueSubmit", "", VK_SUCCESS);
+        }
+        break;
+    case VK_ERROR_DEVICE_LOST:
+        device.ReportLoss("Scheduler::SubmitQueue");
+        [[fallthrough]];
+    default:
+        vk::Check(result);
+        break;
+    }
 }
 
 bool Scheduler::IdleGpuAwaitsWork() {
@@ -606,19 +673,6 @@ void Scheduler::Replay(RecordList& list, u64 seq) {
 
 void Scheduler::NoteSeqTick(u64 seq) {
     seq_ticks.Note(seq, CurrentTick());
-}
-
-void Scheduler::AcquireNewChunk() {
-    std::scoped_lock rl{reserve_mutex};
-
-    if (chunk_reserve.empty()) {
-        // If we don't have anything reserved, we need to make a new chunk.
-        chunk = std::make_unique<CommandChunk>();
-    } else {
-        // Otherwise, we can just take from the reserve.
-        chunk = std::move(chunk_reserve.back());
-        chunk_reserve.pop_back();
-    }
 }
 
 } // namespace Vulkan

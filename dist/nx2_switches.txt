@@ -149,6 +149,10 @@
 #EDEN_NX2_TC_EXPECTED_MIB=21322
 #EDEN_NX2_TC_CRITICAL_MIB=22346
 #EDEN_NX2_TC_STALE_COSTLY=150
+# TRANSCODE_REUSE=1 (off by default): ASTC textures recompressed on the GPU go through temporary
+# images a size class larger, which any texture that fits reuses, instead of one image per exact
+# size. A course that streams in makes far fewer of them. The slow frame line counts them.
+#EDEN_NX2_TRANSCODE_REUSE=1
 
 # --- on by default (=0 turns off; multicore) ---
 # PACE_GUEST_SLEEP: the vblank pacing sleeps in the guest kernel; the host sleep held emulated
@@ -188,7 +192,8 @@
 # BACK_STAGES: the split back as a pipeline of stages. 0 off (default), 1 on, 2 verify
 # (lockstep, replicas compared; slow), 3 pass-through. Recommended: 1 with BACK_CUTS=a.
 #EDEN_NX2_BACK_STAGES=1
-# BACK_CUTS: which cuts with BACK_STAGES. a: A | BC (the default with stages on);
+# BACK_CUTS: which cuts with BACK_STAGES. a: AB | C (the default with stages on; A | BC with
+# STAGE_A_BUFFERS=0);
 # c: A | B | C (experimental, not for play or measuring).
 #EDEN_NX2_BACK_CUTS=a
 # BACK_STAGES_EVERY=<n>: with BACK_STAGES=2, compare every n-th record (default 1).
@@ -197,6 +202,28 @@
 #EDEN_NX2_STAGE_CHECK=1
 # BACK_STAGES_LIGHT=0: with cut c every draw is set up in full (default: light decision on B).
 #EDEN_NX2_BACK_STAGES_LIGHT=0
+# AB_CACHES=1: the back thread owns every cache. Default with BACK_STAGES=1: AB | C, the recording
+# thread owns the texture cache, descriptors and render targets, the back thread only the buffer
+# cache and pipeline lookup. The four below need the default.
+# AB_PRIMARY=0: B on a copy of the 3D registers (default: the engine's own).
+#EDEN_NX2_AB_CACHES=1
+#EDEN_NX2_AB_PRIMARY=0
+# FENCES_TO_C=0: the back thread waits for the recording thread at fences, semaphore releases,
+# syncpoints and the end of a frame (its image, the texture cache's upkeep). Default: they go to the
+# recording thread in order, the back thread does only the buffer cache's part.
+# Not with high GPU accuracy or a GPU fence behaviour other than Default. "nx2 fences to C" in the
+# log counts them.
+#EDEN_NX2_FENCES_TO_C=0
+# COMPUTE_TO_C=0: compute stops the recording thread. Default (not with FENCES_TO_C=0 or
+# AB_PRIMARY=0): the back thread runs the compute engine and sends it each dispatch as a record.
+# Indirect dispatches, texel buffers and pipelines still compiling stop it as before. "nx2 compute
+# to C" in the log counts both.
+#EDEN_NX2_COMPUTE_TO_C=0
+# COND_AHEAD=0: a render enable that reads memory waits for all the recording thread was sent
+# (default: only when that still has a write of those words to make).
+# STAGE_A_READ=2 with it checks every read against the old way and logs those that differ.
+# "nx2 cond ahead" in the log counts the reads and why the others waited.
+#EDEN_NX2_COND_AHEAD=0
 # GEOMETRY_MIRROR=0: with cut c, B does not mirror vertex and index binds to C (default on).
 #EDEN_NX2_GEOMETRY_MIRROR=0
 # BACK_CPU: the split back, and with the back stages the front, each on a physical core of
@@ -260,6 +287,9 @@
 # INDIRECT_BATCH=0: one host draw per call of NVN's multi-draw macro (default: calls whose
 # records follow each other share one host draw).
 #EDEN_NX2_INDIRECT_BATCH=0
+# STATE_RUNS=0: every state register write goes through all of a method call's steps (default: the
+# ones that only set a register are stored in one loop).
+#EDEN_NX2_STATE_RUNS=0
 # LAYOUT_MEMO=0: look the layout size up every time (default: remembered).
 #EDEN_NX2_LAYOUT_MEMO=0
 # SAME_SKIP=0: constant buffer writes of bytes memory already holds are still made (default:
@@ -332,6 +362,9 @@
 # Try it in a game that flashes white or shows stale textures where textures overlap in memory.
 # =2 also checks every skip against the full walk and logs a miss.
 #EDEN_NX2_ALIAS_LAZY=0
+# UPLOAD_AHEAD=0: a buffer upload to bytes an earlier frame used stays among the frame's draws,
+# where it can end their render pass (default: it goes ahead of them).
+#EDEN_NX2_UPLOAD_AHEAD=0
 #EDEN_NX2_USAGE_SKIP=0
 #EDEN_NX2_USAGE_RESET_SKIP=0
 #EDEN_NX2_GPU_WRITTEN_FILTER=0
@@ -432,7 +465,13 @@
 # driver time, waits for the split's back, read trap flushes, the game's file reads and the
 # time IStorage reads were held to EDEN_NX2_FS_READ_MBPS, and the CPU JIT's compiles (how many
 # the same core or another core compiled before, the code ranges invalidated and the fastmem
-# faults that recompiled a block; none on NCE builds, which have no JIT).
+# faults that recompiled a block; none on NCE builds, which have no JIT). Also its draws and
+# dispatches, how long each half of the split GPU thread had nothing to do, and the FPS Limit's
+# sleep. Last, whether the CPU was short (Windows): CPU time of Dozer and of everything else, how
+# long the two GPU threads were on a core, a fixed calculation (longer at a lower clock) and a
+# fixed set of cache lines (longer when the caches are crowded), and the page protection calls.
+# On Windows also one "nx2 CPU use:" line a second with the names of the other programs that used
+# the most CPU: look through it before posting a log.
 #EDEN_NX2_SLOW_FRAME_MS=100
 # FS_READ_MBPS=<MB/s>: the rate game data (IStorage) reads are held to, 40 unless set; =0 no
 # limit (each read is charged at most 64 KiB).
@@ -461,9 +500,9 @@
 # at present (for frame generation such as Smooth Motion on a capped rate). Boost keeps the GPU at
 # higher clocks: more power, little gain when the GPU is not the limit. Needs a restart; nothing
 # happens without the extension. The FPS Limit setting under it (0: none, grayed out while
-# Reflex is Off) keeps frame starts at least 1/limit apart, counted from the previous frame's
-# start (the guest's own pacing is inside it); it can be changed while a game runs. Below 60 it
-# drifts frame-count-paced VP9 video from its audio.
+# Reflex is Off) keeps frame starts 1/limit apart on average (the guest's own pacing is inside
+# it; a late frame is made up by the next, by at most one interval); it can be changed while a
+# game runs. Below 60 it drifts frame-count-paced VP9 video from its audio.
 #EDEN_NX2_REFLEX=1
 
 # --- Donkey Kong Bananza foliage (game-specific; core/loader/nx2_dk_foliage.h) ---

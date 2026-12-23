@@ -47,6 +47,13 @@ public:
 
     // Switch 2: GPU address of the read-only syncpoint shim (u32 per syncpoint); 0 = none.
     void SetNativeSyncpointShim(GPUVAddr address);
+    [[nodiscard]] GPUVAddr NativeSyncpointShim() const noexcept {
+        return native_syncpoint_shim.load(std::memory_order_acquire);
+    }
+
+    [[nodiscard]] bool HasPendingWrites() const noexcept {
+        return pending_write_count.load(std::memory_order_acquire) != 0;
+    }
     static constexpr u32 NumShimSyncpoints = 192; // Tegra::Host1x::SyncpointManager
 
     /// Switch 2 lays out block-linear surfaces with the console's GOB swizzle.
@@ -160,7 +167,8 @@ public:
     [[nodiscard]] bool IsZeroUnsafe(GPUVAddr gpu_addr, std::size_t size) const;
     /// Reads `count` consecutive words as Read<u32> would, including the syncpoint shim,
     /// in one copy when the range does not overlap that shim.
-    void ReadWordsUnsafe(GPUVAddr gpu_src_addr, u32* dest, std::size_t count) const;
+    /// Returns false if the range overlaps the syncpoint shim.
+    bool ReadWordsUnsafe(GPUVAddr gpu_src_addr, u32* dest, std::size_t count) const;
     /// `caches_told`: the caller hands the range to every cache itself (else its pages count as
     /// written around the caches, Tegra::Nx2MarkUntrackedWrite).
     void WriteBlockUnsafe(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size,
@@ -221,6 +229,15 @@ public:
     /// Hands the ranges written since the last call to the caches. Returns whether there were any.
     bool FlushCaching();
 
+    [[nodiscard]] u64 TranslationGeneration() const noexcept;
+
+    [[nodiscard]] u8* GetDevicePointer(DAddr device_addr) const noexcept;
+
+    [[nodiscard]] bool IsDeviceRangeWritable(GPUVAddr gpu_addr, std::size_t size) const;
+
+    /// Records a constant buffer write already made directly to guest memory at `device_addr`.
+    void WriteConstantBufferDevice(DAddr device_addr, std::size_t size);
+
     /// EDEN_NX2_SAME_SKIP (Maxwell3D::ProcessCBMultiData): a constant buffer write of the bytes
     /// memory holds, within one 4 KiB page at `device_addr`, left unmade. False: it must be made
     /// (too many left since the last FlushCaching). The next FlushCaching invalidates it as if it
@@ -240,8 +257,12 @@ public:
         return cached_writes;
     }
 
-    const u8* GetSpan(const GPUVAddr src_addr, const std::size_t size) const;
+    /// Also return the device address behind a successful read when requested.
+    const u8* GetSpan(GPUVAddr src_addr, std::size_t size, DAddr* device = nullptr) const;
     u8* GetSpan(const GPUVAddr src_addr, const std::size_t size);
+
+    /// Raw, single-page read. Fall back to individual reads if a blit may be pending.
+    [[nodiscard]] const u8* TryReadPage(GPUVAddr address, std::size_t size) const;
 
     /// Host memory backing part of a GPU range.
     struct HostSegment {
@@ -369,6 +390,7 @@ private:
 
     const size_t unique_identifier;
     VideoCommon::InvalidationAccumulator accumulator;
+    boost::container::small_vector<std::pair<DAddr, std::size_t>, 32> cb_inval_ranges{};
     u64 cached_writes{};
 
     /// See NoteSkippedWrite.

@@ -188,11 +188,21 @@ inline void Nx2MarkUntrackedWritePages(u64 device_address, u64 size) {
     if (size == 0) {
         return;
     }
-    const u64 last = (std::min)((device_address + size - 1) >> Nx2WrittenPageBits,
-                                u64{g_nx2_untracked_pages.size() * 64 - 1});
-    for (u64 page = device_address >> Nx2WrittenPageBits; page <= last; ++page) {
-        auto& word = g_nx2_untracked_pages[page / 64];
-        const u64 bit = u64{1} << (page % 64);
+    const u64 first = device_address >> Nx2WrittenPageBits;
+    const u64 last_raw = (device_address + size - 1) >> Nx2WrittenPageBits;
+    const u64 max_page = u64{g_nx2_untracked_pages.size() * 64 - 1};
+    if (first == last_raw && first <= max_page) {
+        auto& word = g_nx2_untracked_pages[first >> 6];
+        const u64 bit = u64{1} << (first & 63);
+        if ((word.load(std::memory_order_relaxed) & bit) == 0) {
+            word.fetch_or(bit, std::memory_order_relaxed);
+        }
+        return;
+    }
+    const u64 last = (std::min)(last_raw, max_page);
+    for (u64 page = first; page <= last; ++page) {
+        auto& word = g_nx2_untracked_pages[page >> 6];
+        const u64 bit = u64{1} << (page & 63);
         if ((word.load(std::memory_order_relaxed) & bit) == 0) {
             word.fetch_or(bit, std::memory_order_relaxed);
         }
@@ -248,6 +258,23 @@ inline void Nx2ClearGpuWrittenPages() {
         return false;
     }
     return (g_nx2_gpu_written_pages[page / 64].load(std::memory_order_relaxed) >> (page % 64)) & 1;
+}
+
+[[nodiscard]] inline bool Nx2MayBeGpuWritten(u64 device_address, u64 size) noexcept {
+    if (size == 0) {
+        return false;
+    }
+    const u64 first = device_address >> Nx2WrittenPageBits;
+    const u64 last = (device_address + size - 1) >> Nx2WrittenPageBits;
+    for (u64 page = first; page <= last; ++page) {
+        if (page >= g_nx2_gpu_written_pages.size() * 64) {
+            return true;
+        }
+        if ((g_nx2_gpu_written_pages[page / 64].load(std::memory_order_relaxed) >> (page % 64)) & 1) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// Whether the GPU wrote the page within the last EDEN_NX2_WRITTEN_AGE to twice that many frames

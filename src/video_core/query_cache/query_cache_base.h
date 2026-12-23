@@ -111,6 +111,11 @@ public:
     void CounterReport(GPUVAddr addr, QueryType counter_type, QueryPropertiesFlags flags,
                        u32 payload, u32 subreport);
 
+    /// A semaphore release's value (and timestamp, which it returns) to guest memory, now. With
+    /// EDEN_NX2_FENCES_TO_C the rasterizer calls it instead of CounterReport and syncs the value
+    /// to the GPU's copy itself.
+    u64 WritePayload(DAddr cpu_addr, bool has_timestamp, u32 payload, bool is_fence);
+
     void NotifyWFI();
 
     bool AccelerateHostConditionalRendering();

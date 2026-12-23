@@ -687,3 +687,20 @@ TEST_CASE("AtomicPageBitmap tracks pages across word and L1 boundaries", "[video
     const u64 past_space = u64{1} << AtomicPageBitmap::SPACE_BITS;
     REQUIRE(!bitmap.ContainsAllLockFree(past_space - 0x1000, past_space + 0x1000));
 }
+
+TEST_CASE("AtomicPageBitmap reports each touched page once", "[video_core][nx2]") {
+    AtomicPageBitmap bitmap;
+    // No block yet: nothing to mark.
+    bitmap.TouchLockFree(0x1000, 0x2000);
+    REQUIRE(!bitmap.TakeTouched(0x1000));
+
+    bitmap.SetPages(0x3f000, 0x2000);
+    REQUIRE(!bitmap.TakeTouched(0x3f000));
+    bitmap.TouchLockFree(0x3f000, 0x41000);
+    REQUIRE(bitmap.TakeTouched(0x3f000));
+    REQUIRE(!bitmap.TakeTouched(0x3f000));
+    REQUIRE(bitmap.TakeTouched(0x40000));
+    REQUIRE(!bitmap.TakeTouched(0x41000));
+    REQUIRE(bitmap.ContainsAllLockFree(0x3f000, 0x41000));
+    REQUIRE(!bitmap.TakeTouched(u64{1} << AtomicPageBitmap::SPACE_BITS));
+}

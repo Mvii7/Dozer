@@ -9,6 +9,7 @@
 #include <new>
 
 #include "common/logging.h"
+#include "common/memory_detect.h"
 #include "common/thread.h"
 #endif
 
@@ -52,6 +53,12 @@ void DeviceMemory::TrimZeroPages(std::stop_token stop) {
         }
         if (stop.stop_requested()) {
             return;
+        }
+        // A pass reads every resident page and evicts some the game touches again: only worth it
+        // while RAM is short.
+        if (!Common::IsHostLowOnMemory()) {
+            interval = 30s;
+            continue;
         }
         const auto start = std::chrono::steady_clock::now();
         std::pair<size_t, size_t> result;

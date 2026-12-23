@@ -19,6 +19,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_cpu_load.h"
 
 // EDEN_NX2_BACK_CPU: a physical core of its own for the split GPU thread's back (gpu_split.h).
 namespace VideoCommon::Nx2BackCpu {
@@ -136,6 +137,19 @@ struct Placement {
 };
 inline Placement g_placement; ///< Back thread only
 
+/// The CPU Sets of a core, which its thread runs on.
+inline std::vector<ULONG> TakeCore(const std::vector<CpuSet>& core,
+                                   Common::Nx2CpuLoad::Thread thread) {
+    std::vector<ULONG> ids;
+    u64 logicals{};
+    for (const CpuSet& set : core) {
+        ids.push_back(set.id);
+        logicals |= u64{1} << (set.logical & 63);
+    }
+    Common::Nx2CpuLoad::SetCore(thread, logicals);
+    return ids;
+}
+
 /// Back thread, before it runs anything: pins it (modes 1 and 2), reads the cores for the log.
 inline void StartBack() {
     if (Mode() == 0) {
@@ -180,12 +194,12 @@ inline void StartBack() {
                         value, u32{core});
         }
     }
-    std::vector<ULONG> back_ids;
+    std::vector<CpuSet> back_sets;
     std::vector<ULONG> other_ids;
     std::string logicals;
     for (const CpuSet& set : sets) {
         if (set.group == 0 && set.core == core) {
-            back_ids.push_back(set.id);
+            back_sets.push_back(set);
             if (!logicals.empty()) {
                 logicals += ' ';
             }
@@ -194,6 +208,7 @@ inline void StartBack() {
             other_ids.push_back(set.id);
         }
     }
+    const std::vector<ULONG> back_ids = TakeCore(back_sets, Common::Nx2CpuLoad::Thread::Back);
     if (!SetThreadSelectedCpuSets(GetCurrentThread(), back_ids.data(),
                                   static_cast<ULONG>(back_ids.size()))) {
         LOG_WARNING(HW_GPU, "GPU thread split: the back's CPU Sets were refused (error {})",
@@ -258,12 +273,13 @@ inline void StartFront() {
                         value, u32{front});
         }
     }
-    std::vector<ULONG> front_ids;
+    std::vector<CpuSet> front_sets;
     for (const CpuSet& set : sets) {
         if (set.group == 0 && set.core == front) {
-            front_ids.push_back(set.id);
+            front_sets.push_back(set);
         }
     }
+    const std::vector<ULONG> front_ids = TakeCore(front_sets, Common::Nx2CpuLoad::Thread::Front);
     if (!SetThreadSelectedCpuSets(GetCurrentThread(), front_ids.data(),
                                   static_cast<ULONG>(front_ids.size()))) {
         LOG_WARNING(HW_GPU, "GPU back stages: the front's CPU Sets were refused (error {})",

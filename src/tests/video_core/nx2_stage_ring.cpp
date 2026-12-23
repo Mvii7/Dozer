@@ -8,7 +8,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <mutex>
+#include <optional>
 #include <random>
 #include <thread>
 #include <utility>
@@ -16,10 +18,64 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/nx2_slow_frame.h"
+#include "video_core/buffer_cache/storage_descriptor.h"
+#include "video_core/buffer_cache/tracked_write_stamps.h"
+#include "video_core/buffer_cache/usage_tracker.h"
+#include "video_core/engines/engine_interface.h"
+#include "video_core/delayed_destruction_ring.h"
+#include "video_core/gpu_command_completion.h"
+#include "video_core/nx2_draw_options.h"
+#include "video_core/nx2_profile_counters.h"
+#include "video_core/page_filter.h"
+#include "video_core/nx2_list_read.h"
+#include "video_core/nx2_resident_grid.h"
 #include "video_core/nx2_stage_ring.h"
+#include "video_core/nx2_target_ranges.h"
+#include "video_core/query_cache/fence_operations.h"
+#include "video_core/renderer_vulkan/nx2_submission_queue.h"
+#include "video_core/renderer_vulkan/recording_queue.h"
+#include "video_core/renderer_vulkan/rescaling_mask.h"
+#include "video_core/renderer_vulkan/stage_image_layout.h"
+#include "video_core/renderer_vulkan/vertex_input_key.h"
 
 namespace {
 using namespace VideoCommon::Nx2Stages;
+
+struct StorageTestMemory {
+    std::array<u32, 4> words{0x12345678, 0x34, 0x1000, 0x42};
+    u32 blocks{};
+    u32 scalars{};
+
+    bool shim{};
+    bool page_available{};
+
+    const u8* TryReadPage(GPUVAddr address, size_t bytes) const {
+        REQUIRE(address == 0x2000);
+        REQUIRE(bytes == sizeof(words));
+        return page_available ? reinterpret_cast<const u8*>(words.data()) : nullptr;
+    }
+
+    bool ReadWordsUnsafe(GPUVAddr address, u32* dest, size_t count) {
+        REQUIRE(address == 0x2000);
+        REQUIRE(count == words.size());
+        ++blocks;
+        std::memcpy(dest, words.data(), sizeof(words));
+        if (shim) {
+            dest[0] = 99;
+        }
+        return !shim;
+    }
+
+    template <typename T>
+    T Read(GPUVAddr address) {
+        REQUIRE((address == 0x2000 || address == 0x2008));
+        ++scalars;
+        T result;
+        std::memcpy(&result, words.data() + (address - 0x2000) / sizeof(u32), sizeof(T));
+        return result;
+    }
+};
 
 /// Ends the test run when a test hangs (a deadlock), instead of waiting forever: after
 /// NX2_TEST_WATCHDOG seconds (default 120).
@@ -88,6 +144,8 @@ struct FakeHandler {
     std::atomic<u32> parks{};
     /// Bytes written to each stage's ring (by its one producer).
     std::array<size_t, 3> wrote{};
+    const u32* cb_source{};
+    bool borrowed_cb{};
     /// Called by Mark (the last stage), if set.
     void (*on_mark)(u64 position){};
     /// Called by Verify, if set.
@@ -117,6 +175,7 @@ struct FakeHandler {
         logs[stage].target = primary;
     }
     void CbData(u8 stage, u64 address, const u32* data, u32 count) {
+        borrowed_cb = data == cb_source;
         logs[stage].cb.push_back({address, std::vector<u32>(data, data + count)});
     }
     void ExecA(u64 position, u64 words) {
@@ -233,6 +292,563 @@ void Drain(TestPipeline& pipe) {
 
 } // Anonymous namespace
 
+TEST_CASE("GPU profile draw categories occupy distinct counter slots", "[video_core]") {
+    namespace Profile = VideoCommon::Nx2Profile;
+    using Counter = Profile::Counter;
+    constexpr size_t width = static_cast<size_t>(Profile::DrawChange::Count);
+    constexpr size_t direct = static_cast<size_t>(Counter::DrawChangeDirect);
+    constexpr size_t indirect = static_cast<size_t>(Counter::DrawChangeIndirect);
+    STATIC_REQUIRE(indirect == direct + width);
+    STATIC_REQUIRE(static_cast<size_t>(Counter::LightDraws) == indirect + width);
+    Profile::CounterValues counters{};
+    STATIC_REQUIRE(std::tuple_size_v<Profile::CounterValues> == static_cast<size_t>(Counter::Count));
+    counters.at(direct + width - 1) = 1;
+    counters.at(indirect + width - 1) = 2;
+    counters.at(static_cast<size_t>(Counter::CleanBufferLockSkips)) = 3;
+    CHECK(counters.at(indirect) == 0);
+    CHECK(counters.at(static_cast<size_t>(Counter::LightDraws)) == 0);
+    CHECK(counters.at(static_cast<size_t>(Counter::CleanBufferLockSkips)) == 3);
+}
+
+TEST_CASE("List capture keeps Vulkan snapshots within one page and 64 words", "[video_core]") {
+    using namespace Tegra::ListRead;
+    CHECK(Select(0xf00, 256, false, true) == Path::Snapshot);
+    CHECK(Select(0xf04, 256, false, true) == Path::Owner);
+    CHECK(Select(0xf04, 256, true, false) == Path::Drain);
+    CHECK(Select(0, 260, false, false) == Path::Drain);
+    CHECK(Select(0, 1024, true, false) == Path::Owner);
+    CHECK(Select(0, 1028, true, false) == Path::Drain);
+    CHECK(Select(0, 319 * 4, false, true) == Path::Owner);
+    CHECK(Select(0, 380 * 4, false, true) == Path::Owner);
+    CHECK(Select(0, 4098 * 4, true, true) == Path::Owner);
+    CHECK(Select(0, 35444 * 4, true, true) == Path::Owner);
+    CHECK(Select(0, 35444 * 4, false, true) == Path::Drain);
+    CHECK(Select(0, 32768, false, true) == Path::Owner);
+    CHECK(Select(0, 32772, false, true) == Path::Drain);
+    CHECK(Select(0, 262144, true, true) == Path::Owner);
+    CHECK(Select(0, 262148, true, true) == Path::Drain);
+    CHECK(Select(0, 0, false, true) == Path::Drain);
+    CHECK(Select(0, 3, true, true) == Path::Drain);
+    CHECK(Select(~u64{3}, 4, true, true) == Path::Drain);
+}
+
+TEST_CASE("List capture checks C hazards on each mapped page", "[video_core]") {
+    std::vector<std::pair<u64, size_t>> visits;
+    const auto held = [&](u64 address, size_t bytes) {
+        visits.emplace_back(address, bytes);
+        return address == 0x2000;
+    };
+    CHECK(Tegra::ListRead::AnyPage(0xffc, 4108, held));
+    const decltype(visits) expected{{0xffc, 4}, {0x1000, 4096}, {0x2000, 8}};
+    CHECK(visits == expected);
+    visits.clear();
+    CHECK_FALSE(Tegra::ListRead::AnyPage(0xffc, 4100, held));
+    CHECK(visits.size() == 2);
+}
+
+TEST_CASE("First list reads stay ordered across suspended channels", "[video_core]") {
+    Tegra::ListRead::FirstReadPages pages;
+    CHECK(pages.NeedsCapture(63, 10));
+    CHECK(pages.NeedsCapture(64, 10));
+    pages.Retire(9);
+    CHECK(pages.NeedsCapture(63, 10));
+    CHECK(pages.NeedsCapture(63, 12));
+    pages.Retire(10);
+    CHECK_FALSE(pages.NeedsCapture(64, 12));
+    CHECK(pages.NeedsCapture(63, 12));
+    pages.Retire(12);
+    CHECK_FALSE(pages.NeedsCapture(63, 15));
+    CHECK(pages.NeedsCapture(65, 15));
+    pages.Reset();
+    pages.Retire(15);
+    CHECK(pages.NeedsCapture(63, 16));
+    CHECK(pages.NeedsCapture(65, 16));
+    CHECK(pages.NeedsCapture(1ULL << 24, 16));
+    pages.Retire(16);
+    CHECK(pages.NeedsCapture(1ULL << 24, 17));
+}
+
+TEST_CASE("GPU wait sources partition scheduler time and reset each frame", "[video_core]") {
+    namespace Slow = Common::Nx2SlowFrame;
+    using Slow::Counter;
+    using Slow::GpuWaitSource;
+
+    (void)Slow::Take();
+    Slow::AddGpuWait(GpuWaitSource::Descriptor, 0);
+    Slow::AddGpuWait(GpuWaitSource::Fence, Slow::NowNs() - 1'000'000);
+    Slow::AddGpuWait(GpuWaitSource::Fence, Slow::NowNs() - 2'000'000);
+    Slow::AddGpuWait(GpuWaitSource::BufferReuse, Slow::NowNs() - 3'000'000);
+    Slow::AddWait(Counter::WorkerWaits, Counter::WorkerWaitNs, Counter::WorkerWaitMaxNs,
+                  Slow::NowNs() - 4'000'000);
+
+    const auto [values, waits] = Slow::Take();
+    const auto fence = waits[static_cast<size_t>(GpuWaitSource::Fence)];
+    const auto buffer = waits[static_cast<size_t>(GpuWaitSource::BufferReuse)];
+    CHECK(fence >= 3'000'000);
+    CHECK(buffer >= 3'000'000);
+    CHECK(waits[static_cast<size_t>(GpuWaitSource::Descriptor)] == 0);
+    CHECK(values[static_cast<size_t>(Counter::FenceWaits)] == 2);
+    CHECK(values[static_cast<size_t>(Counter::FenceWaitMaxNs)] >= 2'000'000);
+    CHECK(values[static_cast<size_t>(Counter::GpuWaits)] == 1);
+    CHECK(values[static_cast<size_t>(Counter::GpuWaitNs)] == buffer);
+    CHECK(values[static_cast<size_t>(Counter::GpuWaitMaxNs)] >= buffer);
+    CHECK(values[static_cast<size_t>(Counter::WorkerWaitNs)] >= 4'000'000);
+
+    const auto next = Slow::Take();
+    CHECK(next.values[static_cast<size_t>(Counter::GpuWaitNs)] == 0);
+    CHECK(next.values[static_cast<size_t>(Counter::GpuWaits)] == 0);
+    CHECK(next.values[static_cast<size_t>(Counter::GpuWaitMaxNs)] == 0);
+    CHECK(next.values[static_cast<size_t>(Counter::FenceWaits)] == 0);
+    CHECK(next.gpu_wait_ns[static_cast<size_t>(GpuWaitSource::Fence)] == 0);
+}
+
+TEST_CASE("Storage binding shares its descriptor read with light draw tracking", "[video_core]") {
+    StorageTestMemory memory;
+    std::array<u32, 4> captured{};
+    const auto tracked = VideoCommon::ReadStorageDescriptor(memory, 0x2000, captured.data());
+    REQUIRE(captured == memory.words);
+    REQUIRE(memory.blocks == 1);
+    REQUIRE(memory.scalars == 0);
+    REQUIRE(tracked.address == 0x3412345678ULL);
+    REQUIRE(tracked.next_qword == 0x4200001000ULL);
+
+    const auto plain = VideoCommon::ReadStorageDescriptor(memory, 0x2000, nullptr);
+    REQUIRE(plain.address == tracked.address);
+    REQUIRE(plain.next_qword == tracked.next_qword);
+    REQUIRE(memory.scalars == 2);
+
+    memory.words = {0, 0, 0x800, 0};
+    const auto empty = VideoCommon::ReadStorageDescriptor(memory, 0x2000, captured.data());
+    REQUIRE(empty.address == 0);
+    REQUIRE(captured == memory.words);
+    REQUIRE(memory.blocks == 2);
+    REQUIRE(memory.scalars == 2);
+    REQUIRE(VideoCommon::ReadStorageDescriptor(memory, 0x2000, nullptr).address == 0);
+    REQUIRE(memory.scalars == 3);
+
+    memory.shim = true;
+    const auto shim = VideoCommon::ReadStorageDescriptor(memory, 0x2000, captured.data());
+    REQUIRE(shim.address == 0);
+    REQUIRE(captured[0] == 99);
+    REQUIRE(memory.scalars == 4);
+}
+
+TEST_CASE("Raw storage reads use one page and fall back to scalar reads", "[video_core]") {
+    StorageTestMemory memory;
+    memory.page_available = true;
+    const auto direct = VideoCommon::ReadStorageDescriptor(memory, 0x2000, nullptr, true);
+    CHECK(direct.address == 0x3412345678ULL);
+    CHECK(direct.next_qword == 0x4200001000ULL);
+    CHECK(memory.scalars == 0);
+    memory.words[2] = 0x2000;
+    const auto fresh = VideoCommon::ReadStorageDescriptor(memory, 0x2000, nullptr, true);
+    CHECK(fresh.next_qword == 0x4200002000ULL);
+    memory.page_available = false;
+    const auto fallback = VideoCommon::ReadStorageDescriptor(memory, 0x2000, nullptr, true);
+    CHECK(fallback.address == fresh.address);
+    CHECK(fallback.next_qword == fresh.next_qword);
+    CHECK(memory.scalars == 2);
+    memory.page_available = true;
+    memory.words = {0, 0, 123, 456};
+    const auto empty = VideoCommon::ReadStorageDescriptor(memory, 0x2000, nullptr, true);
+    CHECK(empty.address == 0);
+    CHECK(empty.next_qword == 0);
+    memory.shim = true;
+    std::array<u32, 4> capture{};
+    const auto shim = VideoCommon::ReadStorageDescriptor(memory, 0x2000, capture.data(), true);
+    CHECK(shim.address == 0);
+    CHECK(capture[0] == 99);
+    CHECK(memory.scalars == 3);
+}
+
+TEST_CASE("Compute storage masks require supported slots and live constant buffers", "[video_core]") {
+    using VideoCommon::ComputeStorageLayout;
+    struct Descriptor {
+        u32 cbuf_index{};
+        u32 count{1};
+        bool is_written{};
+    };
+    std::array<Descriptor, 32> descriptors{};
+    descriptors[31] = {7, 1, true};
+    descriptors[2].is_written = true;
+    const auto layout = ComputeStorageLayout::Build(descriptors);
+    CHECK(layout.enabled == 0xffffffffU);
+    CHECK(layout.written == 0x80000004U);
+    CHECK(layout.CanBind(0x81, false));
+    CHECK_FALSE(layout.CanBind(1, false));
+    CHECK_FALSE(layout.CanBind(0xff, true));
+    descriptors[31].cbuf_index = 8;
+    CHECK_FALSE(ComputeStorageLayout::Build(descriptors).valid);
+    descriptors[31] = {0, 2, false};
+    CHECK_FALSE(ComputeStorageLayout::Build(descriptors).valid);
+    const std::array<Descriptor, 33> too_many{};
+    CHECK_FALSE(ComputeStorageLayout::Build(too_many).valid);
+    const std::array<Descriptor, 0> empty{};
+    CHECK(ComputeStorageLayout::Build(empty).CanBind(0, false));
+}
+
+TEST_CASE("A gather sees uploads through other bindings in the same tick", "[video_core]") {
+    struct Source {
+        u64 write_tick;
+        u64 content_serial;
+    };
+    std::array sources{Source{7, 1}, Source{7, 2}};
+    const auto key = [&] { return VideoCommon::GatherContentKey(sources); };
+    const u64 original = key();
+    CHECK(key() == original);
+    sources[0].content_serial = 3;
+    const u64 partial = key();
+    CHECK(partial != original);
+    sources[1].content_serial = 4;
+    CHECK(key() != partial);
+    CHECK(key() != original);
+}
+
+TEST_CASE("A light draw cannot reuse a pass after descriptor exhaustion", "[video_core]") {
+    struct Recorder {
+        u64 generation{};
+        bool active{true};
+        u64 StateInvalidations() const { return generation; }
+        bool IsRenderPassActive() const { return active; }
+    } recorder;
+    CHECK(Vulkan::PrepareLightDescriptors(recorder, [] { return true; }));
+    CHECK_FALSE(Vulkan::PrepareLightDescriptors(recorder, [] { return false; }));
+    CHECK_FALSE(Vulkan::PrepareLightDescriptors(recorder, [&] {
+        ++recorder.generation;
+        return true;
+    }));
+    CHECK_FALSE(Vulkan::PrepareLightDescriptors(recorder, [&] {
+        recorder.active = false;
+        return true;
+    }));
+}
+
+TEST_CASE("GPU write collisions require matching ownership and tracking epochs", "[video_core]") {
+    struct MockTracker {
+        u64 external_stamp{3};
+        bool ExternalUnsetSince(DAddr, u64, u64 epoch) const noexcept {
+            return external_stamp <= epoch;
+        }
+    };
+    MockTracker tracker;
+    VideoCommon::WrittenMemoEntry entry{100, 200, 1, 2, 3, 4, false};
+    CHECK(entry.Covers(tracker, 101, 190, 1, 4, 5));
+    CHECK_FALSE(entry.Covers(tracker, 100, 200, 2, 4, 2));
+    CHECK_FALSE(entry.Covers(tracker, 100, 200, 1, 5, 2));
+    tracker.external_stamp = 4;
+    CHECK_FALSE(entry.Covers(tracker, 100, 200, 1, 4, 2));
+    tracker.external_stamp = 3;
+    entry.has_cpu_read = true;
+    CHECK_FALSE(entry.Covers(tracker, 100, 200, 1, 4, 3));
+    CHECK(entry.Covers(tracker, 100, 200, 1, 4, 2));
+}
+
+TEST_CASE("Active render targets preserve color then depth order", "[video_core]") {
+    for (u32 mask = 0; mask < 512; ++mask) {
+        std::vector<size_t> expected;
+        std::vector<size_t> visited;
+        for (size_t i = 0; i < 9; ++i) {
+            if (mask & (1U << i)) {
+                expected.push_back(i);
+            }
+        }
+        VideoCommon::VisitActiveTargets<8>(
+            mask, [&](size_t index) { visited.push_back(index); }, [&] { visited.push_back(8); });
+        CHECK(visited == expected);
+    }
+}
+
+TEST_CASE("Read page backups require the exact page and expire on reset", "[video_core]") {
+    std::array<u8, 4096> bytes{};
+    VideoCommon::ReadPageBackup entry{65, bytes.data()};
+    CHECK(entry.Lookup(65, 4095) == bytes.data() + 4095);
+    CHECK_FALSE(entry.Lookup(1, 0));
+    entry = {};
+    CHECK_FALSE(entry.Lookup(65, 0));
+}
+
+TEST_CASE("Query page negatives preserve overlapping and out-of-domain ranges", "[video_core]") {
+    VideoCommon::PageFilter pages;
+    pages.Mark(0x3fffe, 4);
+    CHECK(pages.Any(0x3ffff, 1));
+    CHECK(pages.Any(0x40000, 1));
+    CHECK_FALSE(pages.Any(0x41000, 4096));
+    CHECK(pages.Any(1ULL << 36, 4));
+}
+
+TEST_CASE("Uniform translations expire on address or mapping changes", "[video_core]") {
+    VideoCommon::UniformTranslation entry{};
+    CHECK_FALSE(entry.Matches(0, 0, 0));
+    entry = {0x4000, 3, 7, 0x8000};
+    CHECK(entry.Matches(0x4000, 3, 7));
+    CHECK_FALSE(entry.Matches(0x4001, 3, 7));
+    CHECK_FALSE(entry.Matches(0x4000, 4, 7));
+    CHECK_FALSE(entry.Matches(0x4000, 3, 8));
+}
+
+TEST_CASE("Storage buffer IDs expire on changes to ranges or mappings", "[video_core]") {
+    const VideoCommon::StorageBufferKey key{0x1000, 0x4000, 256, 2, 11, 17};
+    auto next = key;
+    CHECK(next == key);
+    ++next.device;
+    CHECK_FALSE(next == key);
+    next = key;
+    ++next.gpu;
+    CHECK_FALSE(next == key);
+    next = key;
+    ++next.size;
+    CHECK_FALSE(next == key);
+    next = key;
+    ++next.owner;
+    CHECK_FALSE(next == key);
+    next = key;
+    ++next.mapping;
+    CHECK_FALSE(next == key);
+    next = key;
+    ++next.layout;
+    CHECK_FALSE(next == key);
+}
+
+TEST_CASE("Contiguous storage prefixes expire on remap and deferred unmap", "[video_core]") {
+    const VideoCommon::SingleStorageRange range{0x4000, 7, 10, 3, 8192};
+    CHECK(range.Covers(0x4000, 7, 10, 3, 8192));
+    CHECK(range.Covers(0x4000, 7, 10, 3, 5000));
+    CHECK_FALSE(range.Covers(0x4000, 7, 10, 3, 8193));
+    CHECK_FALSE(range.Covers(0x4004, 7, 10, 3, 5000));
+    CHECK_FALSE(range.Covers(0x4000, 8, 10, 3, 5000));
+    CHECK_FALSE(range.Covers(0x4000, 7, 11, 3, 5000));
+    CHECK_FALSE(range.Covers(0x4000, 7, 10, 4, 5000));
+}
+
+TEST_CASE("Binding reads require a clean range in the same usage generation", "[video_core]") {
+    struct Tracker {
+        u64 last_write{};
+        bool UnsetSince(DAddr address, u32 size, u64 epoch) const {
+            return address == 0x4000 && size == 256 && last_write <= epoch;
+        }
+    } tracker;
+    VideoCommon::BindingReadMemo read;
+    const auto hit = [&] { return read.Holds(tracker, 4, 9, 0x4000, 128, 256); };
+    CHECK_FALSE(hit());
+    read.Note(4, 9, 128, 256, true, 7, 7);
+    CHECK(hit());
+    CHECK_FALSE(read.Holds(tracker, 5, 9, 0x4000, 128, 256));
+    CHECK_FALSE(read.Holds(tracker, 4, 10, 0x4000, 128, 256));
+    CHECK_FALSE(read.Holds(tracker, 4, 9, 0x4000, 64, 256));
+    CHECK_FALSE(read.Holds(tracker, 4, 9, 0x4000, 128, 128)); // Uniform bind shrank
+    CHECK_FALSE(read.Holds(tracker, 4, 9, 0x4000, 128, 512));
+    tracker.last_write = 8;
+    CHECK_FALSE(hit());
+    read.Note(4, 9, 128, 256, false, 8, 8);
+    CHECK_FALSE(hit());
+    read.Note(4, 9, 128, 256, true, 8, 9);
+    CHECK_FALSE(hit());
+    read.Note(4, 9, 128, 256, true, 9, 9);
+    CHECK(hit());
+}
+
+TEST_CASE("Storage cache keeps both access modes and rejects stale bindings", "[video_core]") {
+    VideoCommon::StorageBindingCache<u32> cache;
+    const VideoCommon::StorageBindingKey input{0x2000, 128, 1, 9, false};
+    auto output = input;
+    output.written = true;
+    cache.Insert(input, 1, true);
+    CHECK_FALSE(cache.Find(output, true));
+    cache.Insert(output, 2, true);
+    REQUIRE(cache.Find(input, true));
+    REQUIRE(cache.Find(output, true));
+    CHECK(*cache.Find(input, true) == 1);
+    CHECK(*cache.Find(output, true) == 2);
+    auto key = input;
+    ++key.owner;
+    CHECK_FALSE(cache.Find(key, true));
+    key = input;
+    ++key.map_epoch;
+    CHECK_FALSE(cache.Find(key, true));
+    key = input;
+    ++key.next_qword;
+    CHECK_FALSE(cache.Find(key, true));
+    cache.Insert(key, 3, true);
+    CHECK_FALSE(cache.Find(input, true));
+    CHECK(cache.Find(output, true));
+    auto collision = output;
+    collision.address = 0x5c00;
+    REQUIRE(cache.Index(collision.address, true) == cache.Index(output.address, true));
+    CHECK_FALSE(cache.Find(collision, true));
+    cache.Insert(collision, 4, true);
+    REQUIRE(cache.Find(collision, true));
+    CHECK(*cache.Find(collision, true) == 4);
+    CHECK_FALSE(cache.Find(output, true));
+
+    cache.Insert(input, 1, false);
+    cache.Insert(output, 2, false);
+    CHECK_FALSE(cache.Find(input, false));
+    CHECK(cache.Find(output, false));
+}
+
+TEST_CASE("Stage image replay tracks writable array slots after sampled views", "[video_core]") {
+    struct Image {
+        u32 count;
+        bool is_written;
+    };
+    const std::array<Image, 4> images{{{2, false}, {3, true}, {1, false}, {1, true}}};
+    const Vulkan::StageImageLayout layout{4, 5, images};
+    REQUIRE(layout.buffers == 4);
+    REQUIRE(layout.textures == 5);
+    REQUIRE(layout.views == 12);
+    const std::vector<u32> expected{7, 8, 9, 11};
+    REQUIRE(layout.written_views == expected);
+
+    const Vulkan::StageImageLayout buffers_only{2, 0, std::array<Image, 0>{}};
+    REQUIRE(buffers_only.views == 0);
+    REQUIRE(buffers_only.written_views.empty());
+}
+
+TEST_CASE("Rescaling masks preserve new prefix bits and advance both cursors", "[video_core]") {
+    Vulkan::RescalingMask<4, 2> original;
+    Vulkan::RescalingMask<4, 2> replay;
+    for (u32 i = 0; i < 31; ++i) {
+        original.PushTexture(i == 0);
+        original.PushImage(i == 1);
+        replay.PushTexture(i == 2);
+        replay.PushImage(i == 3);
+    }
+    const auto prefix = original;
+    original.PushTexture(true);
+    original.PushTexture(false);
+    original.PushTexture(true);
+    original.PushImage(false);
+    original.PushImage(true);
+    replay.ApplyStage(original.StageSince(prefix));
+    replay.PushTexture(true);
+    replay.PushImage(true);
+
+    const std::array<u32, 6> expected{0x80000004u, 6u, 0u, 0u, 8u, 3u};
+    REQUIRE(replay.Data() == expected);
+}
+
+TEST_CASE("GPU command completion handles early signals and cancellation", "[video_core]") {
+    VideoCommon::GPUThread::CommandCompletion completion;
+    completion.Signal(3);
+    REQUIRE(completion.Wait(3));
+
+    Watchdog watchdog{"GPU command completion"};
+    std::atomic<bool> first{};
+    std::jthread waiter{[&] { first = completion.Wait(5); }};
+    completion.Signal(5);
+    completion.Signal(9);
+    waiter.join();
+    REQUIRE(first.load());
+    std::jthread dropped{[&] { first = completion.Wait(10); }};
+    completion.Cancel();
+    dropped.join();
+    REQUIRE_FALSE(first.load());
+    REQUIRE(completion.Wait(9));
+    REQUIRE_FALSE(completion.Wait(11));
+}
+
+TEST_CASE("Dynamic vertex layouts preserve shader input classes", "[video_core]") {
+    struct Attribute {
+        struct Type {
+            u32 value{};
+            u32 Value() const { return value; }
+        } type;
+        u32 constant{};
+    };
+    std::array<Attribute, 32> attrs{};
+    const auto pack = [&] { return Vulkan::VertexInputKey::AttributeTypes(attrs); };
+    CHECK(pack() == 0);
+    attrs[0].type.value = 7; // Float
+    attrs[31].type.value = 3; // Signed integer
+    const u64 original = pack();
+    CHECK(original == ((u64{2} << 62) | 1));
+    for (u32 type : {1U, 2U, 5U, 6U}) {
+        attrs[0].type.value = type;
+        CHECK(pack() == original);
+    }
+    attrs[31].type.value = 4; // Unsigned integer
+    CHECK(pack() == ((u64{3} << 62) | 1));
+    attrs[31].constant = 1;
+    CHECK(pack() == 1);
+}
+
+TEST_CASE("Vertex input keys separate layout changes from buffer moves", "[video_core]") {
+    struct Registers {
+        enum : u32 { NumVertexArrays = 32, NumVertexAttributes = 32 };
+        struct Format {
+            u32 hex{};
+        };
+        struct Stream {
+            u32 stride{};
+            u32 frequency{};
+            u64 address{};
+        };
+        struct Instances {
+            u32 mask{};
+            bool IsInstancingEnabled(u32 i) const {
+                return (mask & (1U << i)) != 0;
+            }
+        } vertex_stream_instances;
+        std::array<Stream, 32> vertex_streams{};
+        std::array<Format, 32> vertex_attrib_format{};
+    } regs{};
+    const auto capture = [&] { return Vulkan::VertexInputKey::Capture(regs); };
+    auto& stream = regs.vertex_streams[31];
+    const auto initial = capture();
+    stream.address = 4096;
+    stream.frequency = 1;
+    REQUIRE(capture() == initial);
+    regs.vertex_stream_instances.mask = 1U << 31;
+    const auto instanced = capture();
+    REQUIRE(instanced != initial);
+    REQUIRE(instanced.instanced == 0x80000000U);
+    stream.frequency = 0;
+    REQUIRE(capture() != instanced);
+    stream.frequency = 1;
+    stream.stride = 4095;
+    REQUIRE(capture() != instanced);
+    stream.stride = 0;
+    regs.vertex_attrib_format[0].hex = 1;
+    REQUIRE(capture() != instanced);
+}
+
+TEST_CASE("GpuSplit: CB batches preserve order at the run limit and across other methods",
+          "[video_core]") {
+    struct Engine final : Tegra::Engines::EngineInterface {
+        using EngineInterface::ForEachBatchWrite;
+        void CallMethod(Core::System&, u32, u32, bool) override {}
+        void CallMultiMethod(Core::System&, u32, const u32*, u32, u32) override {}
+    } engine;
+    engine.method_run_begin = 100;
+    engine.method_run_count = 16;
+    std::array<u64, 69> words{};
+    for (u32 i = 0; i < words.size(); ++i) {
+        words[i] = (u64{i} << 32) | (i == 66 ? 116 : 100 + i % 16);
+    }
+    std::vector<u32> lengths;
+    u32 seen = 0;
+    const auto check = [&](u32 method, u32 value) {
+        REQUIRE(value == seen);
+        REQUIRE(method == (words[seen] & 0xffff));
+        ++seen;
+    };
+    engine.ForEachBatchWrite(
+        words.data(), static_cast<u32>(words.size()),
+        [&](u32 method, u32 value) {
+            lengths.push_back(1);
+            check(method, value);
+        },
+        [&](const u32* methods, const u32* values, u32 count) {
+            lengths.push_back(count);
+            for (u32 i = 0; i < count; ++i) {
+                check(methods[i], values[i]);
+            }
+        });
+    REQUIRE(seen == words.size());
+    const std::vector<u32> expected{64, 2, 1, 2};
+    REQUIRE(lengths == expected);
+}
+
 TEST_CASE("Nx2StageRing: a record header keeps its fields apart", "[video_core]") {
     const u64 header = MakeHeader(RecordKind::Forward, 0xabcd, 0xd5b, 0xfedc, 0x5);
     REQUIRE(HeaderKind(header) == RecordKind::Forward);
@@ -342,6 +958,23 @@ TEST_CASE("Nx2StageRing: 10^6 records keep their order across wraps, publishes a
     REQUIRE(consumer_sleeps == 4);
 }
 
+TEST_CASE("Nx2StageRing: caught up requires retirement even for unpublished records",
+          "[video_core]") {
+    StageRing<4096> ring;
+    REQUIRE(ring.CaughtUp());
+    for (u16 seq = 1; seq <= 2; ++seq) {
+        ring.Reserve(1)[0] = MakeHeader(RecordKind::Call, 0, 0, seq);
+        ring.Commit(1);
+        REQUIRE_FALSE(ring.CaughtUp());
+    }
+    ring.Publish();
+    REQUIRE_FALSE(ring.CaughtUp());
+    ring.Release(1);
+    REQUIRE_FALSE(ring.CaughtUp());
+    ring.Release(2);
+    REQUIRE(ring.CaughtUp());
+}
+
 TEST_CASE("Nx2StagePipeline: nothing starts with EDEN_NX2_BACK_STAGES=0", "[video_core]") {
     REQUIRE(ParseStageOptions(nullptr, nullptr, nullptr, nullptr).mode == 0);
     REQUIRE(ParseStageOptions("0", "ac", "1", "4").mode == 0);
@@ -358,10 +991,12 @@ TEST_CASE("Nx2StagePipeline: nothing starts with EDEN_NX2_BACK_STAGES=0", "[vide
     TestPipeline pipe{handler};
     REQUIRE(!pipe.Start(ParseStageOptions("0", "ac", nullptr, nullptr)));
     REQUIRE(!pipe.Running());
+    REQUIRE_FALSE(pipe.BcCaughtUp());
     pipe.Stop();
     REQUIRE(handler.threads == 0);
     // On: B (and C with cut c) start, and stop.
     REQUIRE(pipe.Start(ParseStageOptions("1", "ac", nullptr, nullptr)));
+    REQUIRE_FALSE(pipe.BcCaughtUp());
     pipe.Stop();
     REQUIRE(handler.threads == 2);
 }
@@ -373,6 +1008,7 @@ TEST_CASE("Nx2StagePipeline: A's deltas ride in the next record, before it, in o
     TestPipeline pipe{handler};
     ResetGlobals(handler, pipe);
     REQUIRE(pipe.Start(StageOptions{.mode = 1, .check = true}));
+    REQUIRE(pipe.BcCaughtUp());
     std::vector<u64> sent;
     std::vector<size_t> sent_before_call;
     constexpr u32 Calls = 20'000;
@@ -497,6 +1133,761 @@ void SendToC(const u64* payload, u32) {
     PostCallC(*g_pipe, &RanOnC, payload[0]);
 }
 } // Anonymous namespace
+
+TEST_CASE("Resident grids track only unmodified macro data RAM moves", "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    // Three TU104 instructions, one DWRITE per parameter. Lane 1 is ADD zero, zero.
+    std::array<u32, 9> code{};
+    for (u32 i = 0; i < 3; ++i) {
+        const u64 low = (31ULL << 10) | (24ULL << 15) | (25ULL << 20) | (28ULL << 25) |
+                        (u64{40 + i} << 30) | (24ULL << 51) | (24ULL << 56) | (24ULL << 61);
+        code[3 * i + 2] = static_cast<u32>(low) | (i == 1 ? 1U : 0U);
+        code[3 * i + 1] = static_cast<u32>(low >> 32);
+        code[3 * i] = 24U >> 3;
+    }
+    TaggedRun run;
+    std::vector<Tegra::TuringMacroInterpreter::Decoded> decoded;
+    const auto read = [](u32) { return std::pair{0U, false}; };
+    const Dimensions axes{0, 1, 2};
+    const std::array<u8, 3> tags{1, 1, 1};
+    RunTagged(code, 0, axes, tags, read, read, decoded, run);
+    Origin origin;
+    const Dimensions values{33, 4, 1};
+    REQUIRE(origin.Learn(7, run, values));
+    REQUIRE(origin.Read(40, 33).second);
+    REQUIRE_FALSE(origin.Read(40, 34).second);
+    REQUIRE(origin.Read(42, 1).first == 2);
+    REQUIRE(origin.Learn(1, run, axes));
+    origin.Materialize(values, 89, false);
+    REQUIRE(origin.ticket == 89);
+    REQUIRE(origin.Read(40, 33).second);
+    REQUIRE_FALSE(origin.Read(40, 0).second);
+    REQUIRE_FALSE(origin.Read(41, 9).second);
+    origin.Materialize(values, 89, true);
+    REQUIRE_FALSE(origin.Read(40, 33).second);
+    origin.Materialize(values, 0, false);
+    REQUIRE_FALSE(origin.Read(40, 33).second);
+    run.data_ram[2].address = 40;
+    REQUIRE_FALSE(origin.Learn(8, run, values));
+    REQUIRE(origin.ticket == 0);
+
+    // Use the parameter as the store address, then as an addend with a nonzero immediate.
+    code[2] = (code[2] & ~(31U << 20)) | (28U << 20);
+    RunTagged(code, 0, axes, tags, read, read, decoded, run);
+    REQUIRE(run.status == TaggedRun::Outcome::Escaped);
+    code[2] = (code[2] & ~((31U << 10) | (31U << 20))) | (25U << 20);
+    RunTagged(code, 0, axes, tags, read, read, decoded, run);
+    REQUIRE(run.status == TaggedRun::Outcome::Escaped);
+}
+
+TEST_CASE("Resident dispatch needs a complete inline grid and exact Vulkan dimensions",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Origin origin{};
+    origin.ticket = 1;
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.emits = {{0xd4, 0, true}, {0xd5, 1, true}, {0xd6, 2, true}, {0x107, 0, false}};
+    REQUIRE(origin.CanDispatch(run));
+    run.emits[1].tagged = false;
+    REQUIRE_FALSE(origin.CanDispatch(run));
+    run.emits[1] = {0xd5, 2, true};
+    REQUIRE_FALSE(origin.CanDispatch(run));
+    run.emits[1] = {0xd5, 1, true};
+    run.emits.push_back({0x6d, 0, true});
+    REQUIRE_FALSE(origin.CanDispatch(run));
+    constexpr Dimensions limits{1024, 1024, 1024};
+    constexpr Dimensions grid{16, 4, 1};
+    REQUIRE(Matches(grid, grid, limits));
+    REQUIRE_FALSE(Matches({16, 65540, 1}, grid, limits));
+    REQUIRE_FALSE(Matches(grid, grid, {15, 4, 1}));
+    REQUIRE_FALSE(Matches({0, 4, 1}, {0, 4, 1}, limits));
+}
+
+TEST_CASE("Grid consumers require complete moves with no extra side effects",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.emits = {{0x60, 12, false}, {0x6d, 0, true}, {0x6d, 1, true}, {0x6d, 2, true}};
+    REQUIRE(IsUpload(run));
+    run.emits[2].value = 0;
+    REQUIRE_FALSE(IsUpload(run));
+    run.emits[2].value = 1;
+    run.emits[0].address = 0x6c3;
+    REQUIRE_FALSE(IsUpload(run));
+    Origin origin{};
+    origin.ticket = 1;
+    REQUIRE_FALSE(IsLaunch(origin, TaggedRun{}));
+    run.emits = {{0xd4, 0, true}, {0xd5, 1, true}, {0xd6, 2, true}, {0x107, 0, false}};
+    REQUIRE(IsLaunch(origin, run));
+    run.emits.push_back({0xc6, 0, false});
+    REQUIRE_FALSE(IsLaunch(origin, run));
+    run.emits.pop_back();
+    run.data_ram.push_back({0, 0, false});
+    REQUIRE_FALSE(IsLaunch(origin, run));
+}
+
+TEST_CASE("Intervening compute macros must leave the pending grid independent",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Origin origin{};
+    origin.addresses = {40, 41, 42};
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.emits = {{0x6d, 12, false}};
+    run.data_ram = {{43, 7, false}};
+    REQUIRE(Independent(origin, run, false));
+    REQUIRE_FALSE(Independent(origin, run, true));
+    run.data_ram[0].address = 41;
+    REQUIRE_FALSE(Independent(origin, run, false));
+    run.data_ram.clear();
+    run.emits[0].tagged = true;
+    REQUIRE_FALSE(Independent(origin, run, false));
+    for (const u32 method : {0xd4U, 0x107U, 0xb0U, 0x46U}) {
+        run.emits[0] = {method, 0, false};
+        REQUIRE_FALSE(Independent(origin, run, false));
+    }
+    run.emits.clear();
+    run.status = TaggedRun::Outcome::Escaped;
+    REQUIRE_FALSE(Independent(origin, run, false));
+}
+
+TEST_CASE("Only owned stage boundaries submit demand readbacks", "[video_core][fused]") {
+    using namespace VideoCommon::Nx2Stages;
+    REQUIRE(CanSubmitStageRead(true, true, true, false, false));
+    REQUIRE_FALSE(CanSubmitStageRead(false, true, true, false, false));
+    REQUIRE_FALSE(CanSubmitStageRead(true, false, true, false, false));
+    REQUIRE_FALSE(CanSubmitStageRead(true, true, false, false, false));
+    REQUIRE_FALSE(CanSubmitStageRead(true, true, true, true, false));
+    REQUIRE_FALSE(CanSubmitStageRead(true, true, true, false, true));
+}
+
+TEST_CASE("Fused pipeline defaults respect stage modes and environment overrides",
+          "[video_core][fused]") {
+    using namespace VideoCommon::Nx2Stages;
+    REQUIRE(UseFusedBuffers(1, nullptr));
+    REQUIRE(UseCacheRing(true, false, nullptr));
+    REQUIRE(UseCacheRing(true, false, "0"));
+    REQUIRE_FALSE(UseCacheRing(true, false, "1"));
+    REQUIRE(UseCacheRing(true, true, nullptr));
+    REQUIRE_FALSE(UseCacheRing(true, true, "1"));
+    REQUIRE_FALSE(UseCacheRing(false, false, nullptr));
+    REQUIRE_FALSE(UseCacheRing(false, false, "0"));
+    REQUIRE(UseCacheRing(false, true, "1"));
+    REQUIRE_FALSE(UseFusedBuffers(1, "0"));
+    for (const auto mode : {0, 2, 3}) {
+        REQUIRE_FALSE(UseFusedBuffers(static_cast<u8>(mode), nullptr));
+        REQUIRE_FALSE(UseFusedBuffers(static_cast<u8>(mode), "1"));
+    }
+    REQUIRE(PipelineOption(true, nullptr));
+    REQUIRE_FALSE(PipelineOption(true, "0"));
+    REQUIRE_FALSE(PipelineOption(false, nullptr));
+    REQUIRE(PipelineOption(false, "1"));
+}
+
+TEST_CASE("Direct AB requires a single cache owner",
+          "[video_core][fused]") {
+    using namespace VideoCommon::Nx2Stages;
+    const auto direct = [](u8 mode, const char* buffers, const char* caches, const char* executor) {
+        const bool fused = UseFusedBuffers(mode, buffers);
+        return UseDirectAB(fused, UseCacheRing(fused, false, caches), executor);
+    };
+    REQUIRE(direct(1, nullptr, "1", nullptr));
+    REQUIRE_FALSE(direct(1, nullptr, "1", "0"));
+    REQUIRE_FALSE(direct(1, nullptr, nullptr, nullptr));
+    REQUIRE_FALSE(direct(1, nullptr, "0", "1"));
+    REQUIRE_FALSE(direct(1, "0", "1", "1"));
+    for (const auto mode : {0, 2, 3}) {
+        REQUIRE_FALSE(direct(static_cast<u8>(mode), "1", "1", "1"));
+    }
+
+    REQUIRE(UseAbPrimary(true, true, nullptr));
+    REQUIRE_FALSE(UseAbPrimary(true, true, "0"));
+    REQUIRE_FALSE(UseAbPrimary(true, false, "1"));
+    REQUIRE_FALSE(UseAbPrimary(false, true, "1"));
+}
+
+TEST_CASE("Fences and compute go to C by default only with the fused AB | C",
+          "[video_core][fused]") {
+    using namespace VideoCommon::Nx2Stages;
+    REQUIRE(UseFencesToC(true, true, nullptr));
+    REQUIRE_FALSE(UseFencesToC(true, true, "0"));
+    REQUIRE_FALSE(UseFencesToC(true, false, "1"));
+    REQUIRE_FALSE(UseFencesToC(false, true, nullptr));
+    REQUIRE(UseFencesToC(false, true, "1"));
+
+    REQUIRE(UseComputeToC(true, true, nullptr));
+    REQUIRE_FALSE(UseComputeToC(true, true, "0"));
+    REQUIRE_FALSE(UseComputeToC(false, true, "1"));
+    REQUIRE_FALSE(UseComputeToC(true, false, "1"));
+}
+
+TEST_CASE("Only independent no-op macro paths can leave unused grid arguments",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.consumed = 1;
+    REQUIRE(CanLeaveArguments(run, 4, true, false));
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, false, false));
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, true));
+    REQUIRE_FALSE(CanLeaveArguments(run, 1, true, false));
+    REQUIRE_FALSE(CanLeaveArguments(run, 0, true, false));
+    run.emits.push_back({0x107, 0, false});
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, false));
+    run.emits.clear();
+    run.data_ram.push_back({13, 1, false});
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, false));
+    run.data_ram.clear();
+    run.status = TaggedRun::Outcome::Escaped;
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, false));
+    run.status = TaggedRun::Outcome::Failed;
+    REQUIRE_FALSE(CanLeaveArguments(run, 4, true, false));
+}
+
+TEST_CASE("After launch only concrete overwrites retire deferred grid words",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Origin origin{};
+    origin.addresses = {40, 41, 42};
+    DeferredRegisters pending;
+    TaggedRun run{};
+    run.status = TaggedRun::Outcome::Done;
+    run.data_ram = {{41, 22, false}, {44, 8, false}};
+    REQUIRE(CanRunAfterLaunch(run, false, 7));
+    REQUIRE_FALSE(CanRunAfterLaunch(run, true, 7));
+    pending.RetireStores(origin, run);
+    REQUIRE(pending.ram_mask == 5);
+    run.data_ram = {{40, 2, false}, {42, 4, false}};
+    pending.RetireStores(origin, run);
+    REQUIRE(pending.ram_mask == 0);
+    run.emits = {{0xd4, 6, false}, {0x107, 0, false}};
+    REQUIRE_FALSE(CanRunAfterLaunch(run, false, 7));
+    REQUIRE(CanRunAfterLaunch(run, false, 1));
+    run.emits.push_back({0xd5, 2, false});
+    REQUIRE_FALSE(CanRunAfterLaunch(run, false, 3));
+    run.emits[0].tagged = true;
+    REQUIRE_FALSE(CanRunAfterLaunch(run, false, 1));
+    pending.dimensions = std::make_shared<Handoff>();
+    pending.dimensions->resolve = [] { return Tegra::ResidentGrid::Result{{8, 4, 2}, 7}; };
+    pending.WriteDimension(0xd5);
+    REQUIRE_FALSE(pending.Pending(0xd5));
+    std::array<u32, 0x1000> registers{};
+    registers[0xd5] = 55;
+    pending.Restore(registers);
+    REQUIRE(registers[0xd4] == 8);
+    REQUIRE(registers[0xd5] == 55);
+    REQUIRE(registers[0xd6] == 2);
+    pending.WriteDimension(0xd4);
+    pending.WriteDimension(0xd6);
+    REQUIRE_FALSE(pending.dimensions);
+}
+
+TEST_CASE("Only a complete independent grid overwrite can retire pending RAM",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Origin first{};
+    first.addresses = {40, 41, 42};
+    auto next = first;
+    REQUIRE(CanReplace(first, next, false));
+    REQUIRE_FALSE(CanReplace(first, next, true));
+    next.addresses[2] = 43;
+    REQUIRE_FALSE(CanReplace(first, next, false));
+}
+
+TEST_CASE("Deferred compute registers retain separate upload and launch generations",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    DeferredRegisters pending;
+    pending.dimensions = std::make_shared<Handoff>();
+    pending.dimensions->resolve = [] { return Tegra::ResidentGrid::Result{{16, 4, 1}, 1}; };
+    pending.upload = std::make_shared<Handoff>();
+    pending.upload->resolve = [] { return Tegra::ResidentGrid::Result{{32, 8, 2}, 2}; };
+    pending.axis = 1;
+    REQUIRE(pending.Pending(0xd4));
+    REQUIRE(pending.Pending(0xd6));
+    REQUIRE_FALSE(pending.Pending(0xd7));
+    REQUIRE(pending.Pending(0x6d));
+    std::array<u32, 0x1000> registers{};
+    pending.Restore(registers);
+    REQUIRE(registers[0xd4] == 16);
+    REQUIRE(registers[0xd5] == 4);
+    REQUIRE(registers[0xd6] == 1);
+    REQUIRE(registers[0x6d] == 8);
+    pending.upload.reset();
+    registers[0x6d] = 123;
+    pending.Restore(registers);
+    REQUIRE_FALSE(pending.Pending(0x6d));
+    REQUIRE(registers[0x6d] == 123);
+}
+
+TEST_CASE("Grid tickets avoid resolution until a concrete reader or verification",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Handoff handoff;
+    u32 reads = 0;
+    handoff.resident_ticket = [] { return 42; };
+    handoff.resolve = [&] {
+        ++reads;
+        return Tegra::ResidentGrid::Result{{1, 2, 3}, 0};
+    };
+    REQUIRE(handoff.Ticket() == 42);
+    REQUIRE(reads == 0);
+    handoff.verify = true;
+    REQUIRE(handoff.Ticket() == 0);
+    REQUIRE(handoff.Get().words[1] == 2);
+    REQUIRE(reads == 1);
+}
+
+TEST_CASE("Only consecutive ordered grid upload words can share one transfer",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    std::array<TaggedWrite, 3> writes{{{0x6d, 0, true}, {0x6d, 1, true}, {0x6d, 2, true}}};
+    REQUIRE(ContiguousUpload(writes));
+    REQUIRE_FALSE(ContiguousUpload(std::span{writes}.first(2)));
+    writes[1].address = 0x6c;
+    REQUIRE_FALSE(ContiguousUpload(writes));
+    writes[1] = {0x6d, 1, false};
+    REQUIRE_FALSE(ContiguousUpload(writes));
+    writes[1] = {0x6d, 2, true};
+    REQUIRE_FALSE(ContiguousUpload(writes));
+}
+
+TEST_CASE("Replacing every deferred dimension drops the snapshot without polling",
+          "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    DeferredRegisters pending;
+    pending.dimensions = std::make_shared<Handoff>();
+    pending.WriteDimension(0xd5);
+    REQUIRE_FALSE(pending.Pending(0xd5));
+    REQUIRE(pending.Pending(0xd6));
+    pending.WriteDimension(0xd4);
+    pending.WriteDimension(0xd6);
+    REQUIRE_FALSE(pending.dimensions);
+}
+
+TEST_CASE("Front and owner share one concrete grid snapshot", "[video_core][grid]") {
+    using namespace Tegra::ResidentGrid;
+    Handoff handoff;
+    std::atomic<unsigned> calls{};
+    handoff.resolve = [&] {
+        ++calls;
+        return Tegra::ResidentGrid::Result{{23, 5, 1}, 42};
+    };
+    Tegra::ResidentGrid::Result back{};
+    std::thread owner{[&] { back = handoff.Get(); }};
+    const auto front = handoff.Get();
+    owner.join();
+    REQUIRE(calls.load() == 1);
+    REQUIRE(front.ticket == 42);
+    REQUIRE(back.ticket == front.ticket);
+    REQUIRE(back.words == front.words);
+    REQUIRE_FALSE(handoff.resolve);
+}
+
+TEST_CASE("A staged read releases the producer before the reader finishes", "[video_core][fused]") {
+    Watchdog watchdog{"staged read"};
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    static std::atomic<bool> woke;
+    static std::atomic<bool> submitted;
+    woke = false;
+    submitted = false;
+    handler.on_boundary = [] { g_pipe->ParkB([] { submitted = true; }); };
+    REQUIRE(pipe.Start(StageOptions{.mode = 1, .cut_c = true, .fused = true,
+                                    .set_role = [](u8) {}, .wake_producer = [] { woke = true; }}));
+    PostCallB(pipe, &SendToC, 17);
+    pipe.PublishC();
+    pipe.RequestBoundaryWork();
+    while (!woke.load()) {
+        std::this_thread::yield();
+    }
+    REQUIRE(pipe.ServiceFusedPark());
+    REQUIRE(submitted.load());
+    REQUIRE(g_ran_c == std::vector<u64>{17});
+    // The request is submitted but the simulated GPU has not signalled the reader.
+    PostCallB(pipe, &SendToC, 18);
+    Drain(pipe);
+    REQUIRE(g_ran_c.size() == 2);
+    REQUIRE(g_ran_c.back() == 18);
+    pipe.Stop();
+    REQUIRE(g_failures == 0);
+}
+
+TEST_CASE("Fused retirement includes unpublished C records", "[video_core][fused]") {
+    Watchdog watchdog{"fused retirement"};
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    REQUIRE(pipe.Start(StageOptions{.mode = 1, .cut_c = true, .fused = true,
+                                    .set_role = [](u8) {}, .wake_producer = [] {}}));
+    REQUIRE(pipe.FusedRetired());
+    PostCallB(pipe, &SendToC, 99);
+    REQUIRE_FALSE(pipe.FusedRetired());
+    pipe.PublishC();
+    while (!pipe.FusedRetired()) {
+        std::this_thread::yield();
+    }
+    REQUIRE(g_ran_c.size() == 1);
+    REQUIRE(g_ran_c.front() == 99);
+    pipe.Stop();
+    REQUIRE_FALSE(pipe.FusedRetired());
+}
+
+TEST_CASE("Fused uploads respect queued readers and A joins preserve C state",
+          "[video_core][fused]") {
+    Watchdog watchdog{"AB handoff"};
+    for (const bool enabled : {false, true}) {
+        FakeHandler handler;
+        TestPipeline pipe{handler};
+        ResetGlobals(handler, pipe);
+        static u8 role;
+        role = StageIdA;
+        REQUIRE(pipe.Start(StageOptions{.mode = 1,
+                                        .cut_c = true,
+                                        .check = true,
+                                        .fused = true,
+                                        .set_role = [](u8 stage) { role = stage; },
+                                        .wake_producer = [] {},
+                                        .ab_handoff = enabled}));
+        bool uploaded = false;
+        const auto upload = [&] { uploaded = role == StageIdB; };
+        PostCallB(pipe, &SendToC, 99);
+        handler.capture.push_back(7);
+        REQUIRE_FALSE(pipe.TryRetiredUpload(upload));
+        REQUIRE_FALSE(uploaded);
+        REQUIRE(handler.capture.size() == 1);
+        pipe.PublishC();
+        while (!pipe.FusedRetired()) {
+            std::this_thread::yield();
+        }
+        REQUIRE(pipe.TryRetiredUpload(upload) == enabled);
+        REQUIRE(uploaded == enabled);
+        REQUIRE(role == StageIdA);
+        handler.capture.push_back(8);
+        const auto before = handler.wrote[StageIdC];
+        const u32 join = pipe.JoinABegin();
+        const bool ordered = handler.logs[StageIdC].deltas == std::vector<u64>{7, 8};
+        const u32 nested = pipe.JoinABegin();
+        pipe.JoinAEnd(nested);
+        pipe.JoinAEnd(join);
+        REQUIRE(ordered);
+        REQUIRE(nested == 0);
+        REQUIRE((handler.wrote[StageIdC] == before) == enabled);
+        REQUIRE(role == StageIdA);
+        PostMarkB(pipe, 42, true);
+        Drain(pipe);
+        pipe.Stop();
+        REQUIRE(handler.logs[StageIdC].deltas == handler.logs[StageIdB].deltas);
+        REQUIRE(handler.bad_sequences == 0);
+        REQUIRE(g_failures == 0);
+    }
+}
+
+TEST_CASE("Nx2StagePipeline: AB cache scopes retire without renderer register traffic",
+          "[video_core][fused]") {
+    Watchdog watchdog{"unified cache owner"};
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    static u8 role;
+    role = StageIdA;
+    const StageOptions options{.mode = 1,
+                               .check = true,
+                               .fused = true,
+                               .set_role = [](u8 stage) { role = stage; }};
+    REQUIRE(pipe.Start(options));
+    REQUIRE(pipe.FusedRetired());
+    pipe.BeginB(RecordKind::Target, 1)[0] = 77;
+    pipe.EndB();
+    const auto& log = handler.logs[StageIdB];
+    REQUIRE(log.target == 77);
+
+    // More than one C batch. B must never retain the deltas for a later consumer.
+    for (u32 i = 0; i <= MaxDeltaWords; ++i) {
+        handler.capture.push_back(i);
+        pipe.PostCbData(0x1000, &i, 1);
+    }
+    REQUIRE(log.cb.size() == MaxDeltaWords + 1);
+    REQUIRE(log.deltas.back() == MaxDeltaWords);
+    handler.capture.push_back(1234);
+    const u32 outer = pipe.JoinABegin();
+    REQUIRE(outer != 0);
+    REQUIRE(log.deltas.back() == 1234);
+    const u32 nested = pipe.JoinABegin();
+    REQUIRE(nested == 0);
+    pipe.JoinAEnd(nested);
+    REQUIRE(pipe.JoinABegin() == 0);
+    pipe.JoinAEnd(outer);
+
+    u32 callbacks = 0;
+    const bool ran = pipe.TryRunB([&] {
+        REQUIRE(role == StageIdB);
+        pipe.JoinFromB([&] { ++callbacks; });
+        pipe.JoinFromBLocked([&] { ++callbacks; });
+        pipe.ParkB([&] { ++callbacks; });
+    });
+    REQUIRE(ran);
+    REQUIRE(callbacks == 3);
+    REQUIRE(role == StageIdA);
+    pipe.RequestBoundaryWork();
+    REQUIRE_FALSE(pipe.ServiceFusedPark());
+    REQUIRE(log.marks == 0);
+    handler.capture.push_back(4567);
+    PostMarkB(pipe, 400, true);
+    pipe.PublishB();
+    REQUIRE(log.deltas.back() == 4567);
+    REQUIRE(log.last_mark == 400);
+    REQUIRE(log.caught_up_marks == 1);
+    REQUIRE(handler.logs[StageIdC].marks == 0);
+    REQUIRE(handler.logs[StageIdC].deltas.empty());
+    REQUIRE(handler.threads == 0);
+    REQUIRE(handler.parks == 0);
+    REQUIRE(handler.wrote[StageIdB] == 0);
+    REQUIRE(handler.wrote[StageIdC] == 0);
+    pipe.Stop();
+    REQUIRE_FALSE(pipe.FusedRetired());
+    REQUIRE(pipe.Start(options));
+    Drain(pipe);
+    pipe.Stop();
+    REQUIRE(handler.bad_sequences == 0);
+    REQUIRE(g_failures == 0);
+}
+
+TEST_CASE("Nx2StagePipeline: fused calls and join deltas respect C order and locked joins",
+          "[video_core][fused]") {
+    Watchdog watchdog{"fused join deltas"};
+    for (const bool borrow : {false, true}) {
+        FakeHandler handler;
+        TestPipeline pipe{handler};
+        ResetGlobals(handler, pipe);
+        static u8 role;
+        role = StageIdA;
+        REQUIRE(pipe.Start(StageOptions{.mode = 1,
+                                        .cut_c = true,
+                                        .check = true,
+                                        .fused = true,
+                                        .set_role = [](u8 stage) { role = stage; },
+                                        .wake_producer = [] {},
+                                        .join_deltas = borrow}));
+        for (u64 n = 0; n < 256; ++n) {
+            pipe.BeginB(RecordKind::Target, 1)[0] = n + 1;
+            pipe.EndB();
+            handler.capture.push_back(n);
+            bool ordered = false;
+            bool locked_pending = false;
+            bool direct = false;
+            const size_t before = handler.wrote[StageIdC];
+            const bool ran = pipe.TryRunB([&] {
+                pipe.JoinFromBLocked([&] {
+                    locked_pending = handler.logs[StageIdC].deltas.size() == n;
+                });
+                direct = pipe.JoinFromB([&] {
+                    const auto& log = handler.logs[StageIdC];
+                    ordered = role == StageIdB && log.target == n + 1 &&
+                              log.deltas.size() == n + 1 && log.deltas.back() == n;
+                });
+            });
+            REQUIRE(ran);
+            REQUIRE(ordered);
+            REQUIRE(locked_pending);
+            REQUIRE(direct == borrow);
+            REQUIRE((handler.wrote[StageIdC] == before) == borrow);
+            REQUIRE(role == StageIdA);
+        }
+        PostMarkB(pipe, 42, true);
+        Drain(pipe);
+        pipe.Stop();
+        REQUIRE(handler.logs[StageIdC].deltas == handler.logs[StageIdB].deltas);
+        REQUIRE(handler.bad_sequences == 0);
+        REQUIRE(g_failures == 0);
+    }
+}
+
+TEST_CASE("Nx2StagePipeline: work run as B leaves the deltas pending until a record or a park",
+          "[video_core][fused]") {
+    Watchdog watchdog{"run as B"};
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    static u8 role;
+    static std::atomic<bool> asked;
+    static std::atomic<size_t> deltas_at_park;
+    role = StageIdA;
+    asked = false;
+    deltas_at_park = 0;
+    handler.on_boundary = [] {
+        g_pipe->ParkB([] { deltas_at_park = g_handler->logs[StageIdC].deltas.size(); });
+    };
+    REQUIRE(pipe.Start(StageOptions{.mode = 1,
+                                    .cut_c = true,
+                                    .check = true,
+                                    .fused = true,
+                                    .set_role = [](u8 stage) { role = stage; },
+                                    .wake_producer = [] { asked = true; }}));
+    handler.capture.push_back(1);
+    size_t joined = 1;
+    pipe.RunAsB([&] {
+        REQUIRE(role == StageIdB);
+        // Overlapping constant buffer data joins here: C lags by the deltas still captured.
+        pipe.JoinFromB([&] { joined = handler.logs[StageIdC].deltas.size(); });
+    });
+    REQUIRE(joined == 0);
+    REQUIRE(role == StageIdA);
+    REQUIRE(handler.capture.size() == 1);
+
+    // C's request is served after the work, its registers where B's are.
+    pipe.RequestBoundaryWork();
+    while (!asked.load()) {
+        std::this_thread::yield();
+    }
+    pipe.RunAsB([] {});
+    REQUIRE(handler.capture.empty());
+    REQUIRE(role == StageIdA);
+
+    handler.capture.push_back(2);
+    pipe.RunAsB([] {});
+    PostCallB(pipe, &SendToC, 3);
+    Drain(pipe);
+    pipe.Stop();
+    REQUIRE(deltas_at_park == 1);
+    REQUIRE(handler.logs[StageIdC].deltas == std::vector<u64>{1, 2});
+    REQUIRE(handler.bad_sequences == 0);
+    REQUIRE(g_failures == 0);
+}
+
+TEST_CASE("Nx2StagePipeline: disabled direct calls leave capture for a record", "[video_core]") {
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    REQUIRE(pipe.Start(StageOptions{.mode = 1,
+                                    .cut_c = true,
+                                    .fused = true,
+                                    .set_role = [](u8) {},
+                                    .wake_producer = [] {},
+                                    .direct_calls = false}));
+    handler.capture.push_back(73);
+    bool ran = false;
+    REQUIRE_FALSE(pipe.TryRunB([&] { ran = true; }));
+    REQUIRE_FALSE(ran);
+    REQUIRE(handler.capture.size() == 1);
+    PostCallB(pipe, &RanOnB, 42);
+    Drain(pipe);
+    pipe.Stop();
+    REQUIRE(handler.logs[StageIdC].deltas == std::vector<u64>{73});
+    REQUIRE(g_ran_b == std::vector<u64>{42});
+    REQUIRE(g_failures == 0);
+}
+
+TEST_CASE("Nx2StagePipeline: fused CB writes preserve splits and delta order across overflow",
+          "[video_core][fused]") {
+    Watchdog watchdog{"fused CB writes"};
+    for (const bool direct : {true, false}) {
+        FakeHandler handler;
+        StagePipeline<FakeHandler> pipe{handler};
+        g_failures = 0;
+        static u8 role;
+        role = StageIdA;
+        StageOptions options{.mode = 1,
+                             .cut_c = true,
+                             .check = true,
+                             .fused = true,
+                             .set_role = [](u8 stage) { role = stage; },
+                             .wake_producer = [] {},
+                             .direct_cb = direct};
+        REQUIRE(pipe.Start(options));
+        constexpr u32 Max = StagePipeline<FakeHandler>::MaxCbDataCount;
+        std::vector<u32> data(Max + 1, 7);
+        data.back() = 9;
+        handler.cb_source = data.data();
+        handler.capture.assign(MaxDeltaWords, 11);
+        pipe.PostCbData(0x1000, data.data(), 1);
+        REQUIRE(handler.borrowed_cb == direct);
+        REQUIRE(role == StageIdA);
+        handler.capture.push_back(12);
+        pipe.PostCbData(0x1004, data.data(), 1);
+        REQUIRE_FALSE(handler.borrowed_cb);
+        handler.capture.push_back(13);
+        handler.cb_source = data.data() + Max;
+        pipe.PostCbData(0x2000, data.data(), Max + 1);
+        REQUIRE(handler.borrowed_cb == direct);
+        REQUIRE(role == StageIdA);
+        pipe.JoinAEnd(pipe.JoinABegin());
+        pipe.Stop();
+
+        const auto& cb = handler.logs[StageIdB].cb;
+        REQUIRE(cb.size() == 4);
+        REQUIRE(cb[2].data.size() == Max);
+        REQUIRE(cb[3].address == 0x2000 + u64{Max} * 4);
+        REQUIRE(cb[3].data == std::vector<u32>{9});
+        std::vector<u64> expected(MaxDeltaWords, 11);
+        expected.push_back(12);
+        expected.push_back(13);
+        REQUIRE(handler.logs[StageIdB].deltas == expected);
+        REQUIRE(handler.logs[StageIdC].deltas == expected);
+        REQUIRE(handler.bad_sequences == 0);
+        REQUIRE(g_failures == 0);
+    }
+}
+
+TEST_CASE("Nx2StagePipeline: fused buffer work is inline and only C retires marks",
+          "[video_core][fused]") {
+    Watchdog watchdog{"fused stage"};
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    static u8 role;
+    static std::atomic<bool> woke;
+    static std::atomic<bool> parked;
+    role = StageIdA;
+    woke = false;
+    parked = false;
+    handler.on_boundary = [] { g_pipe->ParkB([] { parked = true; }); };
+    StageOptions options{.mode = 1,
+                         .cut_c = true,
+                         .check = true,
+                         .fused = true,
+                         .set_role = [](u8 stage) { role = stage; },
+                         .wake_producer = [] { woke = true; }};
+    REQUIRE(pipe.Start(options));
+    for (u64 n = 0; n < 5000; ++n) {
+        handler.capture.push_back(n);
+        PostCallB(pipe, &RanOnB, n);
+        REQUIRE(g_ran_b.size() == n + 1);
+        REQUIRE(role == StageIdA);
+        PostCallB(pipe, &SendToC, n);
+    }
+    const u32 first[]{1, 2};
+    const u32 second[]{3};
+    pipe.PostCbData(0x1000, first, 2);
+    pipe.PostCbData(0x1008, second, 1);
+    PostMarkB(pipe, 42, true);
+    handler.capture.push_back(5000);
+    Drain(pipe);
+    REQUIRE(handler.logs[StageIdB].cb.size() == 2);
+    REQUIRE(handler.logs[StageIdB].cb.back().data[0] == 3);
+    REQUIRE(handler.logs[StageIdB].marks == 0);
+    REQUIRE(handler.logs[StageIdC].last_mark == 42);
+    REQUIRE(handler.logs[StageIdC].deltas.size() == 5001);
+    REQUIRE(handler.logs[StageIdC].deltas == handler.logs[StageIdB].deltas);
+    REQUIRE(g_ran_c == g_ran_b);
+    REQUIRE(handler.wrote[StageIdB] == 0);
+    REQUIRE(handler.threads == 1);
+
+    // No further submissions. A must still wake to service C's request.
+    pipe.RequestBoundaryWork();
+    while (!woke.load()) {
+        std::this_thread::yield();
+    }
+    REQUIRE(pipe.ServiceFusedPark());
+    REQUIRE(parked.load());
+    REQUIRE(role == StageIdA);
+    pipe.Stop();
+    REQUIRE(handler.bad_sequences == 0);
+    REQUIRE(g_failures == 0);
+}
 
 TEST_CASE("Nx2StagePipeline: a join from A parks B (and C) after everything before it",
           "[video_core]") {
@@ -1944,4 +3335,308 @@ TEST_CASE("Nx2StagePipeline: =2 checks no Target record, the record after it (R1
         REQUIRE(handler.logs[StageIdB].verifies == 101);
         REQUIRE(handler.logs[StageIdC].verifies == (cut_c ? 1U : 0U));
     }
+}
+
+TEST_CASE("Only sample state can defer buffer copies at a query fence") {
+    using Op = VideoCommon::FenceOperation;
+    VideoCommon::FenceOperations batch;
+    REQUIRE_FALSE(batch.StateOnly());
+    REQUIRE_FALSE(batch.CanReleaseState());
+    batch.Add(Op::Cleanup);
+    REQUIRE_FALSE(batch.StateOnly());
+    REQUIRE_FALSE(batch.CanReleaseState());
+
+    for (const auto state : {Op::ResetSamples, Op::AmendSamples}) {
+        batch = {};
+        batch.Add(state);
+        REQUIRE(batch.StateOnly());
+        REQUIRE(batch.CanReleaseState());
+        batch.Add(Op::ResetSamples);
+        batch.Add(Op::AmendSamples);
+        REQUIRE(batch.StateOnly());
+        batch.Add(Op::Cleanup);
+        REQUIRE_FALSE(batch.StateOnly());
+        REQUIRE(batch.CanReleaseState());
+
+        for (const auto strong : {Op::Report, Op::Replicate, Op::Other}) {
+            auto late = batch;
+            late.Add(strong);
+            REQUIRE_FALSE(late.CanReleaseState());
+            VideoCommon::FenceOperations mixed;
+            mixed.Add(strong);
+            mixed.Add(state);
+            REQUIRE_FALSE(mixed.StateOnly());
+            REQUIRE_FALSE(mixed.CanReleaseState());
+        }
+    }
+}
+
+TEST_CASE("Recording drains include an executing chunk and wake a partial batch",
+          "[video_core][fused]") {
+    Watchdog watchdog{"recording drain"};
+    Vulkan::RecordingQueue<u32> queue;
+    std::atomic<bool> entered{};
+    std::atomic<bool> release{};
+    std::atomic<bool> drained{};
+    std::vector<u32> recorded;
+    std::jthread recorder{[&](std::stop_token stop) {
+        size_t depth{};
+        while (auto* value = queue.Next(stop, depth)) {
+            entered.store(true);
+            entered.notify_one();
+            release.wait(false);
+            recorded.push_back(*value);
+        }
+    }};
+    auto chunk = std::make_unique<u32>(17);
+    const auto* first = chunk.get();
+    queue.Dispatch(chunk, true, 4);
+    entered.wait(false);
+    std::jthread waiter{[&] {
+        queue.Drain();
+        drained.store(true);
+    }};
+    std::this_thread::sleep_for(std::chrono::milliseconds{5});
+    const bool returned_early = drained.load();
+    release.store(true);
+    release.notify_one();
+    waiter.join();
+    REQUIRE_FALSE(returned_early);
+    REQUIRE(recorded.size() == 1);
+    REQUIRE(recorded.front() == 17);
+
+    *chunk = 23;
+    REQUIRE_FALSE(queue.Dispatch(chunk, false, 4));
+    REQUIRE(chunk.get() == first);
+    queue.Drain();
+    REQUIRE(recorded.size() == 2);
+    REQUIRE(recorded.back() == 23);
+}
+
+TEST_CASE("Recording reuses chunks in order without waiting on a busy submission queue",
+          "[video_core][fused]") {
+    Watchdog watchdog{"recording and submission"};
+    Vulkan::SubmissionQueue submissions;
+    Vulkan::RecordingQueue<u32> queue;
+    std::atomic<bool> entered{};
+    std::atomic<bool> release{};
+    std::vector<u32> recorded;
+    std::jthread recorder{[&](std::stop_token stop) {
+        size_t depth{};
+        while (auto* value = queue.Next(stop, depth)) {
+            if (*value == 0) {
+                submissions.Push([&] {
+                    entered.store(true);
+                    entered.notify_one();
+                    release.wait(false);
+                });
+            }
+            recorded.push_back(*value);
+        }
+    }};
+    auto chunk = std::make_unique<u32>();
+    for (u32 i = 0; i < 4096; ++i) {
+        *chunk = i;
+        queue.Dispatch(chunk, i % 17 == 0, 4);
+        if (i == 0) {
+            entered.wait(false);
+        }
+        if (i % 53 == 0) {
+            queue.Drain();
+        }
+    }
+    queue.Drain();
+    release.store(true);
+    release.notify_one();
+    submissions.Drain();
+    REQUIRE(recorded.size() == 4096);
+    for (u32 i = 0; i < recorded.size(); ++i) {
+        REQUIRE(recorded[i] == i);
+    }
+}
+
+TEST_CASE("Vulkan submissions and presentation events stay ordered across wraps and shutdown",
+          "[video_core][fused]") {
+    Watchdog watchdog{"submission queue"};
+    std::vector<u32> events;
+    std::thread::id consumer;
+    {
+        Vulkan::SubmissionQueue queue;
+        queue.Push([&] { consumer = std::this_thread::get_id(); });
+        for (u32 i = 0; i < 4096; ++i) {
+            queue.Push([&, i] { events.push_back(i); });
+        }
+        queue.Drain();
+        REQUIRE(consumer != std::this_thread::get_id());
+        REQUIRE(events.size() == 4096);
+        queue.Push([&] { events.push_back(4096); });
+    }
+    REQUIRE(events.size() == 4097);
+    for (u32 i = 0; i < events.size(); ++i) {
+        REQUIRE(events[i] == i);
+    }
+}
+
+TEST_CASE("GPURender can record ahead while the submission worker is busy",
+          "[video_core][fused]") {
+    Watchdog watchdog{"record ahead"};
+    std::atomic<bool> entered{};
+    std::atomic<bool> release{};
+    bool presented = false;
+    Vulkan::SubmissionQueue queue;
+    queue.Push([&] {
+        entered.store(true);
+        entered.notify_one();
+        release.wait(false);
+    });
+    entered.wait(false);
+    const auto depth = queue.Push([&] { presented = true; });
+    release.store(true);
+    release.notify_one();
+    queue.Drain();
+    REQUIRE(depth == 2);
+    REQUIRE(presented);
+}
+
+TEST_CASE("UsageWindows separates this frame's uses from earlier ones", "[video_core][nx2]") {
+    constexpr u64 SIZE = 0x40000;
+    VideoCommon::UsageWindows usage{SIZE};
+    usage.Track(0x1000, 0x40);
+    const u64 generation = usage.Generation();
+    REQUIRE(usage.IsUsedThisFrame(0x1000, 0x40));
+    REQUIRE(!usage.IsUsedBefore(0x1000, 0x40));
+
+    usage.NextFrame(5);
+    REQUIRE(usage.Generation() != generation);
+    REQUIRE(!usage.IsUsedThisFrame(0x1000, 0x40));
+    REQUIRE(usage.IsUsedBefore(0x1000, 0x40));
+    REQUIRE(usage.BeforeTick() == 5);
+
+    // Command buffer 5 is still open: nothing may be dropped.
+    usage.Track(0x3000, 0x40);
+    usage.NextFrame(5);
+    REQUIRE(usage.IsUsedBefore(0x1000, 0x40));
+    REQUIRE(usage.IsUsedThisFrame(0x3000, 0x40));
+
+    usage.NextFrame(6);
+    REQUIRE(!usage.IsUsedBefore(0x1000, 0x40));
+    REQUIRE(usage.IsUsedBefore(0x3000, 0x40));
+    REQUIRE(!usage.IsUsedThisFrame(0x3000, 0x40));
+    // Its marks are gone, but the GPU may still be at command buffer 5.
+    REQUIRE(usage.DroppedTick() == 5);
+
+    usage.NextFrame(7);
+    REQUIRE(!usage.IsUsedBefore(0x3000, 0x40));
+    REQUIRE(usage.BeforeTick() == 0);
+    REQUIRE(usage.DroppedTick() == 6);
+
+    usage.NextFrame(8);
+    REQUIRE(usage.DroppedTick() == 6);
+    usage.DroppedPassed();
+    REQUIRE(usage.DroppedTick() == 0);
+
+    usage.Track(0x1000, 0x40);
+    usage.NextFrame(9);
+    usage.NextFrame(10);
+    REQUIRE(usage.DroppedTick() == 9);
+    usage.Reset();
+    REQUIRE(usage.DroppedTick() == 0);
+}
+
+TEST_CASE("UsageWindows answers as trackers made anew for each frame", "[video_core][nx2]") {
+    constexpr u64 SIZE = 0x40000;
+    using Ranges = std::vector<std::pair<u64, u64>>;
+    std::mt19937_64 rng{17};
+    VideoCommon::UsageWindows usage{SIZE};
+    Ranges now;
+    Ranges before;
+    u64 before_tick = 0;
+    u64 tick = 1;
+    const auto used = [&](const Ranges& ranges, u64 offset, u64 size) {
+        VideoCommon::UsageTracker fresh{SIZE};
+        for (const auto& [o, s] : ranges) {
+            fresh.Track(o, s);
+        }
+        return fresh.IsUsed(offset, size);
+    };
+    for (int step = 0; step < 20000; ++step) {
+        const u64 offset = rng() % SIZE;
+        const u64 size = 1 + rng() % ((rng() & 3) == 0 ? 0x8000 : 0x100);
+        switch (rng() % 8) {
+        case 0:
+            tick += rng() % 2;
+            usage.NextFrame(tick);
+            if (before.empty() || tick > before_tick) {
+                before = std::exchange(now, {});
+                before_tick = tick;
+            }
+            break;
+        case 1:
+            if (rng() % 8 == 0) {
+                usage.Reset();
+                now.clear();
+                before.clear();
+            }
+            break;
+        case 2:
+        case 3:
+        case 4:
+            usage.Track(offset, size);
+            now.emplace_back(offset, size);
+            break;
+        default:
+            REQUIRE(usage.IsUsedThisFrame(offset, size) == used(now, offset, size));
+            REQUIRE(usage.IsUsedBefore(offset, size) == used(before, offset, size));
+            break;
+        }
+    }
+}
+
+TEST_CASE("Nx2TargetRanges: walks a set again only when its pages may have moved",
+          "[video_core]") {
+    using Ranges = std::vector<std::pair<u64, u64>>;
+    auto cache = std::make_unique<TargetRanges>();
+    u64 offset = 0x100000;
+    const auto translate = [&](u64 page) -> std::optional<u64> {
+        // Page 3 is not mapped, page 5 and up lie elsewhere.
+        const u64 index = page / TargetRanges::PageSize;
+        if (index == 3) {
+            return std::nullopt;
+        }
+        return page + offset + (index >= 5 ? 0x800000 : 0);
+    };
+    TargetRanges::Key key{};
+    key[0] = {0x1000, 0x6000};
+    key[8] = {0x20000, 0x800};
+    const Ranges expected{
+        {0x101000, 0x2000}, {0x104000, 0x1000}, {0x905000, 0x2000}, {0x920000, 0x1000}};
+
+    bool walked = false;
+    REQUIRE(cache->Get(key, 1, 7, translate, walked).ranges == expected);
+    REQUIRE(walked);
+    REQUIRE(cache->Get(key, 1, 7, translate, walked).ranges == expected);
+    REQUIRE(!walked);
+
+    // A new mapping, another memory manager and a cleared cache walk again.
+    offset = 0x200000;
+    REQUIRE(cache->Get(key, 1, 8, translate, walked).ranges[0].first == 0x201000);
+    REQUIRE(walked);
+    static_cast<void>(cache->Get(key, 2, 8, translate, walked));
+    REQUIRE(walked);
+    cache->Clear();
+    static_cast<void>(cache->Get(key, 2, 8, translate, walked));
+    REQUIRE(walked);
+
+    // The size is part of the set, and more sets than slots never give each other's ranges.
+    key[8].second = 0x1800;
+    REQUIRE(cache->Get(key, 2, 8, translate, walked).ranges.back().second == 0x2000);
+    for (u32 pass = 0; pass < 2; ++pass) {
+        for (u64 index = 16; index < 16 + 4 * TargetRanges::NumSets; ++index) {
+            const u64 address = index * TargetRanges::PageSize;
+            const TargetRanges::Set& set =
+                cache->Get({{{address, 0x1000}}}, 2, 8, translate, walked);
+            REQUIRE(set.ranges == Ranges{{address + 0xa00000, 0x1000}});
+        }
+    }
+    REQUIRE(cache->Get({}, 2, 8, translate, walked).ranges.empty());
 }

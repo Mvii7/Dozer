@@ -233,6 +233,10 @@ public:
     [[nodiscard]] u64 WritePosition() const {
         return write_position;
     }
+    /// Producer only. Include committed records that have not been published yet.
+    [[nodiscard]] bool CaughtUp() const {
+        return consumed.load(std::memory_order_acquire) == write_position;
+    }
     /// Whether the consumer may already see the record starting at `position`.
     [[nodiscard]] bool Published(u64 position) const {
         return position < published_local;
@@ -512,6 +516,53 @@ void AwaitServing(Done&& done, std::atomic<u32>& wake, Serve&& serve) {
     }
 }
 
+// Normal staged execution uses fused buffers by default. Keep disabled,
+// verification and pass-through modes on their original configurations.
+inline bool UseFusedBuffers(u8 mode, const char* value) {
+    return mode == 1 && (!value || !*value || *value == '1');
+}
+
+inline bool PipelineOption(bool fused, const char* value) {
+    return value && *value ? *value == '1' : fused;
+}
+
+// EDEN_NX2_AB_CACHES. A fused producer normally leaves the texture cache and recording to C;
+// =1 keeps every cache on it and sends prepared Vulkan chunks.
+inline bool UseCacheRing(bool fused, bool cut_c, const char* unified) {
+    if (!fused) {
+        return cut_c;
+    }
+    return !PipelineOption(false, unified);
+}
+
+// Only the normal fused path owns every cache. Verification and split cache
+// modes need their replica consumers even if the override is present.
+inline bool UseDirectAB(bool fused, bool cut_c, const char* value) {
+    return fused && !cut_c && PipelineOption(true, value);
+}
+
+/// AB | C: whether B works on the primary Maxwell3D instead of a replica of it.
+inline bool UseAbPrimary(bool fused, bool cut_c, const char* value) {
+    return fused && cut_c && PipelineOption(true, value);
+}
+
+/// EDEN_NX2_FENCES_TO_C: with the fused AB | C by default, with A | B | C only if asked for.
+inline bool UseFencesToC(bool fused, bool cut_c, const char* value) {
+    return cut_c && PipelineOption(fused, value);
+}
+
+/// EDEN_NX2_COMPUTE_TO_C: needs both of the above.
+inline bool UseComputeToC(bool ab_primary, bool fences_to_c, const char* value) {
+    return ab_primary && fences_to_c && PipelineOption(true, value);
+}
+
+/// A demand read may use the scheduler only at an owned boundary. Packet copies
+/// are still waiting for replay and cannot be assigned the current Vulkan tick.
+[[nodiscard]] constexpr bool CanSubmitStageRead(bool enabled, bool owns_recording,
+                                               bool may_lock, bool in_packet, bool has_query) {
+    return enabled && owns_recording && may_lock && !in_packet && !has_query;
+}
+
 /// How the stages run: EDEN_NX2_BACK_STAGES (mode: 0 off, 1 on, 2 verify, 3 pass-through),
 /// EDEN_NX2_BACK_CUTS (cut c: B | C; never with 3), EDEN_NX2_STAGE_CHECK=1,
 /// EDEN_NX2_BACK_STAGES_EVERY=n (=2 compares every n-th record). Nx2Stages::Get's source.
@@ -519,7 +570,14 @@ struct StageOptions {
     u8 mode{};
     bool cut_c{};
     bool check{};
+    bool fused{};
+    void (*set_role)(u8){};
+    void (*wake_producer)(){};
     u32 verify_every{1};
+    bool direct_cb{true};
+    bool direct_calls{true};
+    bool join_deltas{true};
+    bool ab_handoff{true};
 };
 
 /// The switches' values (null: unset). Anything but 1, 2 or 3 leaves the stages off.
@@ -637,6 +695,10 @@ public:
         if (options_.mode == 0 || running) {
             return false;
         }
+        if (options_.fused && (options_.mode != 1 || !options_.set_role ||
+                               (options_.cut_c && !options_.wake_producer))) {
+            return false;
+        }
         options = options_;
         options.cut_c = options.cut_c && options.mode != 3;
         options.verify_every = (std::max)(options.verify_every, u32{1});
@@ -668,7 +730,9 @@ public:
         stop_c.store(false, std::memory_order_relaxed);
         b_running.store(true, std::memory_order_seq_cst);
         running = true;
-        b_thread = std::jthread([this] { RunB(); });
+        if (!options.fused) {
+            b_thread = std::jthread([this] { RunB(); });
+        }
         if (to_c) {
             c_thread = std::jthread([this] { RunC(); });
         }
@@ -682,8 +746,12 @@ public:
             return;
         }
         stop_b.store(true, std::memory_order_seq_cst);
-        to_b->ring.Wake();
-        b_thread.join();
+        if (options.fused) {
+            FinishB();
+        } else {
+            to_b->ring.Wake();
+            b_thread.join();
+        }
         if (to_c) {
             stop_c.store(true, std::memory_order_seq_cst);
             to_c->ring.Wake();
@@ -714,10 +782,35 @@ public:
         return Begin(*to_b, deltas, kind, body_words, flags, NoInterrupt{});
     }
     void EndB() {
-        End(*to_b, StageIdB, NoInterrupt{});
+        if (!options.fused) {
+            End(*to_b, StageIdB, NoInterrupt{});
+            return;
+        }
+        // A owns the memory stage. Use the reservation as synchronous scratch space,
+        // never commit it or expose it to a consumer. Only C receives queued records.
+        options.set_role(StageIdB);
+        b.read = 0;
+        Step<true>(*to_b, b);
+        ServeRequest<true>(b);
+        options.set_role(StageIdA);
     }
     void PublishB() {
-        to_b->ring.Publish();
+        if (!options.fused) {
+            to_b->ring.Publish();
+        } else if (to_c) {
+            PublishC();
+        }
+    }
+
+    // C can request a park while the fused producer waits on ring 1.
+    bool ServiceFusedPark() {
+        if (!options.fused || !to_c || park_request.load(std::memory_order_seq_cst) == park_served) {
+            return false;
+        }
+        options.set_role(StageIdB);
+        ServePark();
+        options.set_role(StageIdA);
+        return true;
     }
 
     // Ring 3's producer (B, cut c): the same, with the deltas B passes on to C. Its waits there
@@ -735,6 +828,19 @@ public:
         to_c->ring.Publish();
     }
 
+    // Borrow the caller's state only until the callback returns. A failed attempt
+    // leaves the capture untouched for the ordinary record path.
+    template <typename Op>
+    bool TryRunB(Op&& op) {
+        if (!options.fused || !options.direct_calls || !BeginFused()) {
+            return false;
+        }
+        op();
+        ServeRequest<true>(b);
+        options.set_role(StageIdA);
+        return true;
+    }
+
     /// A: constant buffer data for ring 2 (CbData: [address][bytes][data]). Joins the CbData
     /// record just before when it is the last one written, not published yet, ends at `address`,
     /// A's capture holds no delta (K6: a register written between the two writes applies before
@@ -742,8 +848,11 @@ public:
     /// StageCbWrite (one IsLightSameWrite, SAME_SKIP decision). Else new records, as many as
     /// `count` needs (MaxCbDataCount each, in order; K9).
     void PostCbData(u64 address, const u32* data, u32 count) {
+        if (options.fused && options.direct_cb && TryFusedCb(address, data, count)) {
+            return;
+        }
         LinkB& link = *to_b;
-        if (link.last_kind == RecordKind::CbData && link.cb_end == address &&
+        if (!options.fused && link.last_kind == RecordKind::CbData && link.cb_end == address &&
             !link.ring.Published(link.last_start) && handler.PendingDeltas() == 0) {
             u64* const record = link.ring.At(link.last_start);
             const u64 header = record[0];
@@ -787,6 +896,44 @@ public:
         } while (count != 0);
     }
 
+    /// Only the fused producer can read ring 3's private write position. C publishes
+    /// consumption after executing the records. A sends nothing during the read.
+    [[nodiscard]] bool FusedRetired() const {
+        if (!options.fused || !running) {
+            return false;
+        }
+        return !to_c || (to_c->ring.CaughtUp() && !boundary_work.load(std::memory_order_acquire) &&
+                         !ParkRequested());
+    }
+
+    /// A (fused): `op` runs as B, the capture's deltas left for the next record. For work of B's
+    /// that C needs no register state for.
+    template <typename Op>
+    void RunAsB(Op&& op) {
+        options.set_role(StageIdB);
+        op();
+        options.set_role(StageIdA);
+        ServeParkAsA();
+    }
+    /// The end of RunAsB.
+    void ServeParkAsA() {
+        if (to_c && ParkRequested()) {
+            // Served with the deltas passed on, so that C's registers are where B's are.
+            static_cast<void>(TryRunB([] {}));
+        }
+    }
+
+    // Between this check and the callback only B's private register state changes.
+    template <typename Op>
+    bool TryRetiredUpload(Op&& op) {
+        return options.ab_handoff && FusedRetired() && TryRunB(op);
+    }
+
+    /// A cannot infer C's progress from ring 2 when the stages are split.
+    [[nodiscard]] bool BcCaughtUp() const {
+        return to_b && !to_c && options.mode == 1 && to_b->ring.CaughtUp();
+    }
+
     /// A: B (and C) run everything sent before and park; returns the join to end with JoinAEnd
     /// once A's work is done. Inside a join (nested, K4) it sends nothing and returns 0: the
     /// stages are parked already.
@@ -795,6 +942,25 @@ public:
             return 0;
         }
         LinkB& link = *to_b;
+        if (options.fused) {
+            // Apply the capture on B before C borrows the final batch. Overflow still
+            // uses EndB, which flushes older deltas before appending the new ones.
+            const bool borrow = options.ab_handoff && options.join_deltas;
+            if (handler.PendingDeltas() && !((!to_c || borrow) && TryRunB([] {}))) {
+                BeginB(RecordKind::Call, 1)[0] = reinterpret_cast<u64>(&NopThunk);
+                EndB();
+            }
+            if (to_c && !borrow && passed_count) {
+                FlushPassed();
+            }
+            a_in_join = true;
+            if (!to_c) {
+                return 1; // Local cache scope. Vulkan recording consumes no register deltas.
+            }
+            const u32 id = AskJoin(passed_count);
+            passed_count = 0;
+            return id;
+        }
         const u32 id = ++link.joins;
         static_cast<void>(BeginB(RecordKind::Join, 0));
         EndB();
@@ -808,28 +974,38 @@ public:
             return;
         }
         a_in_join = false;
+        if (options.fused) {
+            if (to_c) {
+                EndJoin(id);
+                ServiceFusedPark();
+            }
+            return;
+        }
         Signal(to_b->release, id);
         to_b->ring.PublishSoon();
     }
 
     /// B (cut c), outside a packet, holding no cache lock: C runs everything B sent before and
-    /// parks; `op` runs on B; C goes on. The deltas B has not passed on yet go to C first (a
-    /// record of their own; its waits there serve no park), so C's replica is where B's is. A
+    /// parks; `op` runs on B; C goes on. C takes pending deltas before acknowledging the
+    /// join, either directly from fused AB or in an earlier record. A
     /// flag, not a record (K3): C answers at a park point once it ran up to the join's target
     /// (in its ParkB wait too, running ring 3 on to there). This wait is no park point. Without
-    /// cut c `op` runs at once.
+    /// cut c `op` runs at once. Returns whether C borrowed a delta batch.
     template <typename Op>
-    void JoinFromB(Op&& op) {
+    bool JoinFromB(Op&& op) {
         if (!to_c) {
             op();
-            return;
+            return false;
         }
-        if (passed_count != 0) {
+        const bool borrow = options.fused && options.join_deltas && passed_count != 0;
+        if (!borrow && passed_count != 0) {
             FlushPassed();
         }
-        const u32 id = AskJoin();
+        const u32 id = AskJoin(borrow ? passed_count : 0);
+        passed_count = 0;
         op();
         EndJoin(id);
+        return borrow;
     }
 
     /// B (cut c) inside a packet, holding the buffer cache mutex (K3 (a), R2 F6): as JoinFromB,
@@ -873,8 +1049,11 @@ public:
         const bool was_holding = c_hold_marks;
         c_hold_marks = true;
         park_request.store(id, std::memory_order_seq_cst);
-        // B may sleep waiting for ring 2's records.
-        to_b->ring.Wake();
+        if (options.fused) {
+            options.wake_producer();
+        } else {
+            to_b->ring.Wake();
+        }
         AwaitParked(id, !in_record);
         op();
         c_hold_marks = was_holding;
@@ -1013,6 +1192,11 @@ private:
     void ServeJoin(u64 read) {
         const u32 id = join_request.load(std::memory_order_acquire);
         join_served = id;
+        // B cannot reuse passed until the ack. C has consumed every older record,
+        // including any target switch, before applying this final batch.
+        if (join_words != 0) {
+            handler.Apply(StageIdC, passed.data(), join_words);
+        }
         join_read.store(read, std::memory_order_relaxed);
         if (options.check) {
             SignalWatched(join_ack, id, join_watch);
@@ -1023,11 +1207,12 @@ private:
     }
 
     /// B: asks C to run ring 3 up to everything B committed and park; returns once it did.
-    u32 AskJoin() {
+    u32 AskJoin(u32 words = 0) {
         LinkC& link = *to_c;
         link.ring.Publish();
         const u32 id = ++join_count;
         const u64 target = link.ring.WritePosition();
+        join_words = words;
         join_target.store(target, std::memory_order_relaxed);
         join_request.store(id, std::memory_order_seq_cst);
         // C may sleep waiting for ring 3's records, in its ParkB wait too.
@@ -1111,6 +1296,48 @@ private:
             mark_held = false;
             handler.Mark(StageIdC, held_mark, held_caught_up);
         }
+    }
+
+    // Capture directly into B's pending deltas for C. Leave overflow to the
+    // record path, which flushes the older deltas first.
+    bool BeginFused() {
+        if (a_in_join) {
+            Detail::RecordInJoin();
+        }
+        const u32 words = handler.PendingDeltas();
+        if (words > MaxDeltaWords - passed_count) {
+            return false;
+        }
+        u64* const pending = passed.data() + passed_count;
+        if (words != 0) {
+            handler.TakeDeltas(pending, words);
+        }
+        options.set_role(StageIdB);
+        if (words != 0) {
+            handler.Apply(StageIdB, pending, words);
+            if (to_c) {
+                passed_count += words;
+            }
+        }
+        return true;
+    }
+
+    bool TryFusedCb(u64 address, const u32* data, u32 count) {
+        if (!BeginFused()) {
+            return false;
+        }
+        // Preserve the write boundaries and park points of EndB, including pool joins
+        // inside CbData. Only actual records participate in sequence numbering.
+        do {
+            const u32 part = (std::min)(count, MaxCbDataCount);
+            handler.CbData(StageIdB, address, data, part);
+            ServeRequest<true>(b);
+            count -= part;
+            address += u64{part} * sizeof(u32);
+            data += part;
+        } while (count != 0);
+        options.set_role(StageIdA);
+        return true;
     }
 
     /// B: the deltas it ran that C has not got, at most one header's (MaxDeltaWords) before they
@@ -1378,6 +1605,10 @@ private:
     void RunB() {
         handler.ThreadStart(StageIdB);
         Loop<true>(*to_b, b, stop_b);
+        FinishB();
+    }
+
+    void FinishB() {
         // C waiting for B to park (ParkB) runs alone from here.
         b_running.store(false, std::memory_order_seq_cst);
         const u32 id = park_request.load(std::memory_order_seq_cst);
@@ -1441,6 +1672,7 @@ private:
     // read position, join_read), B releases.
     alignas(64) std::atomic<u32> join_request{};
     std::atomic<u64> join_target{};
+    u32 join_words{}; ///< Published by join_request, read before join_ack. Zero for locked joins.
     alignas(64) std::atomic<u32> join_ack{};
     std::atomic<u64> join_read{};
     alignas(64) std::atomic<u32> join_release{};

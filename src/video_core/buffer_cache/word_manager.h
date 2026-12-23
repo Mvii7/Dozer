@@ -555,6 +555,14 @@ struct WordManager {
         return std::span<const u64>(heap.data() + num_words * size_t(type), num_words);
     }
 
+    [[nodiscard]] bool AllCpuClean() const noexcept {
+        if constexpr (num_words > 64) {
+            return false;
+        } else {
+            return cpu_dirty_words == 0;
+        }
+    }
+
     std::array<u64, size_t(Type::Max) * num_words> heap = {};
     DeviceTracker* tracker = nullptr;
     VAddr cpu_addr = 0;
@@ -563,6 +571,8 @@ struct WordManager {
     /// MemoryTrackerBase's CPU-set epoch when a call that may set a CPU, CachedCPU or Untracked bit
     /// here last ran, or when the region was made with all of them set (EDEN_NX2_SYNC_MEMO).
     u64 cpu_set_stamp = 0;
+    /// MemoryTrackerBase's external CPU-set epoch (excludes MarkRegionAsWrittenTracked).
+    u64 external_cpu_stamp = 0;
 };
 
 } // namespace VideoCommon

@@ -9,12 +9,14 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "video_core/nx2_profile.h"
 
 namespace VideoCommon::Nx2UniformCensus {
 
 /// What moving uniform buffer work and memory writes off the memory stage would meet: counted
 /// on the thread that runs the rasterizer, logged every 2^20 draws (RasterizerVulkan::Draw,
-/// DrawIndirect).
+/// DrawIndirect). Only while profiling (EDEN_NX2_GPU_PROFILE): several a draw and one or two for
+/// every constant buffer write.
 /// Relaxed loads and stores, no read-modify-write: one thread writes them.
 enum Counter : u32 {
     Draws,
@@ -37,6 +39,9 @@ enum Counter : u32 {
 inline std::array<std::atomic<u64>, Count> g_counters{};
 
 inline void Add(Counter counter, u64 value) {
+    if (!Nx2Profile::Enabled()) {
+        return;
+    }
     auto& slot = g_counters[counter];
     slot.store(slot.load(std::memory_order_relaxed) + value, std::memory_order_relaxed);
 }
@@ -47,6 +52,9 @@ inline u64 Get(Counter counter) {
 
 /// Counts a draw; every 2^20 draws logs the totals since the start.
 inline void NoteDraw() {
+    if (!Nx2Profile::Enabled()) {
+        return;
+    }
     Add(Draws, 1);
     const u64 draws = Get(Draws);
     if ((draws & ((u64{1} << 20) - 1)) != 0) {

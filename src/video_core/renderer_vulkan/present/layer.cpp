@@ -116,7 +116,7 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
 
     // Finish any pending renderpass
     scheduler.RequestOutsideRenderPassOperationContext();
-    scheduler.Wait(resource_ticks[image_index]);
+    scheduler.Wait(resource_ticks[image_index], GpuWaitSource::Composite);
     SCOPE_EXIT {
         resource_ticks[image_index] = scheduler.CurrentTick();
     };
@@ -134,7 +134,7 @@ void Layer::ConfigureDraw(const Device& device, PresentPushConstants* out_push_c
         if (!hdr_convert || hdr_convert->Extent().width != scaled_width ||
             hdr_convert->Extent().height != scaled_height) {
             for (const u64 tick : resource_ticks) {
-                scheduler.Wait(tick);
+                scheduler.Wait(tick, GpuWaitSource::Composite);
             }
             hdr_convert.emplace(device, memory_allocator, image_count,
                                 VkExtent2D{scaled_width, scaled_height});
@@ -286,7 +286,7 @@ void Layer::SetPostProcessPass(const Device& device, bool is_applet) {
     }
 
     for (const u64 tick : resource_ticks) {
-        scheduler.Wait(tick);
+        scheduler.Wait(tick, GpuWaitSource::Composite);
     }
 
     post_process_generation = generation;
@@ -308,7 +308,7 @@ void Layer::SetPostProcessPass(const Device& device, bool is_applet) {
 
 void Layer::ReleaseRawImages() {
     for (const u64 tick : resource_ticks) {
-        scheduler.Wait(tick);
+        scheduler.Wait(tick, GpuWaitSource::Composite);
     }
     raw_images.clear();
     buffer.reset();

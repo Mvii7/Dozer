@@ -1,0 +1,64 @@
+name: nx2-stage-tests
+on:
+  push:
+    paths:
+      - 'src/video_core/buffer_cache/storage_descriptor.h'
+      - 'src/video_core/buffer_cache/usage_tracker.h'
+      - 'src/video_core/buffer_cache/tracked_write_stamps.h'
+      - 'src/video_core/delayed_destruction_ring.h'
+      - 'src/video_core/nx2_draw_options.h'
+      - 'src/video_core/nx2_profile_counters.h'
+      - 'src/video_core/page_filter.h'
+      - 'src/video_core/gpu_command_completion.h'
+      - 'src/video_core/renderer_vulkan/nx2_submission_queue.h'
+      - 'src/common/nx2_slow_frame.h'
+      - 'src/common/nx2_switch.h'
+      - 'src/video_core/nx2_list_read.h'
+      - 'src/video_core/nx2_stage_ring.h'
+      - 'src/video_core/nx2_target_ranges.h'
+      - 'src/video_core/renderer_vulkan/vertex_input_key.h'
+      - 'src/video_core/renderer_vulkan/stage_image_layout.h'
+      - 'src/tests/video_core/nx2_stage_ring.cpp'
+      - '.github/workflows/nx2-stage-tests.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  ring:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Fetch the project's pinned Catch2 and fmt
+        run: |
+          fetch() {
+            repo=$(jq -r ".$1.repo" cpmfile.json)
+            version=$(jq -r ".$1.version" cpmfile.json)
+            hash=$(jq -r ".$1.hash" cpmfile.json)
+            curl -fsSL --retry 3 "https://github.com/$repo/archive/$version.tar.gz" -o "$2.tar.gz"
+            echo "$hash  $2.tar.gz" | sha512sum -c -
+            mkdir "$2"
+            tar -xzf "$2.tar.gz" --strip-components=1 -C "$2"
+          }
+          fetch catch2 catch
+          fetch fmt fmt
+      - name: Build and run the stage ring tests
+        run: |
+          mkdir ring-ci
+          cat >ring-ci/CMakeLists.txt <<'EOF'
+          cmake_minimum_required(VERSION 3.22)
+          project(StageTests LANGUAGES CXX)
+          find_package(Threads REQUIRED)
+          add_subdirectory(../catch catch EXCLUDE_FROM_ALL)
+          add_executable(stage-tests ../src/tests/video_core/nx2_stage_ring.cpp)
+          target_compile_features(stage-tests PRIVATE cxx_std_20)
+          target_include_directories(stage-tests PRIVATE ../src ../fmt/include)
+          target_compile_definitions(stage-tests PRIVATE FMT_HEADER_ONLY)
+          target_link_libraries(stage-tests PRIVATE Catch2::Catch2WithMain Threads::Threads)
+          EOF
+          cmake -S ring-ci -B build
+          cmake --build build --target stage-tests --parallel 3
+          ./build/stage-tests

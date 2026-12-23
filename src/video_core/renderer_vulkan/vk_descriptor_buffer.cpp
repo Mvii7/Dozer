@@ -103,14 +103,14 @@ DescriptorBufferRing::Allocation DescriptorBufferRing::Allocate(Scheduler& sched
     const VkDeviceSize needed{Common::AlignUp(size, alignment)};
     if (frame_reused) {
         frame_reused = false;
-        scheduler.Wait(frame_ticks[frame_index]);
+        scheduler.Wait(frame_ticks[frame_index], GpuWaitSource::Descriptor);
     }
     if (cursor + needed > chunk_capacity) {
         if (chunk_cursor + 1 < chunks_per_frame) {
             ++chunk_cursor;
         } else {
             LOG_DEBUG(Render_Vulkan, "Descriptor buffer frame exhausted, stalling on the GPU");
-            scheduler.Finish();
+            scheduler.Finish({}, {}, GpuWaitSource::Descriptor);
             chunk_cursor = 0;
             ++generation;
         }

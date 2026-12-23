@@ -250,7 +250,7 @@ public:
     /// Empties the parts a pipeline setup writes (descriptor entries, handles), so a setup that
     /// gave up (ConfigureUniformsBuffers) leaves nothing for the one after it.
     void ClearSetup() noexcept {
-        entries.clear();
+        entry_words = 0;
         handles.clear();
         stage_entries = {};
         next_stage = 0;
@@ -272,8 +272,11 @@ public:
         }
         next_stage = stage + 1;
         stage_entries[stage] = static_cast<u8>(count);
-        const size_t first = entries.size();
-        entries.resize(first + size_t{count} * DrawEntryWords);
+        const size_t first = entry_words;
+        entry_words += size_t{count} * DrawEntryWords;
+        if (entries.size() < entry_words) {
+            entries.resize(entry_words * 2);
+        }
         if (count != 0) {
             std::memcpy(entries.data() + first, data, size_t{count} * DrawEntryWords * sizeof(u64));
         }
@@ -302,7 +305,7 @@ public:
     }
 
     [[nodiscard]] u32 EntryCount() const noexcept {
-        return static_cast<u32>(entries.size() / DrawEntryWords);
+        return static_cast<u32>(entry_words / DrawEntryWords);
     }
     [[nodiscard]] std::span<const u32> Handles() const noexcept {
         return handles;
@@ -310,7 +313,7 @@ public:
 
     /// The payload's words: the head and the tail.
     [[nodiscard]] u32 Words() const noexcept {
-        return DrawHeadWords + static_cast<u32>(entries.size()) +
+        return DrawHeadWords + static_cast<u32>(entry_words) +
                static_cast<u32>((handles.size() + 1) / 2) +
                static_cast<u32>(GeometrySlots().size()) * GeometrySlotWords + draw_count;
     }
@@ -329,9 +332,9 @@ public:
         written.draw_words = static_cast<u8>(draw_count);
         std::memcpy(out, &written, sizeof(written));
         out += DrawHeadWords;
-        if (!entries.empty()) {
-            std::memcpy(out, entries.data(), entries.size() * sizeof(u64));
-            out += entries.size();
+        if (entry_words != 0) {
+            std::memcpy(out, entries.data(), entry_words * sizeof(u64));
+            out += entry_words;
         }
         const size_t handle_words = (handles.size() + 1) / 2;
         if (handle_words != 0) {
@@ -356,7 +359,8 @@ private:
     DrawToC head{};
     std::array<u8, DrawStages> stage_entries{};
     u32 next_stage{};
-    std::vector<u64> entries;
+    std::vector<u64> entries; ///< The first entry_words of it (it only grows)
+    size_t entry_words{};
     std::vector<u32> handles;
     std::vector<GeometrySlot> geometry;
     std::span<const GeometrySlot> geometry_view;

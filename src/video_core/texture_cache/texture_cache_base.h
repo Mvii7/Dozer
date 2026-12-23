@@ -100,6 +100,8 @@ struct SampledTextureMemo {
     const void* memory{};
     const void* image_table{};
     u64 mapping_epoch{};
+    u64 device_generation{};
+    GPUVAddr syncpoint_shim{};
     u64 sparse_epoch{};
     u64 image_changes{};
     u64 sampler_changes{};
@@ -322,6 +324,10 @@ public:
 
     /// Refresh the state for graphics/compute image view and sampler descriptors
     void SynchronizeDescriptors(bool compute);
+
+    /// The compute half of it, with the pools given.
+    void SynchronizeComputeDescriptors(GPUVAddr tic_address, u32 tic_limit, GPUVAddr tsc_address,
+                                       u32 tsc_limit);
 
     /// Updates the Render Targets if they can be rescaled
     /// @retval True if the Render Targets have been rescaled.

@@ -43,8 +43,8 @@ public:
 
 private:
     struct Write {
-        GPUVAddr address{};
-        size_t size{};
+        GPUVAddr address;
+        size_t size;
 
         [[nodiscard]] bool Overlaps(GPUVAddr other, size_t other_size) const {
             return size != 0 && address < other + other_size && other < address + size;

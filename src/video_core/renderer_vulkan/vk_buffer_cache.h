@@ -64,8 +64,8 @@ public:
         return buffer.Location();
     }
 
-    [[nodiscard]] bool IsRegionUsed(u64 offset, u64 size) const noexcept {
-        return tracker.IsUsed(offset, size);
+    [[nodiscard]] const VideoCommon::UsageWindows& Usage() const noexcept {
+        return tracker;
     }
 
     void MarkUsage(u64 offset, u64 size) noexcept;
@@ -81,6 +81,16 @@ public:
 
     void ResetUsageTracking() noexcept {
         tracker.Reset();
+    }
+
+    /// EDEN_NX2_UPLOAD_AHEAD: a new frame starts in command buffer `tick`.
+    void NextUsageFrame(u64 tick) {
+        tracker.NextFrame(tick);
+    }
+
+    /// The GPU finished the command buffers of the uses NextUsageFrame dropped.
+    void DroppedUsagePassed() noexcept {
+        tracker.DroppedPassed();
     }
 
     [[nodiscard]] u64 LastUsageTick() const noexcept {
@@ -104,7 +114,7 @@ private:
     BufferCacheRuntime* owner{};
     vk::Buffer buffer;
     std::vector<BufferView> views;
-    VideoCommon::UsageTracker tracker;
+    VideoCommon::UsageWindows tracker;
     VkDeviceAddress device_address{};
     u64 last_usage_tick{};
     bool is_null{};
@@ -198,6 +208,14 @@ public:
 
     void BindTransformFeedbackBuffers(VideoCommon::HostBindings<Buffer>& bindings);
 
+    struct GridUniform {
+        DAddr address{};
+        const StagingBufferRef* source{};
+        u64* retire{};
+    };
+    GridUniform grid_uniform{};
+    bool BindGridUniform(DAddr address, u32 size, Tegra::MaxwellDeviceMemoryManager& memory);
+
     std::span<u8> BindMappedUniformBuffer([[maybe_unused]] size_t stage,
                                           [[maybe_unused]] u32 binding_index,
                                           u32 size) {
@@ -223,18 +241,18 @@ public:
         return {uniform_reuse_scratch.data(), size};
     }
 
-    bool BindMappedUniformBufferReuse(size_t stage, u32 index, DAddr device_addr, u32 size);
+    /// A null guest pointer selects the bytes already copied into UniformReuseScratch.
+    bool BindMappedUniformBufferReuse(size_t stage, u32 index, DAddr device_addr, u32 size,
+                                      const u8* guest, u64 sync_serial, u64 writes,
+                                      u64 cb_writes = 0);
 
     /// EDEN_NX2_UBO_DIRECT (on unless =0): with EDEN_NX2_UBO_REUSE on, the buffer cache hands
-    /// guest bytes that are contiguous in host memory to BindMappedUniformBufferReuseFrom, which
+    /// guest bytes that are contiguous in host memory to BindMappedUniformBufferReuse, which
     /// compares and copies them in place instead of through UniformReuseScratch.
     [[nodiscard]] static bool UniformDirectEnabled() noexcept {
         static Common::Nx2Switch::Cache<bool> cache;
         return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_UBO_DIRECT");
     }
-
-    bool BindMappedUniformBufferReuseFrom(size_t stage, u32 index, DAddr device_addr,
-                                          const u8* guest, u32 size);
 
     /// EDEN_NX2_UBO_STAGE (on unless =0): with EDEN_NX2_UBO_REUSE on, a bind first tries the
     /// slice its stage's slot was bound to last (constants written to a new address with the
@@ -251,10 +269,6 @@ public:
     [[nodiscard]] u64 UniformStageReuses() const noexcept {
         return uniform_stage_reuses;
     }
-
-    /// EDEN_NX2_UBO_KEEP, after a bind that read guest memory: what KeptUniform compares with later.
-    void NoteUniformKeep(size_t stage, u32 index, DAddr device_addr, u32 size, u64 sync_serial,
-                         u64 writes);
 
     [[nodiscard]] VkDeviceSize SparseAlignmentFor(bool sparse_compatible) const noexcept {
         if (!sparse_compatible || !multi_range_buffers.use_sparse) {
@@ -281,6 +295,7 @@ public:
             .offset = offset,
             .size = size,
             .write_tick = buffer.getWriteTick(),
+            .content_serial = buffer.content_serial,
             .memory_type = location.memory_type,
         });
         multi_range_total += size;
@@ -345,6 +360,11 @@ public:
 
     [[nodiscard]] bool Staged() const noexcept {
         return staged;
+    }
+
+    /// Whether TickFrame retires multi-range buffers (the record owner's).
+    [[nodiscard]] bool MultiRangeUsed() const noexcept {
+        return multi_range_used;
     }
 
     /// What MarkUsage stamps a buffer's use with: the tick, or staged B's seq (CurrentTick).
@@ -452,6 +472,13 @@ public:
     }
 
 private:
+    /// EDEN_NX2_UPLOAD_AHEAD (on unless =0): an upload to a range only earlier frames used goes
+    /// ahead of this command buffer's draws (CanReorderUpload), not ending their render pass.
+    [[nodiscard]] static bool UploadAheadEnabled() noexcept {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_UPLOAD_AHEAD");
+    }
+
     /// A staging range: from B's own pool while staged, else the scheduler's.
     [[nodiscard]] StagingBufferRef RequestStaging(size_t size, MemoryUsage usage,
                                                   bool deferred = false) {
@@ -498,7 +525,11 @@ private:
     /// EDEN_NX2_UBO_REUSE while staged: a slice of B's stream buffer is reused within the stream
     /// epoch it was handed out in, its regions held until the reuse is done (§3.6/2).
     bool BindMappedUniformBufferReuseStaged(size_t stage, u32 index, DAddr device_addr,
-                                            const u8* bytes, u32 size, bool from_scratch);
+                                            const u8* bytes, u32 size, bool from_scratch,
+                                            u64 sync_serial, u64 writes, u64 cb_writes);
+
+    /// What a uniform slice streamed while staged has as its tick: the stream epoch.
+    [[nodiscard]] u64 StagedUniformTick() const noexcept;
 
     void BindBuffer(const Buffer& buffer, u32 offset, u32 size) {
         const VkBuffer handle = buffer.Handle();
@@ -559,6 +590,7 @@ private:
         DAddr keep_addr{};
         u64 keep_sync{};
         u64 keep_writes{};
+        u64 keep_cb_writes{};
     };
     static constexpr size_t UNIFORM_STAGES = 5;
     static constexpr size_t UNIFORM_STAGE_SLOTS = 18;
@@ -569,15 +601,20 @@ private:
 public:
     /// EDEN_NX2_UBO_KEEP: the slice this stage slot's last bind used, when that bind read
     /// [device_addr, device_addr + size) while the sync serial was `sync_serial` and the slice
-    /// still holds what it streamed then in this tick. Null otherwise (and while staged).
+    /// still holds what it streamed then in this tick (while staged, epoch). Null otherwise.
     [[nodiscard]] const UniformSlice* KeptUniform(size_t stage, u32 index, DAddr device_addr,
                                                   u32 size, u64 sync_serial) const;
     /// The buffer cache's write count when the slot's last bind read guest memory.
     [[nodiscard]] u64 KeptUniformWrites(size_t stage, u32 index) const {
         return stage_uniforms[stage][index].keep_writes;
     }
-    /// Binds a KeptUniform slice again; `writes` is the write count it is now known to hold for.
-    void BindKeptUniform(size_t stage, u32 index, const UniformSlice& slice, u32 size, u64 writes);
+    /// The GPUBack CB-only write count when the slot's last bind read guest memory.
+    [[nodiscard]] u64 KeptUniformCbWrites(size_t stage, u32 index) const {
+        return stage_uniforms[stage][index].keep_cb_writes;
+    }
+    /// Binds a KeptUniform slice again; `writes`/`cb_writes` are the write counts it holds for.
+    void BindKeptUniform(size_t stage, u32 index, const UniformSlice& slice, u32 size, u64 writes,
+                         u64 cb_writes = 0);
 
 private:
     /// A slice streamed in this tick whose bytes start with `bytes` (`size` of them), to bind
@@ -585,10 +622,17 @@ private:
     [[nodiscard]] const UniformSlice* FindUniformSlice(size_t stage, u32 index,
                                                        const UniformSlice& slice,
                                                        DAddr device_addr, const u8* bytes,
-                                                       u32 size);
+                                                       u32 size, u64 tick);
 
     /// Remembers `slice` as the one the stage's slot was bound to (EDEN_NX2_UBO_STAGE).
-    void NoteStageUniform(size_t stage, u32 index, const UniformSlice& slice);
+    void NoteStageUniform(size_t stage, u32 index, const UniformSlice& slice,
+                          DAddr addr = 0, u32 size = 0, u64 sync = 0, u64 writes = 0,
+                          u64 cb_writes = 0);
+
+    /// EDEN_NX2_UPLOAD_AHEAD: the next copy in the upload command buffer has to wait for the
+    /// command buffers before it (CanReorderUpload), and the last one that was made to.
+    bool upload_wait{};
+    u64 upload_wait_tick{};
 
     bool limit_dynamic_storage_buffers = false;
     u32 max_dynamic_storage_buffers = (std::numeric_limits<u32>::max)();
