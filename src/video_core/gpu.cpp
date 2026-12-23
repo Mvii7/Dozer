@@ -18,6 +18,7 @@
 
 #include "common/alignment.h"
 #include "common/assert.h"
+#include "common/nx2_page_trail.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_slow_frame.h"
 #include "common/nx2_test_fixes.h"
@@ -84,8 +85,9 @@ struct GPU::Impl {
     {
         VideoCore::g_pending_cpu_writes_context = this;
         VideoCore::g_pending_cpu_writes = &PendingCpuWrites;
-        LOG_INFO(HW_GPU, "Test fixes on (EDEN_NX2_*): {}; MEMBAR {}",
-                 Common::Nx2TestFixes::Enabled(), Nx2MembarEnabled() ? "on" : "off");
+        LOG_INFO(HW_GPU, "Test fixes on (EDEN_NX2_*): {}; MEMBAR {}; PAGE_TRAIL {}",
+                 Common::Nx2TestFixes::Enabled(), Nx2MembarEnabled() ? "on" : "off",
+                 Common::Nx2PageTrail::Enabled() ? "on" : "off");
     }
 
     ~Impl() {

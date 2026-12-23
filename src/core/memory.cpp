@@ -26,6 +26,7 @@
 #include "common/common_types.h"
 #include "common/heap_tracker.h"
 #include "common/logging.h"
+#include "common/nx2_page_trail.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_switch.h"
 #include "common/nx2_test_fixes.h"
@@ -382,6 +383,7 @@ struct Memory::Impl {
         },
         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestBlock, ptr, copy_amount);
             if (after) {
                 HandleCachedDuringWrite(GetInteger(addr) + offset, copy_amount);
             }
@@ -391,6 +393,7 @@ struct Memory::Impl {
                 HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             }
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
+            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestBlock, ptr, copy_amount);
             if (after) {
                 HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             }
@@ -405,6 +408,7 @@ struct Memory::Impl {
         },
         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memset(ptr, 0, copy_amount);
+            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestBlock, ptr, copy_amount);
             if (after) {
                 HandleCachedDuringWrite(GetInteger(addr) + offset, copy_amount);
             }
@@ -412,6 +416,7 @@ struct Memory::Impl {
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             std::memset(ptr, 0, copy_amount);
+            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestBlock, ptr, copy_amount);
             if (after) {
                 HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             }
@@ -1162,6 +1167,7 @@ struct Memory::Impl {
             HandleRasterizerWrite(addr, sizeof(T));
         }); ptr) [[likely]] {
             std::memcpy(ptr, &data, sizeof(T));
+            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestStore, ptr, sizeof(T));
             if (cached && Common::Nx2TestFixes::StoreAfter()) {
                 HandleCachedDuringWrite(addr, sizeof(T));
             }

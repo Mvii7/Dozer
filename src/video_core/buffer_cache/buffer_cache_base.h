@@ -927,6 +927,11 @@ private:
     void LandBytes(const Common::RangeSet<DAddr>& cpu_written, DAddr start, DAddr end,
                    const u8* bytes);
 
+    /// EDEN_NX2_PAGE_TRAIL: notes bytes marked GPU-written, and reports downloaded bytes about to
+    /// land over ones the guest wrote later.
+    void NoteMarkedPages(DAddr device_addr, u64 size);
+    void CheckLanding(DAddr device_addr, const u8* bytes, u64 size);
+
     void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                     std::span<const u8> inlined_buffer);
 

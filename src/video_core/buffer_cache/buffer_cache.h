@@ -16,6 +16,7 @@
 #include <vector>
 #include <fmt/ranges.h>
 
+#include "common/nx2_page_trail.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_sync_serial.h"
 #include "common/nx2_test_fixes.h"
@@ -768,6 +769,7 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                             }
                         });
                 }
+                const Common::Nx2PageTrail::ReadBackScope read_back{"read download"};
                 const u8* const mapped = download.staging.mapped_span.data();
                 u64 kept = 0;
                 for (const BufferCopy& copy : download.copies) {
@@ -775,6 +777,7 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                     const u8* const bytes = mapped + (copy.dst_offset - download.staging.offset);
                     const auto write = [&](DAddr start, DAddr end) {
                         Tegra::Nx2MarkUntrackedWrite(start, end - start);
+                        CheckLanding(start, bytes + (start - copy_addr), end - start);
                         device_memory.WriteBlockUnsafe(start, bytes + (start - copy_addr),
                                                        end - start);
                     };
@@ -1204,6 +1207,7 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     const bool has_new_downloads = tmp_intervals.size() != 0;
     for (const auto& pair : tmp_intervals) {
         gpu_modified_ranges.Add(pair.first, pair.second);
+        NoteMarkedPages(pair.first, pair.second);
         NoteReadBackWrite(pair.first, pair.second);
         if (Common::Nx2TestFixes::TrapRearmFull()) {
             // The bytes are marked now: a read since QueueDownload took the trap for nothing.
@@ -1794,10 +1798,55 @@ void BufferCache<P>::ForEachOutside(const Common::RangeSet<DAddr>& excluded, DAd
 }
 
 template <class P>
+void BufferCache<P>::NoteMarkedPages(DAddr device_addr, u64 size) {
+    if (!Common::Nx2PageTrail::Enabled()) [[likely]] {
+        return;
+    }
+    for (DAddr start = device_addr; start < device_addr + size;) {
+        const DAddr end = (std::min)(device_addr + size,
+                                     Common::AlignDown(start, DEVICE_PAGESIZE) + DEVICE_PAGESIZE);
+        if (const u8* const host = device_memory.template GetPointer<u8>(start)) {
+            Common::Nx2PageTrail::NoteMark(host, end - start);
+        }
+        start = end;
+    }
+}
+
+template <class P>
+void BufferCache<P>::CheckLanding(DAddr device_addr, const u8* bytes, u64 size) {
+    if (!Common::Nx2PageTrail::Enabled()) [[likely]] {
+        return;
+    }
+    for (DAddr start = device_addr; start < device_addr + size;) {
+        const DAddr end = (std::min)(device_addr + size,
+                                     Common::AlignDown(start, DEVICE_PAGESIZE) + DEVICE_PAGESIZE);
+        const u8* const host = device_memory.template GetPointer<u8>(start);
+        const auto found = host != nullptr ? Common::Nx2PageTrail::FindOverwrite(
+                                                 host, bytes + (start - device_addr), end - start)
+                                           : std::nullopt;
+        if (found) {
+            static std::atomic<u64> count{};
+            if (const u64 number = ++count; number <= 64 || std::has_single_bit(number)) {
+                LOG_ERROR(HW_GPU,
+                          "Old GPU {} over newer guest data at {:#x}+{:#x} ({}): the guest wrote it "
+                          "{} us ago, the GPU {} ({} so far); page: {}",
+                          found->zeros ? "zeros" : "data",
+                          Common::AlignDown(start, DEVICE_PAGESIZE) + found->first, found->size,
+                          found->name, found->guest_us,
+                          found->mark_us ? fmt::format("{} us ago", *found->mark_us) : "unknown",
+                          number, Common::Nx2PageTrail::Describe(host));
+            }
+        }
+        start = end;
+    }
+}
+
+template <class P>
 void BufferCache<P>::LandBytes(const Common::RangeSet<DAddr>& cpu_written, DAddr start, DAddr end,
                                const u8* bytes) {
     u64 kept = end - start;
     ForEachOutside(cpu_written, start, end, [&](DAddr lower, DAddr upper) {
+        CheckLanding(lower, bytes + (lower - start), upper - lower);
         device_memory.WriteBlockUnsafe(lower, bytes + (lower - start), upper - lower);
         kept -= upper - lower;
     });
@@ -1812,6 +1861,7 @@ bool BufferCache<P>::PopAsyncFlushesBatch(size_t count) {
     if (count == 0 || async_buffers.empty()) {
         return false;
     }
+    const Common::Nx2PageTrail::ReadBackScope read_back{"fence copy back"};
     // EDEN_NX2_REACTIVE_STATS: the parts' times
     const bool stats = Common::Nx2Reactive::StatsEnabled();
     const bool disarm_traps = ReadTrapsActive() && Nx2Reactive::TrapPopDisarm();
@@ -3555,6 +3605,7 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     }
     memory_tracker.MarkRegionAsGpuModified(device_addr, size);
     gpu_modified_ranges.Add(device_addr, size);
+    NoteMarkedPages(device_addr, size);
     if (Common::Nx2TestFixes::CopybackGuard()) {
         async_downloads.ForEachInRange(device_addr, size, [this](DAddr start, DAddr end, s32) {
             rewritten_downloads.Add(start, end - start);
@@ -4308,6 +4359,7 @@ void BufferCache<P>::DownloadBuffersMemory(std::span<const BufferId> buffer_ids)
         lowest = (std::min)(lowest, device_addr);
         highest = (std::max)(highest, device_addr + download.copy.size);
     }
+    const Common::Nx2PageTrail::ReadBackScope read_back{"synchronous download"};
     // The guest CPU ran on while the host GPU finished: its writes since then stay.
     VideoCore::DownloadLanding landing{lowest, highest};
     const Common::RangeSet<DAddr> cpu_written = PendingCpuWrites(lowest, highest);
@@ -4373,6 +4425,7 @@ void BufferCache<P>::DownloadBufferMemory(Buffer& buffer, DAddr device_addr, u64
             lowest = (std::min)(lowest, copy_device_addr);
             highest = (std::max)(highest, copy_device_addr + copy.size);
         }
+        const Common::Nx2PageTrail::ReadBackScope read_back{"synchronous download"};
         // As in DownloadBuffersMemory.
         VideoCore::DownloadLanding landing{lowest, highest};
         const Common::RangeSet<DAddr> cpu_written = PendingCpuWrites(lowest, highest);
