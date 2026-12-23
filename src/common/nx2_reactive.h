@@ -76,8 +76,8 @@ inline std::array<std::atomic<u64>, SwTrapBucketCount> g_sw_trap_disarm_buckets{
 inline std::atomic<u64> g_sw_trap_disarm_any{1};
 inline std::atomic<u64> g_sw_trap_clear_gen{1};
 
-/// Single guest writes that told the GPU a second time (Memory's HandleCachedAgain): their page was
-/// tracked once the bytes had landed. Logged with "nx2 write runs".
+/// Single guest writes whose page, without newer GPU data, was tracked again once their bytes had
+/// landed (Memory's HandleCachedAgain). Logged with "nx2 write runs".
 inline std::atomic<u64> g_writes_told_again{0};
 
 /// EDEN_NX2_TRAP_FASTMEM=0: a read trap fault takes the guest instruction off fastmem for good,

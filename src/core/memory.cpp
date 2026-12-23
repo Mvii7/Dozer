@@ -1252,7 +1252,9 @@ struct Memory::Impl {
         DisarmReadTraps(v_address, size, generation);
     }
 
-    void HandleRasterizerWrite(VAddr v_address, size_t size) {
+    /// Returns whether the write was collected for the GPU thread: the page holds newer GPU data
+    /// and stays tracked. Else the page is not tracked any more.
+    bool HandleRasterizerWrite(VAddr v_address, size_t size) {
         const auto* p = GetPointerImpl(
             v_address, []() {}, []() {});
         constexpr size_t sys_core = Core::Hardware::NUM_CPU_CORES - 1;
@@ -1270,6 +1272,7 @@ struct Memory::Impl {
                 sys_core_guard.unlock();
             }
         };
+        bool collected = false;
         gpu_device_memory->ApplyOpOnPointer(p, scratch_buffers[core], [&](DAddr address) {
             auto& current_area = rasterizer_write_areas[core];
             PAddr subaddress = address >> YUZU_PAGEBITS;
@@ -1287,11 +1290,13 @@ struct Memory::Impl {
                     return;
                 }
             }
+            collected = true;
             gpu_dirty_managers[core].Collect(address, size);
             // A download landing here off the GPU thread may have looked at the collected
             // writes before this one: its bytes would land over the ones stored after this.
             VideoCore::DownloadLanding::Await(address, size);
         });
+        return collected;
     }
 
     /// A block write to a page the GPU did not cache when it started: the GPU thread may have
@@ -1308,15 +1313,17 @@ struct Memory::Impl {
     }
 
     /// A single write that told the GPU has stored its bytes: the same window as a block write's
-    /// (BlockWriteAfter). Told again only if the page is tracked, as it is not after most writes.
+    /// (BlockWriteAfter). Told again only if the page is tracked: one with newer GPU data, or one
+    /// the GPU thread tracked again meanwhile.
     void HandleCachedAgain(u64 vaddr, size_t size) {
         vaddr &= 0xffffffffffffULL;
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if (BlockWriteAfter() &&
             std::as_const(current_page_table->entries)[vaddr >> YUZU_PAGEBITS].Type() ==
                 Common::PageType::RasterizerCachedMemory) {
-            Common::Nx2Reactive::g_writes_told_again.fetch_add(1, std::memory_order_relaxed);
-            HandleRasterizerWrite(vaddr, size);
+            if (!HandleRasterizerWrite(vaddr, size)) {
+                Common::Nx2Reactive::g_writes_told_again.fetch_add(1, std::memory_order_relaxed);
+            }
         }
     }
 
