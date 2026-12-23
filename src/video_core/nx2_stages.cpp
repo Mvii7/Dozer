@@ -475,19 +475,11 @@ void EndRecord(Ring ring) {
 } // Anonymous namespace
 
 bool FencesToC() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_FENCES_TO_C");
-        return value != nullptr && value[0] == '1';
-    }();
-    return enabled && Get().cut_c;
+    return Get().fences_to_c;
 }
 
 bool ComputeToC() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_COMPUTE_TO_C");
-        return value != nullptr && value[0] == '1';
-    }();
-    return enabled && FencesToC() && Get().mode == 1 && Get().fused && Get().ab_primary;
+    return Get().compute_to_c;
 }
 
 const Config& Get() {
@@ -505,13 +497,20 @@ const Config& Get() {
             const bool fused = UseFusedBuffers(options.mode, buffers);
             const bool cut_c =
                 UseCacheRing(fused, options.cut_c, std::getenv("EDEN_NX2_AB_CACHES"));
+            const bool ab_primary =
+                UseAbPrimary(fused, cut_c, std::getenv("EDEN_NX2_AB_PRIMARY"));
+            const bool fences_to_c =
+                UseFencesToC(fused, cut_c, std::getenv("EDEN_NX2_FENCES_TO_C"));
             config = Config{
                 .mode = options.mode,
                 .cut_a = options.mode != 0 && !fused,
                 .cut_c = cut_c,
                 .fused = fused,
                 .direct_ab = UseDirectAB(fused, cut_c, std::getenv("EDEN_NX2_AB_DIRECT")),
-                .ab_primary = UseAbPrimary(fused, cut_c, std::getenv("EDEN_NX2_AB_PRIMARY")),
+                .ab_primary = ab_primary,
+                .fences_to_c = fences_to_c,
+                .compute_to_c = UseComputeToC(ab_primary, fences_to_c,
+                                              std::getenv("EDEN_NX2_COMPUTE_TO_C")),
                 .check = options.check,
                 .verify_every = options.verify_every,
             };

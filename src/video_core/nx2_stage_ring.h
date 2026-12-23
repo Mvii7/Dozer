@@ -526,12 +526,13 @@ inline bool PipelineOption(bool fused, const char* value) {
     return value && *value ? *value == '1' : fused;
 }
 
-// A fused producer normally sends prepared Vulkan chunks. The old cache ring is the control.
+// EDEN_NX2_AB_CACHES. A fused producer normally leaves the texture cache and recording to C;
+// =1 keeps every cache on it and sends prepared Vulkan chunks.
 inline bool UseCacheRing(bool fused, bool cut_c, const char* unified) {
     if (!fused) {
         return cut_c;
     }
-    return !PipelineOption(fused, unified);
+    return !PipelineOption(false, unified);
 }
 
 // Only the normal fused path owns every cache. Verification and split cache
@@ -543,6 +544,16 @@ inline bool UseDirectAB(bool fused, bool cut_c, const char* value) {
 /// AB | C: whether B works on the primary Maxwell3D instead of a replica of it.
 inline bool UseAbPrimary(bool fused, bool cut_c, const char* value) {
     return fused && cut_c && PipelineOption(true, value);
+}
+
+/// EDEN_NX2_FENCES_TO_C: with the fused AB | C by default, with A | B | C only if asked for.
+inline bool UseFencesToC(bool fused, bool cut_c, const char* value) {
+    return cut_c && PipelineOption(fused, value);
+}
+
+/// EDEN_NX2_COMPUTE_TO_C: needs both of the above.
+inline bool UseComputeToC(bool ab_primary, bool fences_to_c, const char* value) {
+    return ab_primary && fences_to_c && PipelineOption(true, value);
 }
 
 /// A demand read may use the scheduler only at an owned boundary. Packet copies

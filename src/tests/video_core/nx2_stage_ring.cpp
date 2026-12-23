@@ -1267,10 +1267,12 @@ TEST_CASE("Fused pipeline defaults respect stage modes and environment overrides
           "[video_core][fused]") {
     using namespace VideoCommon::Nx2Stages;
     REQUIRE(UseFusedBuffers(1, nullptr));
-    REQUIRE_FALSE(UseCacheRing(true, false, nullptr));
+    REQUIRE(UseCacheRing(true, false, nullptr));
     REQUIRE(UseCacheRing(true, false, "0"));
-    REQUIRE_FALSE(UseCacheRing(true, true, nullptr));
+    REQUIRE_FALSE(UseCacheRing(true, false, "1"));
+    REQUIRE(UseCacheRing(true, true, nullptr));
     REQUIRE_FALSE(UseCacheRing(true, true, "1"));
+    REQUIRE_FALSE(UseCacheRing(false, false, nullptr));
     REQUIRE_FALSE(UseCacheRing(false, false, "0"));
     REQUIRE(UseCacheRing(false, true, "1"));
     REQUIRE_FALSE(UseFusedBuffers(1, "0"));
@@ -1291,8 +1293,9 @@ TEST_CASE("Direct AB requires a single cache owner",
         const bool fused = UseFusedBuffers(mode, buffers);
         return UseDirectAB(fused, UseCacheRing(fused, false, caches), executor);
     };
-    REQUIRE(direct(1, nullptr, nullptr, nullptr));
-    REQUIRE_FALSE(direct(1, nullptr, nullptr, "0"));
+    REQUIRE(direct(1, nullptr, "1", nullptr));
+    REQUIRE_FALSE(direct(1, nullptr, "1", "0"));
+    REQUIRE_FALSE(direct(1, nullptr, nullptr, nullptr));
     REQUIRE_FALSE(direct(1, nullptr, "0", "1"));
     REQUIRE_FALSE(direct(1, "0", "1", "1"));
     for (const auto mode : {0, 2, 3}) {
@@ -1303,6 +1306,21 @@ TEST_CASE("Direct AB requires a single cache owner",
     REQUIRE_FALSE(UseAbPrimary(true, true, "0"));
     REQUIRE_FALSE(UseAbPrimary(true, false, "1"));
     REQUIRE_FALSE(UseAbPrimary(false, true, "1"));
+}
+
+TEST_CASE("Fences and compute go to C by default only with the fused AB | C",
+          "[video_core][fused]") {
+    using namespace VideoCommon::Nx2Stages;
+    REQUIRE(UseFencesToC(true, true, nullptr));
+    REQUIRE_FALSE(UseFencesToC(true, true, "0"));
+    REQUIRE_FALSE(UseFencesToC(true, false, "1"));
+    REQUIRE_FALSE(UseFencesToC(false, true, nullptr));
+    REQUIRE(UseFencesToC(false, true, "1"));
+
+    REQUIRE(UseComputeToC(true, true, nullptr));
+    REQUIRE_FALSE(UseComputeToC(true, true, "0"));
+    REQUIRE_FALSE(UseComputeToC(false, true, "1"));
+    REQUIRE_FALSE(UseComputeToC(true, false, "1"));
 }
 
 TEST_CASE("Only independent no-op macro paths can leave unused grid arguments",

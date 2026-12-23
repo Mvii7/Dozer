@@ -90,22 +90,22 @@ and `=0` brings back the 2.0.0 code path.
   frames used goes ahead of the frame's draws, behind one barrier, instead of ending their render
   pass. A buffer used every frame never lost its marks before, so its uploads all stayed among the
   draws. `EDEN_NX2_SLOW_FRAME_MS` lines now count render passes and uploads of both kinds.
-- `EDEN_NX2_AB_CACHES=0` (off by default) moves the texture cache, descriptors and render targets
-  from the back thread to the recording thread. The back thread now works on the engine's own 3D
-  registers there and sends only changes, with the direct path's fast constant buffer writes
-  (`EDEN_NX2_AB_PRIMARY=0`: on a copy of them), and render target page ranges are kept across frames.
-  Longer GPU-written command lists no longer make the front wait there.
+- The split GPU thread now leaves the texture cache, descriptors and render targets to the recording
+  thread (`EDEN_NX2_AB_CACHES=1`: the back thread owns every cache). The back thread now works on
+  the engine's own 3D registers there and sends only changes, with the direct path's fast constant
+  buffer writes (`EDEN_NX2_AB_PRIMARY=0`: on a copy of them), and render target page ranges are kept
+  across frames. Longer GPU-written command lists no longer make the front wait there.
   `EDEN_NX2_UBO_KEEP` works there now (it never kept a uniform buffer before), and a draw no longer
   reads the recording thread's position to note its render targets and texture pools.
 - State register writes that only set a register are stored in one loop on the back thread
   (`EDEN_NX2_STATE_RUNS=0`: one by one as before). Index buffer size lookups and the check of constant
   buffer writes against the texture pools in flight remember their last answers.
-- `EDEN_NX2_FENCES_TO_C=1` (off by default, with `EDEN_NX2_AB_CACHES=0`) also moves fences, semaphore
-  releases and the end of a frame to the recording thread. The back thread stopped for it at each.
-- `EDEN_NX2_COMPUTE_TO_C=1` (off by default, with `EDEN_NX2_FENCES_TO_C=1`) sends compute dispatches
-  to the recording thread as well, which was stopped for each group of them.
-- `EDEN_NX2_COND_AHEAD=1` (off by default, with `EDEN_NX2_AB_CACHES=0`): conditional rendering that
-  reads memory no longer waits for everything the recording thread has queued.
+- Fences, semaphore releases and the end of a frame go to the recording thread too
+  (`EDEN_NX2_FENCES_TO_C=0`: as before). The back thread stopped for it at each.
+- Compute dispatches are sent to the recording thread as well, which was stopped for each group of
+  them (`EDEN_NX2_COMPUTE_TO_C=0`: as before).
+- Conditional rendering that reads memory no longer waits for everything the recording thread has
+  queued (`EDEN_NX2_COND_AHEAD=0`: as before).
 - `EDEN_NX2_TRANSCODE_REUSE=1` (off by default): ASTC textures recompressed on the GPU share a few
   larger temporary images instead of needing one of their exact size, which each new size had to
   make on the GPU thread while a course streamed in.

@@ -3365,11 +3365,10 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
                 const auto device = memory_manager.GpuToCpuAddress(address);
                 const bool mapped =
                     device && memory_manager.MaxContinuousRange(address, bytes) == bytes;
-                // EDEN_NX2_COND_AHEAD=1: C is waited for only if it has yet to write the words.
-                static const bool ahead = [] {
-                    const char* value = std::getenv("EDEN_NX2_COND_AHEAD");
-                    return value != nullptr && value[0] == '1';
-                }();
+                // C is waited for only if it has yet to write the words (EDEN_NX2_COND_AHEAD=0:
+                // for all it was sent).
+                static const bool ahead =
+                    Stages::PipelineOption(true, std::getenv("EDEN_NX2_COND_AHEAD"));
                 const bool held = mapped && fused && !direct_ab &&
                                   Stages::GpuPages().Holds(*device, bytes) &&
                                   !(ahead && rasterizer->RecordsSpareMemory(*device, bytes));
