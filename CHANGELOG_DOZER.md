@@ -111,9 +111,9 @@ and `=0` brings back the 2.0.0 code path.
   queued (`EDEN_NX2_COND_AHEAD=0`: as before).
 - Buffer pages the game rewrites together each frame are opened by its first write to one of them, and
   uploaded together, instead of page by page (`EDEN_NX2_WRITE_RUNS=0`: as before).
-- `EDEN_NX2_TRANSCODE_REUSE=1` (off by default): ASTC textures recompressed on the GPU share a few
-  larger temporary images instead of needing one of their exact size, which each new size had to
-  make on the GPU thread while a course streamed in.
+- ASTC textures recompressed on the GPU share a few larger temporary images instead of needing one of
+  their exact size, which each new size had to make on the GPU thread while a course streamed in
+  (`EDEN_NX2_TRANSCODE_REUSE=0`: as before).
 - `EDEN_NX2_SLOW_FRAME_MS` logs once a second which other programs use the CPU (Windows). In a Mario
   Kart World race both split GPU threads slowed down with it.
 - Switch 2 movies: the next frame is converted before the game gives an image back. Mario Kart World
