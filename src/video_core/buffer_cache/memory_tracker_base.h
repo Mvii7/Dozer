@@ -247,6 +247,42 @@ public:
         cached_pages.clear();
     }
 
+    /// EDEN_NX2_WRITE_RUNS: the range to mark CPU modified for a guest write of [addr, addr + size):
+    /// that range, or whole pages around it when the game rewrites them together.
+    [[nodiscard]] std::pair<VAddr, u64> OpenRun(VAddr addr, u64 size, u64 frame) noexcept {
+        Manager* const manager = top_tier[addr >> HIGHER_PAGE_BITS];
+        const u64 offset = addr & HIGHER_PAGE_MASK;
+        const size_t page = static_cast<size_t>(offset / BYTES_PER_PAGE);
+        if (manager == nullptr || (offset + size - 1) / BYTES_PER_PAGE != page) {
+            return {addr, size};
+        }
+        const auto [first, end] = manager->OpenRun(page, frame);
+        if (end - first == 1) {
+            return {addr, size};
+        }
+        return {manager->cpu_addr + first * BYTES_PER_PAGE, (end - first) * BYTES_PER_PAGE};
+    }
+
+    /// EDEN_NX2_WRITE_RUNS: the range to upload for a use of [addr, addr + size): that range, or
+    /// whole pages around it that the game rewrote together with it.
+    [[nodiscard]] std::pair<VAddr, u64> UploadRun(VAddr addr, u64 size) const noexcept {
+        const size_t index = static_cast<size_t>(addr >> HIGHER_PAGE_BITS);
+        const u64 offset = addr & HIGHER_PAGE_MASK;
+        const Manager* const manager = top_tier[index];
+        if (size == 0 || offset + size > HIGHER_PAGE_SIZE || manager == nullptr ||
+            !IsDirtyManager(index) || !manager->MayHaveCpuDirtyWords(offset, size)) {
+            return {addr, size};
+        }
+        const size_t first = static_cast<size_t>(offset / BYTES_PER_PAGE);
+        const size_t end = static_cast<size_t>((offset + size - 1) / BYTES_PER_PAGE + 1);
+        const auto [run_first, run_end] = manager->UploadRun(first, end);
+        if (run_first == first && run_end == end) {
+            return {addr, size};
+        }
+        return {manager->cpu_addr + run_first * BYTES_PER_PAGE,
+                (run_end - run_first) * BYTES_PER_PAGE};
+    }
+
     /// Call 'func' for each CPU modified range and unmark those pages as CPU modified
     template <typename Func>
     void ForEachUploadRange(VAddr query_cpu_range, u64 query_size, Func&& func) {

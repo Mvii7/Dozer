@@ -291,13 +291,6 @@ jobs:
         shell: bash
         run: sccache --show-stats || true
 
-      - name: TEMPORARY unstripped binary
-        uses: actions/upload-artifact@v4
-        with:
-          name: tmp-linux-unstripped
-          path: build/release/bin/dozer
-          retention-days: 1
-
       # A self-contained AppImage: linuxdeploy bundles every library the two programs need except
       # the base system ones (glibc, X11/Wayland client libraries, the GPU driver and Vulkan loader),
       # and its Qt plugin adds the Qt libraries and platform plugins. Runs on glibc 2.39+ systems.
@@ -341,8 +334,10 @@ jobs:
             --plugin qt \
             --output appimage
           test -s "$LDAI_OUTPUT"
-          # linuxdeploy stripped and patched it: does it still start?
-          AppDir/usr/bin/dozer-cli --version
+          # linuxdeploy stripped and patched it: does it still start? Without a game --version exits
+          # with 1; a crash or a missing library gives a higher code.
+          status=0; AppDir/usr/bin/dozer-cli --version || status=$?
+          [ "$status" -le 1 ]
           ls -la "$LDAI_OUTPUT"
 
       - name: Add the user folder
@@ -451,7 +446,9 @@ jobs:
             exit 1
           fi
           echo "bundle: $app"
-          build/release/bin/dozer-cli --version
+          # Does it start? --version without a game exits with 1, a crash with a higher code.
+          status=0; build/release/bin/dozer-cli --version || status=$?
+          [ "$status" -le 1 ]
           macdeployqt "$app" -codesign=-
           ditto -c -k --sequesterRsrc --keepParent "$app" "dozer-${GITHUB_SHA}-macos-arm64.zip"
           # Portable user folder beside the app, with a placeholder so the zip keeps it.

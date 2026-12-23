@@ -933,6 +933,10 @@ private:
 
     bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size);
 
+    /// EDEN_NX2_WRITE_RUNS: what SynchronizeBuffer uploads for the range, with the rest of the
+    /// run of pages the game rewrote when that costs no render pass.
+    std::pair<DAddr, u64> UploadRun(Buffer& buffer, DAddr device_addr, u64 size);
+
     void UploadMemory(Buffer& buffer, u64 total_size_bytes, u64 largest_copy,
                       std::span<BufferCopy> copies);
 
@@ -1513,6 +1517,14 @@ private:
     std::vector<MultiRangeSegment> graphics_segments;
     std::vector<MultiRangeSegment> compute_segments;
     u64 frame_tick = 0;
+    /// EDEN_NX2_WRITE_RUNS, since the last log line
+    struct WriteRunStats {
+        u64 writes{};
+        u64 opened{};
+        u64 uploads{};
+        u64 uploaded{};
+    };
+    WriteRunStats write_run_stats{};
     /// Buffers created since the last TickFrame; ResolveOverlaps does not cut these
     std::vector<BufferId> frame_created_buffers;
     /// Settings::IsGPUFenceBehaviorAccurate(), read once a frame for the per-draw paths.
