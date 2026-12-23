@@ -283,7 +283,7 @@
 # ACQUIRE_WRITES=1: guest writes held back for the GPU are applied when a semaphore wait ends.
 #EDEN_NX2_ACQUIRE_WRITES=1
 # COPYBACK_GUARD=1: GPU data copied back does not land over pending guest writes, and bytes the GPU
-# wrote again since stay marked as newer.
+# wrote again since stay marked as newer. A copy back whose bytes a read already brought is dropped.
 #EDEN_NX2_COPYBACK_GUARD=1
 # COMPUTE_ARGS=1: macro parameters in a block of their own (an indirect dispatch's size) wait for
 # queued work that may still write them.

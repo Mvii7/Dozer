@@ -833,6 +833,25 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
             }
             for (const auto& [start, end] : landed) {
                 gpu_modified_ranges.Subtract(start, end - start);
+                if (Common::Nx2TestFixes::CopybackGuard()) {
+                    // A fence may have recorded a copy back of the same bytes since the read. No
+                    // longer GPU-modified, a guest write there would not take them out of it, and
+                    // it would land over that write.
+                    bool pending = false;
+                    async_downloads.ForEachInRange(start, end - start,
+                                                   [&](DAddr, DAddr, s32) { pending = true; });
+                    if (pending) {
+                        async_downloads.DeleteAll(start, end - start);
+                        rewritten_downloads.Subtract(start, end - start);
+                        static u64 dropped = 0;
+                        if (std::has_single_bit(++dropped)) {
+                            LOG_INFO(HW_GPU,
+                                     "Fence copy back of {:#x}+{:#x} dropped: a read brought its "
+                                     "bytes ({} so far)",
+                                     start, end - start, dropped);
+                        }
+                    }
+                }
                 if (download.early && AsyncReadback::Verify()) [[unlikely]] {
                     early_landed_ranges.Add(start, end - start);
                 }
