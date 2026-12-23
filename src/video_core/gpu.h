@@ -259,6 +259,9 @@ public:
     /// area.
     [[nodiscard]] u64 ReadAreaEpoch() const;
 
+    /// The GPU thread is about to run the rest of a suspended channel's commands.
+    void NoteResumedWork();
+
     /// Whether guest CPU reads of cached memory run behind the queued work (EDEN_NX2_ORDERED_READS).
     [[nodiscard]] bool OrderedReads() const;
 

@@ -144,6 +144,12 @@ public:
         PushCommand(RunCommand{std::move(func)}, true, is_async, false);
     }
 
+    /// Counts a suspended channel about to go on as work queued now: a RunOrdered before it did
+    /// not wait for the rest of its commands. On the GPU thread, before they run.
+    void NoteResumedWork() {
+        state.work_pushed.fetch_add(1, std::memory_order_acq_rel);
+    }
+
     [[nodiscard]] u64 WorkPushed() const {
         return state.work_pushed.load(std::memory_order_acquire);
     }

@@ -7,6 +7,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cstring>
 #include <memory>
@@ -1149,6 +1150,17 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     if (!cpu_src_address || !cpu_dest_address) {
         return false;
     }
+    // Separately mapped memory is not adjacent here: the caller copies page by page then.
+    if (Common::Nx2TestFixes::SplitCopies() &&
+        (!gpu_memory->IsContinuousRange(src_address, amount) ||
+         !gpu_memory->IsContinuousRange(dest_address, amount))) {
+        static std::atomic<u32> split_copies{};
+        if (const u32 count = ++split_copies; std::has_single_bit(count)) {
+            LOG_INFO(HW_GPU, "DMA copy {:#x} -> {:#x}+{:#x} spans separate mappings ({} so far)",
+                     src_address, dest_address, amount, count);
+        }
+        return false;
+    }
     NoteUniformWrite(*cpu_dest_address, amount);
     const bool source_dirty = IsRegionRegistered(*cpu_src_address, amount);
     const bool dest_dirty = IsRegionRegistered(*cpu_dest_address, amount);
@@ -1193,6 +1205,10 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     for (const auto& pair : tmp_intervals) {
         gpu_modified_ranges.Add(pair.first, pair.second);
         NoteReadBackWrite(pair.first, pair.second);
+        if (Common::Nx2TestFixes::TrapRearmFull()) {
+            // The bytes are marked now: a read since QueueDownload took the trap for nothing.
+            RearmReadTraps(pair.first, pair.second, "DMACopy");
+        }
         if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
             Tegra::Nx2MarkGpuWritten(pair.first, pair.second);
         }
@@ -1224,6 +1240,15 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
         return false;
     }
     const size_t size = amount * sizeof(u32);
+    if (Common::Nx2TestFixes::SplitCopies()) {
+        // As in DMACopy; the caller only writes guest memory, so clear each part here.
+        const u64 part = gpu_memory->MaxContinuousRange(dst_address, size) / sizeof(u32);
+        if (part != 0 && part < amount) {
+            const bool first = DMAClear(dst_address, part, value);
+            const bool rest = DMAClear(dst_address + part * sizeof(u32), amount - part, value);
+            return first || rest;
+        }
+    }
     NoteUniformWrite(*cpu_dst_address, size);
     const bool dest_dirty = IsRegionRegistered(*cpu_dst_address, size);
     if (!dest_dirty) {
@@ -3914,6 +3939,8 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
         u64 total_size_bytes = 0;
         u64 largest_copy = 0;
         const DAddr buffer_start = buffer.cpu_addr_cached;
+        const bool rearm_traps = Common::Nx2TestFixes::TrapRearmFull();
+        boost::container::small_vector<std::pair<DAddr, u64>, 4> gpu_kept;
         const auto add_upload = [&](DAddr start, DAddr end) {
             if (start == end) return;
             const u64 range_size = end - start;
@@ -3930,9 +3957,16 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
             gpu_modified_ranges.ForEachInRange(device_addr_out, range_size, [&](DAddr gpu_start, DAddr gpu_end) {
                 add_upload(upload_start, gpu_start);
                 upload_start = gpu_end;
+                if (rearm_traps) {
+                    gpu_kept.emplace_back(gpu_start, gpu_end - gpu_start);
+                }
             });
             add_upload(upload_start, device_addr_out + range_size);
         });
+        // These pages are tracked again: a read meanwhile may have used up their traps.
+        for (const auto& [kept_addr, kept_size] : gpu_kept) {
+            RearmReadTraps(kept_addr, kept_size, "SynchronizeBuffer");
+        }
         if (memo_set != nullptr && memory_tracker.CpuSetEpoch() == sync_epoch) {
             // ForEachUploadRange cleared the CPU and untracked bits of every page the range
             // touches (whole-page masks) and nothing could set one since.

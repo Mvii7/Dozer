@@ -570,7 +570,9 @@ struct Memory::Impl {
                 }
             }
         }
-        if (!cached) {
+        // TRAP_REARM_FULL: a guest write to part of a page uncaches it while other GPU data there
+        // has not landed; cached again, its next read must still flush.
+        if (!cached && !Common::Nx2TestFixes::TrapRearmFull()) {
             DisarmSoftwareReadTraps(vaddr, size);
         }
 

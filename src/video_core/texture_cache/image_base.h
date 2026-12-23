@@ -119,6 +119,10 @@ struct ImageBase {
     size_t channel = 0;
 
     ImageFlagBits flags = ImageFlagBits::CpuModified;
+    /// Moves when guest data was uploaded, while older downloads may still be on their way.
+    u32 cpu_write_generation = 0;
+    /// The same, but only where guest data replaced the whole image.
+    u32 whole_upload_generation = 0;
 
     GPUVAddr gpu_addr = 0;
     VAddr cpu_addr = 0;

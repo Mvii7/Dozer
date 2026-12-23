@@ -31,6 +31,7 @@
 #include "common/hash.h"
 #include "common/literals.h"
 #include "common/lru_cache.h"
+#include "common/nx2_test_fixes.h"
 #include "common/range_sets.h"
 #include "common/range_sets.inc"
 #include "common/settings.h"
@@ -340,6 +341,13 @@ public:
 
     /// Download contents of host images to guest memory in a region
     void DownloadMemory(DAddr cpu_addr, size_t size);
+
+    /// Writes a downloaded image to guest memory. With EDEN_NX2_IMAGE_GUARD, not when a guest CPU
+    /// write to it is collected and not applied yet (CpuModified is not set then). Whether it did.
+    bool LandDownload(ImageBase& image, std::span<const BufferImageCopy> copies,
+                      std::span<const u8> memory);
+    /// Logs image copies back that were dropped, at powers of two.
+    static void NoteGuardedDownload(const ImageBase& image, const char* why);
 
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr cpu_addr, u64 size);
 
@@ -792,6 +800,16 @@ private:
                              [this]([[maybe_unused]] GPUVAddr gpu_addr, DAddr cpu_addr,
                                     size_t size) { ArmReadTraps(cpu_addr, size); });
     }
+
+    /// A read while the image was CpuModified used up its trap and downloaded nothing. After a
+    /// refresh in part the GPU's data in the rest can be downloaded again: trap the next read.
+    void RearmAfterPartialRefresh(ImageBase& image) {
+        if (Common::Nx2TestFixes::TrapRearmFull() &&
+            True(image.flags & ImageFlagBits::GpuModified)) {
+            ArmImageReadTraps(image);
+        }
+    }
+
     u64 modification_tick = 0;
     u64 frame_tick = 0;
     /// EDEN_NX2_READ_LATCH_AGE (0: off; nx2_reactive_flush.h)

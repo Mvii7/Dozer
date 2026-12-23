@@ -3,6 +3,8 @@
 
 #pragma once
 
+#include <string>
+
 #include "common/nx2_switch.h"
 
 /// Fixes for Yoshi and the Mysterious Book under test: off unless their switch is 1, one switch
@@ -63,6 +65,56 @@ namespace Common::Nx2TestFixes {
 [[nodiscard]] inline bool QueryFences() noexcept {
     static Nx2Switch::Cache<bool> cache;
     return IsOn(cache, "EDEN_NX2_QUERY_FENCES");
+}
+
+/// Reads run behind the queued GPU work (GPU::OrderedReads) also when a copy back is on its way or
+/// the page holds images, and a resumed channel's commands count as queued work.
+[[nodiscard]] inline bool ReadOrderFull() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_READ_ORDER_FULL");
+}
+
+/// Software read traps stay on pages a guest write uncaches, and are set again where a buffer or
+/// image still holds GPU data after an upload or a copy.
+[[nodiscard]] inline bool TrapRearmFull() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_TRAP_REARM_FULL");
+}
+
+/// Image copies back do not land over newer guest data.
+[[nodiscard]] inline bool ImageGuard() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_IMAGE_GUARD");
+}
+
+/// Buffer copies and clears over separately mapped memory are split.
+[[nodiscard]] inline bool SplitCopies() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_SPLIT_COPIES");
+}
+
+/// The switches that are on, for the log.
+[[nodiscard]] inline std::string Enabled() {
+    std::string names;
+    const auto add = [&names](bool on, const char* name) {
+        if (on) {
+            names += names.empty() ? "" : " ";
+            names += name;
+        }
+    };
+    add(TrapFlushWait(), "TRAP_FLUSH_WAIT");
+    add(TrapOrdered(), "TRAP_ORDERED");
+    add(TrapRearmFull(), "TRAP_REARM_FULL");
+    add(ReadOrderFull(), "READ_ORDER_FULL");
+    add(StoreAfter(), "STORE_AFTER");
+    add(AcquireWrites(), "ACQUIRE_WRITES");
+    add(CopybackGuard(), "COPYBACK_GUARD");
+    add(ImageGuard(), "IMAGE_GUARD");
+    add(SharedPageTrack(), "SHARED_PAGE_TRACK");
+    add(SplitCopies(), "SPLIT_COPIES");
+    add(ComputeArgs(), "COMPUTE_ARGS");
+    add(QueryFences(), "QUERY_FENCES");
+    return names.empty() ? "none" : names;
 }
 
 } // namespace Common::Nx2TestFixes

@@ -1195,6 +1195,13 @@ private:
         return queued;
     }
 
+    /// Traps the next read of GPU data that is still only in the buffer.
+    void RearmReadTraps(DAddr addr, u64 size, const char* from) {
+        if (ReadTrapsActive() || SoftwareReadTrapsActive()) {
+            ArmReadTraps(addr, size, from);
+        }
+    }
+
     struct WrittenMemoEntry {
         DAddr begin{};
         DAddr end{};

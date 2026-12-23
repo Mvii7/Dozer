@@ -84,6 +84,7 @@ struct GPU::Impl {
     {
         VideoCore::g_pending_cpu_writes_context = this;
         VideoCore::g_pending_cpu_writes = &PendingCpuWrites;
+        LOG_INFO(HW_GPU, "Test fixes on (EDEN_NX2_*): {}", Common::Nx2TestFixes::Enabled());
     }
 
     ~Impl() {
@@ -160,7 +161,7 @@ struct GPU::Impl {
             return;
         }
         if (!VideoCommon::Nx2AsyncReadback::ReaderLanding() &&
-            !Common::Nx2TestFixes::CopybackGuard()) {
+            !Common::Nx2TestFixes::CopybackGuard() && !Common::Nx2TestFixes::ImageGuard()) {
             std::function<void(PAddr, size_t)> callback_writes([this](PAddr address, size_t size) {
                 renderer->ReadRasterizer()->OnCachedWrite(address, size);
             });
@@ -491,12 +492,20 @@ struct GPU::Impl {
         }
         if (raster_area.preemtive) {
             if (OrderedReads()) {
-                RunReadFlush([this, raster_area]() {
+                // READ_ORDER_FULL: images too. A forced_flushed one is only copied back when bound
+                // as a render target, so what a dispatch, a blit or a copy wrote to it would not
+                // reach guest memory.
+                const auto caches =
+                    Common::Nx2TestFixes::ReadOrderFull()
+                        ? VideoCommon::CacheType::TextureCache |
+                              VideoCommon::CacheType::BufferCache |
+                              VideoCommon::CacheType::QueryCache
+                        : VideoCommon::CacheType::BufferCache | VideoCommon::CacheType::QueryCache;
+                RunReadFlush([this, raster_area, caches]() {
                     InvalidateGPUCache();
                     renderer->ReadRasterizer()->FlushRegion(
                         raster_area.start_address,
-                        raster_area.end_address - raster_area.start_address,
-                        VideoCommon::CacheType::BufferCache | VideoCommon::CacheType::QueryCache);
+                        raster_area.end_address - raster_area.start_address, caches);
                 });
             }
             return raster_area;
@@ -522,11 +531,18 @@ struct GPU::Impl {
         // =0: the GPU thread does, in a second request).
         namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
         std::optional<VideoCore::ReadPoint> read_point;
-        if (raster_area.in_flight) {
+        // READ_ORDER_FULL: the read still runs behind the queued work and flushes the page's
+        // queries; the download on its way brings neither.
+        const bool order_full = OrderedReads() && Common::Nx2TestFixes::ReadOrderFull();
+        if (raster_area.in_flight && !order_full) {
             read_point = raster_area.read_point;
         } else {
-            RunReadFlush([this, &raster_area, area_size, &read_point]() {
+            RunReadFlush([this, &raster_area, area_size, &read_point, order_full]() {
                 VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkFlushes, 1);
+                if (order_full) {
+                    // Collected guest writes first: a flushed image would land over them.
+                    InvalidateGPUCache();
+                }
                 if (AsyncReadback::Enabled()) {
                     read_point = renderer->ReadRasterizer()->FlushRegionForRead(
                         raster_area.start_address, area_size);
@@ -908,6 +924,12 @@ void GPU::PushGPUEntries(s32 channel, Tegra::CommandList&& entries) {
 
 u64 GPU::ReadAreaEpoch() const {
     return impl->ReadAreaEpoch();
+}
+
+void GPU::NoteResumedWork() {
+    if (Common::Nx2TestFixes::ReadOrderFull()) {
+        impl->gpu_thread.NoteResumedWork();
+    }
 }
 
 bool GPU::OrderedReads() const {

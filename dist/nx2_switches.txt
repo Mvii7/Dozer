@@ -266,7 +266,7 @@
 # MEMBAR=0: MEM_OP_D MEMBAR and WaitForIdle record no memory barrier, as before. Default: Switch 2
 # games on NVIDIA record one, so draws see what earlier GPU work wrote; =1: every game and GPU.
 #EDEN_NX2_MEMBAR=0
-# The next eight are fixes under test with Yoshi and the Mysterious Book: off by default, =1 turns
+# The next twelve are fixes under test with Yoshi and the Mysterious Book: off by default, =1 turns
 # one on in any game.
 # TRAP_FLUSH_WAIT=1: a read of a page that another CPU core's read trap is still flushing waits for
 # the new data too, and the whole page is flushed.
@@ -291,6 +291,17 @@
 # SHARED_PAGE_TRACK=1: a write to part of a page keeps watching the page for CPU writes while it has
 # GPU-written bytes left, so a later CPU write to those is not lost.
 #EDEN_NX2_SHARED_PAGE_TRACK=1
+# READ_ORDER_FULL=1: with ORDERED_READS, reads also run behind the queued GPU work when a copy back
+# is on its way, fetch images too, and count a resumed channel's commands as queued work. Can cost
+# FPS.
+#EDEN_NX2_READ_ORDER_FULL=1
+# TRAP_REARM_FULL=1: read traps stay on a page the game writes to, and are set again after uploads,
+# GPU copies and partial image updates that leave GPU data on the page.
+#EDEN_NX2_TRAP_REARM_FULL=1
+# IMAGE_GUARD=1: image copies back do not land over newer or pending guest data.
+#EDEN_NX2_IMAGE_GUARD=1
+# SPLIT_COPIES=1: GPU buffer copies and clears over separately mapped memory are split.
+#EDEN_NX2_SPLIT_COPIES=1
 # PBFLUSH_WINDOW_KIB=<n>: a GPU-written pushbuffer record is flushed with the n KiB window
 # around it (default 256); 0 flushes the record alone.
 #EDEN_NX2_PBFLUSH_WINDOW_KIB=0
