@@ -5479,6 +5479,28 @@ void RasterizerVulkan::NoteQueryForWfi() noexcept {
     }
 }
 
+bool RasterizerVulkan::RecordsSpareMemory(DAddr addr, u64 size) {
+    // C's records write guest memory for the releases and reports noted here, and for images.
+    const VideoCommon::Nx2Stages::Nx2GpuPages& gpu_pages = VideoCommon::Nx2Stages::GpuPages();
+    if (!split_draws) {
+        return false;
+    }
+    const bool image = gpu_pages.HoldsPlaced(addr, size);
+    const bool release = stage_query_writes.Overlaps(addr, addr + size, gpu_pages.RanSeq());
+    const bool counter = stage_query_later.Overlaps(addr, addr + size, 0);
+    const bool spared = !image && !release && !counter;
+    cond_spared += spared;
+    cond_images += image;
+    cond_releases += release;
+    cond_counters += counter;
+    if (++cond_asked % 16384 == 1) {
+        LOG_INFO(Render_Vulkan,
+                 "nx2 cond ahead: {} of {} reads without a join (image {}, release {}, counter {})",
+                 cond_spared, cond_asked, cond_images, cond_releases, cond_counters);
+    }
+    return spared;
+}
+
 void RasterizerVulkan::GuardQueryWritesB(std::optional<DAddr> addr, u64 size, bool cancels) {
     // T7c review finding 3: C would write a report B sent before over B's later write of the same
     // bytes. A payload release C writes at once: C runs it first. A counter C writes from a fence

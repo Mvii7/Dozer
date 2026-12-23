@@ -208,6 +208,11 @@
 # Indirect dispatches, texel buffers and pipelines still compiling stop it as before. "nx2 compute
 # to C" in the log counts both.
 #EDEN_NX2_COMPUTE_TO_C=1
+# COND_AHEAD=1 (off by default, needs AB_CACHES=0): a render enable that reads memory waits for the
+# recording thread only when that still has a write of those words to make, not for all it was sent.
+# STAGE_A_READ=2 with it checks every read against the old way and logs those that differ.
+# "nx2 cond ahead" in the log counts the reads and why the others waited.
+#EDEN_NX2_COND_AHEAD=1
 # GEOMETRY_MIRROR=0: with cut c, B does not mirror vertex and index binds to C (default on).
 #EDEN_NX2_GEOMETRY_MIRROR=0
 # BACK_CPU: the split back, and with the back stages the front, each on a physical core of

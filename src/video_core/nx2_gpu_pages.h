@@ -161,39 +161,38 @@ public:
         if (!live.load(std::memory_order_relaxed)) {
             return true;
         }
-        // C's marks for every record up to `b_ran` are visible (see Memory order above). Only a
-        // set that B does not know C ran yet needs a newer value.
-        const auto in_flight = [this](u64 seq) {
-            if (seq > b_ran) {
-                b_ran = ran.load(std::memory_order_acquire);
-            }
-            return seq > b_ran;
-        };
         const DAddr end = begin + (std::max)(size, u64{1});
-        if (in_flight(all_until)) {
+        if (InFlight(all_until) || HoldsPlaced(begin, size) ||
+            Tegra::Nx2UntrackedWritten(begin, end - begin)) {
             return true;
         }
+        if (check.load(std::memory_order_relaxed)) [[unlikely]] {
+            NoteRelied(begin >> PageBits, (end - 1) >> PageBits);
+        }
+        return false;
+    }
+
+    /// B: Holds without the work in flight that has no place (PreSetAll) and the pages written
+    /// around the caches.
+    [[nodiscard]] bool HoldsPlaced(DAddr begin, u64 size) const {
+        if (!live.load(std::memory_order_relaxed)) {
+            return true;
+        }
+        const DAddr end = begin + (std::max)(size, u64{1});
         for (u32 i = preset_count; i-- > 0;) {
             const Preset& preset = presets[i];
             if (preset.seq <= b_ran) {
                 break;
             }
-            if (preset.begin < end && begin < preset.end && in_flight(preset.seq)) {
+            if (preset.begin < end && begin < preset.end && InFlight(preset.seq)) {
                 return true;
             }
         }
-        const u64 first = begin >> PageBits;
         const u64 last = (end - 1) >> PageBits;
-        for (u64 page = first; page <= last; ++page) {
+        for (u64 page = begin >> PageBits; page <= last; ++page) {
             if (page >= Pages || (Word(held_blocks, page) & SourceMask) != 0) {
                 return true;
             }
-        }
-        if (Tegra::Nx2UntrackedWritten(begin, end - begin)) {
-            return true;
-        }
-        if (check.load(std::memory_order_relaxed)) [[unlikely]] {
-            NoteRelied(first, last);
         }
         return false;
     }
@@ -326,6 +325,16 @@ public:
     }
 
 private:
+    /// B: whether C may not have run `seq` yet. C's marks for every record up to `b_ran` are
+    /// visible (see Memory order above). Only a set that B does not know C ran yet needs a newer
+    /// value.
+    [[nodiscard]] bool InFlight(u64 seq) const {
+        if (seq > b_ran) {
+            b_ran = ran.load(std::memory_order_acquire);
+        }
+        return seq > b_ran;
+    }
+
     using Directory = std::array<std::atomic<std::atomic<u64>*>, Blocks>;
 
     struct Preset {

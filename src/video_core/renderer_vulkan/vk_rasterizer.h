@@ -122,6 +122,7 @@ public:
     bool BufferDefinitelyClean(DAddr addr, u64 size) const override {
         return buffer_cache.DefinitelyClean(addr, size);
     }
+    bool RecordsSpareMemory(DAddr addr, u64 size) override;
     bool MustFlushRegion(DAddr addr, u64 size,
                          VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     bool HoldsGpuWrittenData(DAddr addr, u64 size) override;
@@ -664,6 +665,11 @@ private:
     std::vector<StagePayload> stage_payloads;
     u64 stage_fences_split{};  ///< B: fences sent to C (logged)
     u64 stage_fences_joined{}; ///< B: the ones that joined all the same
+    u64 cond_asked{};          ///< B: RecordsSpareMemory's answers (logged)
+    u64 cond_spared{};
+    u64 cond_images{};
+    u64 cond_releases{};
+    u64 cond_counters{};
     u64 stage_dispatches_split{};         ///< B: dispatches sent to C (logged)
     u64 stage_dispatches_joined{};        ///< B: the ones made in a join
     std::vector<u64> stage_dispatch_tail; ///< B: scratch for DispatchComputeB

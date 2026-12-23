@@ -62,6 +62,9 @@ public:
     bool BufferDefinitelyClean(DAddr addr, u64 size) const override {
         return real.BufferDefinitelyClean(addr, size);
     }
+    bool RecordsSpareMemory(DAddr addr, u64 size) override {
+        return real.RecordsSpareMemory(addr, size);
+    }
     bool MustFlushRegion(DAddr addr, u64 size,
                          VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     bool HoldsGpuWrittenData(DAddr addr, u64 size) override;

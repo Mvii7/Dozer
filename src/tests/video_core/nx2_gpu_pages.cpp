@@ -251,6 +251,12 @@ TEST_CASE("Nx2GpuPages: work B cannot place, and GPU ranges", "[video_core]") {
     auto pages = Started();
     pages->PreSetAll(3);
     REQUIRE(pages->Holds(Base + 0x5000'0000, 4));
+    // Only what has a place: not that work, an image's pages and a set range.
+    REQUIRE(!pages->HoldsPlaced(Base + 0x5000'0000, 4));
+    pages->MarkImage(Base + 0x5000'0000, Page);
+    REQUIRE(pages->HoldsPlaced(Base + 0x5000'0000, 4));
+    pages->PreSet(Base + 0x6000'0000, Page, 3);
+    REQUIRE(pages->HoldsPlaced(Base + 0x6000'0000, 4));
     pages->Ran(2);
     REQUIRE(pages->Holds(Base, 4));
     pages->Ran(3);
