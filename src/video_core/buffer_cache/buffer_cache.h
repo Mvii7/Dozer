@@ -336,6 +336,20 @@ bool BufferCache<P>::OnCPUWrite(DAddr device_addr, u64 size) {
     }
     if (Nx2WriteRunsMode() != 0) {
         ++write_run_stats.writes;
+        if (const size_t max_gap = Common::Nx2Reactive::OpenGaps(); max_gap != 0) {
+            u64 opened = 0;
+            memory_tracker.OpenRuns(device_addr, size, frame_tick, max_gap,
+                                    [&](DAddr begin, u64 bytes) {
+                                        // As below.
+                                        if (!IsRegionGpuModified(begin, bytes)) {
+                                            opened += bytes / DEVICE_PAGESIZE;
+                                            WriteMemory(begin, bytes);
+                                        }
+                                    });
+            write_run_stats.opened += opened > 1 ? opened - 1 : 0;
+            WriteMemory(device_addr, size);
+            return false;
+        }
         const auto [begin, bytes] = memory_tracker.OpenRun(device_addr, size, frame_tick);
         // The GPU's data in the rest of the run may not be back in guest memory yet.
         if (bytes > size && !IsRegionGpuModified(begin, bytes)) {

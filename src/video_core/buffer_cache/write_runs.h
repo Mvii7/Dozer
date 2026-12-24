@@ -38,14 +38,7 @@ public:
         if (last == 0 || last == now) {
             return {first, end};
         }
-        const auto take = [&](size_t other) {
-            if (opened[other] != last || credits[other] == 0 || !can_open(other)) {
-                return false;
-            }
-            opened[other] = now;
-            --credits[other];
-            return true;
-        };
+        const auto take = [&](size_t other) { return Take(other, last, now, can_open); };
         while (end < NumPages && end - first < MaxPages && take(end)) {
             ++end;
         }
@@ -53,6 +46,48 @@ public:
             --first;
         }
         return {first, end};
+    }
+
+    /// EDEN_NX2_OPEN_GAPS: Open, and the runs opened in the same frame last time that lie at most
+    /// `max_gap` other pages apart. `func(first, end)` for each run, the page's own first.
+    template <typename CanOpen, typename Func>
+    void OpenOverGaps(size_t page, u64 frame, size_t max_gap, CanOpen&& can_open, Func&& func) {
+        const u16 last = opened[page];
+        const auto [first, end] = Open(page, frame, can_open);
+        func(first, end);
+        const u16 now = opened[page];
+        if (last == 0 || last == now) {
+            return;
+        }
+        const auto take = [&](size_t other) { return Take(other, last, now, can_open); };
+        const size_t upper = (std::min)(NumPages, end + MaxPages);
+        for (size_t at = end, gap = 0; at < upper && gap <= max_gap;) {
+            const size_t run = at;
+            while (at < upper && take(at)) {
+                ++at;
+            }
+            if (at != run) {
+                func(run, at);
+                gap = 0;
+            } else {
+                ++at;
+                ++gap;
+            }
+        }
+        const size_t lower = first > MaxPages ? first - MaxPages : 0;
+        for (size_t at = first, gap = 0; at > lower && gap <= max_gap;) {
+            const size_t run_end = at;
+            while (at > lower && take(at - 1)) {
+                --at;
+            }
+            if (at != run_end) {
+                func(at, run_end);
+                gap = 0;
+            } else {
+                --at;
+                ++gap;
+            }
+        }
     }
 
     /// Pages [first, end) are about to be uploaded: them and the rest of their run.
@@ -115,6 +150,17 @@ public:
     }
 
 private:
+    /// Opens `other` too if it was opened together with the written page last time.
+    template <typename CanOpen>
+    bool Take(size_t other, u16 last, u16 now, CanOpen&& can_open) {
+        if (opened[other] != last || credits[other] == 0 || !can_open(other)) {
+            return false;
+        }
+        opened[other] = now;
+        --credits[other];
+        return true;
+    }
+
     std::array<u16, NumPages> opened{}; ///< The frame it was opened in, 0: never
     std::array<u8, NumPages> credits{}; ///< Times it may still be opened without a fault
 };

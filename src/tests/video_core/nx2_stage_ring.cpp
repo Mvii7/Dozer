@@ -3610,6 +3610,41 @@ TEST_CASE("WriteRuns opens and uploads the pages a game rewrites together", "[vi
     REQUIRE(opened_unwritten < 24);
 }
 
+TEST_CASE("WriteRuns opens runs over gaps", "[video_core][nx2]") {
+    using Pages = std::pair<size_t, size_t>;
+    VideoCommon::WriteRuns<256> runs;
+    std::array<bool, 256> open{};
+    const auto can_open = [&](size_t page) { return !open[page]; };
+    const auto write = [&](size_t page, u64 frame, size_t gap) {
+        std::vector<Pages> opened;
+        runs.OpenOverGaps(page, frame, gap, can_open, [&](size_t first, size_t end) {
+            std::fill(open.begin() + first, open.begin() + end, true);
+            opened.emplace_back(first, end);
+        });
+        return opened;
+    };
+
+    // Two pages, a gap of two, one page, a gap of three, one page; one of the next frame between.
+    for (const size_t page : {10, 11, 14, 18}) {
+        REQUIRE(write(page, 1, 8) == std::vector<Pages>{{page, page + 1}});
+    }
+    write(12, 2, 0);
+
+    open.fill(false);
+    REQUIRE(write(14, 3, 2) == std::vector<Pages>{{14, 15}, {10, 12}});
+    REQUIRE(!open[12]);
+    REQUIRE(write(18, 3, 2) == std::vector<Pages>{{18, 19}});
+    open.fill(false);
+    REQUIRE(write(10, 4, 3) == std::vector<Pages>{{10, 12}, {14, 15}, {18, 19}});
+    // Again in the same frame: only that page.
+    open.fill(false);
+    REQUIRE(write(10, 4, 3) == std::vector<Pages>{{10, 11}});
+    // A page the GPU has newer data for stays closed.
+    open.fill(false);
+    open[14] = true;
+    REQUIRE(write(10, 5, 3) == std::vector<Pages>{{10, 12}});
+}
+
 TEST_CASE("UsageWindows answers as trackers made anew for each frame", "[video_core][nx2]") {
     constexpr u64 SIZE = 0x40000;
     using Ranges = std::vector<std::pair<u64, u64>>;

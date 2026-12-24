@@ -16,6 +16,10 @@ on:
         description: Also build Linux and macOS (they build automatically only on main)
         type: boolean
         default: false
+      avx2:
+        description: Also build Windows for CPUs with AVX2 (for tests)
+        type: boolean
+        default: false
       publish_release:
         description: Release instead of build. Skips the builds and drafts a release from build_run_id
         type: boolean
@@ -48,7 +52,12 @@ concurrency:
 jobs:
   windows:
     if: ${{ !inputs.publish_release }}
-    name: windows-x86_64 binary
+    name: windows-x86_64${{ matrix.suffix }} binary
+    # The -avx2 build (x86-64 CPUs from about 2013 on) is for tests, not releases.
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON((inputs.avx2 || github.ref == 'refs/heads/claude/gracious-carson-bci2o5') && '[{"suffix":"","options":""},{"suffix":"-avx2","options":" -arch:AVX2 -clang:-ffp-contract=off"}]' || '[{"suffix":"","options":""}]') }}
     runs-on: windows-2022
     steps:
       - name: Check out source
@@ -129,7 +138,7 @@ jobs:
             "-DCMAKE_C_FLAGS=-DWIN32 -D_WINDOWS -DNOMINMAX -w" \
             "-DCMAKE_CXX_FLAGS=-EHsc -DWIN32 -D_WINDOWS -DNOMINMAX -w" \
             "-DCMAKE_EXE_LINKER_FLAGS=/DEBUG /OPT:REF /OPT:ICF" \
-            "-DDOZER_SRC_COMPILE_OPTIONS=-flto=thin -GS- -gline-tables-only" \
+            "-DDOZER_SRC_COMPILE_OPTIONS=-flto=thin -GS- -gline-tables-only${{ matrix.options }}" \
             -DBUILD_TESTING=OFF \
             -DYUZU_TESTS=OFF \
             -DYUZU_CMD=ON \
@@ -176,7 +185,7 @@ jobs:
       - name: Upload Windows binary
         uses: actions/upload-artifact@v4
         with:
-          name: dozer-windows-x86_64-${{ github.sha }}
+          name: dozer${{ matrix.suffix }}-windows-x86_64-${{ github.sha }}
           path: build/release/bin/
           if-no-files-found: error
           retention-days: 7
@@ -185,7 +194,7 @@ jobs:
       - name: Upload Windows symbols
         uses: actions/upload-artifact@v4
         with:
-          name: dozer-symbols-windows-x86_64-${{ github.sha }}
+          name: dozer${{ matrix.suffix }}-symbols-windows-x86_64-${{ github.sha }}
           path: build/symbols/
           if-no-files-found: error
           retention-days: 7

@@ -246,9 +246,17 @@
 # for new work before it sleeps (at most 20000). Uses more CPU.
 #EDEN_NX2_BACK_SPIN_US=2000
 #EDEN_NX2_RENDER_SPIN_US=300
+# RENDER_PRIORITY=1 (off): GPURender runs at the priority of the front and the back.
+#EDEN_NX2_RENDER_PRIORITY=1
+# RING_PREFETCH=<lines> (0, at most 64): the back fetches the front's entries that many cache lines
+# ahead of the one it runs.
+#EDEN_NX2_RING_PREFETCH=8
 # RUN_GAPS=<n> (0, at most 16): with WRITE_RUNS, an upload goes on over up to n unwritten pages to
 # the next rewritten ones, and one call protects them all. "nx2 write runs" in the log counts them.
 #EDEN_NX2_RUN_GAPS=8
+# OPEN_GAPS=<n> (0, at most 16): with WRITE_RUNS, the game's write to a protected page also opens
+# pages it rewrote in the same frame last time that lie up to n others away: fewer faults.
+#EDEN_NX2_OPEN_GAPS=8
 # UBO_PREDICT=1 (off): uniform buffer slots whose bytes keep changing are streamed without comparing
 # them first. "Uniform buffer reuse" in the log counts them.
 #EDEN_NX2_UBO_PREDICT=1

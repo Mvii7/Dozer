@@ -49,6 +49,16 @@ void Pause() {
 #endif
 }
 
+void Prefetch(const void* address) {
+#if defined(_M_X64) || defined(__x86_64__)
+    _mm_prefetch(static_cast<const char*>(address), _MM_HINT_T0);
+#elif defined(__GNUC__) || defined(__clang__)
+    __builtin_prefetch(address);
+#else
+    static_cast<void>(address);
+#endif
+}
+
 void SetBackSpin() {
     if (const auto longer = Common::Nx2WaitSpin::Set("EDEN_NX2_BACK_SPIN_US");
         longer.count() != 0) {
@@ -880,6 +890,12 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
     SetBackSpin();
     const Nx2ThreadSampler::ThreadSampler sampler{"back"};
     Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Back);
+    // EDEN_NX2_RING_PREFETCH=<lines> (0): fetch the front's entries this many cache lines ahead.
+    const u64 prefetch_words = [] {
+        const char* value = std::getenv("EDEN_NX2_RING_PREFETCH");
+        const long lines = value != nullptr ? std::strtol(value, nullptr, 10) : 0;
+        return static_cast<u64>(std::clamp(lines, 0L, 64L)) * (64 / sizeof(u64));
+    }();
     u64 read_position = 0;
     while (!stop_token.stop_requested()) {
         if (service_c) {
@@ -932,6 +948,10 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
         u64 last_mark = read_position;
         while (read_position != available) {
             const size_t index = read_position & RingMask;
+            // Only published lines: the front still writes the others.
+            if (prefetch_words != 0 && available - read_position > prefetch_words) {
+                Prefetch(&ring[(read_position + prefetch_words) & RingMask]);
+            }
             if (stage_compute && StageComputeStarts(&ring[index])) {
                 // EDEN_NX2_STAGE_COMPUTE: BC runs the compute engine's entries in the stream's
                 // order (it owns the caches; A never touches the engine), without a join. Ring
