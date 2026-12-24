@@ -235,10 +235,10 @@
 # BACK_CPU: the split back, and with the back stages the front, each on a physical core of
 # its own (Windows CPU Sets), so a guest core does not share that core. Unset: on with at least
 # 8 cores. 0 off, 1 on from 4 cores (the front from 6), 2 as 1 and logged, 3 not pinned, logged. BACK_CORE / FRONT_CORE=<n> pick the cores by Windows'
-# CoreIndex (default: the second core of group 0 / the next one).
+# CoreIndex (default: the third / the second core of group 0).
 #EDEN_NX2_BACK_CPU=0
-#EDEN_NX2_BACK_CORE=2
-#EDEN_NX2_FRONT_CORE=4
+#EDEN_NX2_BACK_CORE=4
+#EDEN_NX2_FRONT_CORE=2
 # QUIET_CORE=1 (off): the back and the front move to another core while other programs use theirs
 # (a quarter of a logical processor or more over 100 ms). "nx2 quiet core" in the log tells.
 #EDEN_NX2_QUIET_CORE=1

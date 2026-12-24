@@ -36,11 +36,12 @@ namespace VideoCommon::Nx2BackCpu {
 // core's execution units. Unset (the default): the back runs on one core (both of its logical
 // processors, CPU Sets) and the process's other threads are kept off that core (the process's
 // default CPU Sets; threads of other processes may still use it). With the back stages the front
-// gets the next core the same way. Unset, only with at least 8 cores (AutoMinCores): fewer leave
-// the six guest cores sharing what is left. =1 pins from 4 cores (the front from 6). =0 leaves
+// gets the core before it the same way. Unset, only with at least 8 cores (AutoMinCores): fewer
+// leave the six guest cores sharing what is left. =1 pins from 4 cores (the front from 6). =0 leaves
 // every thread where Windows puts it. EDEN_NX2_BACK_CORE
 // and EDEN_NX2_FRONT_CORE pick the cores by Windows' CoreIndex, as the log line names them
-// (default: the second core of processor group 0, away from core 0's interrupts, then the next).
+// (default: the back takes the third core of processor group 0, the front the second: other
+// programs use the second one more).
 // 2: pinned, and where the back and the front run is logged (verify). 3: not pinned, logged.
 // Read at the first call (the back's StartBack or the front's NoteFront), as the other split
 // switches are, so a front end that sets it in main() is seen.
@@ -389,7 +390,7 @@ inline void StartBack() {
         LOG_INFO(HW_GPU, "GPU thread split: the back is not pinned ({} cores)", cores.size());
         return;
     }
-    BYTE core = cores[1];
+    BYTE core = cores[2];
     if (const char* value = std::getenv("EDEN_NX2_BACK_CORE"); value != nullptr) {
         char* end = nullptr;
         const unsigned long wanted = std::strtoul(value, &end, 10);
@@ -448,7 +449,7 @@ inline void StartBack() {
 
 /// Back stages (EDEN_NX2_BACK_STAGES), the front, before stage B starts (Nx2Stages::Start),
 /// modes 1 and 2: the front (the GPU thread, which waits for the stages in Drain) runs on a core
-/// of its own as well (S19), the next one after the back's (EDEN_NX2_FRONT_CORE=<n> picks it by
+/// of its own as well (S19), the one before the back's (EDEN_NX2_FRONT_CORE=<n> picks it by
 /// CoreIndex); StartBack then keeps the process's other threads off both.
 inline void StartFront() {
     if (Mode() != 1 && Mode() != 2) {
@@ -467,7 +468,7 @@ inline void StartFront() {
         return;
     }
     // The back's core as StartBack picks it.
-    BYTE back = cores[1];
+    BYTE back = cores[2];
     if (const char* value = std::getenv("EDEN_NX2_BACK_CORE"); value != nullptr) {
         char* end = nullptr;
         const unsigned long wanted = std::strtoul(value, &end, 10);
