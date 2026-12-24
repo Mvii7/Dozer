@@ -559,7 +559,7 @@
 # DK_FOLIAGE_DISTANCE=<20-700>: the farthest any foliage is drawn, in units: each model's own far
 # clip (80-700) above it comes down to it; under 100, so does the code's default of 100 for the
 # models without one.
-# The Performance and Experimental presets and launchers set 10, 50 and 200 (the Tuning tab's Low;
+# The Performance preset and start-default.bat set 10, 50 and 200 (the Tuning tab's Low;
 # Medium is 50, 75 and 400); Quality and Safe leave the foliage as the game makes it.
 #EDEN_NX2_DK_FOLIAGE_DENSITY=10
 #EDEN_NX2_DK_FOLIAGE_THORN_DENSITY=50
@@ -569,14 +569,14 @@
 # DK_SHADOW_CASCADES=<1-3>: the most cascades the sun's shadow is drawn in (the game's own: up to
 # 4). Each cascade draws every shadow caster again: fewer means fewer draws, and blurrier shadows
 # further away. Patched in the main module as it loads. The Shadow quality box in Bananza's
-# Properties > Tuning: Low 1, Medium 2, High 3, Very high the game's (unset). Medium in Performance and Experimental.
+# Properties > Tuning: Low 1, Medium 2, High 3, Very high the game's (unset). Medium in Performance.
 #EDEN_NX2_DK_SHADOW_CASCADES=2
 
 # --- Donkey Kong Bananza reflections (game-specific; core/loader/nx2_dk_reflections.h) ---
 # DK_CUBEMAP_INTERVAL=<1-240>: frames between two captures of the reflection cube map (the game's:
 # 8; each capture draws the scene again; the cube map itself is never turned off). Bananza's
-# Reflection updates in its Properties > Tuning set it: Very low 240 (Performance and
-# Experimental), Low 32, Medium 16, High the game's (Quality and Safe).
+# Reflection updates in its Properties > Tuning set it: Very low 240 (Performance),
+# Low 32, Medium 16, High the game's (Quality and Safe).
 #EDEN_NX2_DK_CUBEMAP_INTERVAL=240
 # Set here or in the environment, DK_SHADOW_CASCADES=0 and DK_CUBEMAP_INTERVAL=8 keep the game's
 # own whatever the menu program's preset (the log says "the game's own" for each): to tell which
@@ -591,13 +591,14 @@
 #EDEN_NX2_MKW_DYN=1
 
 # --- read traps (core/memory/read_traps.h; ported from the ZendNevs fork) ---
-# On by default: Performance, the default preset, leaves it unset, which means on (Switch 2 titles,
+# On by default: the Default preset leaves it unset, which means on (Switch 2 titles,
 # use_reactive_flushing=false, fastmem, not NCE): a buffer
 # page the GPU writes is read-protected until the guest CPU's first read, which flushes it and
 # notes it, so later GPU writes there are copied back at fences. Bananza's foliage comes from such
 # GPU-written data: rendered at a performance cost with this on, and not rendered when this and
-# reactive flushing are both off. With reactive flushing on they do nothing. 0 turns them off.
-# Performance and Quality leave this unset; Experimental and Safe set 0
+# reactive flushing are both off. With reactive flushing on they are done in software instead
+# (common/nx2_reactive.h), without page protection. 0 turns both kinds off.
+# Default leaves this unset; Safe sets 0
 # (start-safe.bat). With Bananza's foliage off, on is faster.
 #EDEN_NX2_READ_TRAPS=0
 # READ_TRAP_BUDGET_US=<n> (test switch; unset or 0: off): with read traps, reads of GPU-written
@@ -683,9 +684,9 @@
 #EDEN_NX2_EARLY_SUBMIT=1
 
 # --- reactive flushing (video_core/nx2_reactive_flush.h, common/nx2_reactive.h) ---
-# All off by default. Most matter only with use_reactive_flushing=true in the config;
+# Off by default, except RX_ONE_SUBMIT, RX_COALESCE and RX_PITCH_FORCED. Most matter only with use_reactive_flushing=true in the config;
 # RX_RT_FIT, RX_MASKED_TARGETS, RX_ONE_SUBMIT and RX_COALESCE act without it too. None of
-# them was measured together with frame generation (GUIDE_DOZER.md, "Reactive flushing").
+# them was measured together with frame generation.
 # RX_RT_FIT: a render target lookup takes the narrower image with the target's memory when
 # the guest's surface clip is exactly that image (Bananza's opening: one image instead of a
 # copy per draw). Both 1 and 3 need barrier_feedback_loops=true in the config. 1: a color
@@ -712,9 +713,9 @@
 # (Safe).
 # The reactive stats line shows "coalesce limit N (M reads of held back copies)".
 #EDEN_NX2_RX_COALESCE=32
-# RX_PITCH_FORCED=1: with reactive flushing on, pitch linear images stay downloaded at every
-# bind (as with it off).
-#EDEN_NX2_RX_PITCH_FORCED=1
+# RX_PITCH_FORCED: with reactive flushing on, pitch linear images stay downloaded at every
+# bind (as with it off). Unset: on for Switch 2 titles; =0 off, =1 on for every title.
+#EDEN_NX2_RX_PITCH_FORCED=0
 # RX_MASKED_TARGETS=1: a draw marks only the render targets its masks let it write.
 # KNOWN DEFECT (a texture blit ignores the mask): do not turn it on.
 #EDEN_NX2_RX_MASKED_TARGETS=1
