@@ -17,6 +17,7 @@
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_page_trail.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_test_fixes.h"
 #include "common/scope_exit.h"
@@ -346,6 +347,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
                 u32 value = static_cast<u32>(query_base->value);
                 std::memcpy(pointer, &value, sizeof(value));
             }
+            Common::Nx2PageTrail::NoteDevice(pointer, write_size);
             if (wait_fences) {
                 query_base->flags |= QueryFlagBits::IsGuestSynced;
             }
@@ -431,6 +433,7 @@ u64 QueryCacheBase<Traits>::WritePayload(DAddr cpu_addr, bool has_timestamp, u32
     } else {
         std::memcpy(pointer, &payload, sizeof(payload));
     }
+    Common::Nx2PageTrail::NoteDevice(pointer, write_size);
     Tegra::Nx2SemaphoreWaiters::Get().OnWrite(
         cpu_addr, payload,
         is_fence ? Tegra::Nx2LatchSource::QueryFence : Tegra::Nx2LatchSource::Query);

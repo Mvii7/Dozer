@@ -314,7 +314,8 @@
 # finished it, also at Low accuracy, and reads of them trap. Can cost FPS.
 #EDEN_NX2_QUERY_FENCES=1
 # STORE_AFTER=1: single stores tell the GPU again once their bytes land, as BLOCK_WRITE_AFTER does
-# for block writes.
+# for block writes. Without it the GPU thread can copy a block in before its last value is there, and
+# keeps the old one ("GPU buffer check" lines with a few wrong bytes at the end of a 64-byte block).
 #EDEN_NX2_STORE_AFTER=1
 # BLOCK_WRITE_ALL=1: block writes (memcpy, file reads) to a page the GPU has written are told to the
 # GPU also when it does not watch that page, so an old GPU copy does not land over them. Can cost FPS.

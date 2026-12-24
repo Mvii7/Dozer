@@ -1203,8 +1203,8 @@ struct Memory::Impl {
         }); ptr) [[likely]] {
             std::memcpy(ptr, &data, sizeof(T));
             Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestStore, ptr, sizeof(T));
-            if (cached && Common::Nx2TestFixes::StoreAfter()) {
-                HandleCachedDuringWrite(addr, sizeof(T));
+            if (Common::Nx2TestFixes::StoreAfter()) {
+                HandleCachedDuringWrite(addr, sizeof(T), cached);
             }
         }
     }
@@ -1225,8 +1225,8 @@ struct Memory::Impl {
         if (ptr) {
             const bool stored =
                 Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
-            if (stored && cached && Common::Nx2TestFixes::StoreAfter()) {
-                HandleCachedDuringWrite(GetInteger(vaddr), sizeof(T));
+            if (stored && Common::Nx2TestFixes::StoreAfter()) {
+                HandleCachedDuringWrite(GetInteger(vaddr), sizeof(T), cached);
             }
             return stored;
         }
@@ -1248,8 +1248,8 @@ struct Memory::Impl {
         if (ptr) {
             const bool stored =
                 Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
-            if (stored && cached && Common::Nx2TestFixes::StoreAfter()) {
-                HandleCachedDuringWrite(GetInteger(vaddr), sizeof(u128));
+            if (stored && Common::Nx2TestFixes::StoreAfter()) {
+                HandleCachedDuringWrite(GetInteger(vaddr), sizeof(u128), cached);
             }
             return stored;
         }
@@ -1401,12 +1401,15 @@ struct Memory::Impl {
     /// The fence pairs with the one in RasterizerMarkRegionCached: without both, this thread can
     /// read the page as not cached while its bytes are still in its store buffer, and the GPU
     /// thread can mark it cached and upload the old bytes, so neither sees the other's store.
-    void HandleCachedDuringWrite(VAddr v_address, size_t size) {
+    /// STORE_AFTER: single stores too. A page holding GPU data stays cached and only the 64-byte
+    /// blocks collected are copied in (BufferCache::CachedWriteMemory): the last store to a block,
+    /// collected before its bytes landed, was lost for good.
+    void HandleCachedDuringWrite(VAddr v_address, size_t size, bool report_unwatched = true) {
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if (std::as_const(current_page_table->entries)[v_address >> YUZU_PAGEBITS].Type() ==
                 Common::PageType::RasterizerCachedMemory) {
             HandleRasterizerWrite(v_address, size);
-        } else if (Common::Nx2TestFixes::BlockWriteAll()) {
+        } else if (report_unwatched && Common::Nx2TestFixes::BlockWriteAll()) {
             ReportUnwatchedWrite(v_address, size);
         }
     }
