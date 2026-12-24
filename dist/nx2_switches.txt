@@ -393,6 +393,9 @@
 #EDEN_NX2_RANGE_SKIP=0
 #EDEN_NX2_SLOT_SKIP=0
 #EDEN_NX2_QUERY_BOUNDS=0
+# QUERY_CARRY=0: a submission to the GPU resets the samples counter, as before (default: it goes on
+# after it, so what a game draws only if visible does not drop out for a frame).
+#EDEN_NX2_QUERY_CARRY=0
 #EDEN_NX2_SHADER_BOUNDS=0
 #EDEN_NX2_DESC_REUSE=0
 #EDEN_NX2_TEXTURE_MEMO=0

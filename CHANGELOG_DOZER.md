@@ -14,6 +14,11 @@ and `=0` brings back the 2.0.0 code path.
   was found by Eglantine), and a render target the CPU had read could be decoded in the wrong block order
   (`EDEN_NX2_GOB_READBACK=0`: as before). Also applies to Breath of the Wild's Switch 2 Edition.
 
+- **Fixed visibility counts lost at each submission to the GPU**, in every game: samples counted between
+  a game's counter reset and its report were dropped when a submission fell in between, so what a game
+  draws only if visible could drop out for a frame. A candidate for the same flicker in Tears of the
+  Kingdom, not yet confirmed (`EDEN_NX2_QUERY_CARRY=0`: as before; the fix is Lichii's).
+
 ## Dozer 0.3.2 (`v0.3.2`)
 
 - **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while
