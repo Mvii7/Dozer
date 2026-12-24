@@ -3,33 +3,17 @@
 
 #pragma once
 
-#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <functional>
 #include <mutex>
 #include <span>
-#include <string>
 #include <thread>
-
-#include <fmt/format.h>
 
 #include "common/common_types.h"
 
 namespace Vulkan {
-
-/// EDEN_NX2_PIPELINE_NO_OPT=<shader hash>,...: pipelines using one of these shaders are built with
-/// driver optimisation off, to get past a driver compiler crash. Hashes are 16 hex digits.
-inline bool IsDriverOptimizationDisabled(std::span<const u64> stage_hashes) {
-    static const std::string list = [] {
-        const char* const value = std::getenv("EDEN_NX2_PIPELINE_NO_OPT");
-        return std::string{value != nullptr ? value : ""};
-    }();
-    return !list.empty() && std::ranges::any_of(stage_hashes, [](u64 hash) {
-        return hash != 0 && list.find(fmt::format("{:016x}", hash)) != std::string::npos;
-    });
-}
 
 /// EDEN_NX2_PIPELINE_BUILD_TRACE=<file>: a flushed line before and after each driver build of a
 /// guest pipeline, so a BEGIN without an END names shaders the driver was building when it died.

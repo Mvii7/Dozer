@@ -37,7 +37,6 @@
 #include "common/slot_vector.h"
 #include "video_core/buffer_cache/buffer_base.h"
 #include "video_core/buffer_cache/nx2_draw_memo.h"
-#include "video_core/buffer_cache/nx2_late_pages.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/usage_tracker.h"
@@ -684,10 +683,9 @@ public:
     /// A read trap found GPU writes here not in guest memory yet. When all of them are in copies
     /// back already committed at a fence, waits for the fence thread to land them instead of a
     /// sync flush (EDEN_NX2_COPYBACK_WAIT=0: never). Returns whether none is left; `timed_out`:
-    /// whether it gave up after `timeout` with copies still on their way. [read_addr, read_addr +
-    /// read_size): the read itself (logged).
+    /// whether it gave up after `timeout` with copies still on their way.
     bool WaitForCopyBack(std::unique_lock<Common::SpinRecursiveMutex>& lock, DAddr addr,
-                         u64 size, DAddr read_addr, u64 read_size,
+                         u64 size,
                          std::chrono::microseconds timeout = std::chrono::milliseconds{8},
                          bool* timed_out = nullptr);
 
@@ -1386,7 +1384,6 @@ private:
     /// Notified after each PopAsyncFlushesBatch that landed a copy back (WaitForCopyBack).
     std::condition_variable_any copy_back_cv;
     u32 copy_back_waiters{};
-    LatePages late_pages; ///< Empty without EDEN_NX2_SLOW_FRAME_MS
 
     // Async Buffers
     Common::OverlapRangeSet<DAddr> async_downloads;

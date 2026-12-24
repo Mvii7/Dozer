@@ -179,7 +179,6 @@ public:
     RenderPassCache& render_pass_cache;
     std::optional<ASTCDecoderPass> astc_decoder_pass;
     std::optional<BcEncoderPass> bc_encoder_pass;
-    std::optional<AstcBatchPass> astc_batch_pass; ///< EDEN_NX2_TRANSCODE_TOGETHER
 
     /// ASTC decoded on the GPU and re-compressed to BC1/BC3 there (accelerate_astc=Gpu with
     /// astc_recompression=Bc1/Bc3): decode into a temporary RGBA8 image, encode, copy.
@@ -408,11 +407,6 @@ public:
     /// Returns true when the image is already initialized and mark it as initialized
     [[nodiscard]] bool ExchangeInitialization() noexcept {
         return std::exchange(initialized, true);
-    }
-
-    /// No command uses the image yet.
-    [[nodiscard]] bool IsUnused() const noexcept {
-        return !initialized;
     }
 
     VkImageView StorageImageView(s32 level) noexcept;

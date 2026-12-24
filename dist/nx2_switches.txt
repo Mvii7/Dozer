@@ -105,10 +105,10 @@
 # MEMCPY_HLE (on with the x64 JIT; =0 off): the same for the SDK's memcpy and memmove (a memcpy
 # with overlapping ranges still runs the guest code). =2 only finds them and logs the calls.
 #EDEN_NX2_MEMCPY_HLE=0
-# BLOCK_WRITE_AFTER=0: guest writes that trapped and block writes (WriteBlock, ZeroBlock, so memset
-# and memcpy as host code) tell the GPU about rasterizer-cached pages only before the write, as
-# before. Default: again once the bytes land, whatever their size, if the page is (still or again)
-# cached then.
+# BLOCK_WRITE_AFTER=0: block writes (WriteBlock, ZeroBlock, so memset and memcpy as host code)
+# tell the GPU about rasterizer-cached pages only before the write, as before. Default: again
+# once the bytes land, whatever their size, and also for pages the GPU started caching during
+# the write.
 #EDEN_NX2_BLOCK_WRITE_AFTER=0
 
 # --- GPU thread shortcuts (on by default; =0 as before; added by Dozer) ---
@@ -153,11 +153,6 @@
 # images a size class larger, which any texture that fits reuses, instead of one image per exact
 # size. A course that streams in makes far fewer of them. The slow frame line counts them.
 #EDEN_NX2_TRANSCODE_REUSE=0
-# TRANSCODE_TOGETHER=1: new ASTC textures are recompressed in groups, ahead of the submission's
-# other commands: all decoded, then all encoded, then all copied, instead of the host GPU finishing
-# each step of each texture before the next. Takes 176 MiB of video memory. The slow frame line
-# counts the textures and groups. Off.
-#EDEN_NX2_TRANSCODE_TOGETHER=1
 
 # --- on by default (=0 turns off; multicore) ---
 # PACE_GUEST_SLEEP: the vblank pacing sleeps in the guest kernel; the host sleep held emulated
@@ -483,10 +478,6 @@
 # fixed set of cache lines (longer when the caches are crowded), and the page protection calls.
 # "longest back wait" is the frame's longest sleep of the split back without work, and when the
 # game sent the list that ended it and what it was given before (ms from the start of the sleep).
-# "copy back waits" are the game's CPU reads that waited for a buffer copy back on its way; for the
-# longest, the address and size read, when the frame's GPU work last wrote the page, and the last
-# submission to the host GPU before the wait's end (ms from its start): how long it took, and how
-# many earlier ones the host GPU had not finished.
 # On Windows also one "nx2 CPU use:" line a second with the names of the other programs that used
 # the most CPU: look through it before posting a log.
 #EDEN_NX2_SLOW_FRAME_MS=100
@@ -747,9 +738,9 @@
 # PIPELINE_BUILD_SERIAL=1: those driver builds run one at a time, so a crash leaves at most one
 # BEGIN without an END. Slower shader loading.
 #EDEN_NX2_PIPELINE_BUILD_SERIAL=1
-# PIPELINE_NO_OPT=<shader hash>,...: pipelines using one of these shaders (16 hex digits, as in the
-# build trace; for a compute shader its pipeline= value) are built with driver optimisation off, to
-# get past a compiler crash.
+# PIPELINE_NO_OPT=<shader hash>,...: graphics pipelines using one of these shaders (16 hex digits,
+# as in the build trace) are built with driver optimisation off, to get past a compiler crash.
+# Compute pipelines ignore it.
 #EDEN_NX2_PIPELINE_NO_OPT=9b52b05fe8c8aebb
 #EDEN_NX2_PRESENT_DIAG=1
 #EDEN_NX2_MODE_DIAG=1

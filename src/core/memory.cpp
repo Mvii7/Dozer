@@ -1116,63 +1116,37 @@ struct Memory::Impl {
     template <typename T>
     inline void Write(Common::ProcessAddress vaddr, const T data) noexcept requires(std::is_trivially_copyable_v<T>) {
         const u64 addr = GetInteger(vaddr);
-        bool told = false;
         if (auto const ptr = GetPointerImpl(addr, [addr, data]() {
             LOG_ERROR(HW_Memory, "Unmapped Write{} @ {:#016x} = {:#016x}", sizeof(T) * 8, addr, u64(data));
-        }, [&]() {
-            HandleRasterizerWrite(addr, sizeof(T));
-            told = true;
-        }); ptr) [[likely]] {
+        }, [&]() { HandleRasterizerWrite(addr, sizeof(T)); }); ptr) [[likely]]
             std::memcpy(ptr, &data, sizeof(T));
-            if (told) {
-                HandleCachedAgain(addr, sizeof(T));
-            }
-        }
     }
 
     template <typename T>
     bool WriteExclusive(Common::ProcessAddress vaddr, const T data, const T expected) {
-        bool told = false;
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
                 LOG_ERROR(HW_Memory, "Unmapped WriteExclusive{} @ {:#016x} = {:#016x}",
                           sizeof(T) * 8, GetInteger(vaddr), static_cast<u64>(data));
             },
-            [&]() {
-                HandleRasterizerWrite(GetInteger(vaddr), sizeof(T));
-                told = true;
-            });
+            [&]() { HandleRasterizerWrite(GetInteger(vaddr), sizeof(T)); });
         if (ptr) {
-            const bool stored =
-                Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
-            if (told && stored) {
-                HandleCachedAgain(GetInteger(vaddr), sizeof(T));
-            }
-            return stored;
+            return Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
         }
         return true;
     }
 
     bool WriteExclusive128(Common::ProcessAddress vaddr, const u128 data, const u128 expected) {
-        bool told = false;
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
                 LOG_ERROR(HW_Memory, "Unmapped WriteExclusive128 @ {:#016x} = {:#016x}{:016X}",
                           GetInteger(vaddr), static_cast<u64>(data[1]), static_cast<u64>(data[0]));
             },
-            [&]() {
-                HandleRasterizerWrite(GetInteger(vaddr), sizeof(u128));
-                told = true;
-            });
+            [&]() { HandleRasterizerWrite(GetInteger(vaddr), sizeof(u128)); });
         if (ptr) {
-            const bool stored =
-                Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
-            if (told && stored) {
-                HandleCachedAgain(GetInteger(vaddr), sizeof(u128));
-            }
-            return stored;
+            return Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
         }
         return true;
     }
@@ -1252,9 +1226,7 @@ struct Memory::Impl {
         DisarmReadTraps(v_address, size, generation);
     }
 
-    /// Returns whether the write was collected for the GPU thread: the page holds newer GPU data
-    /// and stays tracked. Else the page is not tracked any more.
-    bool HandleRasterizerWrite(VAddr v_address, size_t size) {
+    void HandleRasterizerWrite(VAddr v_address, size_t size) {
         const auto* p = GetPointerImpl(
             v_address, []() {}, []() {});
         constexpr size_t sys_core = Core::Hardware::NUM_CPU_CORES - 1;
@@ -1272,7 +1244,6 @@ struct Memory::Impl {
                 sys_core_guard.unlock();
             }
         };
-        bool collected = false;
         gpu_device_memory->ApplyOpOnPointer(p, scratch_buffers[core], [&](DAddr address) {
             auto& current_area = rasterizer_write_areas[core];
             PAddr subaddress = address >> YUZU_PAGEBITS;
@@ -1290,13 +1261,11 @@ struct Memory::Impl {
                     return;
                 }
             }
-            collected = true;
             gpu_dirty_managers[core].Collect(address, size);
             // A download landing here off the GPU thread may have looked at the collected
             // writes before this one: its bytes would land over the ones stored after this.
             VideoCore::DownloadLanding::Await(address, size);
         });
-        return collected;
     }
 
     /// A block write to a page the GPU did not cache when it started: the GPU thread may have
@@ -1309,21 +1278,6 @@ struct Memory::Impl {
         if (std::as_const(current_page_table->entries)[v_address >> YUZU_PAGEBITS].Type() ==
                 Common::PageType::RasterizerCachedMemory) {
             HandleRasterizerWrite(v_address, size);
-        }
-    }
-
-    /// A single write that told the GPU has stored its bytes: the same window as a block write's
-    /// (BlockWriteAfter). Told again only if the page is tracked: one with newer GPU data, or one
-    /// the GPU thread tracked again meanwhile.
-    void HandleCachedAgain(u64 vaddr, size_t size) {
-        vaddr &= 0xffffffffffffULL;
-        std::atomic_thread_fence(std::memory_order_seq_cst);
-        if (BlockWriteAfter() &&
-            std::as_const(current_page_table->entries)[vaddr >> YUZU_PAGEBITS].Type() ==
-                Common::PageType::RasterizerCachedMemory) {
-            if (!HandleRasterizerWrite(vaddr, size)) {
-                Common::Nx2Reactive::g_writes_told_again.fetch_add(1, std::memory_order_relaxed);
-            }
         }
     }
 
