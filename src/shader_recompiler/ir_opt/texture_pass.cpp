@@ -27,6 +27,7 @@
 #include "shader_recompiler/frontend/ir/breadth_first_search.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/host_translate_info.h"
+#include "shader_recompiler/ir_opt/available_at.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/shader_info.h"
 
@@ -566,60 +567,6 @@ thread_local const IR::BlockList* g_handle_blocks{};
 // Why the last leaf was refused (diagnostics).
 thread_local std::string_view g_handle_leaf_refusal;
 
-// Whether `value` is available at the texture instruction `use` in `block`: defined before it in
-// that block, or in a block that dominates it (every path from the entry to it passes there).
-bool AvailableAt(const IR::Inst* value, const IR::Inst* use, const IR::Block* block) {
-    for (const IR::Inst& inst : block->Instructions()) {
-        if (&inst == use) {
-            break;
-        }
-        if (&inst == value) {
-            return true;
-        }
-    }
-    if (!g_handle_blocks || g_handle_blocks->empty()) {
-        return false;
-    }
-    const IR::Block* defining{};
-    for (const IR::Block* candidate : *g_handle_blocks) {
-        if (candidate == block) {
-            continue;
-        }
-        for (const IR::Inst& inst : candidate->Instructions()) {
-            if (&inst == value) {
-                defining = candidate;
-                break;
-            }
-        }
-        if (defining) {
-            break;
-        }
-    }
-    if (!defining) {
-        return false;
-    }
-    // It dominates `block` when `block` cannot be reached from the entry without passing it.
-    const IR::Block* const entry{g_handle_blocks->front()};
-    if (entry == defining) {
-        return true;
-    }
-    std::vector<const IR::Block*> stack{entry};
-    std::unordered_set<const IR::Block*> seen{entry, defining};
-    while (!stack.empty()) {
-        const IR::Block* const current{stack.back()};
-        stack.pop_back();
-        if (current == block) {
-            return false;
-        }
-        for (const IR::Block* const next : current->ImmSuccessors()) {
-            if (seen.insert(next).second) {
-                stack.push_back(next);
-            }
-        }
-    }
-    return true;
-}
-
 // Diagnostics: the instructions being built, outermost first, and the chain that last reached
 // an instruction already being built (a loop-carried value).
 thread_local std::vector<const IR::Inst*> g_handle_path;
@@ -1001,7 +948,7 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
         return true;
     default:
         if (g_handle_leaves && inst->Type() == IR::Type::U1) {
-            if (!AvailableAt(inst, g_handle_use, block)) {
+            if (!g_handle_blocks || !AvailableAt(*g_handle_blocks, inst, g_handle_use, block)) {
                 g_handle_leaf_refusal = "a boolean not available at the texture instruction";
                 g_handle_failure = inst->GetOpcode();
                 return false;
