@@ -105,10 +105,10 @@
 # MEMCPY_HLE (on with the x64 JIT; =0 off): the same for the SDK's memcpy and memmove (a memcpy
 # with overlapping ranges still runs the guest code). =2 only finds them and logs the calls.
 #EDEN_NX2_MEMCPY_HLE=0
-# BLOCK_WRITE_AFTER=0: block writes (WriteBlock, ZeroBlock, so memset and memcpy as host code)
-# tell the GPU about rasterizer-cached pages only before the write, as before. Default: again
-# once the bytes land, whatever their size, and also for pages the GPU started caching during
-# the write.
+# BLOCK_WRITE_AFTER=0: guest writes that trapped and block writes (WriteBlock, ZeroBlock, so memset
+# and memcpy as host code) tell the GPU about rasterizer-cached pages only before the write, as
+# before. Default: again once the bytes land, whatever their size, if the page is (still or again)
+# cached then.
 #EDEN_NX2_BLOCK_WRITE_AFTER=0
 
 # --- GPU thread shortcuts (on by default; =0 as before; added by Dozer) ---
@@ -476,8 +476,6 @@
 # sleep. Last, whether the CPU was short (Windows): CPU time of Dozer and of everything else, how
 # long the two GPU threads were on a core, a fixed calculation (longer at a lower clock) and a
 # fixed set of cache lines (longer when the caches are crowded), and the page protection calls.
-# "longest back wait" is the frame's longest sleep of the split back without work, and when the
-# game sent the list that ended it and what it was given before (ms from the start of the sleep).
 # On Windows also one "nx2 CPU use:" line a second with the names of the other programs that used
 # the most CPU: look through it before posting a log.
 #EDEN_NX2_SLOW_FRAME_MS=100

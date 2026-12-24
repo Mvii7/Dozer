@@ -131,17 +131,17 @@ private:
 /// answer the end of the run holding the address minus the address. An answer s at q is then the
 /// run [q, q + s): any address a in it gets q + s - a, while the manager (owner) and its mapping
 /// epoch (bumped after every kind_map change) are the same. Unmapped answers (0) are not kept.
-/// A slot per 64 KiB of the address: a frame's buffers lie in more runs than a short list holds.
 class LayoutRunMemo {
 public:
-    static constexpr size_t NUM_RUNS = 256;
+    static constexpr size_t NUM_RUNS = 8;
 
     /// The size for `addr` from a remembered run.
     bool Find(size_t owner, u64 epoch, u64 addr, u64& size) const noexcept {
-        const Run& run = runs[SlotOf(addr)];
-        if (run.begin <= addr && addr < run.end && run.owner == owner && run.epoch == epoch) {
-            size = run.end - addr;
-            return true;
+        for (const Run& run : runs) {
+            if (run.begin <= addr && addr < run.end && run.owner == owner && run.epoch == epoch) {
+                size = run.end - addr;
+                return true;
+            }
         }
         return false;
     }
@@ -151,7 +151,7 @@ public:
         if (size == 0 || size > ~u64{0} - addr) {
             return;
         }
-        runs[SlotOf(addr)] = Run{
+        runs[next++ % NUM_RUNS] = Run{
             .owner = owner,
             .epoch = epoch,
             .begin = addr,
@@ -166,12 +166,8 @@ private:
         u64 begin;
         u64 end; ///< Equal to begin: empty
     };
-
-    static size_t SlotOf(u64 addr) noexcept {
-        return ((addr >> 16) ^ (addr >> 24)) % NUM_RUNS;
-    }
-
     std::array<Run, NUM_RUNS> runs{};
+    u32 next{};
 };
 
 /// EDEN_NX2_PAGE_RANGES (on unless =0): a PageRangeSet in place of a Common::RangeSet. The

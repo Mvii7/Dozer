@@ -12,7 +12,6 @@ on:
       - 'src/video_core/page_filter.h'
       - 'src/video_core/gpu_command_completion.h'
       - 'src/video_core/renderer_vulkan/nx2_submission_queue.h'
-      - 'src/common/nx2_back_gap.h'
       - 'src/common/nx2_slow_frame.h'
       - 'src/common/nx2_switch.h'
       - 'src/video_core/nx2_list_read.h'

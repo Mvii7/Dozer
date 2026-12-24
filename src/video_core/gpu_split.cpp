@@ -17,7 +17,6 @@
 #include <cstdio>
 
 #include "common/logging.h"
-#include "common/nx2_back_gap.h"
 #include "common/nx2_cpu_load.h"
 #include "common/nx2_slow_frame.h"
 #include "common/settings.h"
@@ -649,7 +648,6 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 available = published.load(std::memory_order_seq_cst);
                 if (available == read_position && !stop_token.stop_requested()) {
                     Common::Nx2SlowFrame::Timer sleep{Common::Nx2SlowFrame::Counter::BackSleepNs};
-                    const Common::Nx2BackGap::Sleep gap;
                     wake.wait(seen, std::memory_order_seq_cst);
                 }
                 back_waiting.store(false, std::memory_order_relaxed);
@@ -889,7 +887,6 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
                 if (available == read_position && !stop_token.stop_requested() &&
                     !(service_c && Nx2Stages::Detail::ServiceFusedPark())) {
                     Common::Nx2SlowFrame::Timer sleep{Common::Nx2SlowFrame::Counter::BackSleepNs};
-                    const Common::Nx2BackGap::Sleep gap;
                     wake.wait(seen, std::memory_order_seq_cst);
                 }
                 back_waiting.store(false, std::memory_order_relaxed);

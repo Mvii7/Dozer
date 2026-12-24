@@ -21,7 +21,6 @@
 #include <queue>
 
 #include "common/common_types.h"
-#include "common/nx2_back_gap.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_sync_diag.h"
 #include "common/settings.h"
@@ -211,7 +210,6 @@ public:
                 value, syncpoint_manager.GetGuestSyncpointValue(value) + 1,
                 Common::Nx2SyncDiag::NowNs());
         }
-        Common::Nx2BackGap::Note(Common::Nx2BackGap::Event::Syncpoint);
         syncpoint_manager.IncrementGuest(value);
         std::function<void()> func([this, value] { syncpoint_manager.IncrementHost(value); });
         SignalFence(std::move(func), buffer_committed);
