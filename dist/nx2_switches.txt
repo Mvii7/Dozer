@@ -792,6 +792,11 @@
 # HLE_RENDER_ENABLE: NVN's render enable macro without the front waiting for the back (the back
 # reads the counters and sets the mode in order). =2 runs the macro and logs differences. Default: 1 (0: off).
 #EDEN_NX2_HLE_RENDER_ENABLE=0
+# COND_WAIT: a render enable waits for the visibility counters it reads when the GPU has yet to
+# write them, instead of using an earlier frame's. On for Tears of the Kingdom, whose lights and
+# reflections may flicker without it; =1 on for every title, =0 off. "nx2 cond wait" in the log
+# counts the waits and the draws' modes that were wrong before.
+#EDEN_NX2_COND_WAIT=0
 # COND_POST=1 (back stages): a render enable that reads no memory (always/never, True/False)
 # without parking the stages. Off.
 #EDEN_NX2_COND_POST=1

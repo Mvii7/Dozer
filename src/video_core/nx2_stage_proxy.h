@@ -65,6 +65,10 @@ public:
     bool RecordsSpareMemory(DAddr addr, u64 size) override {
         return real.RecordsSpareMemory(addr, size);
     }
+    bool HoldsCounterReports(DAddr addr, u64 size) override {
+        return real.HoldsCounterReports(addr, size);
+    }
+    void WaitCounterReports(DAddr addr, u64 size) override;
     bool MustFlushRegion(DAddr addr, u64 size,
                          VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     bool HoldsGpuWrittenData(DAddr addr, u64 size) override;

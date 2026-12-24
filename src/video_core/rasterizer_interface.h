@@ -113,6 +113,14 @@ public:
         return false;
     }
 
+    /// Whether a counter report in the area waits for the host GPU: guest memory has older words.
+    virtual bool HoldsCounterReports(DAddr, u64) {
+        return false;
+    }
+
+    /// Waits until the counter reports in the area are in guest memory.
+    virtual void WaitCounterReports(DAddr, u64) {}
+
     /// Check if the the specified memory area requires flushing to CPU Memory.
     virtual bool MustFlushRegion(DAddr addr, u64 size,
                                  VideoCommon::CacheType which = VideoCommon::CacheType::All) = 0;
