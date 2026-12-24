@@ -105,6 +105,12 @@ namespace Common::Nx2TestFixes {
     return IsOn(cache, "EDEN_NX2_SPLIT_COPIES");
 }
 
+/// Buffer pages that no longer match guest memory are uploaded again (BufferCache::RepairPage).
+[[nodiscard]] inline bool BufferRepair() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_BUFFER_REPAIR");
+}
+
 /// The switches that are on, for the log.
 [[nodiscard]] inline std::string Enabled() {
     std::string names;
@@ -128,6 +134,7 @@ namespace Common::Nx2TestFixes {
     add(SplitCopies(), "SPLIT_COPIES");
     add(ComputeArgs(), "COMPUTE_ARGS");
     add(QueryFences(), "QUERY_FENCES");
+    add(BufferRepair(), "BUFFER_REPAIR");
     return names.empty() ? "none" : names;
 }
 

@@ -226,6 +226,9 @@ void BufferCache<P>::TickFrame() {
         }
         uploaded_buffer_ranges.clear();
     }
+    if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
+        RepairSlice();
+    }
     ++frame_tick;
     {
         Nx2Profile::Scope timer{Nx2Profile::Zone::BufferDestroy};
@@ -1317,6 +1320,7 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     gpu_modified_ranges.ForEachInRange(*cpu_src_address, amount, mirror);
     // This subtraction in this order is important for overlapping copies.
     gpu_modified_ranges.Subtract(*cpu_dest_address, amount);
+    ForgetRepairPages(*cpu_dest_address, amount);
     ++written_state_epoch;
     const bool has_new_downloads = tmp_intervals.size() != 0;
     for (const auto& pair : tmp_intervals) {
@@ -1377,6 +1381,7 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
     FinishReadDownloads(*cpu_dst_address, size, VideoCommon::Nx2AsyncReadback::Landing::Gpu);
     ClearDownload(*cpu_dst_address, size);
     gpu_modified_ranges.Subtract(*cpu_dst_address, size);
+    ForgetRepairPages(*cpu_dst_address, size);
     ++written_state_epoch;
 
     const BufferId buffer = FindBuffer(*cpu_dst_address, static_cast<u32>(size), false);
@@ -1422,12 +1427,14 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
         FinishReadDownloads(device_addr, size, VideoCommon::Nx2AsyncReadback::Landing::Gpu);
         ClearDownload(device_addr, size);
         gpu_modified_ranges.Subtract(device_addr, size);
+        ForgetRepairPages(device_addr, size);
         ++written_state_epoch;
         break;
     }
     case ObtainBufferOperation::MarkQuery:
         // Buffers gathered from these bytes are copied again.
         buffer.content_serial = ++next_content_serial;
+        ForgetRepairPages(device_addr, size);
         break;
     default:
         break;
@@ -3876,6 +3883,7 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     Nx2Profile::Add(Nx2Profile::Counter::WrittenMemoMisses, 1);
     memory_tracker.MarkRegionAsGpuModified(device_addr, size);
     gpu_modified_ranges.Add(device_addr, size);
+    ForgetRepairPages(device_addr, size);
     NoteMarkedPages(device_addr, size);
     if (Common::Nx2TestFixes::CopybackGuard()) {
         async_downloads.ForEachInRange(device_addr, size, [this](DAddr start, DAddr end, s32) {
@@ -4208,7 +4216,136 @@ std::pair<DAddr, u64> BufferCache<P>::UploadRun(Buffer& buffer, DAddr device_add
 }
 
 template <class P>
+void BufferCache<P>::RepairPage(Nx2BufferRepair::Entry& entry) {
+    const DAddr page = entry.page;
+    if (memory_tracker.IsRegionCpuModified(page, DEVICE_PAGESIZE)) {
+        return; // Its next use uploads it.
+    }
+    const u8* const guest = device_memory.template GetPointer<u8>(page);
+    if (guest == nullptr) {
+        return;
+    }
+    auto& stats = buffer_repair.stats;
+    ++stats.checked;
+    const auto& kept = *entry.bytes;
+    if (std::memcmp(guest, kept.data(), DEVICE_PAGESIZE) == 0) {
+        return;
+    }
+    memory_tracker.MarkRegionAsWrittenTracked(page, DEVICE_PAGESIZE);
+    NoteUniformWrite(page, DEVICE_PAGESIZE);
+    NoteGuestChange(page, DEVICE_PAGESIZE);
+    bool queued = false;
+    if (VideoCore::g_pending_cpu_writes != nullptr) {
+        VideoCore::g_pending_cpu_writes(
+            VideoCore::g_pending_cpu_writes_context, [&](DAddr addr, u64 size) {
+                queued |= addr < page + DEVICE_PAGESIZE && addr + size > page;
+            });
+    }
+    if (queued) {
+        ++stats.late;
+        return;
+    }
+    ++stats.missed;
+    static u64 window_frame{};
+    static u32 lines{};
+    if (frame_tick - window_frame >= 60) {
+        window_frame = frame_tick;
+        lines = 0;
+    }
+    if (lines++ >= 4) {
+        return;
+    }
+    size_t first = 0;
+    size_t last = 0;
+    size_t changed = 0;
+    for (size_t offset = 0; offset < DEVICE_PAGESIZE; offset += sizeof(u32)) {
+        if (std::memcmp(guest + offset, kept.data() + offset, sizeof(u32)) != 0) {
+            first = changed++ == 0 ? offset : first;
+            last = offset;
+        }
+    }
+    u32 old_word;
+    u32 new_word;
+    std::memcpy(&old_word, kept.data() + first, sizeof(u32));
+    std::memcpy(&new_word, guest + first, sizeof(u32));
+    LOG_WARNING(HW_GPU,
+                "Buffer repair: page {:#x} changed without a notice ({} so far): {} words in "
+                "+{:#x}..{:#x}, the first {:#x} -> {:#x}; watched {} times; page: {}",
+                page, stats.missed, changed, first, last + sizeof(u32), old_word, new_word,
+                device_memory.WatchCount(page), Common::Nx2PageTrail::Describe(guest));
+}
+
+template <class P>
+void BufferCache<P>::RepairRange(DAddr device_addr, u64 size) {
+    if (size == 0) {
+        return;
+    }
+    const DAddr begin = Common::AlignDown(device_addr, DEVICE_PAGESIZE);
+    const DAddr end = Common::AlignUp(device_addr + size, DEVICE_PAGESIZE);
+    if (!buffer_repair.WantsCheck(begin, end, frame_tick)) {
+        return;
+    }
+    for (DAddr page = begin; page < end; page += DEVICE_PAGESIZE) {
+        if (buffer_repair.checks_this_frame >= Nx2BufferRepair::MaxChecksPerFrame) {
+            return;
+        }
+        auto* const entry = buffer_repair.Find(page);
+        if (entry != nullptr && entry->checked_frame != frame_tick) {
+            entry->checked_frame = frame_tick;
+            ++buffer_repair.checks_this_frame;
+            RepairPage(*entry);
+        }
+    }
+}
+
+template <class P>
+void BufferCache<P>::RepairSlice() {
+    buffer_repair.checks_this_frame = 0;
+    for (auto& entry : buffer_repair.Entries()) {
+        if (((entry.page >> 16) + frame_tick) % Nx2BufferRepair::Slices != 0) {
+            continue;
+        }
+        RepairPage(entry);
+        // Also heals a page whose upload was lost or overwritten on the host GPU.
+        if (!memory_tracker.IsRegionCpuModified(entry.page, DEVICE_PAGESIZE)) {
+            memory_tracker.MarkRegionAsWrittenTracked(entry.page, DEVICE_PAGESIZE);
+            ++buffer_repair.stats.refreshed;
+        }
+    }
+    if (frame_tick % 1800 == 1799) {
+        const auto& stats = buffer_repair.stats;
+        LOG_INFO(HW_GPU,
+                 "Buffer repair: {} pages kept, {} checks; {} changed without a notice, {} with it "
+                 "still queued; {} matching pages uploaded again",
+                 buffer_repair.Entries().size(), stats.checked, stats.missed, stats.late,
+                 stats.refreshed);
+    }
+}
+
+template <class P>
+void BufferCache<P>::ReadKeepingPages(DAddr device_addr, u8* dest, u64 size) {
+    const DAddr limit = device_addr + size;
+    for (DAddr start = device_addr; start < limit;) {
+        const DAddr end =
+            (std::min)(limit, Common::AlignDown(start, DEVICE_PAGESIZE) + DEVICE_PAGESIZE);
+        auto* const kept = end - start == DEVICE_PAGESIZE ? buffer_repair.Take(start) : nullptr;
+        if (kept != nullptr) {
+            device_memory.ReadBlockUnsafe(start, kept->data(), DEVICE_PAGESIZE);
+            std::memcpy(dest, kept->data(), DEVICE_PAGESIZE);
+        } else {
+            buffer_repair.Forget(start, end - start);
+            device_memory.ReadBlockUnsafe(start, dest, end - start);
+        }
+        dest += end - start;
+        start = end;
+    }
+}
+
+template <class P>
 bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size) {
+    if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
+        RepairRange(device_addr, size);
+    }
 #ifdef __ANDROID__
     const bool use_optimized_vertex_buffers = Settings::values.use_optimized_vertex_buffers.GetValue();
 #else
@@ -4441,7 +4578,11 @@ void BufferCache<P>::MappedUploadMemory([[maybe_unused]] Buffer& buffer,
         for (BufferCopy& copy : copies) {
             u8* const src_pointer = staging_pointer.data() + copy.src_offset;
             const DAddr device_addr = buffer.CpuAddr() + copy.dst_offset;
-            device_memory.ReadBlockUnsafe(device_addr, src_pointer, copy.size);
+            if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
+                ReadKeepingPages(device_addr, src_pointer, copy.size);
+            } else {
+                device_memory.ReadBlockUnsafe(device_addr, src_pointer, copy.size);
+            }
             // Large uploads are mostly geometry the host GPU now has its own copy of.
             if (copy.size >= (u64{256} << 10)) {
                 uploaded_buffer_ranges.emplace_back(device_addr, copy.size);
@@ -4492,6 +4633,7 @@ void BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, size_t copy_
                                                 std::span<const u8> inlined_buffer) {
     ClearDownload(dest_address, copy_size);
     gpu_modified_ranges.Subtract(dest_address, copy_size);
+    ForgetRepairPages(dest_address, copy_size);
     ++written_state_epoch;
 
     BufferId buffer_id = FindBuffer(dest_address, static_cast<u32>(copy_size), false);
@@ -4546,6 +4688,7 @@ bool BufferCache<P>::InlineMemoryBatched(DAddr dest_address, size_t copy_size,
     Nx2UniformCensus::Add(Nx2UniformCensus::InlineGpuWritten, 1);
     ClearDownload(dest_address, copy_size);
     gpu_modified_ranges.Subtract(dest_address, copy_size);
+    ForgetRepairPages(dest_address, copy_size);
     ++written_state_epoch;
 
     // FindBuffer's own test for a buffer holding the range (it makes one otherwise).
@@ -4824,6 +4967,7 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
     if (!do_not_mark) {
         Buffer& buffer = slot_buffers[buffer_id];
         memory_tracker.MarkRegionAsCpuModified(buffer.CpuAddr(), buffer.SizeBytes());
+        ForgetRepairPages(buffer.CpuAddr(), buffer.SizeBytes());
     }
 
     Unregister(buffer_id);

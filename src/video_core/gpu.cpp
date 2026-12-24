@@ -166,7 +166,8 @@ struct GPU::Impl {
             return;
         }
         if (!VideoCommon::Nx2AsyncReadback::ReaderLanding() &&
-            !Common::Nx2TestFixes::CopybackGuard() && !Common::Nx2TestFixes::ImageGuard()) {
+            !Common::Nx2TestFixes::CopybackGuard() && !Common::Nx2TestFixes::ImageGuard() &&
+            !Common::Nx2TestFixes::BufferRepair()) {
             std::function<void(PAddr, size_t)> callback_writes([this](PAddr address, size_t size) {
                 renderer->ReadRasterizer()->OnCachedWrite(address, size);
             });

@@ -33,9 +33,11 @@
 #include "common/range_sets.h"
 #include "common/scope_exit.h"
 #include "common/nx2_switch.h"
+#include "common/nx2_test_fixes.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
 #include "video_core/buffer_cache/buffer_base.h"
+#include "video_core/buffer_cache/nx2_buffer_repair.h"
 #include "video_core/buffer_cache/nx2_draw_memo.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
@@ -933,6 +935,21 @@ private:
 
     bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size);
 
+    /// EDEN_NX2_BUFFER_REPAIR (Nx2BufferRepair): marks clean pages whose guest memory changed since
+    /// their upload to be uploaded again; those of a range about to be used, once a frame.
+    void RepairPage(Nx2BufferRepair::Entry& entry);
+    void RepairRange(DAddr device_addr, u64 size);
+    /// Checks a slice of all kept pages, and has them uploaded again even if they match.
+    void RepairSlice();
+    /// Reads guest memory for an upload, keeping whole pages.
+    void ReadKeepingPages(DAddr device_addr, u8* dest, u64 size);
+    /// The buffer's bytes there are about to come from elsewhere.
+    void ForgetRepairPages(DAddr device_addr, u64 size) {
+        if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
+            buffer_repair.Forget(device_addr, size);
+        }
+    }
+
     /// EDEN_NX2_WRITE_RUNS: what SynchronizeBuffer uploads for the range, with the rest of the
     /// run of pages the game rewrote when that costs no render pass.
     std::pair<DAddr, u64> UploadRun(Buffer& buffer, DAddr device_addr, u64 size);
@@ -1550,6 +1567,7 @@ private:
     std::vector<MultiRangeSegment> graphics_segments;
     std::vector<MultiRangeSegment> compute_segments;
     u64 frame_tick = 0;
+    Nx2BufferRepair buffer_repair;
     /// EDEN_NX2_WRITE_RUNS, since the last log line
     struct WriteRunStats {
         u64 writes{};
