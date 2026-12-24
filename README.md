@@ -6,8 +6,10 @@
   <br>
 </h1>
 
-<h4 align="center">Nintendo Switch 2 emulator tuned for Donkey Kong Bananza with support
-for other games.</h4>
+<h4 align="center">High-performance Nintendo Switch 1 &amp; 2 emulator for Windows, Linux and macOS</h4>
+
+<p align="center">Dozer started as an emulator tuned for Donkey Kong Bananza and has since grown to
+support other games.</p>
 
 <p align="center">Not affiliated with Nintendo or the Eglantine project; please report problems in this
 repository's Issues, not to them.</p>
@@ -107,7 +109,8 @@ the Tuning tab, `dozer-cli.exe` and the launchers, the main switches, the Bananz
 World options, and frame generation.
 
 - Changes: [`CHANGELOG_DOZER.md`](CHANGELOG_DOZER.md). Every switch: `dist/nx2_switches.txt`.
-- Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md).
+- Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md). Contributing:
+  [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - This is an experimental preview release (0.3.2) with no warranty. The commit is in the window
   title and the log.
 
