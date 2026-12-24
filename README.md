@@ -14,7 +14,7 @@ support other games.</p>
 <p align="center">Not affiliated with Nintendo or the Eglantine project; please report problems in this
 repository's Issues, not to them.</p>
 
-## Supported games
+## Supported Nintendo Switch 2 games
 
 <table align="center">
 <thead>

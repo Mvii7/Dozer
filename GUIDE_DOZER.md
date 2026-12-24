@@ -14,10 +14,10 @@ support other games.</p>
 <p align="center">Not affiliated with Nintendo or the Eglantine project; please report problems in this
 repository's Issues, not to them.</p>
 
-## Supported games
+## Supported Nintendo Switch 2 games
 
 The list of supported games, with their frame rates and known problems, is in the
-[README](README.md#supported-games).
+[README](README.md#supported-nintendo-switch-2-games).
 
 ## At a glance
 
