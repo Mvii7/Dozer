@@ -39,41 +39,15 @@ inline bool Nx2MembarEnabled() {
     return enabled;
 }
 
-// The running title, for the few places that must behave differently per game.
-inline std::atomic<u64> g_nx2_program_id{0};
-
 // Whether a texture header's load_store_hint is taken as "this texture is in the Switch 1 GOB order".
-// The Zelda Switch 2 Editions upload their Switch 1 textures that way. EDEN_NX2_GOB_HINT: 0 never,
-// 1 in every Switch 2 title.
+// The Zelda Switch 2 Editions upload their Switch 1 textures that way (EDEN_NX2_GOB_HINT=1, off by
+// default; core/nx2_game_defaults.h).
 inline bool Nx2HonorsGobHint() {
-    static const int setting = [] {
-        const char* text = std::getenv("EDEN_NX2_GOB_HINT");
-        return text == nullptr || text[0] == '\0' ? -1 : text[0] != '0' ? 1 : 0;
-    }();
-    if (setting >= 0) {
-        return setting != 0;
-    }
-    switch (g_nx2_program_id.load(std::memory_order_relaxed)) {
-    case 0x0400F2C0115B6001ULL: // Tears of the Kingdom
-    case 0x04007EF00011E001ULL: // Breath of the Wild
-        return true;
-    default:
-        return false;
-    }
-}
-
-// Titles whose guest side reads GPU-written buffer data through a path the buffer cache does not
-// see, so their buffers must be copied back to guest memory at every fence
-// (BufferCache::AsyncBufferDownloads, EDEN_NX2_BUFFER_DOWNLOADS). 0400A3A01EE4C000 is Pokemon
-// Pokopia: with the copy-back off its sky is black or flickers. Open work: find what reads it,
-// then the list goes.
-inline bool Nx2NeedsBufferDownloads() {
-    switch (g_nx2_program_id.load(std::memory_order_relaxed)) {
-    case 0x0400A3A01EE4C000ULL:
-        return true;
-    default:
-        return false;
-    }
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_GOB_HINT");
+        return text != nullptr && text[0] != '\0' && text[0] != '0';
+    });
 }
 
 // Device pages the GPU has written through the buffer cache (shader stores, copies), ever. Title 1

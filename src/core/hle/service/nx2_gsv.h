@@ -33,6 +33,7 @@
 #include "common/memory_detect.h"
 #include "common/nx2_cpu_load.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_sync_diag.h"
 #include "common/nx2_vdec_recorder.h"
 #include "common/settings.h"
@@ -1230,11 +1231,11 @@ private:
         return enabled;
     }
 
-    // The Duskbloods network test binds constant buffers in GPU-only regions and writes them from
-    // the CPU, so unbacked blocks would read as zero and draw nothing.
-    bool KeepsConstantsInGpuOnlyRegions() const {
-        const auto* const process = system.ApplicationProcess();
-        return process != nullptr && process->GetProgramId() == 0x0400D1D02399A000ULL;
+    // EDEN_NX2_GPU_ONLY_BACKED=1: The Duskbloods network test binds constant buffers in GPU-only
+    // regions and writes them from the CPU, so unbacked blocks would read as zero and draw nothing.
+    static bool KeepsConstantsInGpuOnlyRegions() {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_GPU_ONLY_BACKED");
+        return value != nullptr && value[0] == '1';
     }
 
     // EDEN_NX2_GPU_ONLY_LAZY=0 backs non-sparse GPU-only regions (sub 214) whole at creation.
@@ -1973,8 +1974,8 @@ private:
                              queued ? ~m_release_syncpoint : 0U, 0, queued ? queued->value : 0U, 0});
     }
 
-    // EDEN_NX2_RELEASE_PACE=1/0 (unset: only Tears of the Kingdom): pace the game by its buffers'
-    // release fences instead of holding the present call. The present returns at once; its buffer's fence is reached at the
+    // EDEN_NX2_RELEASE_PACE=1 (off by default, on for Tears of the Kingdom): pace the game by its
+    // buffers' release fences instead of holding the present call. The present returns at once; its buffer's fence is reached at the
     // time the present would have returned (PaceToVblank's), once the renderer composited it. A game
     // that times its frames by the present call sees how long the frame really took: Tears of the
     // Kingdom measured 33 ms while held, and so never left 30 fps (found by Lichii).
@@ -1986,14 +1987,11 @@ private:
     };
 
     static bool ReleasePaceEnabled() {
-        static const int setting = [] {
-            const char* text = std::getenv("EDEN_NX2_RELEASE_PACE");
-            return text == nullptr || text[0] == '\0' ? -1 : text[0] == '1' ? 1 : 0;
-        }();
-        if (setting >= 0) {
-            return setting != 0;
-        }
-        return Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == 0x0400F2C0115B6001ULL;
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_RELEASE_PACE");
+            return text != nullptr && text[0] == '1';
+        });
     }
 
     // Nothing: the present is paced (or not) in the call, as without the switch. CoreTiming's clock
@@ -2177,7 +2175,6 @@ private:
         u32 word{}; // 0: none
         u32 shift{};
         u32 mask{};
-        bool word_set{}; // EDEN_NX2_PRESENT_INTERVAL_WORD given: no per-title default
     };
 
     static const IntervalSource& PresentIntervalSource() {
@@ -2193,8 +2190,7 @@ private:
                     s.minimum =
                         static_cast<u32>(std::clamp(std::strtol(text, nullptr, 10), 1L, 4L));
                 }
-                if (const char* text = std::getenv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
-                    s.word_set = true;
+                if (const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
                     char* end{};
                     const unsigned long word = std::strtoul(text, &end, 10);
                     unsigned long shift = 0;
@@ -2230,7 +2226,8 @@ private:
     // interval in the high half (12:16:4); off with EDEN_NX2_VBLANK_GRID (a 60 Hz grid, the vsync
     // events' too) and EDEN_NX2_MODE_PACE (its holds and thresholds are 60 Hz vblanks).
     static bool PresentRateOn() {
-        static const bool on = [] {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
             const char* text = std::getenv("EDEN_NX2_PRESENT_RATE");
             if (text == nullptr || text[0] == '0') {
                 return false;
@@ -2256,8 +2253,7 @@ private:
                               "vblanks at that rate",
                      source.word);
             return true;
-        }();
-        return on;
+        });
     }
 
     // The refresh rate EDEN_NX2_PRESENT_RATE paces at, 0: 60 Hz.
@@ -2268,16 +2264,21 @@ private:
     // The swap interval the present asks for, 0 when nothing says which word holds it. Tears of the
     // Kingdom steps its world by this interval (word 12's high half): paced to every vblank
     // regardless, it ran at twice the speed whenever it asked for two.
-    // EDEN_NX2_PRESENT_INTERVAL_WORD=0 turns that default off.
     static u32 RequestedInterval(const u32* w) {
         const IntervalSource& source = PresentIntervalSource();
         if (source.word != 0) {
             return std::clamp((w[source.word] >> source.shift) & source.mask, 1U, 4U);
         }
-        if (!source.word_set && Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == 0x0400F2C0115B6001ULL) {
-            return std::clamp((w[12] >> 16) & 0xf, 1U, 4U);
-        }
         return 0;
+    }
+
+    // EDEN_NX2_PRESENT_CORNER=1 (off by default, on for Mario Kart World): see the crop in the present.
+    static bool DrawsIntoPresentCorner() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_PRESENT_CORNER");
+            return value != nullptr && value[0] == '1';
+        });
     }
 
     static u32 PresentInterval(const u32* w) {
@@ -2779,7 +2780,7 @@ private:
         // (in 3840x2160 images), 1920x1080 handheld. It keeps its docked images after a switch to
         // handheld, and showing all of them put the frame in a corner with stale docked frames
         // around it.
-        if (!has_present_crop && system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL) {
+        if (!has_present_crop && DrawsIntoPresentCorner()) {
             if (!Settings::IsDockedMode()) {
                 crop_width = (std::min)(crop_width, 1920U);
                 crop_height = (std::min)(crop_height, 1080U);
@@ -4540,13 +4541,13 @@ private:
         }
     }
 
-    // EDEN_NX2_VDEC_EOS_DRAIN=0 turns the end-of-stream drain off.
-    bool DrainsEndOfStream() const {
-        static const bool enabled = [] {
-            const char* value = std::getenv("EDEN_NX2_VDEC_EOS_DRAIN");
-            return value == nullptr || value[0] != '0';
-        }();
-        return enabled && system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL;
+    // EDEN_NX2_VDEC_EOS_DRAIN=1 (off by default, on for Mario Kart World): the end-of-stream drain.
+    static bool DrainsEndOfStream() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_VDEC_EOS_DRAIN");
+            return value != nullptr && value[0] != '0';
+        });
     }
 
     // Hands every free image out as an end-of-stream frame (m_mutex held); returns the syncpoint.
@@ -5137,13 +5138,13 @@ private:
 
     // 115(u64 requested feature flags): the subset that is granted. A zeroed reply denies every
     // feature (the Duskbloods network test asks for 0x2 and tears its GPU context down without
-    // it), so that title gets all it asks for. Other titles keep the zeroed reply, the
-    // nvdrv-compatible path, until their features are implemented.
+    // it), so EDEN_NX2_GRANT_FEATURES=1 grants all it asks for. Other titles keep the zeroed reply,
+    // the nvdrv-compatible path, until their features are implemented.
     void QueryGrantedFeatures(HLERequestContext& ctx) {
-        constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
         const auto* w = ctx.CommandBuffer();
         LOG_INFO(Service, "nx2:gsv TIPC 115 features {:#x}", u64{w[2]} | (u64{w[3]} << 32));
-        if (Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == DuskbloodsNetworkTestProgramId) {
+        if (const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_GRANT_FEATURES");
+            value != nullptr && value[0] == '1') {
             TipcReplyWords(ctx, {w[2], w[3]});
         } else {
             TipcReplyWords(ctx, {0, 0});

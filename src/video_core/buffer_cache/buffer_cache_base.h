@@ -1138,18 +1138,19 @@ private:
     /// dispatch, the fencing thread holding the buffer cache while it wrote them), while its CPU
     /// read GPU-written memory at most 64 times in 200 s (counted with reactive flushing) and
     /// the native MME's DMA reads never touched those pages. Without them a fence costs ~1 us
-    /// instead of ~5 and draw setup ~7% less. The titles that do read those pages back are listed
-    /// in Nx2NeedsBufferDownloads (nx2.h). EDEN_NX2_BUFFER_DOWNLOADS=0/1 overrides both.
+    /// instead of ~5 and draw setup ~7% less. EDEN_NX2_BUFFER_DOWNLOADS=0/1 overrides this; Pokemon
+    /// Pokopia reads those pages back on a path the buffer cache does not see and has it at 1
+    /// (core/nx2_game_defaults.h). Open work: find what reads them.
     bool AsyncBufferDownloads() const {
-        static const int forced = [] {
-            const char* value = std::getenv("EDEN_NX2_BUFFER_DOWNLOADS");
+        static Common::Nx2Switch::Cache<int> cache;
+        const int forced = cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_BUFFER_DOWNLOADS");
             return value == nullptr ? -1 : (value[0] == '0' ? 0 : 1);
-        }();
+        });
         if (forced >= 0) {
             return forced == 1;
         }
-        return gpu_memory == nullptr || !gpu_memory->UsesNativeTiling() ||
-               Tegra::Nx2NeedsBufferDownloads();
+        return gpu_memory == nullptr || !gpu_memory->UsesNativeTiling();
     }
     SummarizedRangeSet<true> gpu_modified_ranges;
     std::deque<SummarizedRangeSet<false>> committed_gpu_modified_ranges;
