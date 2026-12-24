@@ -3725,3 +3725,31 @@ TEST_CASE("QuietCorePicker: only a crowded core is left, for one expected to be 
     now += Picker::ForgetUs;
     REQUIRE(picker.Pick(0.35, cores, now) == 6);
 }
+
+TEST_CASE("Nx2WaitSpin: a longer wait ends at its time or with the value", "[video_core]") {
+    using namespace std::chrono_literals;
+    namespace WaitSpin = Common::Nx2WaitSpin;
+    struct NoScope {};
+    REQUIRE(!WaitSpin::Longer{}.Go());
+
+    WaitSpin::t_longer = 2ms;
+    WaitSpin::Longer longer;
+    const auto start = std::chrono::steady_clock::now();
+    REQUIRE(longer.Go());
+    while (longer.Go()) {
+    }
+    REQUIRE(std::chrono::steady_clock::now() - start >= 2ms);
+    REQUIRE(!longer.Go());
+
+    // Stored while it still watches, and after it went to sleep.
+    for (const auto delay : {1ms, 20ms}) {
+        std::atomic<u32> word{};
+        std::jthread other{[&] {
+            std::this_thread::sleep_for(delay);
+            VideoCommon::Nx2Stages::Signal(word, 1);
+        }};
+        VideoCommon::Nx2Stages::AwaitValue<NoScope>(word, 1);
+        REQUIRE(word.load() == 1);
+    }
+    WaitSpin::t_longer = 0us;
+}

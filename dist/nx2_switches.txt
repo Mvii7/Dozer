@@ -242,6 +242,10 @@
 # QUIET_CORE=1 (off): the back and the front move to another core while other programs use theirs
 # (a quarter of a logical processor or more over 100 ms). "nx2 quiet core" in the log tells.
 #EDEN_NX2_QUIET_CORE=1
+# BACK_SPIN_US / RENDER_SPIN_US=<n> (0): the back / GPURender watches that many microseconds longer
+# for new work before it sleeps (at most 20000). Uses more CPU.
+#EDEN_NX2_BACK_SPIN_US=2000
+#EDEN_NX2_RENDER_SPIN_US=300
 # WRITE_BATCH=0: every macro write is a ring entry of its own (default: batched).
 #EDEN_NX2_WRITE_BATCH=0
 # BATCH_DIRECT=0: a batch entry's writes reach the engine one virtual call each (default:

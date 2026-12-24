@@ -14,6 +14,7 @@ on:
       - 'src/video_core/renderer_vulkan/nx2_submission_queue.h'
       - 'src/common/nx2_slow_frame.h'
       - 'src/common/nx2_switch.h'
+      - 'src/common/nx2_wait_spin.h'
       - 'src/video_core/nx2_list_read.h'
       - 'src/video_core/nx2_stage_ring.h'
       - 'src/video_core/nx2_quiet_core.h'

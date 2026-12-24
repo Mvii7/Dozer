@@ -19,6 +19,7 @@
 #include "common/logging.h"
 #include "common/nx2_cpu_load.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_wait_spin.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "core/core.h"
@@ -46,6 +47,15 @@ void Pause() {
 #else
     std::this_thread::yield();
 #endif
+}
+
+void SetBackSpin() {
+    if (const auto longer = Common::Nx2WaitSpin::Set("EDEN_NX2_BACK_SPIN_US");
+        longer.count() != 0) {
+        LOG_INFO(HW_GPU, "GPU thread split: the back watches for work {} us longer before it "
+                         "sleeps (EDEN_NX2_BACK_SPIN_US)",
+                 longer.count());
+    }
 }
 
 [[maybe_unused]] std::atomic<u32> g_back_thread_id{};
@@ -626,6 +636,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
             g_back_busy.store(busy, busy ? std::memory_order_relaxed : std::memory_order_release);
         }
     };
+    SetBackSpin();
     const Nx2ThreadSampler::ThreadSampler sampler{"back"};
     Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Back);
     u64 read_position = 0;
@@ -641,6 +652,11 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
             back_idle_at.store(read_position, std::memory_order_relaxed);
             // The front usually sends more within microseconds: spin briefly before sleeping.
             for (u32 spins = 0; spins < 8192 && available == read_position; ++spins) {
+                Pause();
+                available = published.load(std::memory_order_acquire);
+            }
+            for (Common::Nx2WaitSpin::Longer longer;
+                 available == read_position && longer.Go();) {
                 Pause();
                 available = published.load(std::memory_order_acquire);
             }
@@ -861,6 +877,7 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
                                    : "in joins (needs EDEN_NX2_BACK_STAGES=1 and cut a alone)");
         }
     }
+    SetBackSpin();
     const Nx2ThreadSampler::ThreadSampler sampler{"back"};
     Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Back);
     u64 read_position = 0;
@@ -878,6 +895,11 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
             back_idle_at.store(read_position, std::memory_order_relaxed);
             // The front usually sends more within microseconds: spin briefly before sleeping.
             for (u32 spins = 0; spins < 8192 && available == read_position; ++spins) {
+                Pause();
+                available = published.load(std::memory_order_acquire);
+            }
+            for (Common::Nx2WaitSpin::Longer longer;
+                 !service_c && available == read_position && longer.Go();) {
                 Pause();
                 available = published.load(std::memory_order_acquire);
             }
