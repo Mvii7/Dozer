@@ -1187,6 +1187,8 @@ add_library(core STATIC
     memory/dmnt_cheat_vm.cpp
     memory/dmnt_cheat_vm.h
     memory/read_traps.h
+    nx2_game_defaults.cpp
+    nx2_game_defaults.h
     nx2_perf_settings.h
     perf_stats.cpp
     perf_stats.h

@@ -221,14 +221,9 @@ void ApplyNx2Characteristics(GC& gc) {
     gc.flags |= 1ULL << 34;
     // NVGPU_GPU_FLAGS_SUPPORT_REMAP: NvRm's remap (nvnMemoryPoolMapVirtual) goes to the server
     // (nx2:gpu 216) only with it. The Duskbloods network test sets a different memory flag without
-    // it and tears its GPU context down. Only for that title, or with EDEN_NX2_SPARSE_REMAP=1.
-    static const bool remap_everywhere = [] {
-        const char* value = std::getenv("EDEN_NX2_SPARSE_REMAP");
-        return value != nullptr && value[0] == '1';
-    }();
-    constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
-    if (remap_everywhere ||
-        Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == DuskbloodsNetworkTestProgramId) {
+    // it and tears its GPU context down. Only with EDEN_NX2_SPARSE_REMAP=1.
+    if (const char* value = std::getenv("EDEN_NX2_SPARSE_REMAP");
+        value != nullptr && value[0] == '1') {
         gc.flags |= 1ULL << 35;
     }
     // Engine support bits 40-44 (2D, 3D, compute, inline-to-memory, ZBC). NvRm's newer device path
@@ -348,7 +343,6 @@ NvResult nvhost_ctrl_gpu::GetCharacteristics3(
         nx2_caller = true;
         g_nx2_driver = true;
         Tegra::g_nx2_ampere = true;
-        Tegra::g_nx2_program_id = system.GetApplicationProcessProgramID();
         ApplyNx2Characteristics(params.gc);
         params.gpu_characteristics_buf_size = Nx2CharacteristicsSize;
         LOG_WARNING(Service_NVDRV, "Switch 2 caller, reporting Ampere chip 0x17E");

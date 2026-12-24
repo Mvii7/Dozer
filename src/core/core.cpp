@@ -13,6 +13,7 @@
 #include "audio_core/audio_core.h"
 #include "common/fs/fs.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/adpf.h"
 #include "common/settings.h"
 #include "common/settings_enums.h"
@@ -63,6 +64,7 @@
 #include "core/loader/nx.h"
 #include "core/memory.h"
 #include "core/memory/cheat_engine.h"
+#include "core/nx2_game_defaults.h"
 #include "core/perf_stats.h"
 #include "core/reporter.h"
 #include "core/tools/freezer.h"
@@ -383,28 +385,26 @@ struct System::Impl {
             program_id = params.program_id;
         }
 
+        // Before the kernel, the services and the GPU read them.
+        Nx2GameDefaults::Apply(switch2_program ? params.program_id : 0);
+
         // The Switch 2 counter runs at 31.25 MHz and its SDK converts ticks with that constant
         // (nn::os::GetSystemTickFrequency, TickManager::ConvertToTimeSpan/ConvertToTick). At 19.2 MHz
         // every tick-based time in the game was off by 1.63x: elapsed times read short and a frame
-        // deadline in ticks waited ~27 ms. EDEN_NX2_CNTFRQ=<Hz> overrides it (A/B tests).
-        static const u64 forced_cntfrq = [] {
+        // deadline in ticks waited ~27 ms. EDEN_NX2_CNTFRQ=<Hz> overrides it: for
+        // A/B tests, and for editions built with an older SDK (core/nx2_game_defaults.h).
+        const u64 forced_cntfrq = [] {
             const char* value = std::getenv("EDEN_NX2_CNTFRQ");
             return value != nullptr ? std::strtoull(value, nullptr, 10) : 0ULL;
         }();
-        // Editions built with an older SDK still convert ticks at 19.2 MHz and run 1.63x fast on a
-        // 31.25 MHz counter (Super Mario Bros. Wonder). Match them by application, ignoring the
-        // platform byte and the program index.
-        constexpr std::array<u64, 1> LegacyTickEditions{0x0015100B514000ULL};
-        const bool legacy_tick_edition =
-            std::find(LegacyTickEditions.begin(), LegacyTickEditions.end(),
-                      params.program_id & 0x00FFFFFFFFFFF000ULL) != LegacyTickEditions.end();
         const u64 cntfrq = forced_cntfrq != 0 ? forced_cntfrq
-                           : switch2_program && !legacy_tick_edition ? Common::WallClock::Switch2CNTFRQ
-                                                                     : Common::WallClock::CNTFRQ;
+                           : switch2_program  ? Common::WallClock::Switch2CNTFRQ
+                                              : Common::WallClock::CNTFRQ;
         Common::g_wall_clock.SetGuestCNTFRQ(cntfrq);
         LOG_INFO(Core, "Guest counter frequency: {} Hz", cntfrq);
 
-        Kernel::KSystemControl::SetApplicationProgramId(switch2_program ? params.program_id : 0);
+        Kernel::KSystemControl::SetRemoteMemoryEnabled(
+            switch2_program && Common::Nx2SwitchMode("EDEN_NX2_REMOTE_MEMORY", 0) != 0);
         InitializeKernel(system);
 
         if (params.applet_type == Service::AM::AppletType::Application) {
@@ -561,6 +561,8 @@ struct System::Impl {
 
         // Reset all glue registrations
         arp_manager.ResetAll();
+
+        Nx2GameDefaults::Clear();
 
         LOG_INFO(Core, "Shutdown: done");
         LOG_DEBUG(Core, "Shutdown OK");

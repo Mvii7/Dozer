@@ -8,10 +8,15 @@
 # A switch set here or in the environment wins over dozer.exe's Tuning tab, which never changes
 # it (its box is greyed out, its tooltip names the value).
 #
+# Some games start with a few switches of their own (core/nx2_game_defaults.h in the source). What
+# is set here or in the environment wins over those too; the log's "Game switches" lines show both.
+#
 # Restart the emulator after editing. The file is loaded before anything reads a switch, so
 # every switch can be set here.
 
 # --- workarounds / behaviour ---
+# BUFFER_DOWNLOADS: copy GPU-written buffers back at every fence. On for Pokemon Pokopia only, whose
+# sky is black or flickers without it; =1 on for every title, =0 off.
 #EDEN_NX2_BUFFER_DOWNLOADS=1
 #EDEN_NX2_SPLIT=1
 #EDEN_NX2_MME_JIT=0
@@ -25,17 +30,18 @@
 # ORDERED_READS: a guest CPU read flushes only after the GPU work queued before it. On for Yoshi
 # and the Mysterious Book only; =1 on for every title, =0 off.
 #EDEN_NX2_ORDERED_READS=0
-# SYNC_MOVIE_SUBMITS (on; =0 off): while a video plays, Yoshi and the Mysterious Book's GPU
-# submissions run synchronously (Eglantine #976).
+# SYNC_MOVIE_SUBMITS: while a video plays, GPU submissions run synchronously (Eglantine #976). On
+# for Yoshi and the Mysterious Book only; =1 on for every title, =0 off.
 #EDEN_NX2_SYNC_MOVIE_SUBMITS=0
 # TENSOR: unset, Yoshi and the Mysterious Book takes the upscale stand-in for its tensor (HMMA)
-# programs, which smeared when emulated, and other titles emulate them. =off (or =0) takes the
-# stand-in in every title; =stub and =unguarded are the lowering's other modes; any other value
+# programs, which smeared when emulated (TENSOR_STANDIN=1), and other titles emulate them. =off (or
+# =0) takes the stand-in in every title; =stub and =unguarded are the lowering's other modes; any other value
 # emulates them in Yoshi too.
 #EDEN_NX2_TENSOR=off
 # TENSOR_SKIP_UNBUILT: skip a tensor program while the driver still compiles it instead of waiting.
 # On for Tears of the Kingdom, whose first movie otherwise stands still for up to 40 s while its
-# sound goes on, unless asynchronous shaders are off or ASYNC_SKIP=0; =1 on for every title, =0 off.
+# sound goes on, unless asynchronous shaders are off or ASYNC_SKIP=0; =1 on for every title,
+# =2 as in Tears of the Kingdom, =0 off.
 #EDEN_NX2_TENSOR_SKIP_UNBUILT=0
 # REJECT_RECHECK (on; =0 off): a rejected native shader is looked at again when its bytes change
 # (Yoshi binds programs before it has finished writing them).
@@ -43,6 +49,13 @@
 # PB_SNAPSHOT (on; =0 off): command lists run from the words as submitted, not from memory the
 # game may already be refilling.
 #EDEN_NX2_PB_SNAPSHOT=0
+# For The Duskbloods network test, on for that game only: SPARSE_REMAP (the driver may remap sparse
+# memory), GRANT_FEATURES (the graphics server grants every feature asked for), GPU_ONLY_BACKED
+# (GPU-only memory gets real memory at once), REMOTE_MEMORY (a larger heap and remote memory).
+#EDEN_NX2_SPARSE_REMAP=0
+#EDEN_NX2_GRANT_FEATURES=0
+#EDEN_NX2_GPU_ONLY_BACKED=0
+#EDEN_NX2_REMOTE_MEMORY=0
 # FLUSH_COALESCE (on; =0 off): adjacent device pages of a GPU range are flushed together.
 #EDEN_NX2_FLUSH_COALESCE=0
 # Diagnostics. SYNC_DISPATCH=1: each compute dispatch is submitted on its own GPU tick.
@@ -420,6 +433,9 @@
 # game's present request. Donkey Kong Bananza: 12:16:4 (recommended: the game's own 60/30/20
 # modes keep their speed).
 #EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4
+# PRESENT_CORNER: show only the part of the present image Mario Kart World draws into. On for that
+# game only; =0 off.
+#EDEN_NX2_PRESENT_CORNER=0
 # RELEASE_PACE: pace the game by its buffers' release fences instead of holding its present call
 # (multicore; not with MODE_PACE or VBLANK_GRID). On for Tears of the Kingdom, which stays at 30 fps
 # otherwise; =1 on for every title, =0 off.
@@ -725,6 +741,9 @@
 # what signals command 31's events of kinds 1-3. VI2_NOTIFY_OPEN=1|2: set the display's
 # notification after command 101 / at the open.
 #EDEN_NX2_VI2_NOTIFY_OPEN=1
+# VDEC_EOS_DRAIN: after the end of a video stream, free images come back as end-of-stream frames. On
+# for Mario Kart World only, which aborts without it; =1 on for every title, =0 off.
+#EDEN_NX2_VDEC_EOS_DRAIN=0
 # VDEC_EOS_RELEASE_NOW=1: after the end of a video stream, image releases complete at once.
 #EDEN_NX2_VDEC_EOS_RELEASE_NOW=1
 

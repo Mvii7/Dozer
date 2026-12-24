@@ -19,6 +19,7 @@
 #include "common/logging.h"
 #include "common/nx2_switch.h"
 #include "common/settings.h"
+#include "core/nx2_game_defaults.h"
 #include "core/nx2_perf_settings.h"
 #include "qt_common/config/uisettings.h"
 #include "yuzu/nx2_switches_file.h"
@@ -179,6 +180,9 @@ Boot Prepare([[maybe_unused]] QWidget* parent, u64 program_id, [[maybe_unused]] 
         return Boot::Go;
     }
 
+    // A game still running stops after this: its own switches go first, so stopping it does not take
+    // back what is set below.
+    Core::Nx2GameDefaults::Clear();
     // Clear variables from the previous game's plan that are no longer wanted, then apply the new
     // plan and bump the switch generation so cached readers re-read their environment variables.
     for (const auto& prev : g_applied->plan) {
