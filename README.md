@@ -6,13 +6,12 @@
   <br>
 </h1>
 
-<h4 align="center">Nintendo Switch 2 emulator tuned for Donkey Kong Bananza with support
-for other games.</h4>
+<h4 align="center">High-performance Nintendo Switch 1 &amp; 2 emulator for Windows, Linux and macOS</h4>
 
 <p align="center">Not affiliated with Nintendo or the Eglantine project; please report problems in this
 repository's Issues, not to them.</p>
 
-## Supported games
+## Supported Nintendo Switch 2 games
 
 <table align="center">
 <thead>
@@ -74,6 +73,9 @@ repository's Issues, not to them.</p>
 FPS is based on a Ryzen 7 5700X3D, 32 GB RAM, and an RTX 5070 Ti. More games may be
 added later.
 
+**Switch 1 games** can be played as well, but Dozer's work and testing go into Switch 2 games - some may
+not run or may have problems.
+
 ## Quick start
 
 Releases (https://github.com/Mvii7/Dozer/releases) include **Windows** (10 or 11, 64-bit; the
@@ -107,7 +109,8 @@ the Tuning tab, `dozer-cli.exe` and the launchers, the main switches, the Bananz
 World options, and frame generation.
 
 - Changes: [`CHANGELOG_DOZER.md`](CHANGELOG_DOZER.md). Every switch: `dist/nx2_switches.txt`.
-- Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md).
+- Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md). Contributing:
+  [`CONTRIBUTING.md`](CONTRIBUTING.md).
 - This is an experimental preview release (0.3.2) with no warranty. The commit is in the window
   title and the log.
 

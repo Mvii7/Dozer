@@ -1,5 +1,10 @@
 # User Handbook
 
+> [!NOTE]
+> This handbook comes from Eden, which Dozer is built on, and mostly describes Eden: program names,
+> downloads and support links differ. Dozer's own guide is [`GUIDE_DOZER.md`](../../GUIDE_DOZER.md).
+> Report problems with Dozer in its [Issues](https://github.com/Mvii7/Dozer/issues), not to Eden.
+
 The "FAQ".
 
 This handbook is primarily aimed at the end-user - baking useful knowledge for enhancing their emulation experience.
