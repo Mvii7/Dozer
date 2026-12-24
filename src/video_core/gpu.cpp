@@ -18,11 +18,11 @@
 
 #include "common/alignment.h"
 #include "common/assert.h"
-#include "common/nx2_page_trail.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_slow_frame.h"
-#include "common/nx2_test_fixes.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/scope_exit.h"
+#include "common/nx2_switch.h"
 #include "common/settings.h"
 #include "common/nx2_sync_serial.h"
 #include "common/settings_enums.h"
@@ -52,7 +52,6 @@
 #include "video_core/nx2_async_readback.h"
 #include "video_core/rasterizer_download_area.h"
 #include "video_core/nx2_profile.h"
-#include "video_core/nx2_qmd_check.h"
 #include "video_core/nx2_read_budget.h"
 #include "video_core/nx2_busy_clock.h"
 #include "video_core/nx2_mode_gov.h"
@@ -86,10 +85,6 @@ struct GPU::Impl {
     {
         VideoCore::g_pending_cpu_writes_context = this;
         VideoCore::g_pending_cpu_writes = &PendingCpuWrites;
-        LOG_INFO(HW_GPU, "Test fixes on (EDEN_NX2_*): {}; MEMBAR {}; PAGE_TRAIL {}; QMD_CHECK {}",
-                 Common::Nx2TestFixes::Enabled(), Nx2MembarEnabled() ? "on" : "off",
-                 Common::Nx2PageTrail::Enabled() ? "on" : "off",
-                 Nx2QmdCheck::Enabled() ? "on" : "off");
     }
 
     ~Impl() {
@@ -166,17 +161,16 @@ struct GPU::Impl {
             return;
         }
         if (!VideoCommon::Nx2AsyncReadback::ReaderLanding() &&
-            !Common::Nx2TestFixes::CopybackGuard() && !Common::Nx2TestFixes::ImageGuard() &&
-            !Common::Nx2TestFixes::BufferRepair()) {
+            !Common::Nx2SyncFixes::CopybackGuard()) {
             std::function<void(PAddr, size_t)> callback_writes([this](PAddr address, size_t size) {
                 renderer->ReadRasterizer()->OnCachedWrite(address, size);
             });
             system.GatherGPUDirtyMemory(callback_writes);
             return;
         }
-        // Gathered writes stay visible (PendingCpuWrites) until they are applied, so a download
-        // landing meanwhile on another thread keeps their bytes. No gather lock is held while
-        // they are applied: landings look at them under the buffer cache's lock.
+        // EDEN_NX2_READER_LANDING, EDEN_NX2_COPYBACK_GUARD: gathered writes stay visible
+        // (PendingCpuWrites) until they are applied, so a download landing meanwhile on another
+        // thread keeps their bytes.
         std::vector<std::pair<DAddr, u64>> writes;
         {
             std::scoped_lock lock{applying_writes_mutex};
@@ -403,14 +397,12 @@ struct GPU::Impl {
         Common::Nx2SyncSerial::Bump();
         // Yoshi's first movie color pass can read invalid TICs for the textures bound at cbuf 3
         // offsets 0x0 and 0x8 when submissions run ahead (port of Eglantine 0e46e498a).
-        // EDEN_NX2_SYNC_MOVIE_SUBMITS=0: off.
-        static const bool sync_movie_submits = [] {
-            const char* value = std::getenv("EDEN_NX2_SYNC_MOVIE_SUBMITS");
-            return value == nullptr || value[0] != '0';
-        }();
-        const bool sync_movie =
-            is_async && sync_movie_submits && IsNx2VideoPlaying() &&
-            system.GetApplicationProcessProgramID() == Settings::YoshiMysteriousBookProgramID;
+        // EDEN_NX2_SYNC_MOVIE_SUBMITS=1 (off by default).
+        static Common::Nx2Switch::Cache<bool> sync_movie_submits;
+        const bool sync_movie = is_async && sync_movie_submits.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_SYNC_MOVIE_SUBMITS");
+            return value != nullptr && value[0] != '0';
+        }) && IsNx2VideoPlaying();
         gpu_thread.SubmitList(channel, std::move(entries), is_async && !sync_movie);
     }
 
@@ -427,26 +419,14 @@ struct GPU::Impl {
     /// commands that write them yet, and report and semaphore values stay in the query cache
     /// until it is flushed. Yoshi and the Mysterious Book read such stale values, corrupted its
     /// own heap and drew with garbage state. Reads run behind the queued work (port from
-    /// Eglantine). Only for Yoshi: every such read waits for the GPU thread, which cost Ocarina of
-    /// Time about a fifth of its frame time in Eglantine. EDEN_NX2_ORDERED_READS=0 turns it off,
-    /// any other value on for every game.
+    /// Eglantine). EDEN_NX2_ORDERED_READS=1, off for other games: every such read waits for the GPU
+    /// thread, which cost Ocarina of Time about a fifth of its frame time in Eglantine.
     bool OrderedReads() const {
-        static const int forced = [] {
-            const char* value = std::getenv("EDEN_NX2_ORDERED_READS");
-            return value == nullptr ? -1 : value[0] != '0' ? 1 : 0;
-        }();
-        if (forced >= 0) {
-            return forced == 1;
-        }
-        int ordered = ordered_reads.load(std::memory_order_relaxed);
-        if (ordered < 0) {
-            const u64 program_id = system.GetApplicationProcessProgramID();
-            ordered = program_id == Settings::YoshiMysteriousBookProgramID ? 1 : 0;
-            if (program_id != 0) {
-                ordered_reads.store(ordered, std::memory_order_relaxed);
-            }
-        }
-        return ordered == 1;
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_ORDERED_READS");
+            return value != nullptr && value[0] != '0';
+        });
     }
 
     /// Runs a read's flush on the GPU thread and waits for it. Ordered, it runs after every
@@ -483,20 +463,12 @@ struct GPU::Impl {
         }
         if (raster_area.preemtive) {
             if (OrderedReads()) {
-                // READ_ORDER_FULL: images too. A forced_flushed one is only copied back when bound
-                // as a render target, so what a dispatch, a blit or a copy wrote to it would not
-                // reach guest memory.
-                const auto caches =
-                    Common::Nx2TestFixes::ReadOrderFull()
-                        ? VideoCommon::CacheType::TextureCache |
-                              VideoCommon::CacheType::BufferCache |
-                              VideoCommon::CacheType::QueryCache
-                        : VideoCommon::CacheType::BufferCache | VideoCommon::CacheType::QueryCache;
-                RunReadFlush([this, raster_area, caches]() {
+                RunReadFlush([this, raster_area]() {
                     InvalidateGPUCache();
                     renderer->ReadRasterizer()->FlushRegion(
                         raster_area.start_address,
-                        raster_area.end_address - raster_area.start_address, caches);
+                        raster_area.end_address - raster_area.start_address,
+                        VideoCommon::CacheType::BufferCache | VideoCommon::CacheType::QueryCache);
                 });
             }
             return raster_area;
@@ -522,21 +494,14 @@ struct GPU::Impl {
         // =0: the GPU thread does, in a second request).
         namespace AsyncReadback = VideoCommon::Nx2AsyncReadback;
         std::optional<VideoCore::ReadPoint> read_point;
-        // READ_ORDER_FULL: the read still runs behind the queued work and flushes the page's
-        // queries; the download on its way brings neither.
-        const bool order_full = OrderedReads() && Common::Nx2TestFixes::ReadOrderFull();
-        if (raster_area.in_flight && !order_full) {
+        if (raster_area.in_flight) {
             read_point = raster_area.read_point;
         } else {
             const VideoCommon::CacheType which =
-                raster_area.skip_texture && !order_full ? VideoCommon::CacheType::NoTextureCache
-                                                        : VideoCommon::CacheType::All;
-            RunReadFlush([this, &raster_area, area_size, which, &read_point, order_full]() {
+                raster_area.skip_texture ? VideoCommon::CacheType::NoTextureCache
+                                         : VideoCommon::CacheType::All;
+            RunReadFlush([this, &raster_area, area_size, which, &read_point]() {
                 VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TickWorkFlushes, 1);
-                if (order_full) {
-                    // Collected guest writes first: a flushed image would land over them.
-                    InvalidateGPUCache();
-                }
                 if (AsyncReadback::Enabled()) {
                     read_point = renderer->ReadRasterizer()->FlushRegionForRead(
                         raster_area.start_address, area_size, which);
@@ -682,8 +647,6 @@ struct GPU::Impl {
 
     Core::System& system;
     std::atomic<std::chrono::steady_clock::rep> last_video_frame{};
-    /// OrderedReads for the running title: -1 until known.
-    mutable std::atomic<int> ordered_reads{-1};
 
     // Destruction of thread must be done before all (non trivial)
     // previous members has been destroyed
@@ -913,22 +876,8 @@ u64 GPU::ReadAreaEpoch() const {
     return impl->ReadAreaEpoch();
 }
 
-void GPU::NoteResumedWork() {
-    if (Common::Nx2TestFixes::ReadOrderFull()) {
-        impl->gpu_thread.NoteResumedWork();
-    }
-}
-
-bool GPU::OrderedReads() const {
-    return impl->OrderedReads();
-}
-
 VideoCore::RasterizerDownloadArea GPU::OnCPURead(PAddr addr, u64 size) {
     return impl->OnCPURead(addr, size);
-}
-
-bool GPU::Nx2MayHoldNewerData(DAddr addr, u64 size) {
-    return impl->renderer->ReadRasterizer()->MayHoldNewerData(addr, size);
 }
 
 u32 GPU::Nx2NewerDataHeld(DAddr addr, u64 size) {

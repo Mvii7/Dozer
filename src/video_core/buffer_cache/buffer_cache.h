@@ -7,7 +7,6 @@
 #pragma once
 
 #include <algorithm>
-#include <atomic>
 #include <bit>
 #include <cstring>
 #include <memory>
@@ -17,10 +16,9 @@
 #include <vector>
 #include <fmt/ranges.h>
 
-#include "common/nx2_page_trail.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/nx2_sync_serial.h"
-#include "common/nx2_test_fixes.h"
 #include "common/range_sets.inc"
 #include "shader_recompiler/shader_info.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
@@ -58,7 +56,7 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     gpu_modified_ranges.SetMode(written_filter);
     uncommitted_gpu_modified_ranges.SetMode(written_filter);
     cpu_read_ranges.SetMode(written_filter);
-    if (Common::Nx2TestFixes::CopybackGuard()) {
+    if (Common::Nx2SyncFixes::CopybackGuard()) {
         VideoCore::DownloadLanding::Enable();
     }
     inline_buffer_id = NULL_BUFFER_ID;
@@ -151,9 +149,11 @@ void BufferCache<P>::TickFrame() {
                  fmt::join(largest.begin(), largest.begin() + std::min<size_t>(6, largest.size()), ", "));
         if (Nx2WriteRunsMode() != 0) {
             LOG_INFO(HW_GPU,
-                     "nx2 write runs: {} guest writes opened {} more pages, {} uploads took {} more",
+                     "nx2 write runs: {} guest writes opened {} more pages, {} uploads took {} "
+                     "more; {} writes to pages tracked again before their bytes landed",
                      write_run_stats.writes, write_run_stats.opened, write_run_stats.uploads,
-                     write_run_stats.uploaded);
+                     write_run_stats.uploaded,
+                     Common::Nx2Reactive::g_writes_told_again.exchange(0));
             write_run_stats = {};
         }
     }
@@ -226,14 +226,6 @@ void BufferCache<P>::TickFrame() {
         }
         uploaded_buffer_ranges.clear();
     }
-    if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
-        buffer_repair.checks_this_frame = 0;
-        CompareGpuPageChecks();
-        RecordGpuPageCheck();
-        if (frame_tick % 600 == 599) {
-            ReportRepairStats();
-        }
-    }
     ++frame_tick;
     {
         Nx2Profile::Scope timer{Nx2Profile::Zone::BufferDestroy};
@@ -280,7 +272,7 @@ void BufferCache<P>::MarkCpuWritten(DAddr device_addr, u64 size, bool engine_wri
     // CPU write to those goes unseen: the buffer keeps its older bytes, and the next download
     // puts them over the CPU's. Such a page is only marked for upload.
     // Only with EDEN_NX2_SHARED_PAGE_TRACK=1.
-    const bool track_shared = Common::Nx2TestFixes::SharedPageTrack();
+    const bool track_shared = Common::Nx2SyncFixes::SharedPageTrack();
     const auto keep_page = [&](DAddr page) {
         if (!track_shared || !gpu_modified_ranges.Intersects(page, DEVICE_PAGESIZE)) {
             return false;
@@ -369,16 +361,6 @@ bool BufferCache<P>::OnCPUWrite(DAddr device_addr, u64 size) {
     }
     if (memory_tracker.IsRegionGpuModified(device_addr, size)) {
         return true;
-    }
-    if (Common::Nx2PageTrail::Enabled() && device_memory.WatchCount(device_addr) == 0 &&
-        IsRegionGpuModified(device_addr, size)) {
-        static u64 unwatched = 0;
-        if (const u64 number = ++unwatched; number <= 16 || std::has_single_bit(number)) {
-            LOG_WARNING(HW_GPU,
-                        "Guest write {:#x}+{:#x} over GPU-written bytes of an unwatched page ({} "
-                        "so far)",
-                        device_addr, size, number);
-        }
     }
     if (Nx2WriteRunsMode() != 0) {
         ++write_run_stats.writes;
@@ -853,7 +835,6 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                 cpu_written.ForEach([&](DAddr lower, DAddr upper) {
                     download.preserved.Add(lower, upper - lower);
                 });
-                const Common::Nx2PageTrail::ReadBackScope read_back{"read download"};
                 const u8* const mapped = download.staging.mapped_span.data();
                 u64 kept = 0;
                 for (const BufferCopy& copy : download.copies) {
@@ -861,7 +842,6 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                     const u8* const bytes = mapped + (copy.dst_offset - download.staging.offset);
                     const auto write = [&](DAddr start, DAddr end) {
                         Tegra::Nx2MarkUntrackedWrite(start, end - start);
-                        CheckLanding(start, bytes + (start - copy_addr), end - start);
                         device_memory.WriteBlockUnsafe(start, bytes + (start - copy_addr),
                                                        end - start);
                     };
@@ -916,7 +896,7 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
             }
             for (const auto& [start, end] : landed) {
                 gpu_modified_ranges.Subtract(start, end - start);
-                if (Common::Nx2TestFixes::CopybackGuard()) {
+                if (Common::Nx2SyncFixes::CopybackGuard()) {
                     // A fence may have recorded a copy back of the same bytes since the read. No
                     // longer GPU-modified, a guest write there would not take them out of it, and
                     // it would land over that write.
@@ -926,13 +906,6 @@ void BufferCache<P>::WriteReadDownloads(u64 seq, VideoCommon::Nx2AsyncReadback::
                     if (pending) {
                         async_downloads.DeleteAll(start, end - start);
                         rewritten_downloads.Subtract(start, end - start);
-                        static u64 dropped = 0;
-                        if (std::has_single_bit(++dropped)) {
-                            LOG_INFO(HW_GPU,
-                                     "Fence copy back of {:#x}+{:#x} dropped: a read brought its "
-                                     "bytes ({} so far)",
-                                     start, end - start, dropped);
-                        }
                     }
                 }
                 if (download.early && AsyncReadback::Verify()) [[unlikely]] {
@@ -1275,17 +1248,6 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     if (!cpu_src_address || !cpu_dest_address) {
         return false;
     }
-    // Separately mapped memory is not adjacent here: the caller copies page by page then.
-    if (Common::Nx2TestFixes::SplitCopies() &&
-        (!gpu_memory->IsContinuousRange(src_address, amount) ||
-         !gpu_memory->IsContinuousRange(dest_address, amount))) {
-        static std::atomic<u32> split_copies{};
-        if (const u32 count = ++split_copies; std::has_single_bit(count)) {
-            LOG_INFO(HW_GPU, "DMA copy {:#x} -> {:#x}+{:#x} spans separate mappings ({} so far)",
-                     src_address, dest_address, amount, count);
-        }
-        return false;
-    }
     NoteUniformWrite(*cpu_dest_address, amount);
     const bool source_dirty = IsRegionRegistered(*cpu_src_address, amount);
     const bool dest_dirty = IsRegionRegistered(*cpu_dest_address, amount);
@@ -1325,17 +1287,11 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     gpu_modified_ranges.ForEachInRange(*cpu_src_address, amount, mirror);
     // This subtraction in this order is important for overlapping copies.
     gpu_modified_ranges.Subtract(*cpu_dest_address, amount);
-    ForgetRepairPages(*cpu_dest_address, amount);
     ++written_state_epoch;
     const bool has_new_downloads = tmp_intervals.size() != 0;
     for (const auto& pair : tmp_intervals) {
         gpu_modified_ranges.Add(pair.first, pair.second);
-        NoteMarkedPages(pair.first, pair.second);
         NoteReadBackWrite(pair.first, pair.second);
-        if (Common::Nx2TestFixes::TrapRearmFull()) {
-            // The bytes are marked now: a read since QueueDownload took the trap for nothing.
-            RearmReadTraps(pair.first, pair.second, "DMACopy");
-        }
         if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
             Tegra::Nx2MarkGpuWritten(pair.first, pair.second);
         }
@@ -1368,15 +1324,6 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
         return false;
     }
     const size_t size = amount * sizeof(u32);
-    if (Common::Nx2TestFixes::SplitCopies()) {
-        // As in DMACopy; the caller only writes guest memory, so clear each part here.
-        const u64 part = gpu_memory->MaxContinuousRange(dst_address, size) / sizeof(u32);
-        if (part != 0 && part < amount) {
-            const bool first = DMAClear(dst_address, part, value);
-            const bool rest = DMAClear(dst_address + part * sizeof(u32), amount - part, value);
-            return first || rest;
-        }
-    }
     NoteUniformWrite(*cpu_dst_address, size);
     const bool dest_dirty = IsRegionRegistered(*cpu_dst_address, size);
     if (!dest_dirty) {
@@ -1386,7 +1333,6 @@ bool BufferCache<P>::DMAClear(GPUVAddr dst_address, u64 amount, u32 value) {
     FinishReadDownloads(*cpu_dst_address, size, VideoCommon::Nx2AsyncReadback::Landing::Gpu);
     ClearDownload(*cpu_dst_address, size);
     gpu_modified_ranges.Subtract(*cpu_dst_address, size);
-    ForgetRepairPages(*cpu_dst_address, size);
     ++written_state_epoch;
 
     const BufferId buffer = FindBuffer(*cpu_dst_address, static_cast<u32>(size), false);
@@ -1432,17 +1378,12 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
         FinishReadDownloads(device_addr, size, VideoCommon::Nx2AsyncReadback::Landing::Gpu);
         ClearDownload(device_addr, size);
         gpu_modified_ranges.Subtract(device_addr, size);
-        ForgetRepairPages(device_addr, size);
         ++written_state_epoch;
         break;
     }
     case ObtainBufferOperation::MarkQuery:
         // Buffers gathered from these bytes are copied again.
         buffer.content_serial = ++next_content_serial;
-        ForgetRepairPages(device_addr, size);
-        if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
-            buffer_repair.NoteReports(device_addr, size);
-        }
         break;
     default:
         break;
@@ -1952,7 +1893,7 @@ void BufferCache<P>::PopAsyncFlushes() {
 template <class P>
 Common::RangeSet<DAddr> BufferCache<P>::PendingCpuWrites(DAddr begin, DAddr end) {
     Common::RangeSet<DAddr> writes;
-    if (Common::Nx2TestFixes::CopybackGuard() && VideoCore::g_pending_cpu_writes != nullptr) {
+    if (Common::Nx2SyncFixes::CopybackGuard() && VideoCore::g_pending_cpu_writes != nullptr) {
         VideoCore::g_pending_cpu_writes(VideoCore::g_pending_cpu_writes_context,
                                         [&](DAddr addr, u64 size) {
                                             if (addr < end && addr + size > begin) {
@@ -1980,62 +1921,11 @@ void BufferCache<P>::ForEachOutside(const Common::RangeSet<DAddr>& excluded, DAd
 }
 
 template <class P>
-void BufferCache<P>::NoteMarkedPages(DAddr device_addr, u64 size) {
-    if (!Common::Nx2PageTrail::Enabled()) [[likely]] {
-        return;
-    }
-    for (DAddr start = device_addr; start < device_addr + size;) {
-        const DAddr end = (std::min)(device_addr + size,
-                                     Common::AlignDown(start, DEVICE_PAGESIZE) + DEVICE_PAGESIZE);
-        if (const u8* const host = device_memory.template GetPointer<u8>(start)) {
-            Common::Nx2PageTrail::NoteMark(host, end - start);
-        }
-        start = end;
-    }
-}
-
-template <class P>
-void BufferCache<P>::CheckLanding(DAddr device_addr, const u8* bytes, u64 size) {
-    if (!Common::Nx2PageTrail::Enabled()) [[likely]] {
-        return;
-    }
-    for (DAddr start = device_addr; start < device_addr + size;) {
-        const DAddr end = (std::min)(device_addr + size,
-                                     Common::AlignDown(start, DEVICE_PAGESIZE) + DEVICE_PAGESIZE);
-        const u8* const host = device_memory.template GetPointer<u8>(start);
-        const auto found = host != nullptr ? Common::Nx2PageTrail::FindOverwrite(
-                                                 host, bytes + (start - device_addr), end - start)
-                                           : std::nullopt;
-        if (found) {
-            static std::atomic<u64> count{};
-            if (const u64 number = ++count; number <= 64 || std::has_single_bit(number)) {
-                LOG_ERROR(HW_GPU,
-                          "Old GPU {} over newer guest data at {:#x}+{:#x} ({}): the guest wrote it "
-                          "{} us ago, the GPU {} ({} so far); page: {}",
-                          found->zeros ? "zeros" : "data",
-                          Common::AlignDown(start, DEVICE_PAGESIZE) + found->first, found->size,
-                          found->name, found->guest_us,
-                          found->mark_us ? fmt::format("{} us ago", *found->mark_us) : "unknown",
-                          number, Common::Nx2PageTrail::Describe(host));
-            }
-        }
-        start = end;
-    }
-}
-
-template <class P>
 void BufferCache<P>::LandBytes(const Common::RangeSet<DAddr>& cpu_written, DAddr start, DAddr end,
                                const u8* bytes) {
-    u64 kept = end - start;
     ForEachOutside(cpu_written, start, end, [&](DAddr lower, DAddr upper) {
-        CheckLanding(lower, bytes + (lower - start), upper - lower);
         device_memory.WriteBlockUnsafe(lower, bytes + (lower - start), upper - lower);
-        kept -= upper - lower;
     });
-    if (kept != 0) {
-        VideoCommon::Nx2AsyncReadback::Add(VideoCommon::Nx2AsyncReadback::g_stats.copy_back_kept,
-                                           kept);
-    }
 }
 
 template <class P>
@@ -2043,7 +1933,6 @@ bool BufferCache<P>::PopAsyncFlushesBatch(size_t count) {
     if (count == 0 || async_buffers.empty()) {
         return false;
     }
-    const Common::Nx2PageTrail::ReadBackScope read_back{"fence copy back"};
     // EDEN_NX2_REACTIVE_STATS: the parts' times
     const bool stats = Common::Nx2Reactive::StatsEnabled();
     const bool disarm_traps = ReadTrapsActive() && Nx2Reactive::TrapPopDisarm();
@@ -3891,9 +3780,7 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
     Nx2Profile::Add(Nx2Profile::Counter::WrittenMemoMisses, 1);
     memory_tracker.MarkRegionAsGpuModified(device_addr, size);
     gpu_modified_ranges.Add(device_addr, size);
-    ForgetRepairPages(device_addr, size);
-    NoteMarkedPages(device_addr, size);
-    if (Common::Nx2TestFixes::CopybackGuard()) {
+    if (Common::Nx2SyncFixes::CopybackGuard()) {
         async_downloads.ForEachInRange(device_addr, size, [this](DAddr start, DAddr end, s32) {
             rewritten_downloads.Add(start, end - start);
         });
@@ -4224,304 +4111,7 @@ std::pair<DAddr, u64> BufferCache<P>::UploadRun(Buffer& buffer, DAddr device_add
 }
 
 template <class P>
-void BufferCache<P>::RepairPage(Nx2BufferRepair::Entry& entry) {
-    const DAddr page = entry.page;
-    if (memory_tracker.IsRegionCpuModified(page, DEVICE_PAGESIZE)) {
-        return; // Its next use uploads it.
-    }
-    const u8* const guest = device_memory.template GetPointer<u8>(page);
-    if (guest == nullptr) {
-        return;
-    }
-    auto& stats = buffer_repair.stats;
-    ++stats.checked;
-    const auto& kept = *entry.bytes;
-    if (std::memcmp(guest, kept.data(), DEVICE_PAGESIZE) == 0) {
-        return;
-    }
-    memory_tracker.MarkRegionAsWrittenTracked(page, DEVICE_PAGESIZE);
-    NoteUniformWrite(page, DEVICE_PAGESIZE);
-    NoteGuestChange(page, DEVICE_PAGESIZE);
-    bool queued = false;
-    if (VideoCore::g_pending_cpu_writes != nullptr) {
-        VideoCore::g_pending_cpu_writes(
-            VideoCore::g_pending_cpu_writes_context, [&](DAddr addr, u64 size) {
-                queued |= addr < page + DEVICE_PAGESIZE && addr + size > page;
-            });
-    }
-    if (queued) {
-        ++stats.late;
-        return;
-    }
-    ++stats.missed;
-    if (!buffer_repair.TakeLine(frame_tick)) {
-        return;
-    }
-    size_t first = 0;
-    size_t last = 0;
-    size_t changed = 0;
-    for (size_t offset = 0; offset < DEVICE_PAGESIZE; offset += sizeof(u32)) {
-        if (std::memcmp(guest + offset, kept.data() + offset, sizeof(u32)) != 0) {
-            first = changed++ == 0 ? offset : first;
-            last = offset;
-        }
-    }
-    u32 old_word;
-    u32 new_word;
-    std::memcpy(&old_word, kept.data() + first, sizeof(u32));
-    std::memcpy(&new_word, guest + first, sizeof(u32));
-    LOG_WARNING(HW_GPU,
-                "Buffer repair: page {:#x} changed without a notice ({} so far): {} words in "
-                "+{:#x}..{:#x}, the first {:#x} -> {:#x}; watched {} times; page: {}",
-                page, stats.missed, changed, first, last + sizeof(u32), old_word, new_word,
-                device_memory.WatchCount(page), Common::Nx2PageTrail::Describe(guest));
-}
-
-template <class P>
-void BufferCache<P>::RepairRange(DAddr device_addr, u64 size) {
-    if (size == 0) {
-        return;
-    }
-    const DAddr begin = Common::AlignDown(device_addr, DEVICE_PAGESIZE);
-    const DAddr end = Common::AlignUp(device_addr + size, DEVICE_PAGESIZE);
-    if (!buffer_repair.WantsCheck(begin, end, frame_tick)) {
-        return;
-    }
-    for (DAddr page = begin; page < end; page += DEVICE_PAGESIZE) {
-        if (buffer_repair.checks_this_frame >= Nx2BufferRepair::MaxChecksPerFrame) {
-            return;
-        }
-        auto* const entry = buffer_repair.Find(page);
-        if (entry != nullptr && entry->checked_frame != frame_tick) {
-            entry->checked_frame = frame_tick;
-            ++buffer_repair.checks_this_frame;
-            RepairPage(*entry);
-        }
-    }
-}
-
-template <class P>
-void BufferCache<P>::RecordGpuPageCheck() {
-    if constexpr (!IS_OPENGL && USE_MEMORY_MAPS) {
-        if (gpu_page_checks.size() >= 8) {
-            return;
-        }
-        Common::RangeSet<DAddr> queued;
-        if (VideoCore::g_pending_cpu_writes != nullptr) {
-            VideoCore::g_pending_cpu_writes(
-                VideoCore::g_pending_cpu_writes_context,
-                [&queued](DAddr addr, u64 size) { queued.Add(addr, size); });
-        }
-        GpuPageCheck check{};
-        std::vector<std::pair<BufferId, BufferCopy>> copies;
-        size_t num_pages = 0;
-        const auto add_page = [&](DAddr page) {
-            const BufferId buffer_id = page_table[page >> CACHING_PAGEBITS];
-            if (!buffer_id || !slot_buffers[buffer_id].IsInBounds(page, DEVICE_PAGESIZE) ||
-                memory_tracker.IsRegionCpuModified(page, DEVICE_PAGESIZE) ||
-                buffer_repair.HoldsReports(page) || queued.Intersects(page, DEVICE_PAGESIZE)) {
-                return;
-            }
-            const u8* const guest = device_memory.template GetPointer<u8>(page);
-            if (guest == nullptr) {
-                return;
-            }
-            const DAddr buffer_addr = slot_buffers[buffer_id].CpuAddr();
-            const auto* const entry = buffer_repair.Find(page);
-            const KeptBytes kept =
-                entry == nullptr ? KeptBytes::None
-                : std::memcmp(entry->bytes->data(), guest, DEVICE_PAGESIZE) == 0
-                    ? KeptBytes::Same
-                    : KeptBytes::Different;
-            // Not what the GPU wrote and guest memory does not have yet.
-            const auto add_piece = [&](DAddr start, DAddr end) {
-                if (start >= end) {
-                    return;
-                }
-                const u64 offset = check.guest.size();
-                const u64 size = end - start;
-                check.pieces.push_back({start, size, offset, kept});
-                check.guest.insert(check.guest.end(), guest + (start - page),
-                                   guest + (end - page));
-                const u64 src_offset = start - buffer_addr;
-                if (!copies.empty() && copies.back().first == buffer_id &&
-                    copies.back().second.src_offset + copies.back().second.size == src_offset) {
-                    copies.back().second.size += size;
-                    return;
-                }
-                copies.emplace_back(buffer_id, BufferCopy{
-                                                   .src_offset = src_offset,
-                                                   .dst_offset = offset,
-                                                   .size = size,
-                                               });
-            };
-            DAddr next = page;
-            gpu_modified_ranges.ForEachInRange(page, DEVICE_PAGESIZE, [&](DAddr start, DAddr end) {
-                add_piece(next, start);
-                next = end;
-            });
-            add_piece(next, page + DEVICE_PAGESIZE);
-            ++num_pages;
-        };
-        for (const DAddr page : std::exchange(buffer_repair.second_looks, {})) {
-            add_page(page);
-        }
-        auto& round = buffer_repair.round;
-        if (round.empty()) {
-            ++buffer_repair.stats.gpu_rounds;
-            for (const auto [buffer_id, buffer] : slot_buffers) {
-                if (buffer_id != NULL_BUFFER_ID && buffer_id != inline_buffer_id) {
-                    round.emplace_back(buffer->CpuAddr(), buffer->CpuAddr() + buffer->SizeBytes());
-                }
-            }
-        }
-        // Pages passed over cost little, but not nothing.
-        for (size_t visits = 0; num_pages < Nx2BufferRepair::GpuPagesPerFrame && !round.empty() &&
-                                visits < 8 * Nx2BufferRepair::GpuPagesPerFrame;
-             ++visits) {
-            auto& [next, end] = round.back();
-            if (next >= end) {
-                round.pop_back();
-                continue;
-            }
-            add_page(next);
-            next += DEVICE_PAGESIZE;
-        }
-        if (copies.empty()) {
-            return;
-        }
-        buffer_repair.stats.gpu_checked += num_pages;
-        check.staging = runtime.DownloadStagingBuffer(check.guest.size(), true);
-        std::vector<BufferCopy> batch;
-        for (size_t i = 0; i < copies.size();) {
-            const BufferId buffer_id = copies[i].first;
-            Buffer& buffer = slot_buffers[buffer_id];
-            batch.clear();
-            for (; i < copies.size() && copies[i].first == buffer_id; ++i) {
-                BufferCopy copy = copies[i].second;
-                // A later upload must not be recorded in front of this copy.
-                buffer.MarkUsage(copy.src_offset, copy.size);
-                copy.dst_offset += check.staging.offset;
-                batch.push_back(copy);
-            }
-            runtime.CopyBuffer(check.staging.buffer, buffer, batch, true);
-        }
-        check.tick = runtime.CurrentTick();
-        gpu_page_checks.push_back(std::move(check));
-    }
-}
-
-template <class P>
-void BufferCache<P>::CompareGpuPageChecks() {
-    if constexpr (!IS_OPENGL && USE_MEMORY_MAPS) {
-        while (!gpu_page_checks.empty() && runtime.IsFree(gpu_page_checks.front().tick)) {
-            GpuPageCheck& check = gpu_page_checks.front();
-            const u8* const gpu = check.staging.mapped_span.data();
-            for (const auto& piece : check.pieces) {
-                const u8* const guest = check.guest.data() + piece.offset;
-                if (std::memcmp(guest, gpu + piece.offset, piece.size) != 0) {
-                    ReportGpuPage(piece.addr, piece.size, guest, gpu + piece.offset, piece.kept);
-                }
-            }
-            async_buffers_death_ring.emplace_back(check.staging);
-            gpu_page_checks.pop_front();
-        }
-    }
-}
-
-template <class P>
-void BufferCache<P>::ReportGpuPage(DAddr addr, u64 size, const u8* guest, const u8* gpu,
-                                   KeptBytes kept) {
-    const DAddr page = Common::AlignDown(addr, DEVICE_PAGESIZE);
-    auto& stats = buffer_repair.stats;
-    if (!buffer_repair.ConfirmDifference(page, frame_tick)) {
-        ++stats.gpu_first;
-        return;
-    }
-    const char* cause;
-    if (kept == KeptBytes::None) {
-        // Which side is right is not known: only logged, once a page.
-        if (!buffer_repair.FirstReport(page)) {
-            return;
-        }
-        ++stats.gpu_other;
-        cause = "GPU data was there before, or it was never uploaded whole; left as it is";
-    } else {
-        if (kept == KeptBytes::Same) {
-            ++stats.gpu_lost;
-            cause = "its upload had the right bytes and was lost or overwritten; uploaded again";
-        } else {
-            ++stats.gpu_missed;
-            cause = "the game changed it without a notice; uploaded again";
-        }
-        if (!memory_tracker.IsRegionCpuModified(page, DEVICE_PAGESIZE)) {
-            memory_tracker.MarkRegionAsWrittenTracked(page, DEVICE_PAGESIZE);
-            NoteUniformWrite(page, DEVICE_PAGESIZE);
-            NoteGuestChange(page, DEVICE_PAGESIZE);
-        }
-    }
-    if (!buffer_repair.TakeLine(frame_tick)) {
-        return;
-    }
-    u64 first = size;
-    u64 last = 0;
-    u64 changed = 0;
-    for (u64 i = 0; i < size; ++i) {
-        if (guest[i] != gpu[i]) {
-            first = (std::min)(first, i);
-            last = i;
-            ++changed;
-        }
-    }
-    const auto word_at = [&](const u8* bytes) {
-        u32 word = 0;
-        std::memcpy(&word, bytes + first, (std::min)(sizeof(word), static_cast<size_t>(size - first)));
-        return word;
-    };
-    const u8* const host = device_memory.template GetPointer<u8>(page);
-    LOG_WARNING(HW_GPU,
-                "GPU buffer check: page {:#x} is wrong on the GPU: {} bytes in +{:#x}..{:#x}, the "
-                "first {:#x} instead of {:#x}: {}; page: {}",
-                page, changed, addr - page + first, addr - page + last + 1, word_at(gpu),
-                word_at(guest), cause,
-                host != nullptr ? Common::Nx2PageTrail::Describe(host) : "unmapped");
-}
-
-template <class P>
-void BufferCache<P>::ReportRepairStats() {
-    const auto& stats = buffer_repair.stats;
-    LOG_INFO(HW_GPU,
-             "Buffer repair: {} pages kept, {} checks at use: {} changed without a notice, {} with "
-             "it still queued. GPU buffer check: {} pages read back, {} rounds: {} lost or "
-             "overwritten uploads, {} missed writes, {} others wrong ({} differed at first look)",
-             buffer_repair.KeptPages(), stats.checked, stats.missed, stats.late, stats.gpu_checked,
-             stats.gpu_rounds, stats.gpu_lost, stats.gpu_missed, stats.gpu_other, stats.gpu_first);
-}
-
-template <class P>
-void BufferCache<P>::ReadKeepingPages(DAddr device_addr, u8* dest, u64 size) {
-    const DAddr limit = device_addr + size;
-    for (DAddr start = device_addr; start < limit;) {
-        const DAddr end =
-            (std::min)(limit, Common::AlignDown(start, DEVICE_PAGESIZE) + DEVICE_PAGESIZE);
-        auto* const kept = end - start == DEVICE_PAGESIZE ? buffer_repair.Take(start) : nullptr;
-        if (kept != nullptr) {
-            device_memory.ReadBlockUnsafe(start, kept->data(), DEVICE_PAGESIZE);
-            std::memcpy(dest, kept->data(), DEVICE_PAGESIZE);
-        } else {
-            buffer_repair.Forget(start, end - start);
-            device_memory.ReadBlockUnsafe(start, dest, end - start);
-        }
-        dest += end - start;
-        start = end;
-    }
-}
-
-template <class P>
 bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size) {
-    if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
-        RepairRange(device_addr, size);
-    }
 #ifdef __ANDROID__
     const bool use_optimized_vertex_buffers = Settings::values.use_optimized_vertex_buffers.GetValue();
 #else
@@ -4612,8 +4202,6 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
         u64 total_size_bytes = 0;
         u64 largest_copy = 0;
         const DAddr buffer_start = buffer.cpu_addr_cached;
-        const bool rearm_traps = Common::Nx2TestFixes::TrapRearmFull();
-        boost::container::small_vector<std::pair<DAddr, u64>, 4> gpu_kept;
         const auto add_upload = [&](DAddr start, DAddr end) {
             if (start == end) return;
             const u64 range_size = end - start;
@@ -4635,16 +4223,9 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
             gpu_modified_ranges.ForEachInRange(device_addr_out, range_size, [&](DAddr gpu_start, DAddr gpu_end) {
                 add_upload(upload_start, gpu_start);
                 upload_start = gpu_end;
-                if (rearm_traps) {
-                    gpu_kept.emplace_back(gpu_start, gpu_end - gpu_start);
-                }
             });
             add_upload(upload_start, device_addr_out + range_size);
         });
-        // These pages are tracked again: a read meanwhile may have used up their traps.
-        for (const auto& [kept_addr, kept_size] : gpu_kept) {
-            RearmReadTraps(kept_addr, kept_size, "SynchronizeBuffer");
-        }
         if (memo_set != nullptr && memory_tracker.CpuSetEpoch() == sync_epoch) {
             // ForEachUploadRange cleared the CPU and untracked bits of every page the range
             // touches (whole-page masks) and nothing could set one since.
@@ -4754,11 +4335,7 @@ void BufferCache<P>::MappedUploadMemory([[maybe_unused]] Buffer& buffer,
         for (BufferCopy& copy : copies) {
             u8* const src_pointer = staging_pointer.data() + copy.src_offset;
             const DAddr device_addr = buffer.CpuAddr() + copy.dst_offset;
-            if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
-                ReadKeepingPages(device_addr, src_pointer, copy.size);
-            } else {
-                device_memory.ReadBlockUnsafe(device_addr, src_pointer, copy.size);
-            }
+            device_memory.ReadBlockUnsafe(device_addr, src_pointer, copy.size);
             // Large uploads are mostly geometry the host GPU now has its own copy of.
             if (copy.size >= (u64{256} << 10)) {
                 uploaded_buffer_ranges.emplace_back(device_addr, copy.size);
@@ -4809,7 +4386,6 @@ void BufferCache<P>::InlineMemoryImplementation(DAddr dest_address, size_t copy_
                                                 std::span<const u8> inlined_buffer) {
     ClearDownload(dest_address, copy_size);
     gpu_modified_ranges.Subtract(dest_address, copy_size);
-    ForgetRepairPages(dest_address, copy_size);
     ++written_state_epoch;
 
     BufferId buffer_id = FindBuffer(dest_address, static_cast<u32>(copy_size), false);
@@ -4864,7 +4440,6 @@ bool BufferCache<P>::InlineMemoryBatched(DAddr dest_address, size_t copy_size,
     Nx2UniformCensus::Add(Nx2UniformCensus::InlineGpuWritten, 1);
     ClearDownload(dest_address, copy_size);
     gpu_modified_ranges.Subtract(dest_address, copy_size);
-    ForgetRepairPages(dest_address, copy_size);
     ++written_state_epoch;
 
     // FindBuffer's own test for a buffer holding the range (it makes one otherwise).
@@ -4995,7 +4570,6 @@ void BufferCache<P>::DownloadBuffersMemory(std::span<const BufferId> buffer_ids)
         lowest = (std::min)(lowest, device_addr);
         highest = (std::max)(highest, device_addr + download.copy.size);
     }
-    const Common::Nx2PageTrail::ReadBackScope read_back{"synchronous download"};
     // The guest CPU ran on while the host GPU finished: its writes since then stay.
     VideoCore::DownloadLanding landing{lowest, highest};
     const Common::RangeSet<DAddr> cpu_written = PendingCpuWrites(lowest, highest);
@@ -5061,7 +4635,6 @@ void BufferCache<P>::DownloadBufferMemory(Buffer& buffer, DAddr device_addr, u64
             lowest = (std::min)(lowest, copy_device_addr);
             highest = (std::max)(highest, copy_device_addr + copy.size);
         }
-        const Common::Nx2PageTrail::ReadBackScope read_back{"synchronous download"};
         // As in DownloadBuffersMemory.
         VideoCore::DownloadLanding landing{lowest, highest};
         const Common::RangeSet<DAddr> cpu_written = PendingCpuWrites(lowest, highest);
@@ -5143,7 +4716,6 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
     if (!do_not_mark) {
         Buffer& buffer = slot_buffers[buffer_id];
         memory_tracker.MarkRegionAsCpuModified(buffer.CpuAddr(), buffer.SizeBytes());
-        ForgetRepairPages(buffer.CpuAddr(), buffer.SizeBytes());
     }
 
     Unregister(buffer_id);

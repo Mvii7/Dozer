@@ -146,7 +146,6 @@ bool Scheduler::ResumePending(GPU& gpu) {
             if (!dma_pusher.HasPendingWork() || !dma_pusher.CanResume()) {
                 continue;
             }
-            gpu.NoteResumedWork();
             BindChannel(gpu, state->bind_id);
             dma_pusher.DispatchCalls();
             progress = true;

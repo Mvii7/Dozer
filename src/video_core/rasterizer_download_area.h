@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include <array>
 #include <atomic>
 #include <functional>
 #include <thread>
@@ -64,21 +63,19 @@ struct DownloadLandingState {
     std::atomic<DAddr> begin{};
     std::atomic<DAddr> end{};
     std::atomic<u64> waits{};
+    std::atomic<bool> enabled{};
 };
 
-/// A cache writing downloaded GPU bytes to guest memory [begin, end) off the GPU thread
+/// The buffer cache writing downloaded GPU bytes to guest memory [begin, end) off the GPU thread
 /// (after Lichii). A guest core collects a write (Core::GPUDirtyMemoryManager::Collect) and
-/// stores its bytes right after, without the cache's lock: one collected after a landing
+/// stores its bytes right after, without the buffer cache's lock: one collected after a landing
 /// looked at the collected writes would have its bytes written over by the GPU's older ones. A
 /// write collected inside a landing's range stores its bytes once the landing has ended (Await).
 /// Each side fences between its store and its load: either the landing finds the write, or the
-/// write finds the landing. Each cache lands under its own lock, one at a time.
+/// write finds the landing. Landings happen under the buffer cache's lock, one at a time.
 class DownloadLanding {
 public:
-    enum class Cache : u8 { Buffer, Texture };
-
-    explicit DownloadLanding(DAddr begin, DAddr end, Cache cache = Cache::Buffer) noexcept
-        : state{states[static_cast<size_t>(cache)]} {
+    explicit DownloadLanding(DAddr begin, DAddr end) noexcept {
         state.begin.store(begin, std::memory_order_relaxed);
         state.end.store(end, std::memory_order_relaxed);
         state.sequence.fetch_add(1, std::memory_order_seq_cst);
@@ -92,51 +89,42 @@ public:
 
     /// Turned on with the first landing off the GPU thread (until then nothing can race).
     static void Enable() noexcept {
-        enabled.store(true, std::memory_order_release);
+        state.enabled.store(true, std::memory_order_release);
     }
 
     /// A guest CPU write of [addr, addr + size) was collected: returns once its bytes may be
     /// stored.
     static void Await(DAddr addr, u64 size) noexcept {
-        if (!enabled.load(std::memory_order_relaxed)) {
+        if (!state.enabled.load(std::memory_order_relaxed)) {
             return;
         }
         std::atomic_thread_fence(std::memory_order_seq_cst);
-        for (DownloadLandingState& landing : states) {
-            const u64 sequence = landing.sequence.load(std::memory_order_acquire);
-            if ((sequence & 1) != 0) {
-                Wait(landing, sequence, addr, size);
-            }
+        const u64 sequence = state.sequence.load(std::memory_order_acquire);
+        if ((sequence & 1) != 0) {
+            Wait(sequence, addr, size);
         }
     }
 
     [[nodiscard]] static u64 Waits() noexcept {
-        u64 waits = 0;
-        for (const DownloadLandingState& landing : states) {
-            waits += landing.waits.load(std::memory_order_relaxed);
-        }
-        return waits;
+        return state.waits.load(std::memory_order_relaxed);
     }
 
 private:
-    static void Wait(DownloadLandingState& landing, u64 sequence, DAddr addr, u64 size) noexcept {
-        const DAddr begin = landing.begin.load(std::memory_order_relaxed);
-        const DAddr end = landing.end.load(std::memory_order_relaxed);
+    static void Wait(u64 sequence, DAddr addr, u64 size) noexcept {
+        const DAddr begin = state.begin.load(std::memory_order_relaxed);
+        const DAddr end = state.end.load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_acquire);
-        if (landing.sequence.load(std::memory_order_acquire) != sequence || addr >= end ||
+        if (state.sequence.load(std::memory_order_acquire) != sequence || addr >= end ||
             addr + size <= begin) {
             return;
         }
-        landing.waits.fetch_add(1, std::memory_order_relaxed);
-        while (landing.sequence.load(std::memory_order_acquire) == sequence) {
+        state.waits.fetch_add(1, std::memory_order_relaxed);
+        while (state.sequence.load(std::memory_order_acquire) == sequence) {
             std::this_thread::yield();
         }
     }
 
-    static inline std::array<DownloadLandingState, 2> states;
-    static inline std::atomic<bool> enabled{};
-
-    DownloadLandingState& state;
+    static inline DownloadLandingState state;
 };
 
 } // namespace VideoCore

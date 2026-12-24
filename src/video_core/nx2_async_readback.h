@@ -185,7 +185,6 @@ struct Stats {
     std::atomic<u64> writer_lands{};  ///< Landed first by a write over them from the GPU's side
     std::atomic<u64> writer_drops{};  ///< Not submitted yet: such a write took its bytes out
     std::atomic<u64> cpu_kept{};      ///< Bytes a pending guest CPU write kept from a landing
-    std::atomic<u64> copy_back_kept{}; ///< The same for fence copy backs and synchronous flushes
     std::atomic<u64> learned{};       ///< Pages learned as read back
     std::atomic<u64> early_served{};  ///< Reads of a learned page's new writes that needed no fetch
     std::atomic<u64> early_submits{}; ///< EDEN_NX2_EARLY_SUBMIT submissions
@@ -244,7 +243,6 @@ inline void Report() noexcept {
     const u64 writer_lands = take(g_stats.writer_lands);
     const u64 writer_drops = take(g_stats.writer_drops);
     const u64 cpu_kept = take(g_stats.cpu_kept);
-    const u64 copy_back_kept = take(g_stats.copy_back_kept);
     const u64 checks = take(g_stats.checks);
     const u64 early_served = take(g_stats.early_served);
     const u64 early_submits = take(g_stats.early_submits);
@@ -253,14 +251,13 @@ inline void Report() noexcept {
              "early "
              "({} KiB, {} capped) | readers waited for the host GPU {} times, {} us (avg {} us, "
              "max {} us) | landed by the GPU thread {}, readers {}, GPU-side writes {} ({} "
-             "dropped) | {} bytes kept for pending CPU writes ({} more from copy backs) | "
-             "{} synchronous fallbacks | "
+             "dropped) | {} bytes kept for pending CPU writes | {} synchronous fallbacks | "
              "{} pages learned, {} reads of their new writes needed no fetch, {} early submits | "
              "checks {} this window, {} mismatching reads so far",
              reads, recorded, bytes >> 10, early, early_bytes >> 10, early_capped, waits, wait_us,
              waits != 0 ? wait_us / waits : 0, max_wait_us, gpu_lands, reader_lands, writer_lands,
-             writer_drops, cpu_kept, copy_back_kept, fallbacks,
-             g_stats.learned.load(std::memory_order_relaxed), early_served, early_submits, checks, g_stats.mismatches.load(std::memory_order_relaxed));
+             writer_drops, cpu_kept, fallbacks, g_stats.learned.load(std::memory_order_relaxed),
+             early_served, early_submits, checks, g_stats.mismatches.load(std::memory_order_relaxed));
 }
 
 } // namespace VideoCommon::Nx2AsyncReadback

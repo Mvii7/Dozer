@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <atomic>
+#include <bit>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -17,10 +18,9 @@
 #include "common/address_space.h"
 #include "common/address_space.inc"
 #include "common/alignment.h"
-#include "common/nx2_page_trail.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/nx2_sync_serial.h"
-#include "common/nx2_test_fixes.h"
 #include "common/assert.h"
 #include "common/div_ceil.h"
 #include "common/memory_detect.h"
@@ -557,7 +557,6 @@ void DeviceMemoryManager<Traits>::WriteBlock(DAddr address, const void* src_poin
         },
         [&](size_t copy_amount, u8* const dst_ptr) {
             std::memcpy(dst_ptr, src_pointer, copy_amount);
-            Common::Nx2PageTrail::NoteDevice(dst_ptr, copy_amount);
         },
         [&](const std::size_t copy_amount) {
             src_pointer = static_cast<const u8*>(src_pointer) + copy_amount;
@@ -619,7 +618,6 @@ void DeviceMemoryManager<Traits>::WriteBlockUnsafe(DAddr address, const void* sr
             auto* const mem_ptr = GetPointerFromRaw<u8>(
                 (PAddr(phys_addr - 1) << Memory::YUZU_PAGEBITS) + page_offset);
             std::memcpy(mem_ptr, src_pointer, size);
-            Common::Nx2PageTrail::NoteDevice(mem_ptr, size);
             return;
         }
     }
@@ -636,7 +634,6 @@ void DeviceMemoryManager<Traits>::WriteBlockUnsafe(DAddr address, const void* sr
         },
         [&](size_t copy_amount, u8* const dst_ptr) {
             std::memcpy(dst_ptr, src_pointer, copy_amount);
-            Common::Nx2PageTrail::NoteDevice(dst_ptr, copy_amount);
         },
         [&](const std::size_t copy_amount) {
             src_pointer = static_cast<const u8*>(src_pointer) + copy_amount;
@@ -696,7 +693,7 @@ void DeviceMemoryManager<Traits>::UpdatePagesCachedCountNoLock(DAddr addr, size_
     u64 cache_bytes = 0;
     const auto MarkRegionCaching = &DeviceMemoryManager<Traits>::DeviceMethods::MarkRegionCaching;
 
-    const bool multi_watch = Common::Nx2TestFixes::MultiWatch();
+    const bool multi_watch = Common::Nx2SyncFixes::MultiWatch();
     std::unique_lock multi_watch_lock{multi_watch_guard, std::defer_lock};
     if (multi_watch) {
         multi_watch_lock.lock();

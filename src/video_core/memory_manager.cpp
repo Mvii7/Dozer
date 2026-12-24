@@ -12,14 +12,12 @@
 #include "common/alignment.h"
 #include "common/assert.h"
 #include "common/logging.h"
-#include "common/nx2_page_trail.h"
 #include "common/nx2_switch.h"
 #include "common/nx2_sync_serial.h"
 #include "common/nx2_zero_check.h"
 #include "core/core.h"
 #include "core/hle/kernel/k_page_table.h"
 #include "core/hle/kernel/k_process.h"
-#include "core/memory.h"
 #include "memory_manager.h"
 #include "video_core/guest_memory.h"
 #include "video_core/nx2.h"
@@ -805,8 +803,6 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
         }
         if (u8* physical = memory.GetPointer<u8>(dev_addr_base)) [[likely]] {
             std::memcpy(physical, src_buffer, copy_amount);
-            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::EngineWrite, physical,
-                                       copy_amount);
         }
         src_buffer = static_cast<const u8*>(src_buffer) + copy_amount;
     };
@@ -820,8 +816,6 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
         } else {
             u8* physical = memory.GetPointer<u8>(dev_addr_base);
             std::memcpy(physical, src_buffer, copy_amount);
-            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::EngineWrite, physical,
-                                       copy_amount);
         }
         src_buffer = static_cast<const u8*>(src_buffer) + copy_amount;
     };
@@ -850,7 +844,6 @@ bool MemoryManager::WriteSmall(GPUVAddr gpu_dest_addr, const void* src_buffer, s
     }
     FinishReadsBefore(gpu_dest_addr, size);
     std::memcpy(pointer, src_buffer, size);
-    Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::EngineWrite, pointer, size);
     return true;
 }
 
@@ -1515,30 +1508,6 @@ u8* MemoryManager::GetSpan(const GPUVAddr src_addr, const std::size_t size) {
         return memory.GetSpan(*dev_addr, size);
     }
     return nullptr;
-}
-
-std::string MemoryManager::DescribePages(GPUVAddr gpu_addr, std::size_t size) const {
-    auto* const process = system.ApplicationProcess();
-    std::string text;
-    for (GPUVAddr page = gpu_addr & ~GPUVAddr{0xfff}; page < gpu_addr + size; page += 0x1000) {
-        const std::optional<DAddr> device = GpuToCpuAddress(page);
-        const u8* const host = device ? memory.GetPointer<u8>(*device) : nullptr;
-        text += fmt::format("\n  {:#x}: device {:#x}, ", page, device.value_or(0));
-        if (host == nullptr) {
-            text += "no memory";
-            continue;
-        }
-        // The page the game itself reaches at the same address (most Switch 2 GPU mappings).
-        const u8* const guest =
-            process != nullptr ? process->GetMemory().GetPointerSilent(page) : nullptr;
-        text += fmt::format("{} of 4096 bytes non-zero, the CPU has {} at this address; {}",
-                            0x1000 - std::count(host, host + 0x1000, u8{0}),
-                            guest == nullptr ? "nothing"
-                            : guest == host  ? "the same page"
-                                             : "ANOTHER page",
-                            Common::Nx2PageTrail::Describe(host));
-    }
-    return text;
 }
 
 bool MemoryManager::GetHostSegments(GPUVAddr gpu_addr, std::size_t size,

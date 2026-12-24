@@ -7,7 +7,6 @@
 #pragma once
 
 #include <algorithm>
-#include <atomic>
 #include <numeric>
 #include <chrono>
 #include <cstdlib>
@@ -21,13 +20,8 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/alignment.h"
-#include "common/cityhash.h"
-#include "common/div_ceil.h"
-#include "common/nx2_page_trail.h"
 #include "common/nx2_zero_check.h"
 #include "common/nx2_reactive.h"
-#include "common/nx2_test_fixes.h"
-#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
 #include "core/nx2_vp9_playing.h"
@@ -38,7 +32,6 @@
 #include "video_core/guest_memory.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/memory_manager.h"
-#include "video_core/rasterizer_download_area.h"
 #include "video_core/texture_cache/eviction_age.h"
 #include "video_core/texture_cache/image_view_base.h"
 #include "video_core/texture_cache/samples_helper.h"
@@ -359,9 +352,7 @@ void TextureCache<P>::RunGarbageCollector() {
             const auto copies = FullDownloadCopies(image.info);
             image.DownloadMemory(map, copies);
             runtime.Finish();
-            if (!LandDownload(image, copies, map.mapped_span)) {
-                return false; // kept until the guest's write is applied
-            }
+            SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, map.mapped_span, swizzle_data_buffer);
             ++gc_download_deletes;
         }
         if (True(image.flags & ImageFlagBits::Tracked)) {
@@ -619,9 +610,6 @@ void TextureCache<P>::TickFrame() {
     runtime.TickFrame();
     if (read_latch_age != 0 && frame_tick % Nx2Reactive::AgeStep(read_latch_age) == 0) [[unlikely]] {
         AgeReadLatches();
-    }
-    if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
-        CheckGuestImages();
     }
     ++frame_tick;
 
@@ -1415,67 +1403,8 @@ void TextureCache<P>::DownloadMemory(DAddr cpu_addr, size_t size) {
         const auto copies = FullDownloadCopies(image.info);
         image.DownloadMemory(map, copies);
         runtime.Finish();
-        if (!LandDownload(image, copies, map.mapped_span)) {
-            // Guest memory still lacks the GPU's data: as if CpuModified had been set already.
-            image.flags |= ImageFlagBits::GpuModified;
-            if (Nx2Stages::GpuPages().Live() && !image.nx2_pages_set) [[unlikely]] {
-                Nx2MarkImagePages(image,
-                                  [&](auto&& func) { ForEachSparseSegment(image, func); });
-            }
-        }
-    }
-}
-
-template <class P>
-bool TextureCache<P>::LandDownload(ImageBase& image, std::span<const BufferImageCopy> copies,
-                                   std::span<const u8> memory) {
-    if (!Common::Nx2TestFixes::ImageGuard()) {
-        SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, memory, swizzle_data_buffer);
-        return true;
-    }
-    boost::container::small_vector<std::pair<DAddr, DAddr>, 4> ranges;
-    if (True(image.flags & ImageFlagBits::Sparse)) {
-        ForEachSparseSegment(image, [&]([[maybe_unused]] GPUVAddr gpu_addr, DAddr cpu_addr,
-                                        size_t size) {
-            ranges.emplace_back(cpu_addr, cpu_addr + size);
-        });
-    } else if (image.cpu_addr < ~(1ULL << 40)) {
-        ranges.emplace_back(image.cpu_addr, image.cpu_addr + image.guest_size_bytes);
-    }
-    DAddr lowest = ranges.empty() ? 0 : ~DAddr{0};
-    DAddr highest = 0;
-    for (const auto& [begin, end] : ranges) {
-        lowest = (std::min)(lowest, begin);
-        highest = (std::max)(highest, end);
-    }
-    VideoCore::DownloadLanding::Enable();
-    // Published before the collected writes are looked at (DownloadLanding).
-    VideoCore::DownloadLanding landing{lowest, highest,
-                                       VideoCore::DownloadLanding::Cache::Texture};
-    bool cpu_written = false;
-    if (VideoCore::g_pending_cpu_writes != nullptr) {
-        VideoCore::g_pending_cpu_writes(
-            VideoCore::g_pending_cpu_writes_context, [&](DAddr addr, u64 size) {
-                cpu_written = cpu_written || std::ranges::any_of(ranges, [&](const auto& range) {
-                                  return addr < range.second && range.first < addr + size;
-                              });
-            });
-    }
-    if (cpu_written) {
-        // Applying the write marks the image CpuModified: the guest's bytes win.
-        NoteGuardedDownload(image, "a pending guest write");
-        return false;
-    }
-    SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, memory, swizzle_data_buffer);
-    return true;
-}
-
-template <class P>
-void TextureCache<P>::NoteGuardedDownload(const ImageBase& image, const char* why) {
-    static std::atomic<u32> guarded{};
-    if (const u32 count = ++guarded; std::has_single_bit(count)) {
-        LOG_INFO(HW_GPU, "Image copy back of {:#x} dropped for {} ({} so far)", image.gpu_addr, why,
-                 count);
+        SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, map.mapped_span,
+                     swizzle_data_buffer);
     }
 }
 
@@ -1822,10 +1751,8 @@ void TextureCache<P>::CommitAsyncFlushes() {
         bool any_none_dma = false;
         for (PendingDownload& download_info : download_ids) {
             if (download_info.is_swizzle) {
-                const Image& image = download_info.GetImage(slot_images);
-                download_info.cpu_write_generation = image.cpu_write_generation;
-                download_info.whole_upload_generation = image.whole_upload_generation;
-                total_size_bytes += Common::AlignUp(image.unswizzled_size_bytes, 64);
+                total_size_bytes +=
+                    Common::AlignUp(download_info.GetImage(slot_images).unswizzled_size_bytes, 64);
                 any_none_dma = true;
                 download_info.async_buffer_id = last_async_buffer_id;
             }
@@ -1883,19 +1810,16 @@ void TextureCache<P>::PopAsyncFlushes() {
             auto& download_info = download_ids[i - 1];
             auto& download_buffer = download_map[download_info.async_buffer_id];
             if (download_info.is_swizzle) {
-                Image& image = download_info.GetImage(slot_images);
+                const ImageBase& image = download_info.GetImage(slot_images);
+                const auto copies = FullDownloadCopies(image.info);
                 download_buffer.offset -= Common::AlignUp(image.unswizzled_size_bytes, 64);
                 std::span<u8> download_span =
                     download_buffer.mapped_span.subspan(download_buffer.offset);
                 // Written by the CPU since the download was taken: these bytes are older.
-                if (True(image.flags & ImageFlagBits::CpuModified)) {
-                    continue;
+                if (False(image.flags & ImageFlagBits::CpuModified)) {
+                    SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, download_span,
+                                 swizzle_data_buffer);
                 }
-                if (Common::Nx2TestFixes::ImageGuard() && download_info.IsStaleDownload(image)) {
-                    NoteGuardedDownload(image, "newer guest data");
-                    continue;
-                }
-                LandDownload(image, FullDownloadCopies(image.info), download_span);
             } else {
                 const BufferDownload& buffer_info = slot_buffer_downloads[download_info.object_id];
                 std::span<u8> download_span =
@@ -1941,9 +1865,11 @@ void TextureCache<P>::PopAsyncFlushes() {
             if (!download_info.is_swizzle) {
                 continue;
             }
-            ImageBase& image = download_info.GetImage(slot_images);
+            const ImageBase& image = download_info.GetImage(slot_images);
+            const auto copies = FullDownloadCopies(image.info);
             if (False(image.flags & ImageFlagBits::CpuModified)) {
-                LandDownload(image, FullDownloadCopies(image.info), download_span);
+                SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, download_span,
+                             swizzle_data_buffer);
             }
             download_map.offset += image.unswizzled_size_bytes;
             download_span = download_span.subspan(image.unswizzled_size_bytes);
@@ -2258,139 +2184,11 @@ void TextureCache<P>::DownloadImageIntoBuffer(typename TextureCache<P>::Image* i
 }
 
 template <class P>
-u64 TextureCache<P>::GuestPageHash(const ImageBase& image, size_t page) const {
-    const DAddr base = Common::AlignDown(image.cpu_addr, Core::DEVICE_PAGESIZE);
-    const DAddr begin = (std::max<DAddr>)(image.cpu_addr, base + page * Core::DEVICE_PAGESIZE);
-    const DAddr end = (std::min<DAddr>)(image.cpu_addr + image.guest_size_bytes,
-                                        base + (page + 1) * Core::DEVICE_PAGESIZE);
-    const u8* const host = device_memory.template GetPointer<u8>(begin);
-    return host == nullptr
-               ? 0
-               : Common::CityHash64(reinterpret_cast<const char*>(host), end - begin);
-}
-
-template <class P>
-void TextureCache<P>::HashGuestPages(ImageBase& image) {
-    constexpr ImageFlagBits excluded =
-        ImageFlagBits::CpuModified | ImageFlagBits::GpuModified | ImageFlagBits::Sparse |
-        ImageFlagBits::Remapped | ImageFlagBits::Unbacked | ImageFlagBits::UnwrittenSparse |
-        ImageFlagBits::SparseLayers;
-    image.nx2_page_hashes.clear();
-    image.nx2_differed_frame = 0;
-    if (True(image.flags & excluded) || image.guest_size_bytes == 0 ||
-        image.guest_size_bytes > 16_MiB) {
-        return;
-    }
-    const DAddr base = Common::AlignDown(image.cpu_addr, Core::DEVICE_PAGESIZE);
-    const size_t pages = Common::DivCeil(image.cpu_addr + image.guest_size_bytes - base,
-                                         static_cast<DAddr>(Core::DEVICE_PAGESIZE));
-    image.nx2_page_hashes.resize(pages);
-    for (size_t page = 0; page < pages; ++page) {
-        image.nx2_page_hashes[page] = GuestPageHash(image, page);
-    }
-}
-
-template <class P>
-void TextureCache<P>::CheckGuestImages() {
-    constexpr u64 BytesPerFrame = 16_MiB;
-    auto& stats = guest_check_stats;
-    if (frame_tick % 600 == 599) {
-        LOG_INFO(HW_GPU,
-                 "Texture check: {} images ({} MiB) compared, {} rounds: {} changed without a notice",
-                 stats.images, stats.bytes >> 20, stats.rounds, stats.missed);
-    }
-    u64 bytes = 0;
-    ImageId differing{};
-    size_t first_page = 0;
-    size_t num_pages = 0;
-    bool finished = true;
-    for (const auto [image_id, image] : slot_images) {
-        if (image_id.Value() < guest_check_cursor) {
-            continue;
-        }
-        if (bytes >= BytesPerFrame) {
-            guest_check_cursor = image_id.Value();
-            finished = false;
-            break;
-        }
-        // Images sharing memory get each other's GPU data without guest memory.
-        if (image->nx2_page_hashes.empty() || False(image->flags & ImageFlagBits::Tracked) ||
-            True(image->flags & (ImageFlagBits::CpuModified | ImageFlagBits::GpuModified |
-                                 ImageFlagBits::Remapped)) ||
-            !image->aliased_images.empty() || !image->overlapping_images.empty()) {
-            continue;
-        }
-        ++stats.images;
-        stats.bytes += image->guest_size_bytes;
-        bytes += image->guest_size_bytes;
-        for (size_t page = 0; page < image->nx2_page_hashes.size(); ++page) {
-            if (GuestPageHash(*image, page) != image->nx2_page_hashes[page]) {
-                first_page = num_pages++ == 0 ? page : first_page;
-            }
-        }
-        if (num_pages != 0) {
-            differing = image_id;
-            guest_check_cursor = image_id.Value();
-            finished = false;
-            break;
-        }
-    }
-    if (finished) {
-        guest_check_cursor = 0;
-        ++stats.rounds;
-    }
-    if (num_pages == 0) {
-        return;
-    }
-    Image& image = slot_images[differing];
-    if (image.nx2_differed_frame != frame_tick) {
-        // Looked at again in the next frame: a write's notice may not have been handed on yet.
-        image.nx2_differed_frame = frame_tick + 1;
-        return;
-    }
-    const DAddr begin = image.cpu_addr;
-    const DAddr end = begin + image.guest_size_bytes;
-    bool queued = false;
-    if (VideoCore::g_pending_cpu_writes != nullptr) {
-        VideoCore::g_pending_cpu_writes(VideoCore::g_pending_cpu_writes_context,
-                                        [&](DAddr addr, u64 size) {
-                                            queued |= addr < end && addr + size > begin;
-                                        });
-    }
-    if (queued) {
-        guest_check_cursor = differing.Value() + 1;
-        return;
-    }
-    const u64 number = ++stats.missed;
-    const DAddr page_addr =
-        Common::AlignDown(begin, Core::DEVICE_PAGESIZE) + first_page * Core::DEVICE_PAGESIZE;
-    if (number <= 64 || std::has_single_bit(number)) {
-        const u8* const host = device_memory.template GetPointer<u8>(page_addr);
-        LOG_WARNING(HW_GPU,
-                    "Texture check: image {:#x}+{:#x} ({}x{} format {}) changed without a notice "
-                    "({} so far): {} pages, the first {:#x}; uploaded again; page: {}",
-                    begin, image.guest_size_bytes, image.info.size.width, image.info.size.height,
-                    static_cast<u32>(image.info.format), number, num_pages, page_addr,
-                    host != nullptr ? Common::Nx2PageTrail::Describe(host) : "unmapped");
-    }
-    image.nx2_page_hashes.clear();
-    // Not WriteMemory: images sharing the memory may hold newer GPU data.
-    image.flags |= ImageFlagBits::CpuModified;
-    UntrackImage(image, differing);
-}
-
-template <class P>
 void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     if (False(image.flags & ImageFlagBits::CpuModified)) {
         // Only upload modified images
         return;
     }
-    ++image.cpu_write_generation;
-    SCOPE_EXIT {
-        if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
-            HashGuestPages(image);
-        }
-    };
     if (image.guest_size_bytes >= 0x80000 && Tegra::Nx2HonorsGobHint() && Core::Nx2Vp9Playing()) {
         // Which order a movie's frames are read in, to set beside the copies' (gob_order.h).
         static u32 logged{};
@@ -2410,7 +2208,6 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         RestorePartialPages(image);
         if (uploaded) {
             image.flags &= ~ImageFlagBits::CpuModified;
-            RearmAfterPartialRefresh(image);
             return;
         }
         if (True(image.flags & ImageFlagBits::Tracked)) {
@@ -2431,11 +2228,9 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     }
     if (!image.dirty_layers.empty() && UploadWrittenLayers(image)) {
         runtime.InsertUploadMemoryBarrier();
-        RearmAfterPartialRefresh(image);
         return;
     }
     image.dirty_layers.clear();
-    ++image.whole_upload_generation;
 
     if (True(image.flags & ImageFlagBits::Unbacked)) {
         // Nothing to upload into (and staging it could take tens of GB).
@@ -3403,7 +3198,6 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         if (True(overlap.flags & ImageFlagBits::GpuModified) &&
             !MissesMaxwellGobs(new_info, overlap)) {
             new_image.flags |= ImageFlagBits::GpuModified;
-            new_image.nx2_page_hashes.clear();
             MarkImageGpuModifiedPages(new_image);
             ArmImageReadTraps(new_image);
             const auto& resolution = Settings::values.resolution_info;
@@ -4535,7 +4329,6 @@ template <class P>
 void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     const bool was_modified = True(image.flags & ImageFlagBits::GpuModified);
     image.flags |= ImageFlagBits::GpuModified;
-    image.nx2_page_hashes.clear();
     if (!was_modified) {
         MarkImageGpuModifiedPages(image);
     }
@@ -4634,7 +4427,6 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     }
     if (any_modified) {
         image.flags |= ImageFlagBits::GpuModified;
-        image.nx2_page_hashes.clear();
         if (!was_modified) {
             MarkImageGpuModifiedPages(image);
         }
@@ -4746,12 +4538,7 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
     Image& image = slot_images[image_id];
     if (invalidate) {
         RestorePartialPages(image);
-        if (True(image.flags & ImageFlagBits::CpuModified)) {
-            ++image.cpu_write_generation;
-            ++image.whole_upload_generation;
-        }
         image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GpuModified);
-        image.nx2_page_hashes.clear();
         if (!is_modification && image.nx2_pages_set && Nx2Stages::GpuPages().Live())
             [[unlikely]] {
             // Marked again below when it is a modification (a full clear): nothing to unmark.

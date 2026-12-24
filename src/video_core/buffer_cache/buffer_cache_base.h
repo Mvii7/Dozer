@@ -33,11 +33,9 @@
 #include "common/range_sets.h"
 #include "common/scope_exit.h"
 #include "common/nx2_switch.h"
-#include "common/nx2_test_fixes.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
 #include "video_core/buffer_cache/buffer_base.h"
-#include "video_core/buffer_cache/nx2_buffer_repair.h"
 #include "video_core/buffer_cache/nx2_draw_memo.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
@@ -935,27 +933,6 @@ private:
 
     bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size);
 
-    /// EDEN_NX2_BUFFER_REPAIR (Nx2BufferRepair): marks clean pages whose guest memory changed since
-    /// their upload to be uploaded again; those of a range about to be used, once a frame.
-    void RepairPage(Nx2BufferRepair::Entry& entry);
-    void RepairRange(DAddr device_addr, u64 size);
-    /// How the bytes a page was uploaded from compared with guest memory at the read-back
-    enum class KeptBytes : u32 { None, Same, Different };
-    /// Reads the next pages back from the host GPU, with guest memory's bytes as they are now.
-    void RecordGpuPageCheck();
-    /// Compares the read-backs that arrived; pages that differ are logged and uploaded again.
-    void CompareGpuPageChecks();
-    void ReportGpuPage(DAddr addr, u64 size, const u8* guest, const u8* gpu, KeptBytes kept);
-    void ReportRepairStats();
-    /// Reads guest memory for an upload, keeping whole pages.
-    void ReadKeepingPages(DAddr device_addr, u8* dest, u64 size);
-    /// The buffer's bytes there are about to come from elsewhere.
-    void ForgetRepairPages(DAddr device_addr, u64 size) {
-        if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
-            buffer_repair.Forget(device_addr, size);
-        }
-    }
-
     /// EDEN_NX2_WRITE_RUNS: what SynchronizeBuffer uploads for the range, with the rest of the
     /// run of pages the game rewrote when that costs no render pass.
     std::pair<DAddr, u64> UploadRun(Buffer& buffer, DAddr device_addr, u64 size);
@@ -1021,11 +998,6 @@ private:
     /// Writes downloaded bytes to [start, end), but not over `cpu_written`.
     void LandBytes(const Common::RangeSet<DAddr>& cpu_written, DAddr start, DAddr end,
                    const u8* bytes);
-
-    /// EDEN_NX2_PAGE_TRAIL: notes bytes marked GPU-written, and reports downloaded bytes about to
-    /// land over ones the guest wrote later.
-    void NoteMarkedPages(DAddr device_addr, u64 size);
-    void CheckLanding(DAddr device_addr, const u8* bytes, u64 size);
 
     void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                     std::span<const u8> inlined_buffer);
@@ -1179,18 +1151,19 @@ private:
     /// dispatch, the fencing thread holding the buffer cache while it wrote them), while its CPU
     /// read GPU-written memory at most 64 times in 200 s (counted with reactive flushing) and
     /// the native MME's DMA reads never touched those pages. Without them a fence costs ~1 us
-    /// instead of ~5 and draw setup ~7% less. The titles that do read those pages back are listed
-    /// in Nx2NeedsBufferDownloads (nx2.h). EDEN_NX2_BUFFER_DOWNLOADS=0/1 overrides both.
+    /// instead of ~5 and draw setup ~7% less. EDEN_NX2_BUFFER_DOWNLOADS=0/1 overrides this; Pokemon
+    /// Pokopia reads those pages back on a path the buffer cache does not see and has it at 1
+    /// (core/nx2_game_defaults.h). Open work: find what reads them.
     bool AsyncBufferDownloads() const {
-        static const int forced = [] {
-            const char* value = std::getenv("EDEN_NX2_BUFFER_DOWNLOADS");
+        static Common::Nx2Switch::Cache<int> cache;
+        const int forced = cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_BUFFER_DOWNLOADS");
             return value == nullptr ? -1 : (value[0] == '0' ? 0 : 1);
-        }();
+        });
         if (forced >= 0) {
             return forced == 1;
         }
-        return gpu_memory == nullptr || !gpu_memory->UsesNativeTiling() ||
-               Tegra::Nx2NeedsBufferDownloads();
+        return gpu_memory == nullptr || !gpu_memory->UsesNativeTiling();
     }
     SummarizedRangeSet<true> gpu_modified_ranges;
     std::deque<SummarizedRangeSet<false>> committed_gpu_modified_ranges;
@@ -1270,11 +1243,6 @@ public:
         return sync_downloads_in_flight.load(std::memory_order_acquire) == 0;
     }
 
-    /// Whether [addr, addr + size) surely holds no GPU-modified bytes. Any thread, no lock.
-    [[nodiscard]] bool IsCleanLockFree(DAddr addr, u64 size) const noexcept {
-        return gpu_modified_ranges.IsDefinitelyCleanLockFree(addr, size);
-    }
-
     /// A read CanSkipFlushAreaLockFree let through keeps its pages from aging.
     void TouchCpuReadLockFree(DAddr page_start, DAddr page_end) noexcept {
         cpu_read_bitmap.TouchLockFree(page_start, page_end);
@@ -1333,13 +1301,6 @@ private:
             ArmReadTraps(addr, size, from);
         }
         return queued;
-    }
-
-    /// Traps the next read of GPU data that is still only in the buffer.
-    void RearmReadTraps(DAddr addr, u64 size, const char* from) {
-        if (ReadTrapsActive() || SoftwareReadTrapsActive()) {
-            ArmReadTraps(addr, size, from);
-        }
     }
 
     static constexpr size_t WRITTEN_MEMO_SIZE = 128;
@@ -1573,20 +1534,6 @@ private:
     std::vector<MultiRangeSegment> graphics_segments;
     std::vector<MultiRangeSegment> compute_segments;
     u64 frame_tick = 0;
-    Nx2BufferRepair buffer_repair;
-    struct GpuPageCheck {
-        Async_Buffer staging;
-        u64 tick{};
-        struct Piece {
-            DAddr addr;
-            u64 size;
-            u64 offset;
-            KeptBytes kept;
-        };
-        std::vector<Piece> pieces;
-        std::vector<u8> guest;
-    };
-    std::deque<GpuPageCheck> gpu_page_checks;
     /// EDEN_NX2_WRITE_RUNS, since the last log line
     struct WriteRunStats {
         u64 writes{};

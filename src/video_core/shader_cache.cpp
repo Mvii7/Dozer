@@ -18,7 +18,6 @@
 
 #include "common/assert.h"
 #include "common/cityhash.h"
-#include "common/nx2_page_trail.h"
 #include "common/nx2_switch.h"
 #include "shader_recompiler/frontend/maxwell/control_flow.h"
 #include "shader_recompiler/exception.h"
@@ -160,10 +159,6 @@ bool ShaderCache::RefreshStages(std::array<u64, 6>& unique_hashes) try {
                     std::memcpy(config.data(), &shader_config, sizeof(config));
                     LOG_ERROR(HW_GPU, "Rejected program {:#x} is bound to stage {}: header {:08x}, slot {:08x}",
                               shader_addr, index, fmt::join(header, " "), fmt::join(config, " "));
-                    if (Common::Nx2PageTrail::Enabled() && described.size() <= 16) {
-                        LOG_ERROR(HW_GPU, "Rejected program {:#x}, its pages:{}", shader_addr,
-                                  gpu_memory->DescribePages(shader_addr, 0x4000));
-                    }
                 }
                 throw;
             }

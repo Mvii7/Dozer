@@ -39,10 +39,6 @@ enum class LoadCallbackStage {
 };
 using DiskResourceLoadCallback = std::function<void(LoadCallbackStage, std::size_t, std::size_t)>;
 
-/// Set while the query cache signals the fence that writes a fence-flagged report, so the fence
-/// manager makes that fence even when it is empty (FenceManager::SignalFence).
-inline thread_local bool g_signaling_query_report_fence = false;
-
 class RasterizerInterface {
 public:
     virtual ~RasterizerInterface() = default;
@@ -125,12 +121,6 @@ public:
     /// lacks (buffer data or images), or a query result to be written there: a write of the bytes
     /// memory holds then still changes something (its invalidation cancels the query's write).
     virtual bool HoldsGpuWrittenData([[maybe_unused]] DAddr addr, [[maybe_unused]] u64 size) {
-        return true;
-    }
-
-    /// EDEN_NX2_TRAP_CHECK: false when no buffer or image on the area's pages surely holds data
-    /// newer than guest memory's. Any thread, without locks; queries are not looked at.
-    virtual bool MayHoldNewerData([[maybe_unused]] DAddr addr, [[maybe_unused]] u64 size) {
         return true;
     }
 

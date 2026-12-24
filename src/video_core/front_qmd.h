@@ -27,7 +27,6 @@
 #include "video_core/nx2.h"
 #include "video_core/nx2_list_read.h"
 #include "video_core/nx2_profile.h"
-#include "video_core/nx2_qmd_check.h"
 
 namespace Tegra {
 
@@ -698,9 +697,6 @@ private:
             return false;
         }
         memory_manager.ReadBlockUnsafe(address, qmd.data(), sizeof(Descriptor));
-        if (Nx2QmdCheck::Enabled()) [[unlikely]] {
-            Nx2QmdCheck::CheckFrontRead(memory_manager, address, qmd);
-        }
         return true;
     }
 

@@ -8,10 +8,16 @@
 # A switch set here or in the environment wins over dozer.exe's Tuning tab, which never changes
 # it (its box is greyed out, its tooltip names the value).
 #
+# Some games start with a few switches of their own (core/nx2_game_defaults.h in the source). What
+# is set here or in the environment wins over those too, and they win over the Tuning tab and over
+# start-default.bat and start-safe.bat; the log's "Game switches" lines show what is used.
+#
 # Restart the emulator after editing. The file is loaded before anything reads a switch, so
 # every switch can be set here.
 
 # --- workarounds / behaviour ---
+# BUFFER_DOWNLOADS: copy GPU-written buffers back at every fence. On for Pokemon Pokopia only, whose
+# sky is black or flickers without it; =1 on for every title, =0 off.
 #EDEN_NX2_BUFFER_DOWNLOADS=1
 #EDEN_NX2_SPLIT=1
 #EDEN_NX2_MME_JIT=0
@@ -25,17 +31,18 @@
 # ORDERED_READS: a guest CPU read flushes only after the GPU work queued before it. On for Yoshi
 # and the Mysterious Book only; =1 on for every title, =0 off.
 #EDEN_NX2_ORDERED_READS=0
-# SYNC_MOVIE_SUBMITS (on; =0 off): while a video plays, Yoshi and the Mysterious Book's GPU
-# submissions run synchronously (Eglantine #976).
+# SYNC_MOVIE_SUBMITS: while a video plays, GPU submissions run synchronously (Eglantine #976). On
+# for Yoshi and the Mysterious Book only; =1 on for every title, =0 off.
 #EDEN_NX2_SYNC_MOVIE_SUBMITS=0
 # TENSOR: unset, Yoshi and the Mysterious Book takes the upscale stand-in for its tensor (HMMA)
-# programs, which smeared when emulated, and other titles emulate them. =off (or =0) takes the
-# stand-in in every title; =stub and =unguarded are the lowering's other modes; any other value
+# programs, which smeared when emulated (TENSOR_STANDIN=1), and other titles emulate them. =off (or
+# =0) takes the stand-in in every title; =stub and =unguarded are the lowering's other modes; any other value
 # emulates them in Yoshi too.
 #EDEN_NX2_TENSOR=off
 # TENSOR_SKIP_UNBUILT: skip a tensor program while the driver still compiles it instead of waiting.
 # On for Tears of the Kingdom, whose first movie otherwise stands still for up to 40 s while its
-# sound goes on, unless asynchronous shaders are off or ASYNC_SKIP=0; =1 on for every title, =0 off.
+# sound goes on, unless asynchronous shaders are off or ASYNC_SKIP=0; =1 on for every title,
+# =2 as in Tears of the Kingdom, =0 off.
 #EDEN_NX2_TENSOR_SKIP_UNBUILT=0
 # REJECT_RECHECK (on; =0 off): a rejected native shader is looked at again when its bytes change
 # (Yoshi binds programs before it has finished writing them).
@@ -43,6 +50,13 @@
 # PB_SNAPSHOT (on; =0 off): command lists run from the words as submitted, not from memory the
 # game may already be refilling.
 #EDEN_NX2_PB_SNAPSHOT=0
+# For The Duskbloods network test, on for that game only: SPARSE_REMAP (the driver may remap sparse
+# memory), GRANT_FEATURES (the graphics server grants every feature asked for), GPU_ONLY_BACKED
+# (GPU-only memory gets real memory at once), REMOTE_MEMORY (a larger heap and remote memory).
+#EDEN_NX2_SPARSE_REMAP=0
+#EDEN_NX2_GRANT_FEATURES=0
+#EDEN_NX2_GPU_ONLY_BACKED=0
+#EDEN_NX2_REMOTE_MEMORY=0
 # FLUSH_COALESCE (on; =0 off): adjacent device pages of a GPU range are flushed together.
 #EDEN_NX2_FLUSH_COALESCE=0
 # Diagnostics. SYNC_DISPATCH=1: each compute dispatch is submitted on its own GPU tick.
@@ -105,10 +119,10 @@
 # MEMCPY_HLE (on with the x64 JIT; =0 off): the same for the SDK's memcpy and memmove (a memcpy
 # with overlapping ranges still runs the guest code). =2 only finds them and logs the calls.
 #EDEN_NX2_MEMCPY_HLE=0
-# BLOCK_WRITE_AFTER=0: block writes (WriteBlock, ZeroBlock, so memset and memcpy as host code)
-# tell the GPU about rasterizer-cached pages only before the write, as before. Default: again
-# once the bytes land, whatever their size, and also for pages the GPU started caching during
-# the write.
+# BLOCK_WRITE_AFTER=0: guest writes that trapped and block writes (WriteBlock, ZeroBlock, so memset
+# and memcpy as host code) tell the GPU about rasterizer-cached pages only before the write, as
+# before. Default: again once the bytes land, whatever their size, if the page is (still or again)
+# cached then.
 #EDEN_NX2_BLOCK_WRITE_AFTER=0
 
 # --- GPU thread shortcuts (on by default; =0 as before; added by Dozer) ---
@@ -173,6 +187,8 @@
 # the vi2 session's vblank rate in Hz (the vsync events; the pacing grid stays at 60 Hz): by default 60, or
 # the FPS Limit setting when it is 20-60 with NVIDIA Reflex running; read again on every tick
 #EDEN_NX2_VSYNC_HZ=57
+# MEM_OP_D MEMBAR and WaitForIdle record a real memory barrier (H1 experiment)
+#EDEN_NX2_MEMBAR=1
 # root table 0 (3D 0x504/0x508) and bank 17: log only / keep the game's tables (H1 experiment)
 #EDEN_NX2_ROOT_DIAG=1
 #EDEN_NX2_ROOT_TABLES=1
@@ -299,69 +315,24 @@
 # SAME_SKIP=0: constant buffer writes of bytes memory already holds are still made (default:
 # skipped).
 #EDEN_NX2_SAME_SKIP=0
-# MEMBAR=1: MEM_OP_D MEMBAR and WaitForIdle record a real memory barrier, so draws see what earlier
-# GPU work wrote. Off by default.
-#EDEN_NX2_MEMBAR=1
-# The next fourteen are fixes under test with Yoshi and the Mysterious Book: off by default, =1 turns
-# one on in any game.
-# TRAP_FLUSH_WAIT=1: a read of a page that another CPU core's read trap is still flushing waits for
-# the new data too, and the whole page is flushed.
-#EDEN_NX2_TRAP_FLUSH_WAIT=1
-# TRAP_ORDERED=1: with read traps on, ORDERED_READS also covers reads of pages without a trap (a GPU
-# write still queued has armed none yet), as with read traps off. Can cost FPS.
-#EDEN_NX2_TRAP_ORDERED=1
-# QUERY_FENCES=1: query reports that tell the game its GPU work is done are written once the host GPU
-# finished it, also at Low accuracy, and reads of them trap. Can cost FPS.
-#EDEN_NX2_QUERY_FENCES=1
-# STORE_AFTER=1: single stores tell the GPU again once their bytes land, as BLOCK_WRITE_AFTER does
-# for block writes. Without it the GPU thread can copy a block in before its last value is there, and
-# keeps the old one ("GPU buffer check" lines with a few wrong bytes at the end of a 64-byte block).
-#EDEN_NX2_STORE_AFTER=1
-# BLOCK_WRITE_ALL=1: block writes (memcpy, file reads) to a page the GPU has written are told to the
-# GPU also when it does not watch that page, so an old GPU copy does not land over them. Can cost FPS.
-#EDEN_NX2_BLOCK_WRITE_ALL=1
-# MULTI_WATCH=1: a page the game maps several times for the GPU stays watched for its writes and reads
-# until none of the mappings needs it. Before, the first one done with it ended it for all.
+# The next five keep the game's memory and the GPU's copies of it in step. On for Yoshi and the
+# Mysterious Book only; =1 turns one on in any game, =0 off in Yoshi. Try them when another game
+# flickers, draws wrong objects or stretched triangles (core/nx2_game_defaults.h in the source).
+# MULTI_WATCH=1: a page the game maps several times for the GPU stays watched for its writes and
+# reads until none of the mappings needs it. Without it the first one done with it ends it for all.
 #EDEN_NX2_MULTI_WATCH=1
-# ACQUIRE_WRITES=1: guest writes held back for the GPU are applied when a semaphore wait ends.
-#EDEN_NX2_ACQUIRE_WRITES=1
+# STORE_AFTER=1: a single store to a page the GPU did not watch looks at it again once its bytes
+# landed, as BLOCK_WRITE_AFTER does for block writes: the GPU may have copied the old ones by then.
+#EDEN_NX2_STORE_AFTER=1
+# SHARED_PAGE_TRACK=1: a write to part of a page keeps watching the page for CPU writes while it has
+# GPU-written bytes left, so a later CPU write to those is not lost.
+#EDEN_NX2_SHARED_PAGE_TRACK=1
 # COPYBACK_GUARD=1: GPU data copied back does not land over pending guest writes, and bytes the GPU
 # wrote again since stay marked as newer. A copy back whose bytes a read already brought is dropped.
 #EDEN_NX2_COPYBACK_GUARD=1
 # COMPUTE_ARGS=1: macro parameters in a block of their own (an indirect dispatch's size) wait for
 # queued work that may still write them.
 #EDEN_NX2_COMPUTE_ARGS=1
-# SHARED_PAGE_TRACK=1: a write to part of a page keeps watching the page for CPU writes while it has
-# GPU-written bytes left, so a later CPU write to those is not lost.
-#EDEN_NX2_SHARED_PAGE_TRACK=1
-# READ_ORDER_FULL=1: with ORDERED_READS, reads also run behind the queued GPU work when a copy back
-# is on its way, fetch images too, and count a resumed channel's commands as queued work. Can cost
-# FPS.
-#EDEN_NX2_READ_ORDER_FULL=1
-# TRAP_REARM_FULL=1: read traps stay on a page the game writes to, and are set again after uploads,
-# GPU copies and partial image updates that leave GPU data on the page.
-#EDEN_NX2_TRAP_REARM_FULL=1
-# IMAGE_GUARD=1: image copies back do not land over newer or pending guest data.
-#EDEN_NX2_IMAGE_GUARD=1
-# SPLIT_COPIES=1: GPU buffer copies and clears over separately mapped memory are split.
-#EDEN_NX2_SPLIT_COPIES=1
-# BUFFER_REPAIR=1 (slower, up to 512 MB of RAM): finds wrong data on the GPU, logs it and uploads it
-# again. A buffer page is compared with the game's memory when it is used (once a frame); all buffer
-# pages are also read back from the GPU in turn, 4 MB a frame ("GPU buffer check" lines say whether the
-# game's write was missed or the upload was lost). Textures up to 16 MB: "Texture check" lines report ones
-# the game changed without the emulator noticing. Totals every 600 frames. With PAGE_TRAIL=1 also who
-# wrote the page. Not covered: what the GPU itself computes or draws.
-#EDEN_NX2_BUFFER_REPAIR=1
-# PAGE_TRAIL=1 (diagnostic, slow, ~340 MB of RAM): remembers the last writers of each page of guest
-# memory. "Old GPU ... over newer guest data" lines report GPU buffer data landing on bytes the game
-# wrote later; "Rejected program ..., its pages" lines who wrote a shader that could not be translated.
-# With BLOCK_WRITE_ALL, "missed the GPU's watch" and "of an unwatched page" lines report the writes it
-# caught.
-#EDEN_NX2_PAGE_TRAIL=1
-# QMD_CHECK=1 (diagnostic): "Compute job check" lines report compute jobs whose description or constants
-# changed in memory while the job was read, while it was run or just after; with PAGE_TRAIL=1 also who
-# wrote them. A summary every 30 seconds. Changes nothing.
-#EDEN_NX2_QMD_CHECK=1
 # PBFLUSH_WINDOW_KIB=<n>: a GPU-written pushbuffer record is flushed with the n KiB window
 # around it (default 256); 0 flushes the record alone.
 #EDEN_NX2_PBFLUSH_WINDOW_KIB=0
@@ -481,6 +452,9 @@
 # game's present request. Donkey Kong Bananza: 12:16:4 (recommended: the game's own 60/30/20
 # modes keep their speed).
 #EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4
+# PRESENT_CORNER: show only the part of the present image Mario Kart World draws into. On for that
+# game only; =0 off.
+#EDEN_NX2_PRESENT_CORNER=0
 # RELEASE_PACE: pace the game by its buffers' release fences instead of holding its present call
 # (multicore; not with MODE_PACE or VBLANK_GRID). On for Tears of the Kingdom, which stays at 30 fps
 # otherwise; =1 on for every title, =0 off.
@@ -675,9 +649,6 @@
 # or the page holds an image or a query; the summary lines count each kind. =1: those reads are
 # flushed as trapped ones; =2: none is, they read what memory holds as without the check (it shows
 # what reads were stale when something looks wrong); =3: only those that may find older data are.
-# With software read traps (reactive flushing) every read no trap caught is looked at, without a
-# lock unless a buffer or an image there may hold newer data (queries alone are not looked for);
-# =1 is then as =3. TRAP_ORDERED=1 still flushes them all: the lines then name what only it caught.
 #EDEN_NX2_TRAP_CHECK=1
 # COPYBACK_WAIT=0: a read trap that finds GPU writes not in guest memory yet always sync flushes
 # (the CPU waits for the GPU thread to reach it and for a new download). Unset (on): when all of
@@ -789,6 +760,9 @@
 # what signals command 31's events of kinds 1-3. VI2_NOTIFY_OPEN=1|2: set the display's
 # notification after command 101 / at the open.
 #EDEN_NX2_VI2_NOTIFY_OPEN=1
+# VDEC_EOS_DRAIN: after the end of a video stream, free images come back as end-of-stream frames. On
+# for Mario Kart World only, which aborts without it; =1 on for every title, =0 off.
+#EDEN_NX2_VDEC_EOS_DRAIN=0
 # VDEC_EOS_RELEASE_NOW=1: after the end of a video stream, image releases complete at once.
 #EDEN_NX2_VDEC_EOS_RELEASE_NOW=1
 

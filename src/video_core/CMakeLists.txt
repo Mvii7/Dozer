@@ -19,7 +19,6 @@ add_library(video_core STATIC
     buffer_cache/buffer_cache.cpp
     buffer_cache/buffer_cache.h
     buffer_cache/memory_tracker_base.h
-    buffer_cache/nx2_buffer_repair.h
     buffer_cache/storage_descriptor.h
     buffer_cache/tracked_write_stamps.h
     buffer_cache/usage_tracker.h
@@ -136,7 +135,6 @@ add_library(video_core STATIC
     nx2_hle_render_enable.h
     nx2_hle_direct.h
     nx2_list_read.h
-    nx2_qmd_check.h
     nx2_macro_dump.h
     nx2_draw_options.h
     nx2_profile.h

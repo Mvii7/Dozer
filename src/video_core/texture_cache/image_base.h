@@ -119,10 +119,6 @@ struct ImageBase {
     size_t channel = 0;
 
     ImageFlagBits flags = ImageFlagBits::CpuModified;
-    /// Moves when guest data was uploaded, while older downloads may still be on their way.
-    u32 cpu_write_generation = 0;
-    /// The same, but only where guest data replaced the whole image.
-    u32 whole_upload_generation = 0;
 
     GPUVAddr gpu_addr = 0;
     VAddr cpu_addr = 0;
@@ -153,9 +149,6 @@ struct ImageBase {
     bool nx2_rt_download_logged = false;
     /// EDEN_NX2_READ_LATCH_AGE: frame_tick of the last guest CPU read (GetFlushArea) here.
     u64 nx2_last_cpu_read = 0;
-    /// EDEN_NX2_BUFFER_REPAIR: a hash of each guest page at the last upload (empty: not checked).
-    std::vector<u64> nx2_page_hashes;
-    u64 nx2_differed_frame = 0;
 
     std::array<u32, MAX_MIP_LEVELS> mip_level_offsets{};
 

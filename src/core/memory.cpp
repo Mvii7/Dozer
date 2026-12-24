@@ -20,16 +20,14 @@
 #include <utility>
 #include <vector>
 
-#include "common/alignment.h"
 #include "common/assert.h"
 #include "common/atomic_ops.h"
 #include "common/common_types.h"
 #include "common/heap_tracker.h"
 #include "common/logging.h"
-#include "common/nx2_page_trail.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_switch.h"
-#include "common/nx2_test_fixes.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/page_table.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -46,7 +44,6 @@
 #include "video_core/gpu.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/host1x/host1x.h"
-#include "video_core/nx2.h"
 #include "video_core/rasterizer_download_area.h"
 
 namespace Core::Memory {
@@ -209,7 +206,8 @@ struct Memory::Impl {
             return false;
         }
         auto* pointer = GetPointerImpl(GetInteger(addr), [] {}, [&] {
-            if (CachedReadMustFlush(GetInteger(addr), sizeof(u32))) {
+            if (!SoftwareReadTrapsEnabled() ||
+                SoftwareReadTrapArmed(GetInteger(addr), sizeof(u32))) {
                 HandleRasterizerDownload(GetInteger(addr), sizeof(u32));
             }
         });
@@ -354,7 +352,8 @@ struct Memory::Impl {
             std::memcpy(reinterpret_cast<u8*>(buffer) + offset, ptr, copy_amount);
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, const u8* const ptr) {
-            if (!unsafe && CachedReadMustFlush(GetInteger(current_vaddr), copy_amount)) {
+            if (!unsafe && (!SoftwareReadTrapsEnabled() ||
+                            SoftwareReadTrapArmed(GetInteger(current_vaddr), copy_amount))) {
                 HandleRasterizerDownload(GetInteger(current_vaddr), copy_amount);
             }
             std::memcpy(reinterpret_cast<u8*>(buffer) + offset, ptr, copy_amount);
@@ -384,8 +383,6 @@ struct Memory::Impl {
         },
         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
-            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestBlockUnwatched, ptr,
-                                       copy_amount);
             if (after) {
                 HandleCachedDuringWrite(GetInteger(addr) + offset, copy_amount);
             }
@@ -395,7 +392,6 @@ struct Memory::Impl {
                 HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             }
             std::memcpy(ptr, reinterpret_cast<u8 const*>(buffer) + offset, copy_amount);
-            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestBlock, ptr, copy_amount);
             if (after) {
                 HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             }
@@ -410,8 +406,6 @@ struct Memory::Impl {
         },
         [&](const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             std::memset(ptr, 0, copy_amount);
-            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestBlockUnwatched, ptr,
-                                       copy_amount);
             if (after) {
                 HandleCachedDuringWrite(GetInteger(addr) + offset, copy_amount);
             }
@@ -419,7 +413,6 @@ struct Memory::Impl {
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
             HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             std::memset(ptr, 0, copy_amount);
-            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestBlock, ptr, copy_amount);
             if (after) {
                 HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             }
@@ -436,7 +429,8 @@ struct Memory::Impl {
             WriteBlockImpl(dest_addr + offset, ptr, copy_amount, false);
         },
         [&](const Common::ProcessAddress current_vaddr, const std::size_t offset, const std::size_t copy_amount, u8* const ptr) {
-            if (CachedReadMustFlush(GetInteger(current_vaddr), copy_amount)) {
+            if (!SoftwareReadTrapsEnabled() ||
+                SoftwareReadTrapArmed(GetInteger(current_vaddr), copy_amount)) {
                 HandleRasterizerDownload(GetInteger(current_vaddr), copy_amount);
             }
             WriteBlockImpl(dest_addr + offset, ptr, copy_amount, false);
@@ -578,9 +572,7 @@ struct Memory::Impl {
                 }
             }
         }
-        // TRAP_REARM_FULL: a guest write to part of a page uncaches it while other GPU data there
-        // has not landed; cached again, its next read must still flush.
-        if (!cached && !Common::Nx2TestFixes::TrapRearmFull()) {
+        if (!cached) {
             DisarmSoftwareReadTraps(vaddr, size);
         }
 
@@ -708,11 +700,8 @@ struct Memory::Impl {
     /// A read read traps would have let through: logged when the GPU holds newer data there.
     /// Returns what Nx2NewerDataHeld found.
     u32 TrapCheckRead(u64 vaddr, DAddr address, size_t size) {
-        return NoteTrapCheck(vaddr, address, size, system.GPU().Nx2NewerDataHeld(address, size));
-    }
-
-    u32 NoteTrapCheck(u64 vaddr, DAddr address, size_t size, u32 held) {
         const u64 reads = trap_check_reads.fetch_add(1, std::memory_order_relaxed) + 1;
+        const u32 held = system.GPU().Nx2NewerDataHeld(address, size);
         if (held != 0) {
             const char* kind;
             if ((held & 1) != 0) {
@@ -822,72 +811,6 @@ struct Memory::Impl {
             }
         }
         return false;
-    }
-
-    /// Whether a read that disarmed a page of [vaddr, vaddr + size) is still flushing it. Asked
-    /// after SoftwareReadTrapArmed said no: having seen the bit cleared, it sees the flush too.
-    [[nodiscard]] bool SoftwareReadTrapFlushing(u64 vaddr, size_t size) const {
-        if (sw_trap_flushing.load(std::memory_order_acquire) == 0) [[likely]] {
-            return false;
-        }
-        vaddr &= 0xffffffffffffULL;
-        const u64 page_begin = vaddr >> YUZU_PAGEBITS;
-        const u64 page_end = ((vaddr + size - 1) >> YUZU_PAGEBITS) + 1;
-        return std::ranges::any_of(sw_trap_flushes, [&](const SwTrapFlush& flush) {
-            return flush.page_begin.load(std::memory_order_acquire) < page_end &&
-                   page_begin < flush.page_end.load(std::memory_order_acquire);
-        });
-    }
-
-    void BeginSoftwareTrapFlush(size_t core, u64 vaddr, size_t size) {
-        vaddr &= 0xffffffffffffULL;
-        sw_trap_flushes[core].page_begin.store(vaddr >> YUZU_PAGEBITS, std::memory_order_release);
-        sw_trap_flushes[core].page_end.store(((vaddr + size - 1) >> YUZU_PAGEBITS) + 1,
-                                             std::memory_order_release);
-        sw_trap_flushing.fetch_add(1, std::memory_order_seq_cst);
-    }
-
-    void EndSoftwareTrapFlush(size_t core) {
-        sw_trap_flushes[core].page_end.store(0, std::memory_order_release);
-        sw_trap_flushing.fetch_sub(1, std::memory_order_release);
-    }
-
-    /// Whether a read of rasterizer cached memory has to ask the GPU for its data. Without
-    /// software read traps every one does. The order matters: a disarmed trap has published its
-    /// flush.
-    [[nodiscard]] bool CachedReadMustFlush(u64 vaddr, size_t size) {
-        if (!SoftwareReadTrapsEnabled() || SoftwareReadTrapArmed(vaddr, size) ||
-            SoftwareReadTrapFlushing(vaddr, size)) {
-            return true;
-        }
-        const bool stale = TrapCheck() && SoftwareTrapCheck(vaddr, size);
-        return stale || (Common::Nx2TestFixes::TrapOrdered() && system.GPU().OrderedReads());
-    }
-
-    /// EDEN_NX2_TRAP_CHECK for software read traps: a read no trap caught, looked at without
-    /// locks unless a cache may hold newer data. Returns whether to flush it after all.
-    bool SoftwareTrapCheck(u64 vaddr, size_t size) {
-        const u8* const p = GetPointerImpl(
-            vaddr, []() {}, []() {});
-        if (p == nullptr || size == 0) {
-            return false;
-        }
-        static thread_local Common::ScratchBuffer<u32> scratch;
-        bool flush = false;
-        auto& gpu = system.GPU();
-        system.Host1x().MemoryManager().ApplyOpOnPointer(p, scratch, [&](DAddr address) {
-            const u32 held =
-                gpu.Nx2MayHoldNewerData(address, size) ? gpu.Nx2NewerDataHeld(address, size) : 0;
-            // Written since the traps were looked at: they caught it.
-            if (held != 0 &&
-                (SoftwareReadTrapArmed(vaddr, size) || SoftwareReadTrapFlushing(vaddr, size))) {
-                flush = true;
-                return;
-            }
-            NoteTrapCheck(vaddr, address, size, held);
-            flush |= held != 0 && TrapCheckMode() != 2;
-        });
-        return flush;
     }
 
     void DisarmSoftwareReadTraps(u64 vaddr, size_t size) {
@@ -1174,7 +1097,7 @@ struct Memory::Impl {
             }
             ++UnmappedReadFlag();
         }, [&]() {
-            if (CachedReadMustFlush(addr, sizeof(T))) {
+            if (!SoftwareReadTrapsEnabled() || SoftwareReadTrapArmed(addr, sizeof(T))) {
                 HandleRasterizerDownload(addr, sizeof(T));
             }
         }); ptr) [[likely]] {
@@ -1194,24 +1117,23 @@ struct Memory::Impl {
     template <typename T>
     inline void Write(Common::ProcessAddress vaddr, const T data) noexcept requires(std::is_trivially_copyable_v<T>) {
         const u64 addr = GetInteger(vaddr);
-        bool cached = false;
+        bool told = false;
         if (auto const ptr = GetPointerImpl(addr, [addr, data]() {
             LOG_ERROR(HW_Memory, "Unmapped Write{} @ {:#016x} = {:#016x}", sizeof(T) * 8, addr, u64(data));
         }, [&]() {
-            cached = true;
             HandleRasterizerWrite(addr, sizeof(T));
+            told = true;
         }); ptr) [[likely]] {
             std::memcpy(ptr, &data, sizeof(T));
-            Common::Nx2PageTrail::Note(Common::Nx2PageTrail::Kind::GuestStore, ptr, sizeof(T));
-            if (Common::Nx2TestFixes::StoreAfter()) {
-                HandleCachedDuringWrite(addr, sizeof(T), cached);
+            if (told || Common::Nx2SyncFixes::StoreAfter()) {
+                HandleCachedAgain(addr, sizeof(T));
             }
         }
     }
 
     template <typename T>
     bool WriteExclusive(Common::ProcessAddress vaddr, const T data, const T expected) {
-        bool cached = false;
+        bool told = false;
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
@@ -1219,14 +1141,14 @@ struct Memory::Impl {
                           sizeof(T) * 8, GetInteger(vaddr), static_cast<u64>(data));
             },
             [&]() {
-                cached = true;
                 HandleRasterizerWrite(GetInteger(vaddr), sizeof(T));
+                told = true;
             });
         if (ptr) {
             const bool stored =
                 Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
-            if (stored && Common::Nx2TestFixes::StoreAfter()) {
-                HandleCachedDuringWrite(GetInteger(vaddr), sizeof(T), cached);
+            if (stored && (told || Common::Nx2SyncFixes::StoreAfter())) {
+                HandleCachedAgain(GetInteger(vaddr), sizeof(T));
             }
             return stored;
         }
@@ -1234,7 +1156,7 @@ struct Memory::Impl {
     }
 
     bool WriteExclusive128(Common::ProcessAddress vaddr, const u128 data, const u128 expected) {
-        bool cached = false;
+        bool told = false;
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
@@ -1242,14 +1164,14 @@ struct Memory::Impl {
                           GetInteger(vaddr), static_cast<u64>(data[1]), static_cast<u64>(data[0]));
             },
             [&]() {
-                cached = true;
                 HandleRasterizerWrite(GetInteger(vaddr), sizeof(u128));
+                told = true;
             });
         if (ptr) {
             const bool stored =
                 Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
-            if (stored && Common::Nx2TestFixes::StoreAfter()) {
-                HandleCachedDuringWrite(GetInteger(vaddr), sizeof(u128), cached);
+            if (stored && (told || Common::Nx2SyncFixes::StoreAfter())) {
+                HandleCachedAgain(GetInteger(vaddr), sizeof(u128));
             }
             return stored;
         }
@@ -1300,25 +1222,10 @@ struct Memory::Impl {
         // there would never trap again.
         const bool sw_trapped =
             SoftwareReadTrapsEnabled() && SoftwareReadTrapArmed(v_address, size);
-        // Another core disarmed the page and its flush has not ended: this read flushes too.
-        const bool sw_flushing =
-            !sw_trapped && SoftwareReadTrapsEnabled() && SoftwareReadTrapFlushing(v_address, size);
-        const bool trapped = sw_trapped || sw_flushing ||
-                             (!read_traps.Empty() && ReadTrapArmed(v_address, size));
-        const bool publish_flush = sw_trapped && Common::Nx2TestFixes::TrapFlushWait();
+        const bool trapped = sw_trapped || (!read_traps.Empty() && ReadTrapArmed(v_address, size));
         if (sw_trapped) {
-            // Disarmed before the flush, so a GPU write during it arms the page again. Published
-            // first: until the flush ends the page's memory is still old for the other cores.
-            if (publish_flush) {
-                BeginSoftwareTrapFlush(core, v_address, size);
-            }
             DisarmSoftwareReadTraps(v_address, size);
         }
-        SCOPE_EXIT {
-            if (publish_flush) {
-                EndSoftwareTrapFlush(core);
-            }
-        };
         const u32 check = TrapCheckMode();
         const bool check_open = check != 0 && TrapCheckOpen(v_address, size);
         if (check_open && !trapped) [[unlikely]] {
@@ -1339,14 +1246,6 @@ struct Memory::Impl {
                 [[likely]] {
                 return;
             }
-            if (publish_flush || sw_flushing) {
-                // The trap goes for the whole page: flush all of it, or an image or query
-                // elsewhere on the page would be read stale.
-                const DAddr page_begin = Common::AlignDown(address, YUZU_PAGESIZE);
-                current_area = system.GPU().OnCPURead(
-                    page_begin, Common::AlignUp(end_address, YUZU_PAGESIZE) - page_begin);
-                return;
-            }
             current_area = system.GPU().OnCPURead(address, size);
         });
         // Only once every device alias is flushed (or inside an area flushed after this
@@ -1354,7 +1253,9 @@ struct Memory::Impl {
         DisarmReadTraps(v_address, size, generation);
     }
 
-    void HandleRasterizerWrite(VAddr v_address, size_t size) {
+    /// Returns whether the write was collected for the GPU thread: the page holds newer GPU data
+    /// and stays tracked. Else the page is not tracked any more.
+    bool HandleRasterizerWrite(VAddr v_address, size_t size) {
         const auto* p = GetPointerImpl(
             v_address, []() {}, []() {});
         constexpr size_t sys_core = Core::Hardware::NUM_CPU_CORES - 1;
@@ -1372,6 +1273,7 @@ struct Memory::Impl {
                 sys_core_guard.unlock();
             }
         };
+        bool collected = false;
         gpu_device_memory->ApplyOpOnPointer(p, scratch_buffers[core], [&](DAddr address) {
             auto& current_area = rasterizer_write_areas[core];
             PAddr subaddress = address >> YUZU_PAGEBITS;
@@ -1389,11 +1291,13 @@ struct Memory::Impl {
                     return;
                 }
             }
+            collected = true;
             gpu_dirty_managers[core].Collect(address, size);
             // A download landing here off the GPU thread may have looked at the collected
             // writes before this one: its bytes would land over the ones stored after this.
             VideoCore::DownloadLanding::Await(address, size);
         });
+        return collected;
     }
 
     /// A block write to a page the GPU did not cache when it started: the GPU thread may have
@@ -1401,63 +1305,27 @@ struct Memory::Impl {
     /// The fence pairs with the one in RasterizerMarkRegionCached: without both, this thread can
     /// read the page as not cached while its bytes are still in its store buffer, and the GPU
     /// thread can mark it cached and upload the old bytes, so neither sees the other's store.
-    /// STORE_AFTER: single stores too. A page holding GPU data stays cached and only the 64-byte
-    /// blocks collected are copied in (BufferCache::CachedWriteMemory): the last store to a block,
-    /// collected before its bytes landed, was lost for good.
-    void HandleCachedDuringWrite(VAddr v_address, size_t size, bool report_unwatched = true) {
+    void HandleCachedDuringWrite(VAddr v_address, size_t size) {
         std::atomic_thread_fence(std::memory_order_seq_cst);
         if (std::as_const(current_page_table->entries)[v_address >> YUZU_PAGEBITS].Type() ==
                 Common::PageType::RasterizerCachedMemory) {
             HandleRasterizerWrite(v_address, size);
-        } else if (report_unwatched && Common::Nx2TestFixes::BlockWriteAll()) {
-            ReportUnwatchedWrite(v_address, size);
         }
     }
 
-    /// BLOCK_WRITE_ALL: a write to a page the GPU has written and does not watch. What the buffer
-    /// cache still holds as GPU-written there would land over it later.
-    void ReportUnwatchedWrite(VAddr v_address, size_t size) {
-        if (!Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
-            return;
-        }
-        const u8* const p = GetPointerImpl(v_address, [] {}, [] {});
-        if (p == nullptr) {
-            return;
-        }
-        constexpr size_t sys_core = Core::Hardware::NUM_CPU_CORES - 1;
-        const size_t core = (std::min)(system.GetCurrentHostThreadID(), sys_core);
-        if (!gpu_device_memory) {
-            gpu_device_memory = &system.Host1x().MemoryManager();
-        }
-        std::unique_lock sys_lock{sys_core_guard, std::defer_lock};
-        if (core == sys_core) {
-            sys_lock.lock();
-        }
-        DAddr missed = 0;
-        u32 mappings = 0;
-        gpu_device_memory->ApplyOpOnPointer(p, scratch_buffers[core], [&](DAddr address) {
-            ++mappings;
-            if (!Tegra::Nx2IsGpuWritten(address) || !system.GPU().OnCPUWrite(address, size)) {
-                return;
+    /// A single write that told the GPU has stored its bytes: the same window as a block write's
+    /// (BlockWriteAfter). Told again only if the page is tracked: one with newer GPU data, or one
+    /// the GPU thread tracked again meanwhile. EDEN_NX2_STORE_AFTER=1: also after a write to a page
+    /// that was not tracked when it started.
+    void HandleCachedAgain(u64 vaddr, size_t size) {
+        vaddr &= 0xffffffffffffULL;
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (BlockWriteAfter() &&
+            std::as_const(current_page_table->entries)[vaddr >> YUZU_PAGEBITS].Type() ==
+                Common::PageType::RasterizerCachedMemory) {
+            if (!HandleRasterizerWrite(vaddr, size)) {
+                Common::Nx2Reactive::g_writes_told_again.fetch_add(1, std::memory_order_relaxed);
             }
-            gpu_dirty_managers[core].Collect(address, size);
-            VideoCore::DownloadLanding::Await(address, size);
-            missed = address;
-        });
-        if (missed == 0) {
-            return;
-        }
-        // The buffer cache counts the page as watched and GPU-written.
-        static std::atomic<u64> count{};
-        if (const u64 number = ++count; number <= 16 || std::has_single_bit(number)) {
-            const bool watched = std::as_const(current_page_table->entries)[v_address >> YUZU_PAGEBITS]
-                                     .Type() == Common::PageType::RasterizerCachedMemory;
-            LOG_WARNING(HW_Memory,
-                        "Guest write {:#x}+{:#x} (device {:#x}) missed the GPU's watch: watched {} "
-                        "times, {} device mappings, page {} now ({} so far); page: {}",
-                        v_address, size, missed, gpu_device_memory->WatchCount(missed), mappings,
-                        watched ? "watched" : "not watched", number,
-                        Common::Nx2PageTrail::Describe(p));
         }
     }
 
@@ -1518,13 +1386,6 @@ struct Memory::Impl {
     std::vector<std::unique_ptr<SwTrapBlock>> sw_trap_blocks;
     std::atomic<bool> sw_trap_any{};
     std::mutex sw_trap_alloc_mutex;
-    /// The pages each core's read disarmed and is flushing (empty with page_end 0).
-    struct alignas(64) SwTrapFlush {
-        std::atomic<u64> page_begin{};
-        std::atomic<u64> page_end{};
-    };
-    std::array<SwTrapFlush, Core::Hardware::NUM_CPU_CORES> sw_trap_flushes{};
-    std::atomic<u32> sw_trap_flushing{};
     /// EDEN_NX2_TRAP_CHECK: pages a read would have disarmed and left readable, and no GPU write
     /// armed again since. They stay unreadable, so their reads come here to be checked.
     std::set<u64> trap_check_open;

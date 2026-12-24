@@ -15,7 +15,7 @@
 
 #include "common/nx2_reactive.h"
 #include "common/nx2_slow_frame.h"
-#include "common/nx2_test_fixes.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/memory.h"
@@ -486,7 +486,7 @@ bool DmaPusher::Step() {
             // parameters: an indirect dispatch's grid. Without the wait here it ran from the words
             // as submitted, before the GPU wrote them, until its page was known as GPU-written.
             // Only with EDEN_NX2_COMPUTE_ARGS=1.
-            const bool wait_arguments = Common::Nx2TestFixes::ComputeArgs();
+            const bool wait_arguments = Common::Nx2SyncFixes::ComputeArgs();
             const bool compute_arguments =
                 wait_arguments && engine == Engines::EngineTypes::KeplerCompute &&
                 !kepler_payload && header.size <= 64 && header.addr != split_method_end;

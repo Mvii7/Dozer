@@ -139,7 +139,6 @@ Module::Module(Core::System& system)
     Tegra::NativeQmdScheduler::ClearSharedStates();
     Devices::g_nx2_driver = false;
     Tegra::g_nx2_ampere = false;
-    Tegra::g_nx2_program_id = 0;
     Core::g_nx2_present_count = 0;
     ++Core::g_nx2_session;
     nx2_stub_builder = [this, &system](DeviceFD fd, const std::string& name) {

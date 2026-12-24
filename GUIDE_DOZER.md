@@ -73,7 +73,7 @@ Dozer runs on its own: unzip it into a new, empty folder (see "Install"). It shi
 - **`dozer-cli.exe`**, the program without menus (SDL), with launchers (`start-*.bat`) that start
   it with the same settings.
 
-- This is a preview release (0.3.1). The program does not show the version number: the commit is
+- This is a preview release (0.3.2). The program does not show the version number: the commit is
   in the window title and the log.
 - Source: https://github.com/Mvii7/Dozer (GPLv3, see "License").
 - Changes: `CHANGELOG_DOZER.md`. Every switch: `dist/nx2_switches.txt`. Building from source:
@@ -344,6 +344,9 @@ and one in `%APPDATA%\eden`, so copy the lines you want into a `nx2_switches.txt
 All are environment variables named `EDEN_NX2_<NAME>`. The full list (about 230 new names, most
 of them diagnostics or tuning knobs) is in `nx2_switches_DOZER.txt`. "Default" is dozer-cli
 without a launcher; the menu program sets the recommended ones from its Tuning tab.
+
+Some games have switches of their own. They win over the Tuning tab and over `start-default.bat`
+and `start-safe.bat`; your own environment variables and `nx2_switches.txt` win over them.
 
 | Switch | Default | What it does |
 |---|---|---|

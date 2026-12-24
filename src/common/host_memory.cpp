@@ -65,7 +65,6 @@
 #include "common/free_region_manager.h"
 #include "common/host_memory.h"
 #include "common/logging.h"
-#include "common/nx2_page_trail.h"
 #include "common/nx2_slow_frame.h"
 
 #if defined(__ANDROID__) && __ANDROID_API__ < 30
@@ -1079,8 +1078,6 @@ void HostMemory::ClearBackingRegion(size_t physical_offset, size_t length, u32 f
 #endif
             if (!cleared) {
                 std::memset(backing_base + offset, 0, clear_end - offset);
-                Nx2PageTrail::Note(Nx2PageTrail::Kind::KernelClear, backing_base + offset,
-                                   clear_end - offset);
                 g_zero_filled_bytes.fetch_add(clear_end - offset, std::memory_order_relaxed);
             }
             if (whole) {
