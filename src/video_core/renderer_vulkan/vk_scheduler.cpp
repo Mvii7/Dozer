@@ -17,6 +17,7 @@
 #include "video_core/renderer_vulkan/vk_query_cache.h"
 
 #include "common/logging.h"
+#include "common/nx2_back_gap.h"
 #include "common/nx2_reactive.h"
 #include "common/settings.h"
 #include "common/thread.h"
@@ -459,6 +460,9 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
         Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::Submits, 1);
     }
     EndPendingOperations();
+    if (before_submit) {
+        before_submit();
+    }
     InvalidateState();
 
     const u64 signal_value = master_semaphore->NextTick();
@@ -513,11 +517,21 @@ void Scheduler::SubmitRecorded(vk::CommandBuffer cmdbuf, vk::CommandBuffer uploa
     }
 
     std::scoped_lock lock{submit_mutex};
+    const bool slow_frames = Common::Nx2SlowFrame::Enabled();
+    s64 begin_ns = 0;
+    u64 behind = 0;
+    if (slow_frames) {
+        master_semaphore->Refresh();
+        const u64 finished = master_semaphore->KnownGpuTick();
+        behind = signal_value > finished ? signal_value - 1 - finished : 0;
+        begin_ns = Common::Nx2SlowFrame::NowNs();
+    }
     switch (const VkResult result = master_semaphore->SubmitQueue(
                 cmdbuf, upload_cmdbuf, signal_semaphore, wait_semaphore, signal_value)) {
     case VK_SUCCESS:
-        if (Common::Nx2SlowFrame::Enabled()) {
+        if (slow_frames) {
             submitted_tick.store(signal_value, std::memory_order_relaxed);
+            Common::Nx2BackGap::NoteSubmission(begin_ns, behind);
         }
         // Log successful queue submission
         if (GPU::Logging::IsActive() &&

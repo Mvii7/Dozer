@@ -2991,7 +2991,7 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                 const bool budget_timeout = remaining_us < 8000;
                 bool timed_out = false;
                 flush_buffer = !buffer_cache.WaitForCopyBack(
-                    lock, page_start, page_end - page_start,
+                    lock, page_start, page_end - page_start, addr, size,
                     std::chrono::microseconds{(std::min<u64>)(remaining_us, 8000)}, &timed_out);
                 Budget::AddSince(wait_ns);
                 if (budget && budget_timeout && timed_out) {
@@ -3013,7 +3013,8 @@ VideoCore::RasterizerDownloadArea RasterizerVulkan::GetFlushArea(DAddr addr, u64
                 flush_buffer = buffer_cache.IsRegionGpuModified(page_start, page_end - page_start);
             }
             if (flush_buffer) {
-                flush_buffer = !buffer_cache.WaitForCopyBack(lock, page_start, page_end - page_start);
+                flush_buffer = !buffer_cache.WaitForCopyBack(
+                    lock, page_start, page_end - page_start, addr, size);
             }
             if (flush_buffer && !AsyncReadback::Verify()) {
                 in_flight_point =

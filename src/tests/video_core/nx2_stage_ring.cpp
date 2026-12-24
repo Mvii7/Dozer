@@ -21,6 +21,7 @@
 
 #include "common/nx2_back_gap.h"
 #include "common/nx2_slow_frame.h"
+#include "video_core/buffer_cache/nx2_late_pages.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/usage_tracker.h"
@@ -403,6 +404,49 @@ TEST_CASE("GPU wait sources partition scheduler time and reset each frame", "[vi
     CHECK(next.values[static_cast<size_t>(Counter::GpuWaitMaxNs)] == 0);
     CHECK(next.values[static_cast<size_t>(Counter::FenceWaits)] == 0);
     CHECK(next.gpu_wait_ns[static_cast<size_t>(GpuWaitSource::Fence)] == 0);
+}
+
+TEST_CASE("Late pages follow the writes to the pages reads wait for", "[video_core]") {
+    VideoCommon::LatePages pages;
+    CHECK(pages.Empty());
+    CHECK(pages.NoteRead(0x5000, 10).writes == 0);
+
+    pages.NoteWrite(0x4000, 0x5000, 11, 1, false); // the page before
+    pages.NoteWrite(0x6000, 0x7000, 11, 2, false); // the page after
+    CHECK(pages.NoteRead(0x5000, 11).writes == 0);
+
+    pages.NoteWrite(0x5100, 0x5200, 11, 3, false);
+    pages.NoteWrite(0x4000, 0x5010, 11, 4, true);
+    const auto page = pages.NoteRead(0x5000, 11);
+    CHECK(page.writes == 2);
+    CHECK(page.last_write_ns == 4);
+    CHECK(page.dispatch);
+
+    // A new frame counts anew.
+    pages.NoteWrite(0x5100, 0x5200, 12, 5, false);
+    CHECK(pages.NoteRead(0x5000, 12).writes == 1);
+
+    // Full: the page read longest ago makes room.
+    for (u64 i = 0; i < VideoCommon::LatePages::MaxPages; ++i) {
+        (void)pages.NoteRead(0x10000 + i * 0x1000, 20 + i);
+    }
+    CHECK(pages.NoteRead(0x5000, 60).writes == 0);
+}
+
+TEST_CASE("The slow frame line describes a read's wait for a copy back", "[video_core]") {
+    using Common::Nx2BackGap::CopyBackRead;
+    using Common::Nx2BackGap::Describe;
+    CHECK(Describe(CopyBackRead{}) == "none");
+    CopyBackRead read{.address = 0x5008, .size = 4, .start = 10'000'000, .length = 1};
+    CHECK(Describe(read) == "0x5008+0x4, writes not followed yet");
+    read.writes = 2;
+    read.last_write = 9'500'000;
+    read.dispatch = true;
+    CHECK(Describe(read) == "0x5008+0x4, page written 2 times, last at -0.50 by a dispatch");
+    read.submission = {.time = 10'250'000, .took = 100'000, .previous = 9'000'000, .behind = 1};
+    CHECK(Describe(read) == "0x5008+0x4, page written 2 times, last at -0.50 by a dispatch; last "
+                            "submit +0.25 (took 0.10, 1 unfinished before it, the previous one "
+                            "-1.00)");
 }
 
 TEST_CASE("Storage binding shares its descriptor read with light draw tracking", "[video_core]") {

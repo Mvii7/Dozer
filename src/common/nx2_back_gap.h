@@ -24,10 +24,12 @@ enum class Event : size_t {
     SlotEvent,    ///< An nx2:syncpt event the game waits on was signalled
     HostFence,    ///< The fence thread finished a wait for the host GPU
     PresentReply, ///< The game's present call returned
+    CopyBackRead, ///< A CPU read of the game ended its wait for a copy back
+    ReadFlush,    ///< A CPU read of the game ended its wait for a download of its own
     Count,
 };
 inline constexpr std::array event_names{"syncpoint", "syncpoint event", "host fence",
-                                        "present reply"};
+                                        "present reply", "copy back read", "read flush"};
 static_assert(event_names.size() == static_cast<size_t>(Event::Count));
 
 using Times = std::array<s64, event_names.size()>;
@@ -40,16 +42,54 @@ struct Gap {
     Times events{}; ///< The last of each event before that list
 };
 
+/// Work given to the host GPU.
+struct Submission {
+    s64 time{}; ///< When the call began
+    s64 took{};
+    s64 previous{}; ///< The time of the one before
+    u64 behind{};   ///< Earlier ones the host GPU had not finished
+};
+
+/// A guest CPU read that waited for the copy back of a page the GPU wrote.
+struct CopyBackRead {
+    u64 address{}; ///< What it read
+    u64 size{};
+    s64 start{};
+    s64 length{};
+    u32 writes{};     ///< To the page, in the last frame that wrote it; 0: not followed yet
+    s64 last_write{}; ///< As the back came to it
+    bool dispatch{};  ///< last_write was a dispatch's
+    Submission submission{}; ///< The last one before the wait's end
+};
+
 inline std::array<std::atomic<s64>, event_names.size()> g_event_ns{};
 inline std::mutex g_mutex;
 inline Gap g_open;    ///< start 0: the back is working
 inline Gap g_longest; ///< Since the last Take
+inline CopyBackRead g_longest_read; ///< Since the last TakeRead
+inline Submission g_submission;     ///< The last one
 
 inline void Note(Event event) {
     if (Nx2SlowFrame::Enabled()) {
         g_event_ns[static_cast<size_t>(event)].store(Nx2SlowFrame::NowNs(),
                                                      std::memory_order_relaxed);
     }
+}
+
+inline void NoteRead(const CopyBackRead& read) {
+    std::scoped_lock lock{g_mutex};
+    if (read.length > g_longest_read.length) {
+        g_longest_read = read;
+        g_longest_read.submission = g_submission;
+    }
+}
+
+inline void NoteSubmission(s64 time, u64 behind) {
+    std::scoped_lock lock{g_mutex};
+    g_submission = {.time = time,
+                    .took = Nx2SlowFrame::NowNs() - time,
+                    .previous = g_submission.time,
+                    .behind = behind};
 }
 
 /// The game sent a command list.
@@ -98,6 +138,33 @@ private:
 [[nodiscard]] inline Gap Take() {
     std::scoped_lock lock{g_mutex};
     return std::exchange(g_longest, {});
+}
+
+/// The longest wait for a copy back since the last call.
+[[nodiscard]] inline CopyBackRead TakeRead() {
+    std::scoped_lock lock{g_mutex};
+    return std::exchange(g_longest_read, {});
+}
+
+/// Times in ms from the read's start: negative before it.
+[[nodiscard]] inline std::string Describe(const CopyBackRead& read) {
+    if (read.length == 0) {
+        return "none";
+    }
+    const auto ms = [&](s64 ns) { return static_cast<double>(ns - read.start) / 1e6; };
+    std::string text = fmt::format("{:#x}+{:#x}, ", read.address, read.size);
+    text += read.writes == 0
+                ? "writes not followed yet"
+                : fmt::format("page written {} times, last at {:+.2f} by a {}", read.writes,
+                              ms(read.last_write), read.dispatch ? "dispatch" : "draw or copy");
+    const Submission& last = read.submission;
+    if (last.previous == 0) {
+        return text;
+    }
+    return text + fmt::format("; last submit {:+.2f} (took {:.2f}, {} unfinished before it, the "
+                              "previous one {:+.2f})",
+                              ms(last.time), static_cast<double>(last.took) / 1e6, last.behind,
+                              ms(last.previous));
 }
 
 /// Times in ms from the gap's start: negative before it.

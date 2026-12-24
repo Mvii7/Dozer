@@ -18,6 +18,7 @@
 
 #include "common/alignment.h"
 #include "common/assert.h"
+#include "common/nx2_back_gap.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_slow_frame.h"
 #include "common/scope_exit.h"
@@ -551,6 +552,7 @@ struct GPU::Impl {
         VideoCommon::Nx2ReadBudget::AddSince(budget_ns, true);
         Slow::AddWait(Slow::Counter::ReadFlushes, Slow::Counter::ReadFlushNs,
                       Slow::Counter::ReadFlushMaxNs, slow_ns);
+        Common::Nx2BackGap::Note(Common::Nx2BackGap::Event::ReadFlush);
         if (stats) [[unlikely]] {
             const u64 wait_us = Common::Nx2Reactive::MicrosecondsSince(flush_ns);
             Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::SyncFlushes, 1);

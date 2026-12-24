@@ -142,6 +142,12 @@ public:
         on_submit = std::move(func);
     }
 
+    /// Called by the recording thread before it closes the command buffers of a submission: what
+    /// `func` records still goes in.
+    void SetBeforeSubmit(std::function<void()>&& func) {
+        before_submit = std::move(func);
+    }
+
     [[nodiscard]] bool SeparateSubmission() const noexcept {
         return submission_queue != nullptr;
     }
@@ -456,6 +462,7 @@ private:
     std::chrono::steady_clock::time_point next_idle_gpu_check{};
     std::mutex callback_mutex;
     std::function<void()> on_submit;
+    std::function<void()> before_submit; ///< Recording thread only
 
     State state;
 
