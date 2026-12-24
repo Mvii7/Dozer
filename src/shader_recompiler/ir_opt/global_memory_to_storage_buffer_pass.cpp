@@ -606,7 +606,7 @@ StorageBufferAddr NearestPointer(const LowAddrInfo& addr, const LoadedPointer& l
 }
 
 /// Collects the storage buffer used by a global memory instruction and the instruction itself
-void CollectStorageBuffers(const IR::BlockList& blocks, IR::Block& block, IR::Inst& inst,
+void CollectStorageBuffers(const IR::Program& program, IR::Block& block, IR::Inst& inst,
                            StorageInfo& info) {
     // NVN puts storage buffers in a specific range, we have to bias towards these addresses to
     // avoid getting false positives
@@ -661,7 +661,10 @@ void CollectStorageBuffers(const IR::BlockList& blocks, IR::Block& block, IR::In
         })};
     if (!storage_buffer) {
         if (const std::optional<LoadedPointer> loaded{TrackLoadedPointer(low_addr)}) {
-            if (AvailableAt(blocks, loaded->low.InstRecursive(), &inst, &block)) {
+            // Only compute shaders are checked: Mario Kart World's frame times got worse after
+            // graphics shaders were too (under test).
+            if (program.stage != Stage::Compute ||
+                AvailableAt(program.blocks, loaded->low.InstRecursive(), &inst, &block)) {
                 storage_buffer = loaded->storage_buffer;
                 pointer = loaded->low;
             } else {
@@ -842,7 +845,7 @@ void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateIn
             if (!IsGlobalMemory(inst)) {
                 continue;
             }
-            CollectStorageBuffers(program.blocks, *block, inst, info);
+            CollectStorageBuffers(program, *block, inst, info);
         }
     }
     for (const StorageBufferAddr& storage_buffer : info.set) {
