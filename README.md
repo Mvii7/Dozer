@@ -44,11 +44,6 @@ repository's Issues, not to them.</p>
 <td></td>
 </tr>
 <tr>
-<td>Super Mario Bros. Wonder</td>
-<td>60</td>
-<td>Nintendo Switch 2 Edition</td>
-</tr>
-<tr>
 <td>Yoshi and the Mysterious Book</td>
 <td>60</td>
 <td>Breaks after some time. Fix is being worked on.</td>
@@ -57,6 +52,21 @@ repository's Issues, not to them.</p>
 <td>Nintendo Switch Sports Resort</td>
 <td>60</td>
 <td></td>
+</tr>
+<tr>
+<td>Super Mario Bros. Wonder</td>
+<td>60</td>
+<td>Nintendo Switch 2 Edition</td>
+</tr>
+<tr>
+<td>Kirby and the Forgotten Land</td>
+<td>60</td>
+<td>Nintendo Switch 2 Edition</td>
+</tr>
+<tr>
+<td>The Legend of Zelda: Tears of the Kingdom</td>
+<td>60</td>
+<td>Nintendo Switch 2 Edition</td>
 </tr>
 </tbody>
 </table>
