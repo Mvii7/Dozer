@@ -175,6 +175,14 @@ void GpuSplit::MaybeStart(Core::System& system_) {
     // (Execute); otherwise through its CallMethodBatch, the same loop with its own calls.
     const char* batch_direct_env = std::getenv("EDEN_NX2_BATCH_DIRECT");
     batch_direct = batch_direct_env == nullptr || batch_direct_env[0] != '0';
+    // EDEN_NX2_PUBLISH_WORDS=<n>: the back sees the front's entries every n words rather than 256.
+    // Fewer cost less cache traffic between the two cores, more let the back start earlier.
+    const char* publish_env = std::getenv("EDEN_NX2_PUBLISH_WORDS");
+    publish_limit = publish_env == nullptr
+                        ? PublishEvery
+                        : std::clamp<size_t>(std::strtoull(publish_env, nullptr, 10),
+                                             PublishAfterWait, MaxPublishEvery);
+    publish_every = publish_limit;
     pending_count = 0;
     ring = std::make_unique<u64[]>(RingWords);
     // EDEN_NX2_BACK_STAGES: the stages below the back start first (nothing runs behind the
@@ -277,7 +285,7 @@ void GpuSplit::PublishRing() {
         return;
     }
     published_local = write_position;
-    publish_every = std::min<size_t>(publish_every * 2, PublishEvery);
+    publish_every = std::min<size_t>(publish_every * 2, publish_limit);
     published.store(write_position, std::memory_order_seq_cst);
     if (back_waiting.load(std::memory_order_seq_cst)) {
         wake.fetch_add(1, std::memory_order_seq_cst);

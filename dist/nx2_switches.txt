@@ -246,6 +246,16 @@
 # for new work before it sleeps (at most 20000). Uses more CPU.
 #EDEN_NX2_BACK_SPIN_US=2000
 #EDEN_NX2_RENDER_SPIN_US=300
+# FRONT_SPIN_US=<n> (0): the same for the front, which waits for the game's next command list.
+#EDEN_NX2_FRONT_SPIN_US=2000
+# IDLE_SPIN_US=<n> (100 for Switch 2 games): an idle guest core watches that many microseconds for
+# work before its thread sleeps. 0 leaves more of the CPU to the other threads.
+#EDEN_NX2_IDLE_SPIN_US=0
+# PROCESS_PRIORITY=1 or 2 (0, Windows): Dozer runs above other programs (1 above normal, 2 high).
+#EDEN_NX2_PROCESS_PRIORITY=2
+# PUBLISH_WORDS=<n> (256, 8 to 4096): the back sees the front's entries every n words. An idle back
+# always gets them after 8.
+#EDEN_NX2_PUBLISH_WORDS=1024
 # RENDER_PRIORITY=1 (off): GPURender runs at the priority of the front and the back.
 #EDEN_NX2_RENDER_PRIORITY=1
 # RING_PREFETCH=<lines> (0, at most 64): the back fetches the front's entries that many cache lines

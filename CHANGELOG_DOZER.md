@@ -39,6 +39,10 @@ and `=0` brings back the 2.0.0 code path.
   protected pages), `EDEN_NX2_RENDER_PRIORITY=1` (the render thread at the priority of the other two) and
   `EDEN_NX2_RING_PREFETCH=<n>` (the back reads the front's commands ahead).
 
+- `EDEN_NX2_PROCESS_PRIORITY=<1|2>` (Windows: Dozer runs above other programs), `EDEN_NX2_FRONT_SPIN_US=<n>`
+  (as the two spin switches, for the GPU thread) and `EDEN_NX2_PUBLISH_WORDS=<n>` (how often the front shows
+  the back its commands). None changes anything unless set.
+
 - Three switches that save the busiest GPU thread work, all off by default: `EDEN_NX2_RUN_GAPS=<n>` (fewer
   page protection calls), `EDEN_NX2_UBO_PREDICT=1` (constants that keep changing are not compared first) and
   `EDEN_NX2_DOWNLOAD_MERGE=1` (GPU results that lie close together are copied back in one piece).

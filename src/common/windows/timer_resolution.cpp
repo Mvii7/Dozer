@@ -4,8 +4,11 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <cstdlib>
+
 #include <windows.h>
 
+#include "common/logging.h"
 #include "common/windows/timer_resolution.h"
 
 extern "C" {
@@ -76,6 +79,21 @@ void SetHighQoS() {
     }
 }
 
+/// EDEN_NX2_PROCESS_PRIORITY=1 or 2: the process above other programs (above normal, high).
+void SetProcessPriority() {
+    const char* const value = std::getenv("EDEN_NX2_PROCESS_PRIORITY");
+    if (value == nullptr || (value[0] != '1' && value[0] != '2')) {
+        return;
+    }
+    const bool high = value[0] == '2';
+    if (SetPriorityClass(GetCurrentProcess(),
+                         high ? HIGH_PRIORITY_CLASS : ABOVE_NORMAL_PRIORITY_CLASS)) {
+        LOG_INFO(Common, "Process priority: {}", high ? "high" : "above normal");
+    } else {
+        LOG_WARNING(Common, "The process priority was refused (error {})", GetLastError());
+    }
+}
+
 } // Anonymous namespace
 
 nanoseconds GetMinimumTimerResolution() {
@@ -100,6 +118,7 @@ nanoseconds SetCurrentTimerResolution(nanoseconds timer_resolution) {
 
 nanoseconds SetCurrentTimerResolutionToMaximum() {
     SetHighQoS();
+    SetProcessPriority();
     return SetCurrentTimerResolution(GetMaximumTimerResolution());
 }
 
