@@ -31,6 +31,14 @@ void Set(const char* name, const char* value) {
 #endif
 }
 
+void Unset(const char* name) {
+#ifdef _WIN32
+    _putenv_s(name, "");
+#else
+    unsetenv(name);
+#endif
+}
+
 bool OrderedReads() {
     static Common::Nx2Switch::Cache<bool> cache;
     return cache.Get([] { return Value("EDEN_NX2_ORDERED_READS") == "1"; });
@@ -76,4 +84,24 @@ TEST_CASE("Nx2GameDefaults: what the user set wins", "[core]") {
     Set("EDEN_NX2_ORDERED_READS", "");
     REQUIRE(Value("EDEN_NX2_ORDERED_READS") == "1");
     Apply(0);
+}
+
+TEST_CASE("Nx2GameDefaults: a game's switches win over Dozer's launchers", "[core]") {
+    Set("EDEN_NX2_LAUNCHER", "1");
+    Set("EDEN_NX2_ORDERED_READS", "0");
+    Apply(Yoshi.program_id);
+    REQUIRE(Value("EDEN_NX2_ORDERED_READS") == "1");
+
+    // Set by the user before the launcher ran.
+    Set("DOZER_USER_EDEN_NX2_ORDERED_READS", "2");
+    REQUIRE(Value("EDEN_NX2_ORDERED_READS") == "2");
+
+    // No row: the launcher's.
+    Apply(OtherGame);
+    REQUIRE(Value("EDEN_NX2_ORDERED_READS") == "0");
+
+    Apply(0);
+    Unset("DOZER_USER_EDEN_NX2_ORDERED_READS");
+    Unset("EDEN_NX2_ORDERED_READS");
+    Unset("EDEN_NX2_LAUNCHER");
 }

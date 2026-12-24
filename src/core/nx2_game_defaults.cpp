@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <atomic>
-#include <cstdlib>
 #include <string>
 
 #include <fmt/format.h>
@@ -36,8 +35,7 @@ void Apply(u64 program_id) {
             continue;
         }
         game = row.game.name;
-        const char* const user = std::getenv(row.name);
-        if (user != nullptr && user[0] != '\0') {
+        if (const char* const user = Common::Nx2Switch::UserValue(row.name)) {
             kept += fmt::format(" {}={}", row.name, user);
         } else {
             applied += fmt::format(" {}={}", row.name, row.value);

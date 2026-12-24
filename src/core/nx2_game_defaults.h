@@ -12,8 +12,8 @@
 // shows what helped which game. System::Load names the running game (Apply) before the kernel, the
 // services and the GPU read their switches, for every game started in a session.
 //
-// A launcher or nx2_switches.txt wins over a row, and a row wins over the Tuning tab
-// (yuzu/nx2perf_session.cpp). The log's "Game switches" lines name what is used.
+// The user's environment or nx2_switches.txt wins over a row, and a row wins over the Tuning tab
+// (yuzu/nx2perf_session.cpp) and Dozer's launchers (dist/dozer). The log's "Game switches" lines name what is used.
 //
 // To add one, add a row. The code that reads the switch must use Common::Nx2Switch::GetEnv, which
 // falls back to the running game's row, and must not keep the value in a plain static, or the next

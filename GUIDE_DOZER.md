@@ -345,6 +345,9 @@ All are environment variables named `EDEN_NX2_<NAME>`. The full list (about 230 
 of them diagnostics or tuning knobs) is in `nx2_switches_DOZER.txt`. "Default" is dozer-cli
 without a launcher; the menu program sets the recommended ones from its Tuning tab.
 
+Some games have switches of their own. They win over the Tuning tab and over `start-default.bat`
+and `start-safe.bat`; your own environment variables and `nx2_switches.txt` win over them.
+
 | Switch | Default | What it does |
 |---|---|---|
 | `READ_TRAPS=0` | **on** (unset; `0` from the Safe preset and `start-safe.bat`) | read traps: a buffer page the GPU writes stays protected until the game's first read. Foliage is rendered at a performance cost. `=0` turns them off; with reactive flushing off as well, foliage is not rendered. With reactive flushing on they do nothing. Default leaves this unset; Safe sets `0` |

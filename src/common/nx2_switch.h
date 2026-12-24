@@ -34,23 +34,33 @@ inline void BumpGeneration() noexcept {
 using GameDefaultFn = const char* (*)(const char* name) noexcept;
 inline std::atomic<GameDefaultFn> g_game_default{nullptr};
 
-/// The variable, or the running game's own value when it is not set.
-[[nodiscard]] inline const char* GetEnv(const char* name) noexcept {
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4996)
 #endif
-    const char* const user = std::getenv(name);
+/// The user's own value for a switch, or nullptr. Dozer's launchers (dist/dozer) set
+/// EDEN_NX2_LAUNCHER and keep the variables that were there before them as DOZER_USER_<name>.
+[[nodiscard]] inline const char* UserValue(const char* name) {
+    const char* const value = std::getenv("EDEN_NX2_LAUNCHER") != nullptr
+                                  ? std::getenv((std::string{"DOZER_USER_"} + name).c_str())
+                                  : std::getenv(name);
+    return value != nullptr && value[0] != '\0' ? value : nullptr;
+}
+
+/// The variable. For a switch the running game has a value of its own for: the user's, else the
+/// game's.
+[[nodiscard]] inline const char* GetEnv(const char* name) noexcept {
+    const GameDefaultFn game_default = g_game_default.load(std::memory_order_acquire);
+    const char* const game = game_default != nullptr ? game_default(name) : nullptr;
+    if (game == nullptr) {
+        return std::getenv(name);
+    }
+    const char* const user = UserValue(name);
+    return user != nullptr ? user : game;
+}
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-    if (user != nullptr && user[0] != '\0') {
-        return user;
-    }
-    const GameDefaultFn game_default = g_game_default.load(std::memory_order_acquire);
-    const char* const game = game_default != nullptr ? game_default(name) : nullptr;
-    return game != nullptr ? game : user;
-}
 
 [[nodiscard]] inline bool DefaultOn(const char* name) noexcept {
     const char* value = GetEnv(name);
