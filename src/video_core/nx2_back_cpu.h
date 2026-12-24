@@ -5,9 +5,12 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <atomic>
 #include <cstdlib>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -20,6 +23,8 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/nx2_cpu_load.h"
+#include "common/nx2_slow_frame.h"
+#include "video_core/nx2_quiet_core.h"
 
 // EDEN_NX2_BACK_CPU: a physical core of its own for the split GPU thread's back (gpu_split.h).
 namespace VideoCommon::Nx2BackCpu {
@@ -77,6 +82,8 @@ struct CpuSet {
     WORD group;
     BYTE logical;
     BYTE core;
+    BYTE cache;
+    BYTE efficiency;
 };
 
 /// The system's CPU Sets (one per logical processor).
@@ -105,6 +112,8 @@ inline std::vector<CpuSet> ReadCpuSets() {
                 .group = info->CpuSet.Group,
                 .logical = info->CpuSet.LogicalProcessorIndex,
                 .core = info->CpuSet.CoreIndex,
+                .cache = info->CpuSet.LastLevelCacheIndex,
+                .efficiency = info->CpuSet.EfficiencyClass,
             });
         }
         offset += info->Size;
@@ -126,6 +135,13 @@ inline bool g_pinned{};
 /// set before the back (stage B) starts and pins, which keeps the process's threads off it too.
 inline u8 g_front_core{0xff};
 inline DWORD g_front_thread{};
+/// The core the back has to itself, 0xff: none. Once it is pinned, both cores and g_pinned change
+/// with g_core_mutex held (CoreMover).
+inline u8 g_back_core{0xff};
+inline DWORD g_back_thread{};
+inline std::mutex g_core_mutex;
+/// A core a CoreMover looks at, kept free of the process's threads meanwhile; 0xff: none.
+inline u8 g_tried_core{0xff};
 
 struct Placement {
     std::array<u32, 64> back{};
@@ -149,6 +165,202 @@ inline std::vector<ULONG> TakeCore(const std::vector<CpuSet>& core,
     Common::Nx2CpuLoad::SetCore(thread, logicals);
     return ids;
 }
+
+/// EDEN_NX2_QUIET_CORE=1: moves the back and the front (each its own object, called on its thread)
+/// off a core other programs use. CPU Sets keep only this process's threads off the two cores, and
+/// that makes the second logical processors there the idlest ones: Windows puts other programs on
+/// them, and the thread then shares its core. Another core is first kept free of this process's
+/// threads and watched, and taken only if others use it less.
+class CoreMover {
+public:
+    explicit CoreMover(Common::Nx2CpuLoad::Thread thread_) : thread{thread_} {}
+
+    void Check() {
+        static const bool enabled = [] {
+            const char* env = std::getenv("EDEN_NX2_QUIET_CORE");
+            return env != nullptr && env[0] == '1';
+        }();
+        if (!enabled) {
+            return;
+        }
+        const u64 now = static_cast<u64>(Common::Nx2SlowFrame::NowNs()) / 1000;
+        if (now < next_us) {
+            return;
+        }
+        next_us = now + WatchUs;
+        const bool back = thread == Common::Nx2CpuLoad::Thread::Back;
+        const std::scoped_lock lock{g_core_mutex};
+        u8& own = back ? g_back_core : g_front_core;
+        if (!g_pinned || own == 0xff ||
+            GetCurrentThreadId() != (back ? g_back_thread : g_front_thread)) {
+            started = false;
+            tried = 0xff;
+            return;
+        }
+        Common::Nx2CpuLoad::CoreTimes times;
+        if (!Common::Nx2CpuLoad::ReadCoreTimes(times)) {
+            return;
+        }
+        if (tried != g_tried_core && tried != 0xff) {
+            // The split stopped meanwhile (StopBack).
+            tried = 0xff;
+            started = false;
+        }
+        if (tried == 0xff) {
+            Watch(own, times, now);
+        } else if (settling) {
+            // The process's threads had the time to leave the core: what runs there now is others'.
+            settling = false;
+            start = times;
+            next_us = now + TryUs;
+        } else {
+            Decide(own, times, now);
+        }
+    }
+
+private:
+    static constexpr u64 WatchUs = 100'000;
+    static constexpr u64 SettleUs = 30'000;
+    static constexpr u64 TryUs = 50'000;
+    /// After a core that was no better: trying one takes it from the game's threads.
+    static constexpr u64 RetryUs = 1'000'000;
+    static constexpr u64 LogUs = 10'000'000;
+
+    static const std::vector<CpuSet>& Sets() {
+        static const std::vector<CpuSet> sets = ReadCpuSets();
+        return sets;
+    }
+
+    static u64 Logicals(u8 core) {
+        u64 logicals{};
+        for (const CpuSet& set : Sets()) {
+            if (set.group == 0 && set.core == core) {
+                logicals |= u64{1} << (set.logical & 63);
+            }
+        }
+        return logicals;
+    }
+
+    /// The process's threads run on every core but the back's, the front's and the one tried.
+    static void KeepOthersOff() {
+        std::vector<ULONG> ids;
+        for (const CpuSet& set : Sets()) {
+            if (set.group != 0 || (set.core != g_back_core && set.core != g_front_core &&
+                                   set.core != g_tried_core)) {
+                ids.push_back(set.id);
+            }
+        }
+        SetProcessDefaultCpuSets(GetCurrentProcess(), ids.data(), static_cast<ULONG>(ids.size()));
+    }
+
+    /// Idle time of a core's logical processors since `start`, 1.0: one of them all the time.
+    double Idle(u8 core, const Common::Nx2CpuLoad::CoreTimes& times) const {
+        u64 idle{};
+        for (u64 left = Logicals(core); left != 0; left &= left - 1) {
+            const size_t logical = static_cast<size_t>(std::countr_zero(left));
+            idle += times.idle[logical] - start.idle[logical];
+        }
+        return static_cast<double>(idle) / static_cast<double>(times.stamp - start.stamp);
+    }
+
+    /// What ran on a core besides this thread, which used `own_cycles` of it.
+    double Load(u8 core, const Common::Nx2CpuLoad::CoreTimes& times, u64 own_cycles) const {
+        const double own =
+            static_cast<double>(own_cycles) / static_cast<double>(times.stamp - start.stamp);
+        return (std::max)(std::popcount(Logicals(core)) - Idle(core, times) - own, 0.0);
+    }
+
+    void Watch(u8 own, const Common::Nx2CpuLoad::CoreTimes& times, u64 now) {
+        if (std::exchange(started, true) && times.stamp > start.stamp) {
+            own_load = Load(own, times, times.thread - start.thread);
+            picker.Note(own, own_load, now);
+            if (g_tried_core == 0xff && now >= retry_us) {
+                if (const auto core = picker.Pick(own_load, Candidates(own, times), now)) {
+                    g_tried_core = tried = *core;
+                    KeepOthersOff();
+                    settling = true;
+                    next_us = now + SettleUs;
+                    return;
+                }
+            }
+        }
+        start = times;
+    }
+
+    /// Cores of the same kind and cache as `own`, without the first one (interrupts).
+    std::vector<QuietCorePicker::Candidate> Candidates(
+        u8 own, const Common::Nx2CpuLoad::CoreTimes& times) const {
+        std::vector<QuietCorePicker::Candidate> candidates;
+        const auto current = std::ranges::find_if(
+            Sets(), [own](const CpuSet& set) { return set.group == 0 && set.core == own; });
+        u8 first = 0xff;
+        for (const CpuSet& set : Sets()) {
+            if (set.group == 0) {
+                first = (std::min)(first, u8{set.core});
+            }
+        }
+        u64 added{};
+        for (const CpuSet& set : Sets()) {
+            if (set.group != 0 || set.core == first || set.core == g_back_core ||
+                set.core == g_front_core || set.cache != current->cache ||
+                set.efficiency != current->efficiency || ((added >> (set.core & 63)) & 1) != 0) {
+                continue;
+            }
+            added |= u64{1} << (set.core & 63);
+            candidates.push_back({.core = set.core, .idle = Idle(set.core, times)});
+        }
+        return candidates;
+    }
+
+    void Decide(u8& own, const Common::Nx2CpuLoad::CoreTimes& times, u64 now) {
+        const u8 core = std::exchange(tried, u8{0xff});
+        g_tried_core = 0xff;
+        const double load = Load(core, times, 0);
+        picker.Note(core, load, now);
+        bool moved = false;
+        if (QuietCorePicker::Better(own_load, load)) {
+            std::vector<ULONG> ids;
+            for (const CpuSet& set : Sets()) {
+                if (set.group == 0 && set.core == core) {
+                    ids.push_back(set.id);
+                }
+            }
+            moved = SetThreadSelectedCpuSets(GetCurrentThread(), ids.data(),
+                                             static_cast<ULONG>(ids.size())) != 0;
+        }
+        if (moved) {
+            own = core;
+            Common::Nx2CpuLoad::SetCore(thread, Logicals(core));
+            ++moves;
+        } else {
+            retry_us = now + RetryUs;
+        }
+        KeepOthersOff();
+        started = false;
+        if (moved && now >= log_us) {
+            log_us = now + LogUs;
+            LOG_INFO(HW_GPU,
+                     "nx2 quiet core: the {} moved to core {} ({} moves so far), other programs "
+                     "used {:.0f}% of a logical processor there and {:.0f}% on its last core",
+                     thread == Common::Nx2CpuLoad::Thread::Back ? "back" : "front", u32{core},
+                     moves, load * 100.0, own_load * 100.0);
+        }
+    }
+
+    const Common::Nx2CpuLoad::Thread thread;
+    QuietCorePicker picker;
+    Common::Nx2CpuLoad::CoreTimes start{};
+    double own_load{};
+    u64 next_us{};
+    u64 retry_us{};
+    u64 log_us{};
+    u64 moves{};
+    u8 tried{0xff};
+    bool settling{};
+    bool started{};
+};
+inline CoreMover g_back_mover{Common::Nx2CpuLoad::Thread::Back};
+inline CoreMover g_front_mover{Common::Nx2CpuLoad::Thread::Front};
 
 /// Back thread, before it runs anything: pins it (modes 1 and 2), reads the cores for the log.
 inline void StartBack() {
@@ -222,7 +434,12 @@ inline void StartBack() {
         SetThreadSelectedCpuSets(GetCurrentThread(), nullptr, 0);
         return;
     }
-    g_pinned = true;
+    {
+        const std::scoped_lock lock{g_core_mutex};
+        g_back_core = core;
+        g_back_thread = GetCurrentThreadId();
+        g_pinned = true;
+    }
     LOG_INFO(HW_GPU,
              "GPU thread split: the back runs on core {} (logical processors {}), the process's "
              "other threads on the other {} (EDEN_NX2_BACK_CPU=0: anywhere)",
@@ -293,6 +510,9 @@ inline void StartFront() {
 
 /// Front, once the back thread ended (GpuSplit::Stop): every core is the process's again.
 inline void StopBack() {
+    const std::scoped_lock lock{g_core_mutex};
+    g_back_core = 0xff;
+    g_tried_core = 0xff;
     if (g_pinned) {
         SetProcessDefaultCpuSets(GetCurrentProcess(), nullptr, 0);
         g_pinned = false;
@@ -314,9 +534,15 @@ inline void NoteFront() {
     }
 }
 
+/// Front, now and then.
+inline void MoveFront() {
+    g_front_mover.Check();
+}
+
 /// Back, at each wake and every 4096 words it runs: where it runs, where the front last waited,
 /// and every 32768 samples (~10 s) a log line.
 inline void NoteBack() {
+    g_back_mover.Check();
     if (!Logging()) [[likely]] {
         return;
     }
@@ -367,6 +593,7 @@ inline void StartBack() {}
 inline void StartFront() {}
 inline void StopBack() {}
 inline void NoteFront() {}
+inline void MoveFront() {}
 inline void NoteBack() {}
 
 #endif

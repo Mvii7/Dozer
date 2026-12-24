@@ -139,7 +139,11 @@ void GpuSplit::MaybeStart(Core::System& system_) {
         LOG_INFO(HW_GPU, "GPU thread split: stopped, the accuracy settings need the caches on the front");
         return;
     }
-    if (Active() || !allowed) {
+    if (Active()) {
+        Nx2BackCpu::MoveFront();
+        return;
+    }
+    if (!allowed) {
         return;
     }
     system = &system_;

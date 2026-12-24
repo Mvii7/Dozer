@@ -272,6 +272,26 @@ void Probe() {
     g_cache_ns.store(static_cast<u64>(cache_end - clock_end), std::memory_order_relaxed);
 }
 
+bool ReadCoreTimes([[maybe_unused]] CoreTimes& times) {
+#ifdef NX2_CPU_LOAD_CYCLES
+    std::array<ULONG64, 64> idle{};
+    ULONG bytes = static_cast<ULONG>(sizeof(idle));
+    ULONG64 thread{};
+    if (!QueryIdleProcessorCycleTime(&bytes, idle.data()) ||
+        !QueryThreadCycleTime(GetCurrentThread(), &thread)) {
+        return false;
+    }
+    for (size_t i = 0; i < idle.size(); ++i) {
+        times.idle[i] = idle[i];
+    }
+    times.thread = thread;
+    times.stamp = ReadTimeStampCounter();
+    return true;
+#else
+    return false;
+#endif
+}
+
 Frame Take() {
     Frame frame{};
 #ifdef NX2_CPU_LOAD_CYCLES

@@ -29,6 +29,7 @@
 #include "video_core/gpu_command_completion.h"
 #include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile_counters.h"
+#include "video_core/nx2_quiet_core.h"
 #include "video_core/page_filter.h"
 #include "video_core/nx2_list_read.h"
 #include "video_core/nx2_resident_grid.h"
@@ -3697,4 +3698,30 @@ TEST_CASE("Nx2TargetRanges: walks a set again only when its pages may have moved
     REQUIRE(cache->Get({{{0x2f123, 0x21000}}}, 2, 8, translate, walked).ranges ==
             Ranges{{0xa2f000, 0x22000}});
     REQUIRE(calls == 4);
+}
+
+TEST_CASE("QuietCorePicker: only a crowded core is left, for one expected to be quieter",
+          "[video_core]") {
+    using Picker = VideoCommon::Nx2BackCpu::QuietCorePicker;
+    using Candidates = std::vector<Picker::Candidate>;
+    Picker picker;
+    const Candidates cores{{4, 0.9}, {6, 1.4}, {8, 1.1}};
+    u64 now = 20'000'000;
+
+    REQUIRE(!picker.Pick(0.2, cores, now));
+    REQUIRE(!picker.Pick(0.6, Candidates{}, now));
+    // Nothing known of any: the most idle one.
+    REQUIRE(picker.Pick(0.6, cores, now) == 6);
+
+    // One seen crowded comes after the others until that is long ago.
+    picker.Note(6, 0.8, now);
+    REQUIRE(picker.Pick(0.6, cores, now) == 8);
+    picker.Note(8, 0.3, now);
+    REQUIRE(picker.Pick(0.6, cores, now) == 4);
+    picker.Note(4, 0.55, now);
+    REQUIRE(picker.Pick(0.6, cores, now) == 8);
+    // All as crowded as its own: it stays.
+    REQUIRE(!picker.Pick(0.35, cores, now));
+    now += Picker::ForgetUs;
+    REQUIRE(picker.Pick(0.35, cores, now) == 6);
 }
