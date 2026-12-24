@@ -45,7 +45,7 @@ inline bool Nx2MembarEnabled() {
 inline bool Nx2HonorsGobHint() {
     static Common::Nx2Switch::Cache<bool> cache;
     return cache.Get([] {
-        const char* text = std::getenv("EDEN_NX2_GOB_HINT");
+        const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_GOB_HINT");
         return text != nullptr && text[0] != '\0' && text[0] != '0';
     });
 }

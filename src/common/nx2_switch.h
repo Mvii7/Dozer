@@ -30,15 +30,26 @@ inline void BumpGeneration() noexcept {
     g_generation.value.fetch_add(1, std::memory_order_release);
 }
 
+/// The running game's own value for a switch, or nullptr (core/nx2_game_defaults.h).
+using GameDefaultFn = const char* (*)(const char* name) noexcept;
+inline std::atomic<GameDefaultFn> g_game_default{nullptr};
+
+/// The variable, or the running game's own value when it is not set.
 [[nodiscard]] inline const char* GetEnv(const char* name) noexcept {
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4996)
 #endif
-    return std::getenv(name);
+    const char* const user = std::getenv(name);
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
+    if (user != nullptr && user[0] != '\0') {
+        return user;
+    }
+    const GameDefaultFn game_default = g_game_default.load(std::memory_order_acquire);
+    const char* const game = game_default != nullptr ? game_default(name) : nullptr;
+    return game != nullptr ? game : user;
 }
 
 [[nodiscard]] inline bool DefaultOn(const char* name) noexcept {

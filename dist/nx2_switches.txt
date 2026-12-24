@@ -9,7 +9,8 @@
 # it (its box is greyed out, its tooltip names the value).
 #
 # Some games start with a few switches of their own (core/nx2_game_defaults.h in the source). What
-# is set here or in the environment wins over those too; the log's "Game switches" lines show both.
+# is set here or in the environment wins over those too, and they win over the Tuning tab; the log's
+# "Game switches" lines show what is used.
 #
 # Restart the emulator after editing. The file is loaded before anything reads a switch, so
 # every switch can be set here.

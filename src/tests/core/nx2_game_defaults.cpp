@@ -9,14 +9,17 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "common/nx2_switch.h"
 #include "core/nx2_game_defaults.h"
 
 namespace {
 
 using namespace Core::Nx2GameDefaults;
 
+constexpr u64 OtherGame = 0x0400000000010000ULL;
+
 std::string Value(const char* name) {
-    const char* const value = std::getenv(name);
+    const char* const value = Common::Nx2Switch::GetEnv(name);
     return value == nullptr ? "" : value;
 }
 
@@ -28,6 +31,11 @@ void Set(const char* name, const char* value) {
 #endif
 }
 
+bool OrderedReads() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return Value("EDEN_NX2_ORDERED_READS") == "1"; });
+}
+
 } // Anonymous namespace
 
 TEST_CASE("Nx2GameDefaults: every row names a switch once a game", "[core]") {
@@ -37,37 +45,35 @@ TEST_CASE("Nx2GameDefaults: every row names a switch once a game", "[core]") {
         REQUIRE(std::string_view{row.name}.starts_with("EDEN_NX2_"));
         REQUIRE(!std::string_view{row.value}.empty());
         REQUIRE(!row.reason.empty());
-        REQUIRE(row.game.program_id >> 56 == 0x04);
+        REQUIRE((row.game.program_id >> 56) == 0x04);
         REQUIRE(seen.emplace(row.game.program_id, row.name).second);
     }
 }
 
-TEST_CASE("Nx2GameDefaults: a game's switches go when it stops", "[core]") {
+TEST_CASE("Nx2GameDefaults: a game after another one gets its own switches", "[core]") {
+    Set("EDEN_NX2_ORDERED_READS", "");
     Set("EDEN_NX2_GOB_HINT", "");
-    Set("EDEN_NX2_RELEASE_PACE", "");
-    Set("EDEN_NX2_BUFFER_DOWNLOADS", "");
+
+    Apply(OtherGame);
+    REQUIRE(!OrderedReads());
+
+    Apply(Yoshi.program_id);
+    REQUIRE(OrderedReads());
+    REQUIRE(Value("EDEN_NX2_GOB_HINT").empty());
 
     Apply(TearsOfTheKingdom.program_id);
+    REQUIRE(!OrderedReads());
     REQUIRE(Value("EDEN_NX2_GOB_HINT") == "1");
-    REQUIRE(Value("EDEN_NX2_RELEASE_PACE") == "1");
-    REQUIRE(Value("EDEN_NX2_BUFFER_DOWNLOADS").empty());
 
-    Apply(Pokopia.program_id);
-    REQUIRE(Value("EDEN_NX2_GOB_HINT").empty());
-    REQUIRE(Value("EDEN_NX2_BUFFER_DOWNLOADS") == "1");
-
-    Clear();
-    REQUIRE(Value("EDEN_NX2_BUFFER_DOWNLOADS").empty());
-
-    Apply(0x0400000000010000ULL);
+    Apply(0);
     REQUIRE(Value("EDEN_NX2_GOB_HINT").empty());
 }
 
-TEST_CASE("Nx2GameDefaults: what the user set stays", "[core]") {
-    Set("EDEN_NX2_GOB_HINT", "0");
-    Apply(TearsOfTheKingdom.program_id);
-    REQUIRE(Value("EDEN_NX2_GOB_HINT") == "0");
-    Clear();
-    REQUIRE(Value("EDEN_NX2_GOB_HINT") == "0");
-    Set("EDEN_NX2_GOB_HINT", "");
+TEST_CASE("Nx2GameDefaults: what the user set wins", "[core]") {
+    Set("EDEN_NX2_ORDERED_READS", "0");
+    Apply(Yoshi.program_id);
+    REQUIRE(Value("EDEN_NX2_ORDERED_READS") == "0");
+    Set("EDEN_NX2_ORDERED_READS", "");
+    REQUIRE(Value("EDEN_NX2_ORDERED_READS") == "1");
+    Apply(0);
 }

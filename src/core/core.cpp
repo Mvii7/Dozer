@@ -385,7 +385,7 @@ struct System::Impl {
             program_id = params.program_id;
         }
 
-        // Before the kernel, the services and the GPU read them.
+        // Before the kernel, the services and the GPU read their switches.
         Nx2GameDefaults::Apply(switch2_program ? params.program_id : 0);
 
         // The Switch 2 counter runs at 31.25 MHz and its SDK converts ticks with that constant
@@ -394,7 +394,7 @@ struct System::Impl {
         // deadline in ticks waited ~27 ms. EDEN_NX2_CNTFRQ=<Hz> overrides it: for
         // A/B tests, and for editions built with an older SDK (core/nx2_game_defaults.h).
         const u64 forced_cntfrq = [] {
-            const char* value = std::getenv("EDEN_NX2_CNTFRQ");
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_CNTFRQ");
             return value != nullptr ? std::strtoull(value, nullptr, 10) : 0ULL;
         }();
         const u64 cntfrq = forced_cntfrq != 0 ? forced_cntfrq
@@ -561,8 +561,6 @@ struct System::Impl {
 
         // Reset all glue registrations
         arp_manager.ResetAll();
-
-        Nx2GameDefaults::Clear();
 
         LOG_INFO(Core, "Shutdown: done");
         LOG_DEBUG(Core, "Shutdown OK");

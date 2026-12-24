@@ -520,11 +520,11 @@ std::chrono::microseconds GetNativeDrawWaitBudget() {
 // and compute dispatches skipped for over 2 s wait for theirs, instead of being skipped. Off by
 // default: these waits stall the GPU thread while new pipelines compile.
 bool WaitsForUnskippablePipelines() {
-    static const bool enabled = [] {
-        const char* const value = std::getenv("EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE");
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE");
         return value != nullptr && value[0] == '1';
-    }();
-    return enabled;
+    });
 }
 
 // EDEN_NX2_TENSOR_SKIP_UNBUILT=1 (off by default; =2, for Tears of the Kingdom: not when native

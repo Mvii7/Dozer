@@ -10,6 +10,7 @@
 #include <cstring>
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/service/nvdrv/devices/ioctl_serialization.h"
@@ -222,7 +223,7 @@ void ApplyNx2Characteristics(GC& gc) {
     // NVGPU_GPU_FLAGS_SUPPORT_REMAP: NvRm's remap (nvnMemoryPoolMapVirtual) goes to the server
     // (nx2:gpu 216) only with it. The Duskbloods network test sets a different memory flag without
     // it and tears its GPU context down. Only with EDEN_NX2_SPARSE_REMAP=1.
-    if (const char* value = std::getenv("EDEN_NX2_SPARSE_REMAP");
+    if (const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_SPARSE_REMAP");
         value != nullptr && value[0] == '1') {
         gc.flags |= 1ULL << 35;
     }

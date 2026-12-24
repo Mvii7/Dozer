@@ -1144,7 +1144,7 @@ private:
     bool AsyncBufferDownloads() const {
         static Common::Nx2Switch::Cache<int> cache;
         const int forced = cache.Get([] {
-            const char* value = std::getenv("EDEN_NX2_BUFFER_DOWNLOADS");
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_BUFFER_DOWNLOADS");
             return value == nullptr ? -1 : (value[0] == '0' ? 0 : 1);
         });
         if (forced >= 0) {

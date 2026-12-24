@@ -1234,7 +1234,7 @@ private:
     // EDEN_NX2_GPU_ONLY_BACKED=1: The Duskbloods network test binds constant buffers in GPU-only
     // regions and writes them from the CPU, so unbacked blocks would read as zero and draw nothing.
     static bool KeepsConstantsInGpuOnlyRegions() {
-        const char* const value = std::getenv("EDEN_NX2_GPU_ONLY_BACKED");
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_GPU_ONLY_BACKED");
         return value != nullptr && value[0] == '1';
     }
 
@@ -1989,7 +1989,7 @@ private:
     static bool ReleasePaceEnabled() {
         static Common::Nx2Switch::Cache<bool> cache;
         return cache.Get([] {
-            const char* text = std::getenv("EDEN_NX2_RELEASE_PACE");
+            const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_RELEASE_PACE");
             return text != nullptr && text[0] == '1';
         });
     }
@@ -2190,7 +2190,7 @@ private:
                     s.minimum =
                         static_cast<u32>(std::clamp(std::strtol(text, nullptr, 10), 1L, 4L));
                 }
-                if (const char* text = std::getenv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
+                if (const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
                     char* end{};
                     const unsigned long word = std::strtoul(text, &end, 10);
                     unsigned long shift = 0;
@@ -2226,7 +2226,8 @@ private:
     // interval in the high half (12:16:4); off with EDEN_NX2_VBLANK_GRID (a 60 Hz grid, the vsync
     // events' too) and EDEN_NX2_MODE_PACE (its holds and thresholds are 60 Hz vblanks).
     static bool PresentRateOn() {
-        static const bool on = [] {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
             const char* text = std::getenv("EDEN_NX2_PRESENT_RATE");
             if (text == nullptr || text[0] == '0') {
                 return false;
@@ -2252,8 +2253,7 @@ private:
                               "vblanks at that rate",
                      source.word);
             return true;
-        }();
-        return on;
+        });
     }
 
     // The refresh rate EDEN_NX2_PRESENT_RATE paces at, 0: 60 Hz.
@@ -2276,7 +2276,7 @@ private:
     static bool DrawsIntoPresentCorner() {
         static Common::Nx2Switch::Cache<bool> cache;
         return cache.Get([] {
-            const char* value = std::getenv("EDEN_NX2_PRESENT_CORNER");
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_PRESENT_CORNER");
             return value != nullptr && value[0] == '1';
         });
     }
@@ -4545,7 +4545,7 @@ private:
     static bool DrainsEndOfStream() {
         static Common::Nx2Switch::Cache<bool> cache;
         return cache.Get([] {
-            const char* value = std::getenv("EDEN_NX2_VDEC_EOS_DRAIN");
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_VDEC_EOS_DRAIN");
             return value != nullptr && value[0] != '0';
         });
     }
@@ -5143,7 +5143,7 @@ private:
     void QueryGrantedFeatures(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
         LOG_INFO(Service, "nx2:gsv TIPC 115 features {:#x}", u64{w[2]} | (u64{w[3]} << 32));
-        if (const char* value = std::getenv("EDEN_NX2_GRANT_FEATURES");
+        if (const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_GRANT_FEATURES");
             value != nullptr && value[0] == '1') {
             TipcReplyWords(ctx, {w[2], w[3]});
         } else {

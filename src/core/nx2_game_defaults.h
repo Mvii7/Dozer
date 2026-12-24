@@ -9,14 +9,15 @@
 #include "common/common_types.h"
 
 // The EDEN_NX2_* switches single Switch 2 games need, in one place: when another game breaks, this
-// shows what helped which game. System::Load sets a game's switches in the environment before the
-// kernel, the services and the GPU read them, and takes them back when the game stops.
+// shows what helped which game. System::Load names the running game (Apply) before the kernel, the
+// services and the GPU read their switches, for every game started in a session.
 //
-// Anything set already wins: a launcher, nx2_switches.txt or the Tuning tab. The log names both the
-// switches set and those left alone ("Game switches").
+// A launcher or nx2_switches.txt wins over a row, and a row wins over the Tuning tab
+// (yuzu/nx2perf_session.cpp). The log's "Game switches" lines name what is used.
 //
-// To add one, add a row. The code that reads the switch must not keep its value in a plain static,
-// or the next game of the session runs with it: use Common::Nx2Switch::Cache.
+// To add one, add a row. The code that reads the switch must use Common::Nx2Switch::GetEnv, which
+// falls back to the running game's row, and must not keep the value in a plain static, or the next
+// game of the session runs with it: use Common::Nx2Switch::Cache.
 //
 // Not here: the patches of Donkey Kong Bananza and Mario Kart World (core/loader/nx2_dk_*.h,
 // nx2_mkw_*.h, with their settings in core/nx2_perf_settings.h), and the overrides of Switch 1
@@ -86,10 +87,17 @@ inline constexpr auto Table = std::to_array<Row>({
     return (lhs & Mask) == (rhs & Mask);
 }
 
-/// Sets the switches of the Switch 2 game `program_id`, after taking back those of the last game.
-void Apply(u64 program_id);
+/// The value of `name` in `program_id`'s rows, or nullptr.
+[[nodiscard]] constexpr const char* Find(u64 program_id, std::string_view name) {
+    for (const Row& row : Table) {
+        if (SameGame(row.game.program_id, program_id) && name == row.name) {
+            return row.value;
+        }
+    }
+    return nullptr;
+}
 
-/// Takes back the switches Apply set.
-void Clear();
+/// From now on switches are read with the rows of the Switch 2 game `program_id` (0: none).
+void Apply(u64 program_id);
 
 } // namespace Core::Nx2GameDefaults

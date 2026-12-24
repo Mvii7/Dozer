@@ -1,9 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <atomic>
 #include <cstdlib>
 #include <string>
-#include <vector>
 
 #include <fmt/format.h>
 
@@ -15,28 +15,19 @@ namespace Core::Nx2GameDefaults {
 
 namespace {
 
-std::vector<const char*> g_applied; ///< Names Apply set
+std::atomic<u64> g_running_game{};
 
-void SetVariable(const char* name, const char* value) {
-#ifdef _WIN32
-    _putenv_s(name, value);
-#else
-    setenv(name, value, 1);
-#endif
-}
-
-void UnsetVariable(const char* name) {
-#ifdef _WIN32
-    _putenv_s(name, "");
-#else
-    unsetenv(name);
-#endif
+const char* FindForRunningGame(const char* name) noexcept {
+    return Find(g_running_game.load(std::memory_order_acquire), name);
 }
 
 } // Anonymous namespace
 
 void Apply(u64 program_id) {
-    Clear();
+    g_running_game.store(program_id, std::memory_order_release);
+    Common::Nx2Switch::g_game_default.store(&FindForRunningGame, std::memory_order_release);
+    Common::Nx2Switch::BumpGeneration();
+
     std::string applied;
     std::string kept;
     std::string_view game;
@@ -45,35 +36,19 @@ void Apply(u64 program_id) {
             continue;
         }
         game = row.game.name;
-        const char* const current = Common::Nx2Switch::GetEnv(row.name);
-        if (current != nullptr && current[0] != '\0') {
-            kept += fmt::format(" {}={}", row.name, current);
-            continue;
+        const char* const user = std::getenv(row.name);
+        if (user != nullptr && user[0] != '\0') {
+            kept += fmt::format(" {}={}", row.name, user);
+        } else {
+            applied += fmt::format(" {}={}", row.name, row.value);
         }
-        SetVariable(row.name, row.value);
-        g_applied.push_back(row.name);
-        applied += fmt::format(" {}={}", row.name, row.value);
     }
-    if (game.empty()) {
-        return;
+    if (!applied.empty()) {
+        LOG_INFO(Core, "Game switches for {} ({:016X}):{}", game, program_id, applied);
     }
-    Common::Nx2Switch::BumpGeneration();
-    LOG_INFO(Core, "Game switches for {} ({:016X}):{}", game, program_id,
-             applied.empty() ? " none" : applied);
     if (!kept.empty()) {
-        LOG_INFO(Core, "Game switches set by the user, left as they are:{}", kept);
+        LOG_INFO(Core, "Game switches set by the user for {}, theirs are used:{}", game, kept);
     }
-}
-
-void Clear() {
-    if (g_applied.empty()) {
-        return;
-    }
-    for (const char* const name : g_applied) {
-        UnsetVariable(name);
-    }
-    g_applied.clear();
-    Common::Nx2Switch::BumpGeneration();
 }
 
 } // namespace Core::Nx2GameDefaults

@@ -397,7 +397,7 @@ struct GPU::Impl {
         // EDEN_NX2_SYNC_MOVIE_SUBMITS=1 (off by default).
         static Common::Nx2Switch::Cache<bool> sync_movie_submits;
         const bool sync_movie = is_async && sync_movie_submits.Get([] {
-            const char* value = std::getenv("EDEN_NX2_SYNC_MOVIE_SUBMITS");
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_SYNC_MOVIE_SUBMITS");
             return value != nullptr && value[0] != '0';
         }) && IsNx2VideoPlaying();
         gpu_thread.SubmitList(channel, std::move(entries), is_async && !sync_movie);
@@ -421,7 +421,7 @@ struct GPU::Impl {
     bool OrderedReads() const {
         static Common::Nx2Switch::Cache<bool> cache;
         return cache.Get([] {
-            const char* value = std::getenv("EDEN_NX2_ORDERED_READS");
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_ORDERED_READS");
             return value != nullptr && value[0] != '0';
         });
     }
