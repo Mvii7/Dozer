@@ -249,10 +249,10 @@
 # BACK_CPU: the split back, and with the back stages the front, each on a physical core of
 # its own (Windows CPU Sets), so a guest core does not share that core. Unset: on with at least
 # 8 cores. 0 off, 1 on from 4 cores (the front from 6), 2 as 1 and logged, 3 not pinned, logged. BACK_CORE / FRONT_CORE=<n> pick the cores by Windows'
-# CoreIndex (default: the second core of group 0 / the next one).
+# CoreIndex (default: the third / the second core of group 0).
 #EDEN_NX2_BACK_CPU=0
-#EDEN_NX2_BACK_CORE=2
-#EDEN_NX2_FRONT_CORE=4
+#EDEN_NX2_BACK_CORE=4
+#EDEN_NX2_FRONT_CORE=2
 # WRITE_BATCH=0: every macro write is a ring entry of its own (default: batched).
 #EDEN_NX2_WRITE_BATCH=0
 # BATCH_DIRECT=0: a batch entry's writes reach the engine one virtual call each (default:

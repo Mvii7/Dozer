@@ -39,6 +39,10 @@ and `=0` brings back the 2.0.0 code path.
 - All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
   MSVC and Linux GCC, macOS had no link-time optimization.
 
+- The busiest GPU thread runs on the third CPU core and the next busiest on the second, the other way
+  around than before: other programs use the second core more, which slowed it down
+  (`EDEN_NX2_BACK_CORE`, `EDEN_NX2_FRONT_CORE`).
+
 ## Dozer 0.3.1 (`v0.3.1`)
 
 - **Fixed a regression from 0.3.0's restart-free game switching** (`#285`): the Dynamic FPS flags were
