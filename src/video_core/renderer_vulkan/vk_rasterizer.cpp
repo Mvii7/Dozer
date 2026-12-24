@@ -35,6 +35,7 @@
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_sync_diag.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -1846,6 +1847,7 @@ void RasterizerVulkan::DrawTexture() {
     const auto& draw_texture_state = maxwell3d->draw_manager.draw_texture_state;
     const auto& sampler = texture_cache.GetSampler(draw_texture_state.src_sampler, false);
     const auto& texture = texture_cache.GetImageView(draw_texture_state.src_texture);
+    scheduler.EndPassForBarrier();
     const auto* framebuffer = texture_cache.GetFramebuffer();
 
     const bool src_rescaling = texture_cache.IsRescaling() && texture.IsRescaled();
@@ -3489,10 +3491,18 @@ void RasterizerVulkan::WaitForIdleRecord() {
         Nx2Barrier(flags, false);
         return;
     }
-    scheduler.RequestOutsideRenderPassOperationContext();
     const VkDriverId driver_id = device.GetDriverID();
-    if (driver_id != VK_DRIVER_ID_AMD_PROPRIETARY && driver_id != VK_DRIVER_ID_AMD_OPEN_SOURCE &&
-        driver_id != VK_DRIVER_ID_MESA_RADV) {
+    const bool is_amd = driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
+                        driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
+                        driver_id == VK_DRIVER_ID_MESA_RADV;
+    if (KeepPass()) {
+        // Elsewhere the event below orders nothing by itself: the end of the pass does.
+        scheduler.KeepPassForBarrier(is_amd);
+        return;
+    }
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.ClearGraphicsWrites();
+    if (!is_amd) {
         scheduler.Record([event = *wfi_event, flags](vk::CommandBuffer cmdbuf) {
             cmdbuf.SetEvent(event, flags);
             cmdbuf.WaitEvents(event, flags, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, {}, {}, {});
@@ -3572,6 +3582,24 @@ void RasterizerVulkan::Nx2Barrier(VkPipelineStageFlags flags, bool membar) {
     });
 }
 
+bool RasterizerVulkan::KeepPass() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    const bool enabled =
+        cache.Get([] { return Common::Nx2SwitchMode("EDEN_NX2_KEEP_PASS", 0) != 0; });
+    if (!enabled || !scheduler.IsRenderPassActive()) {
+        return false;
+    }
+    const bool keep = !scheduler.GraphicsWritesPending();
+    ++(keep ? barriers_kept : barriers_ending);
+    if ((barriers_kept + barriers_ending) % 65536 == 1) {
+        LOG_INFO(Render_Vulkan,
+                 "nx2 keep pass: {} barriers left the render pass open, {} ended it (shader "
+                 "writes), {} kept passes ended by a later draw",
+                 barriers_kept, barriers_ending, scheduler.BarrierPassEnds());
+    }
+    return keep;
+}
+
 void RasterizerVulkan::FragmentBarrier() {
     if (SplitOnB()) [[unlikely]] {
         // C's (the scheduler).
@@ -3580,6 +3608,10 @@ void RasterizerVulkan::FragmentBarrier() {
         return;
     }
     NoteLightWork();
+    if (KeepPass()) {
+        scheduler.KeepPassForBarrier(false);
+        return;
+    }
     // We already put barriers when a render pass finishes
     scheduler.RequestOutsideRenderPassOperationContext();
 }
@@ -4430,6 +4462,7 @@ void RasterizerVulkan::HandleTransformFeedback() {
     // Once per draw recorded (a light draw needs it off: LightFeedbackOff).
     if (regs.transform_feedback_enabled != 0) {
         VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::TransformFeedbackDraws, 1);
+        scheduler.NoteGraphicsWrites();
     }
     if (!device.IsExtTransformFeedbackSupported()) {
         if (regs.transform_feedback_enabled != 0) {

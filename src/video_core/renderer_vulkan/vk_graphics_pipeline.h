@@ -486,6 +486,10 @@ private:
     /// A draw that samples a color image it renders into (A2B10G10R10, the same view) gets a copy
     /// of it for that sampled descriptor: `fragment_entry` is the guest queue index of the
     /// fragment stage's first texture, `first_fragment_view` where its views begin.
+    /// EDEN_NX2_KEEP_PASS: ends a render pass kept open over a guest barrier if this draw needs
+    /// the barrier. `view_epoch`: ImageViewEpoch when `views` were filled in.
+    void CheckKeptPass(std::span<const VideoCommon::ImageViewInOut> views, u64 view_epoch);
+
     void CheckColorFeedbackLoop(std::span<const VideoCommon::ImageViewInOut> views,
                                 size_t first_fragment_view, size_t fragment_entry);
 

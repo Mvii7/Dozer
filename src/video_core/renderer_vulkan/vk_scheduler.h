@@ -102,6 +102,48 @@ public:
         compute_writes_pending = true;
     }
 
+    /// EDEN_NX2_KEEP_PASS: a guest barrier inside the active render pass, which stays open: a later
+    /// draw that needs the barrier ends the pass first (EndPassForBarrier). `full_barrier`: the
+    /// pass's end also records the wait for idle left out here.
+    void KeepPassForBarrier(bool full_barrier) {
+        pass_barrier_pending = true;
+        full_barrier_owed |= full_barrier;
+        // Light draws must not follow a draw from before the barrier.
+        ++record_count;
+    }
+
+    /// A guest barrier came since the active render pass began, and the pass was kept open.
+    [[nodiscard]] bool PassBarrierPending() const noexcept {
+        return pass_barrier_pending;
+    }
+
+    /// Ends the render pass if a guest barrier is pending in it.
+    void EndPassForBarrier() {
+        if (pass_barrier_pending) {
+            ++barrier_pass_ends;
+            EndRenderPass();
+        }
+    }
+
+    /// Kept render passes a draw ended after all (EndPassForBarrier).
+    [[nodiscard]] u64 BarrierPassEnds() const noexcept {
+        return barrier_pass_ends;
+    }
+
+    /// A draw that writes memory from its shaders or with transform feedback was recorded. Ending
+    /// its render pass does not order those writes: only the next wait for idle does.
+    void NoteGraphicsWrites() noexcept {
+        graphics_writes_pending = true;
+    }
+
+    [[nodiscard]] bool GraphicsWritesPending() const noexcept {
+        return graphics_writes_pending;
+    }
+
+    void ClearGraphicsWrites() noexcept {
+        graphics_writes_pending = false;
+    }
+
     /// Returns true when a render pass is currently active in the scheduler state.
     bool IsRenderPassActive() const {
         return state.renderpass != VK_NULL_HANDLE;
@@ -463,6 +505,10 @@ private:
 
     RecordingQueue<CommandChunk> recording_queue;
     bool compute_writes_pending{};
+    bool graphics_writes_pending{}; ///< See NoteGraphicsWrites
+    bool pass_barrier_pending{};    ///< See KeepPassForBarrier
+    bool full_barrier_owed{};       ///< See KeepPassForBarrier
+    u64 barrier_pass_ends{};        ///< See BarrierPassEnds
     bool wake_next_dispatch{}; ///< The last dispatched chunk was a submission (recording thread)
     u32 dispatch_count{};      ///< Dispatched chunks (recording thread, for the wake log)
     u32 wake_count{};          ///< Worker wakes since the last wake log (recording thread)

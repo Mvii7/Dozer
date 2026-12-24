@@ -232,6 +232,11 @@
 #EDEN_NX2_WRITE_RUNS=0
 # GEOMETRY_MIRROR=0: with cut c, B does not mirror vertex and index binds to C (default on).
 #EDEN_NX2_GEOMETRY_MIRROR=0
+# KEEP_PASS=1 (off by default): a fragment barrier or wait for idle inside a render pass leaves the
+# pass open, unless a draw has written memory from its shaders since the last wait. A later draw
+# that samples a render target of the pass, or writes memory, ends it first. Default: each of them
+# ends the pass and the next draw begins it again. "nx2 keep pass" in the log counts them.
+#EDEN_NX2_KEEP_PASS=1
 # BACK_CPU: the split back, and with the back stages the front, each on a physical core of
 # its own (Windows CPU Sets), so a guest core does not share that core. Unset: on with at least
 # 8 cores. 0 off, 1 on from 4 cores (the front from 6), 2 as 1 and logged, 3 not pinned, logged. BACK_CORE / FRONT_CORE=<n> pick the cores by Windows'
