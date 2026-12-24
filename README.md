@@ -6,9 +6,8 @@
   <br>
 </h1>
 
-<h4 align="center">High-performance Nintendo Switch 1 &amp; 2 emulator for Windows, Linux and macOS</h4>
-
-<p align="center">Dozer started as an emulator tuned for Donkey Kong Bananza and has since grown to
+<p align="center"><b>High-performance Nintendo Switch 1 &amp; 2 emulator for Windows, Linux and macOS</b><br>
+Dozer started as an emulator tuned for Donkey Kong Bananza and has since grown to
 support other games.</p>
 
 <p align="center">Not affiliated with Nintendo or the Eglantine project; please report problems in this
