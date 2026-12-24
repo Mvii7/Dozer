@@ -73,7 +73,7 @@ repository's Issues, not to them.</p>
 FPS is based on a Ryzen 7 5700X3D, 32 GB RAM, and an RTX 5070 Ti. More games may be
 added later.
 
-**Switch 1 games** can be played too, but Dozer's work and testing go into Switch 2 games, so some may
+**Switch 1 games** can be played as well, but Dozer's work and testing go into Switch 2 games, so some may
 not run or may have problems.
 
 ## Quick start
