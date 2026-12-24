@@ -17,7 +17,7 @@ repository's Issues, not to them.</p>
 <table align="center">
 <thead>
 <tr>
-<th align="left" width="340">Game</th>
+<th align="left" width="300">Game</th>
 <th align="left" width="80" nowrap>FPS</th>
 <th align="left">Notes</th>
 </tr>
