@@ -82,6 +82,9 @@ enum class Counter : size_t {
     ProtectOpenNs,
     DecodeImages, ///< Temporary images made to transcode ASTC textures
     DecodeImageNs,
+    Transcodes,         ///< ASTC textures transcoded one by one
+    TranscodesTogether, ///< And in groups (EDEN_NX2_TRANSCODE_TOGETHER)
+    TranscodeGroups,
     StagingMade, ///< Buffers made because the staging pool had none free
     StagingMadeNs,
     Count,

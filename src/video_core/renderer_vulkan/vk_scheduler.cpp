@@ -460,6 +460,9 @@ u64 Scheduler::SubmitExecution(VkSemaphore signal_semaphore, VkSemaphore wait_se
         Common::Nx2Reactive::Add(Common::Nx2Reactive::Counter::Submits, 1);
     }
     EndPendingOperations();
+    if (before_submit) {
+        before_submit();
+    }
     InvalidateState();
 
     const u64 signal_value = master_semaphore->NextTick();

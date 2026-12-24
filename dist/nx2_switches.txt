@@ -153,6 +153,11 @@
 # images a size class larger, which any texture that fits reuses, instead of one image per exact
 # size. A course that streams in makes far fewer of them. The slow frame line counts them.
 #EDEN_NX2_TRANSCODE_REUSE=0
+# TRANSCODE_TOGETHER=1: new ASTC textures are recompressed in groups, ahead of the submission's
+# other commands: all decoded, then all encoded, then all copied, instead of the host GPU finishing
+# each step of each texture before the next. Takes 176 MiB of video memory. The slow frame line
+# counts the textures and groups. Off.
+#EDEN_NX2_TRANSCODE_TOGETHER=1
 
 # --- on by default (=0 turns off; multicore) ---
 # PACE_GUEST_SLEEP: the vblank pacing sleeps in the guest kernel; the host sleep held emulated
