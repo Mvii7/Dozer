@@ -54,19 +54,19 @@ repository's Issues, not to them.</p>
 <td></td>
 </tr>
 <tr>
-<td>Super Mario Bros. Wonder</td>
+<td>Super Mario Bros. Wonder (Nintendo Switch 2 Edition)</td>
 <td>60</td>
-<td>Nintendo Switch 2 Edition</td>
+<td></td>
 </tr>
 <tr>
-<td>Kirby and the Forgotten Land</td>
+<td>Kirby and the Forgotten Land (Nintendo Switch 2 Edition)</td>
 <td>60</td>
-<td>Nintendo Switch 2 Edition</td>
+<td></td>
 </tr>
 <tr>
-<td>The Legend of Zelda: Tears of the Kingdom</td>
+<td>The Legend of Zelda: Tears of the Kingdom (Nintendo Switch 2 Edition)</td>
 <td>60</td>
-<td>Nintendo Switch 2 Edition</td>
+<td></td>
 </tr>
 </tbody>
 </table>
