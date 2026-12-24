@@ -136,6 +136,12 @@ bool ImageBase::IsSafeGpuCopy() const noexcept {
     return true;
 }
 
+bool ImageBase::HoldsGpuOutput() const noexcept {
+    // A readback clears GpuModified; an upload of newer guest data clears first_gpu_write_frame.
+    return IsSafeGpuCopy() ||
+           (first_gpu_write_frame != 0 && False(flags & ImageFlagBits::CpuModified));
+}
+
 void ImageBase::CheckBadOverlapState() {
     if (False(flags & ImageFlagBits::BadOverlap)) {
         return;

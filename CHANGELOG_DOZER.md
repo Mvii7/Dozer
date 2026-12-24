@@ -22,6 +22,12 @@ and `=0` brings back the 2.0.0 code path.
   (`nvgpucomp64.dll`): for a storage buffer whose address may come from a table in memory, unrelated data
   from another branch of the shader could be taken for the address, and used where it was never set.
 
+- **Tears of the Kingdom (Switch 2 Edition), a candidate fix for flickering lights and reflections**, not
+  yet confirmed on the game: a texture with mip levels could keep an old picture of the scene when the
+  game draws its first level through a target of another size (`EDEN_NX2_MIP_ALIAS=0`: as before; the case
+  was found by Eglantine), and a render target the CPU had read could be decoded in the wrong block order
+  (`EDEN_NX2_GOB_READBACK=0`: as before). Also applies to Breath of the Wild's Switch 2 Edition.
+
 - All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
   MSVC and Linux GCC, macOS had no link-time optimization.
 

@@ -2508,8 +2508,17 @@ ImageViewId TextureCache<P>::CreateImageView(const TICEntry& raw_config) {
 /// header that has it. What the GPU drew is already decoded, and stays usable. Not the reverse: an
 /// unhinted render target inside a hinted texture must not take the texture over.
 inline bool MissesMaxwellGobs(const ImageInfo& info, const ImageBase& existing) {
-    return info.maxwell_gobs && !existing.info.maxwell_gobs && !existing.IsSafeGpuCopy() &&
+    const bool gpu_output =
+        Tegra::Nx2KeepsReadBackGobs() ? existing.HoldsGpuOutput() : existing.IsSafeGpuCopy();
+    return info.maxwell_gobs && !existing.info.maxwell_gobs && !gpu_output &&
            existing.partial_dirty_pages.empty() && existing.partial_remapped.empty();
+}
+
+/// Whether a new image has to copy what the GPU drew in `overlap` although guest memory has it too:
+/// it was read back in the other GOB order.
+inline bool WasReadBackInOtherGobs(const ImageInfo& info, const ImageBase& overlap) {
+    return info.maxwell_gobs != overlap.info.maxwell_gobs && Tegra::Nx2KeepsReadBackGobs() &&
+           overlap.HoldsGpuOutput();
 }
 
 template <class P>
@@ -3121,7 +3130,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     for (const auto& copy_object : join_copies_to_do) {
         Image& overlap = slot_images[copy_object.id];
         if (copy_object.is_alias) {
-            if (!overlap.IsSafeGpuCopy()) {
+            if (!overlap.IsSafeGpuCopy() && !WasReadBackInOtherGobs(new_info, overlap)) {
                 continue;
             }
             if (overlap.info.num_samples != new_image.info.num_samples) {
@@ -3137,8 +3146,9 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
             continue;
         }
         // Newer guest data replaced what the GPU drew in an image MissesMaxwellGobs is true for.
-        if (True(overlap.flags & ImageFlagBits::GpuModified) &&
-            !MissesMaxwellGobs(new_info, overlap)) {
+        if ((True(overlap.flags & ImageFlagBits::GpuModified) &&
+             !MissesMaxwellGobs(new_info, overlap)) ||
+            WasReadBackInOtherGobs(new_info, overlap)) {
             new_image.flags |= ImageFlagBits::GpuModified;
             ArmImageReadTraps(new_image);
             const auto& resolution = Settings::values.resolution_info;
