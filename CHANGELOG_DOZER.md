@@ -18,6 +18,10 @@ and `=0` brings back the 2.0.0 code path.
   next write there, which could show as misplaced or badly animated models. It is now told again afterwards,
   as block writes already do (`EDEN_NX2_BLOCK_WRITE_AFTER=0`: as before).
 
+- **Fixed an invalid shader that could crash NVIDIA's driver** while Mario Kart World's saved shaders load
+  (`nvgpucomp64.dll`): for a storage buffer whose address may come from a table in memory, unrelated data
+  from another branch of the shader could be taken for the address, and used where it was never set.
+
 - All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
   MSVC and Linux GCC, macOS had no link-time optimization.
 
