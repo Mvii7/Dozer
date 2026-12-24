@@ -362,6 +362,12 @@ std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr addr, std::size_t s
     return std::nullopt;
 }
 
+std::pair<std::optional<DAddr>, u64> MemoryManager::TranslatePage(GPUVAddr addr) const {
+    const bool big = IsWithinGPUAddressRange(addr) && GetEntry(addr, true) == EntryType::Mapped;
+    const u64 size = big ? big_page_size : page_size;
+    return {GpuToCpuAddress(addr), size - (addr & (size - 1))};
+}
+
 const u8* MemoryManager::SmallReadPointer(GPUVAddr gpu_addr) const {
     if (DescXlatMode() == 0 || page_bits < cpu_page_bits) {
         return GetPointer(gpu_addr);

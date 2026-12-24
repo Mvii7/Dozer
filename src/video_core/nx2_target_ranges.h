@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <optional>
@@ -37,8 +38,9 @@ public:
     };
 
     /// `epoch` is read before the call, so a mapping changed meanwhile is walked again next time.
-    /// `translate` maps a GPU page to its device page (nullopt: not mapped). The set stays as it
-    /// is until the next Get or Clear.
+    /// `translate` maps a GPU page to its device page (nullopt: not mapped) and the bytes from
+    /// there to the end of its mapping's page, 64 KiB for a big one: whole pages of PageSize that
+    /// follow each other in device memory. The set stays as it is until the next Get or Clear.
     template <typename Translate>
     const Set& Get(const Key& key, size_t memory_id, u64 epoch, Translate&& translate,
                    bool& walked) {
@@ -70,7 +72,7 @@ private:
         return static_cast<size_t>(hash % NumSets);
     }
 
-    /// Page by page, contiguous device pages as one range.
+    /// One mapped page after the other, contiguous device pages as one range.
     template <typename Translate>
     static void Walk(const Key& key, std::vector<std::pair<u64, u64>>& ranges,
                      Translate&& translate) {
@@ -78,18 +80,21 @@ private:
         for (const auto& [address, size] : key) {
             u64 run_begin = 0;
             u64 run_end = 0;
-            for (u64 page = address & ~(PageSize - 1); size != 0 && page < address + size;
-                 page += PageSize) {
-                const std::optional<u64> device_page = translate(page);
+            const u64 end = size != 0 ? (address + size + PageSize - 1) & ~(PageSize - 1) : 0;
+            for (u64 page = address & ~(PageSize - 1); page < end;) {
+                const std::pair<std::optional<u64>, u64> mapped = translate(page);
+                const std::optional<u64>& device_page = mapped.first;
+                const u64 bytes = (std::min)(mapped.second, end - page);
+                page += bytes;
                 if (device_page && *device_page == run_end && run_end != run_begin) {
-                    run_end += PageSize;
+                    run_end += bytes;
                     continue;
                 }
                 if (run_end != run_begin) {
                     ranges.emplace_back(run_begin, run_end - run_begin);
                 }
                 run_begin = device_page ? *device_page : 0;
-                run_end = device_page ? *device_page + PageSize : 0;
+                run_end = device_page ? *device_page + bytes : 0;
             }
             if (run_end != run_begin) {
                 ranges.emplace_back(run_begin, run_end - run_begin);

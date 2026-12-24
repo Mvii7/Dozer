@@ -6047,7 +6047,7 @@ void RasterizerVulkan::PreSetTargets(Tegra::Engines::Maxwell3D& mb, u64 seq, boo
     bool walked = false;
     bound_targets = &target_ranges.Get(
         key, memory_id, mapping_epoch,
-        [this](GPUVAddr page) { return gpu_memory->GpuToCpuAddress(page); }, walked);
+        [this](GPUVAddr page) { return gpu_memory->TranslatePage(page); }, walked);
     if (VideoCommon::Nx2Profile::Enabled()) {
         auto& data = VideoCommon::Nx2Profile::t_data;
         ++(walked ? data.target_walks : data.target_reuses);

@@ -120,6 +120,10 @@ public:
 
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr, std::size_t size) const;
 
+    /// GpuToCpuAddress, and the bytes from `addr` to the end of the GPU page (big or small) that
+    /// maps it: they follow each other in device memory.
+    [[nodiscard]] std::pair<std::optional<DAddr>, u64> TranslatePage(GPUVAddr addr) const;
+
     template <typename T>
     [[nodiscard]] T Read(GPUVAddr addr) const;
 
