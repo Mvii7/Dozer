@@ -32,20 +32,23 @@ and `=0` brings back the 2.0.0 code path.
 - `EDEN_NX2_QUIET_CORE=1` (off by default, Windows): the two busiest GPU threads move to another core
   while other programs use the one they run on.
 
-- `EDEN_NX2_BACK_SPIN_US=<n>` and `EDEN_NX2_RENDER_SPIN_US=<n>` (0 by default): the split GPU back and the
-  render thread watch for new work that many microseconds longer before they sleep.
+- `EDEN_NX2_EVEN_PRESENT=<ms>` (off by default): an image that comes early after a late one is held up to
+  that long, so images reach the screen evenly.
 
-- More switches to try, all off by default: `EDEN_NX2_OPEN_GAPS=<n>` (fewer faults when the game rewrites
-  protected pages), `EDEN_NX2_RENDER_PRIORITY=1` (the render thread at the priority of the other two) and
-  `EDEN_NX2_RING_PREFETCH=<n>` (the back reads the front's commands ahead).
+- `EDEN_NX2_FRAME_TIMELINE=1` (with `EDEN_NX2_SLOW_FRAME_MS`) logs when the game and the GPU threads waited
+  in each slow frame.
+
+- `EDEN_NX2_BACK_SPIN_US=<n>` (0 by default): the split GPU back watches for new work that many
+  microseconds longer before it sleeps.
+
+- More switches to try, both off by default: `EDEN_NX2_OPEN_GAPS=<n>` (fewer faults when the game rewrites
+  protected pages) and `EDEN_NX2_RENDER_PRIORITY=1` (the render thread at the priority of the other two).
 
 - `EDEN_NX2_PROCESS_PRIORITY=<1|2>` (Windows: Dozer runs above other programs), `EDEN_NX2_FRONT_SPIN_US=<n>`
-  (as the two spin switches, for the GPU thread) and `EDEN_NX2_PUBLISH_WORDS=<n>` (how often the front shows
+  (as the spin switch, for the GPU thread) and `EDEN_NX2_PUBLISH_WORDS=<n>` (how often the front shows
   the back its commands). None changes anything unless set.
 
-- Three switches that save the busiest GPU thread work, all off by default: `EDEN_NX2_RUN_GAPS=<n>` (fewer
-  page protection calls), `EDEN_NX2_UBO_PREDICT=1` (constants that keep changing are not compared first) and
-  `EDEN_NX2_DOWNLOAD_MERGE=1` (GPU results that lie close together are copied back in one piece).
+- `EDEN_NX2_RUN_GAPS=<n>` (off by default) saves the busiest GPU thread page protection calls.
 
 ## Dozer 0.3.1 (`v0.3.1`)
 

@@ -23,7 +23,6 @@
 #endif
 
 #include "common/common_types.h"
-#include "common/nx2_wait_spin.h"
 
 // Back stages (EDEN_NX2_BACK_STAGES): the record format of the rings between the stages, the ring
 // itself and the stages below A that run them (StagePipeline), header-only so the unit tests take
@@ -335,13 +334,6 @@ public:
                 return available;
             }
         }
-        for (Common::Nx2WaitSpin::Longer longer; available == read_position && longer.Go();) {
-            RingPause();
-            available = published.load(std::memory_order_acquire);
-            if (stop()) {
-                return available;
-            }
-        }
         if (available != read_position) {
             return available;
         }
@@ -414,13 +406,12 @@ void AwaitValue(const std::atomic<u32>& word, u32 value) {
         return;
     }
     [[maybe_unused]] Scope scope;
-    Common::Nx2WaitSpin::Longer longer;
     for (u32 spins = 0;; ++spins) {
         const u32 seen = word.load(std::memory_order_acquire);
         if (seen == value) {
             return;
         }
-        if (spins < 8192 || longer.Go()) {
+        if (spins < 8192) {
             RingPause();
             continue;
         }

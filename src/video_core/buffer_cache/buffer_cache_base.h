@@ -1526,13 +1526,6 @@ private:
         u64 uploaded{};
     };
     WriteRunStats write_run_stats{};
-    /// EDEN_NX2_DOWNLOAD_MERGE, for the log
-    struct DownloadMergeStats {
-        u64 ranges{};
-        u64 copies{};
-        u64 gap_bytes{};
-    };
-    DownloadMergeStats download_merge_stats{};
     /// Buffers created since the last TickFrame; ResolveOverlaps does not cut these
     std::vector<BufferId> frame_created_buffers;
     /// Settings::IsGPUFenceBehaviorAccurate(), read once a frame for the per-draw paths.

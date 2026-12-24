@@ -15,6 +15,7 @@
 #ifdef HAS_LSFG
 #include "video_core/renderer_vulkan/present/lsfg_common.h"
 #endif
+#include "video_core/nx2_mode_pace_logic.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/renderer_vulkan/nx2_reflex.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
@@ -137,6 +138,8 @@ PresentManager::PresentManager(const vk::Instance& instance_,
     , storage_supported{CanStoreToFrame(device.GetPhysical(), swapchain.GetImageFormat())}
     , use_present_thread{Settings::values.async_presentation.GetValue()}
 {
+    // The last game's pacing, until vi2 paces this one.
+    VideoCommon::Nx2EvenPresent::g_period_ns.store(0, std::memory_order_relaxed);
     SetImageCount();
 
     auto& dld = device.GetLogical();
@@ -550,6 +553,43 @@ void PresentManager::CopyToSwapchain(Frame* frame) {
     DiscardFrame(frame);
 }
 
+void PresentManager::HoldForEvenPresent() {
+    namespace Even = VideoCommon::Nx2EvenPresent;
+    const std::chrono::nanoseconds max_hold = Even::MaxHold();
+    const std::chrono::nanoseconds period{Even::g_period_ns.load(std::memory_order_relaxed)};
+    if ((max_hold.count() == 0 && !Common::Nx2SlowFrame::Enabled()) || period.count() == 0) {
+        return;
+    }
+    const auto ready = Even::Clock::now();
+    auto shown = ready;
+    // Frame generation spaces its images itself.
+    if (max_hold.count() != 0 && use_present_thread && Settings::FrameGenMaxGenerations() == 0) {
+        const auto target = even_schedule.Next(ready, period, max_hold);
+        if (target > ready) {
+            VideoCommon::Nx2ModePace::SleepUntil(target, 1000);
+            shown = Even::Clock::now();
+        }
+    }
+    even_schedule.Shown(shown);
+    ready_intervals.Add(ready);
+    shown_intervals.Add(shown);
+    even_held += shown - ready;
+    if (++even_frames < 600) {
+        return;
+    }
+    const auto& was = ready_intervals.over;
+    const auto& is = shown_intervals.over;
+    LOG_INFO(Render_Vulkan,
+             "nx2 even present: last {} images, 18/20/25 ms or more apart: ready {}/{}/{}, shown "
+             "{}/{}/{}; held {:.2f} ms on average",
+             even_frames, was[0], was[1], was[2], is[0], is[1], is[2],
+             std::chrono::duration<double, std::milli>(even_held).count() / even_frames);
+    ready_intervals.over = {};
+    shown_intervals.over = {};
+    even_held = {};
+    even_frames = 0;
+}
+
 void PresentManager::CopyToSwapchainImpl(Frame* frame) {
 
     // Recreate for size changes, SDR/HDR10/scRGB transitions, or a suboptimal swapchain.
@@ -715,6 +755,8 @@ void PresentManager::CopyToSwapchainImpl(Frame* frame) {
         .signalSemaphoreCount = 1U,
         .pSignalSemaphores = &render_semaphore,
     };
+
+    HoldForEvenPresent();
 
     // Submit the image copy/blit to the swapchain
     {

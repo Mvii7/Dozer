@@ -22,7 +22,6 @@
 #include "common/assert.h"
 #include "common/logging.h"
 #include "common/nx2_switch.h"
-#include "common/nx2_wait_spin.h"
 #include "common/thread.h"
 #include "core/core.h"
 #include "shader_recompiler/ir_opt/nx2_root.h"
@@ -172,12 +171,6 @@ struct GpuHandler {
             Common::SetCurrentThreadPriority(critical ? Common::ThreadPriority::Critical
                                                       : Common::ThreadPriority::VeryHigh);
             Common::SetCurrentThreadToPerformanceCores();
-            if (const auto longer = Common::Nx2WaitSpin::Set("EDEN_NX2_RENDER_SPIN_US");
-                longer.count() != 0) {
-                LOG_INFO(HW_GPU, "GPU back stages: GPURender watches for work {} us longer before "
-                                 "it sleeps (EDEN_NX2_RENDER_SPIN_US)",
-                         longer.count());
-            }
         }
         g_system->RegisterHostThread();
     }

@@ -85,6 +85,7 @@ add_library(
     multi_level_page_table.h
     nx2_cpu_load.cpp
     nx2_cpu_load.h
+    nx2_frame_timeline.h
     nx2_guest_recorder.h
     nx2_rtss_osd.h
     nx2_slow_frame.h

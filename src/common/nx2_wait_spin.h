@@ -7,10 +7,9 @@
 #include <chrono>
 #include <cstdlib>
 
-/// EDEN_NX2_BACK_SPIN_US, EDEN_NX2_RENDER_SPIN_US and EDEN_NX2_FRONT_SPIN_US: how much longer the
-/// split GPU back, GPURender and the front (the GPU thread) watch for the next work before they
-/// sleep in the OS. A sleep leaves the core to other programs, and the wake up costs both sides
-/// time.
+/// EDEN_NX2_BACK_SPIN_US and EDEN_NX2_FRONT_SPIN_US: how much longer the split GPU back and the
+/// front (the GPU thread) watch for the next work before they sleep in the OS. A sleep leaves the core
+/// to other programs, and the wake up costs both sides time.
 namespace Common::Nx2WaitSpin {
 
 inline constexpr std::chrono::microseconds Max{20'000};

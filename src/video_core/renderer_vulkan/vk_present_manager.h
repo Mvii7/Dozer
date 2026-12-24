@@ -7,12 +7,14 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <mutex>
 #include <boost/container/deque.hpp>
 
 #include "common/common_types.h"
 #include "common/polyfill_thread.h"
+#include "video_core/nx2_even_present.h"
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 
@@ -95,6 +97,9 @@ private:
 
     void CopyToSwapchain(Frame* frame);
 
+    /// EDEN_NX2_EVEN_PRESENT: waits until the acquired frame is due.
+    void HoldForEvenPresent();
+
     void CopyToSwapchainImpl(Frame* frame);
 
     // Returns false after discarding the frame if creation or transfer cannot proceed.
@@ -135,6 +140,11 @@ private:
     std::mutex queue_mutex;
     std::mutex free_mutex;
     std::jthread present_thread;
+    VideoCommon::Nx2EvenPresent::Schedule even_schedule;
+    VideoCommon::Nx2EvenPresent::Intervals ready_intervals; ///< When the frames were ready
+    VideoCommon::Nx2EvenPresent::Intervals shown_intervals;
+    std::chrono::nanoseconds even_held{};
+    u32 even_frames{};
     VkFormat transfer_source_format{VK_FORMAT_UNDEFINED};
     TransferMode transfer_mode{TransferMode::Unsupported};
     u64 hdr_metadata_generation{}; ///< DisplayHdrMonitor generation of the metadata sent
