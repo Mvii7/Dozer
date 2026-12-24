@@ -747,9 +747,9 @@
 # PIPELINE_BUILD_SERIAL=1: those driver builds run one at a time, so a crash leaves at most one
 # BEGIN without an END. Slower shader loading.
 #EDEN_NX2_PIPELINE_BUILD_SERIAL=1
-# PIPELINE_NO_OPT=<shader hash>,...: graphics pipelines using one of these shaders (16 hex digits,
-# as in the build trace) are built with driver optimisation off, to get past a compiler crash.
-# Compute pipelines ignore it.
+# PIPELINE_NO_OPT=<shader hash>,...: pipelines using one of these shaders (16 hex digits, as in the
+# build trace; for a compute shader its pipeline= value) are built with driver optimisation off, to
+# get past a compiler crash.
 #EDEN_NX2_PIPELINE_NO_OPT=9b52b05fe8c8aebb
 #EDEN_NX2_PRESENT_DIAG=1
 #EDEN_NX2_MODE_DIAG=1

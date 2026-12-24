@@ -2437,18 +2437,6 @@ bool GraphicsPipeline::RecordDescriptors() {
     return true;
 }
 
-// EDEN_NX2_PIPELINE_NO_OPT=<shader hash>,...: pipelines using one of these shaders are built with
-// driver optimisation off, to get past a driver compiler crash. Hashes are 16 hex digits.
-static bool IsDriverOptimizationDisabled(std::span<const u64> stage_hashes) {
-    static const std::string list = [] {
-        const char* const value = std::getenv("EDEN_NX2_PIPELINE_NO_OPT");
-        return std::string{value != nullptr ? value : ""};
-    }();
-    return !list.empty() && std::ranges::any_of(stage_hashes, [](u64 hash) {
-        return hash != 0 && list.find(fmt::format("{:016x}", hash)) != std::string::npos;
-    });
-}
-
 void GraphicsPipeline::MakePipeline(VkRenderPass render_pass) {
     FixedPipelineState::DynamicState dynamic{};
     if (!key.state.extended_dynamic_state) {
