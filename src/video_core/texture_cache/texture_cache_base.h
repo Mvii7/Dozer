@@ -520,6 +520,12 @@ private:
 
     void RefreshContents(Image& image, ImageId image_id);
 
+    /// EDEN_NX2_BUFFER_REPAIR: keeps hashes of the guest memory an image was uploaded from, and
+    /// has images whose guest memory changed without a notice since uploaded again.
+    void HashGuestPages(ImageBase& image);
+    void CheckGuestImages();
+    [[nodiscard]] u64 GuestPageHash(const ImageBase& image, size_t page) const;
+
     /// Upload data from guest to an image
     template <typename StagingBuffer>
     void UploadImageContents(Image& image, StagingBuffer& staging_buffer);
@@ -818,6 +824,13 @@ private:
 
     u64 modification_tick = 0;
     u64 frame_tick = 0;
+    u32 guest_check_cursor = 0;
+    struct {
+        u64 images{};
+        u64 bytes{};
+        u64 missed{};
+        u64 rounds{};
+    } guest_check_stats;
     /// EDEN_NX2_READ_LATCH_AGE (0: off; nx2_reactive_flush.h)
     const u64 read_latch_age = Nx2Reactive::ReadLatchAge();
     /// EDEN_NX2_RX_NO_RT_LATCH (diagnostic: CPU reads latch no image)

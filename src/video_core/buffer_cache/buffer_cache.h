@@ -227,7 +227,12 @@ void BufferCache<P>::TickFrame() {
         uploaded_buffer_ranges.clear();
     }
     if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
-        RepairSlice();
+        buffer_repair.checks_this_frame = 0;
+        CompareGpuPageChecks();
+        RecordGpuPageCheck();
+        if (frame_tick % 600 == 599) {
+            ReportRepairStats();
+        }
     }
     ++frame_tick;
     {
@@ -1435,6 +1440,9 @@ std::pair<typename P::Buffer*, u32> BufferCache<P>::ObtainCPUBuffer(
         // Buffers gathered from these bytes are copied again.
         buffer.content_serial = ++next_content_serial;
         ForgetRepairPages(device_addr, size);
+        if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
+            buffer_repair.NoteReports(device_addr, size);
+        }
         break;
     default:
         break;
@@ -4246,13 +4254,7 @@ void BufferCache<P>::RepairPage(Nx2BufferRepair::Entry& entry) {
         return;
     }
     ++stats.missed;
-    static u64 window_frame{};
-    static u32 lines{};
-    if (frame_tick - window_frame >= 60) {
-        window_frame = frame_tick;
-        lines = 0;
-    }
-    if (lines++ >= 4) {
+    if (!buffer_repair.TakeLine(frame_tick)) {
         return;
     }
     size_t first = 0;
@@ -4299,27 +4301,201 @@ void BufferCache<P>::RepairRange(DAddr device_addr, u64 size) {
 }
 
 template <class P>
-void BufferCache<P>::RepairSlice() {
-    buffer_repair.checks_this_frame = 0;
-    for (auto& entry : buffer_repair.Entries()) {
-        if (((entry.page >> 16) + frame_tick) % Nx2BufferRepair::Slices != 0) {
-            continue;
+void BufferCache<P>::RecordGpuPageCheck() {
+    if constexpr (!IS_OPENGL && USE_MEMORY_MAPS) {
+        if (gpu_page_checks.size() >= 8) {
+            return;
         }
-        RepairPage(entry);
-        // Also heals a page whose upload was lost or overwritten on the host GPU.
-        if (!memory_tracker.IsRegionCpuModified(entry.page, DEVICE_PAGESIZE)) {
-            memory_tracker.MarkRegionAsWrittenTracked(entry.page, DEVICE_PAGESIZE);
-            ++buffer_repair.stats.refreshed;
+        Common::RangeSet<DAddr> queued;
+        if (VideoCore::g_pending_cpu_writes != nullptr) {
+            VideoCore::g_pending_cpu_writes(
+                VideoCore::g_pending_cpu_writes_context,
+                [&queued](DAddr addr, u64 size) { queued.Add(addr, size); });
+        }
+        GpuPageCheck check{};
+        std::vector<std::pair<BufferId, BufferCopy>> copies;
+        size_t num_pages = 0;
+        const auto add_page = [&](DAddr page) {
+            const BufferId buffer_id = page_table[page >> CACHING_PAGEBITS];
+            if (!buffer_id || !slot_buffers[buffer_id].IsInBounds(page, DEVICE_PAGESIZE) ||
+                memory_tracker.IsRegionCpuModified(page, DEVICE_PAGESIZE) ||
+                buffer_repair.HoldsReports(page) || queued.Intersects(page, DEVICE_PAGESIZE)) {
+                return;
+            }
+            const u8* const guest = device_memory.template GetPointer<u8>(page);
+            if (guest == nullptr) {
+                return;
+            }
+            const DAddr buffer_addr = slot_buffers[buffer_id].CpuAddr();
+            const auto* const entry = buffer_repair.Find(page);
+            const KeptBytes kept =
+                entry == nullptr ? KeptBytes::None
+                : std::memcmp(entry->bytes->data(), guest, DEVICE_PAGESIZE) == 0
+                    ? KeptBytes::Same
+                    : KeptBytes::Different;
+            // Not what the GPU wrote and guest memory does not have yet.
+            const auto add_piece = [&](DAddr start, DAddr end) {
+                if (start >= end) {
+                    return;
+                }
+                const u64 offset = check.guest.size();
+                const u64 size = end - start;
+                check.pieces.push_back({start, size, offset, kept});
+                check.guest.insert(check.guest.end(), guest + (start - page),
+                                   guest + (end - page));
+                const u64 src_offset = start - buffer_addr;
+                if (!copies.empty() && copies.back().first == buffer_id &&
+                    copies.back().second.src_offset + copies.back().second.size == src_offset) {
+                    copies.back().second.size += size;
+                    return;
+                }
+                copies.emplace_back(buffer_id, BufferCopy{
+                                                   .src_offset = src_offset,
+                                                   .dst_offset = offset,
+                                                   .size = size,
+                                               });
+            };
+            DAddr next = page;
+            gpu_modified_ranges.ForEachInRange(page, DEVICE_PAGESIZE, [&](DAddr start, DAddr end) {
+                add_piece(next, start);
+                next = end;
+            });
+            add_piece(next, page + DEVICE_PAGESIZE);
+            ++num_pages;
+        };
+        for (const DAddr page : std::exchange(buffer_repair.second_looks, {})) {
+            add_page(page);
+        }
+        auto& round = buffer_repair.round;
+        if (round.empty()) {
+            ++buffer_repair.stats.gpu_rounds;
+            for (const auto [buffer_id, buffer] : slot_buffers) {
+                if (buffer_id != NULL_BUFFER_ID && buffer_id != inline_buffer_id) {
+                    round.emplace_back(buffer->CpuAddr(), buffer->CpuAddr() + buffer->SizeBytes());
+                }
+            }
+        }
+        // Pages passed over cost little, but not nothing.
+        for (size_t visits = 0; num_pages < Nx2BufferRepair::GpuPagesPerFrame && !round.empty() &&
+                                visits < 8 * Nx2BufferRepair::GpuPagesPerFrame;
+             ++visits) {
+            auto& [next, end] = round.back();
+            if (next >= end) {
+                round.pop_back();
+                continue;
+            }
+            add_page(next);
+            next += DEVICE_PAGESIZE;
+        }
+        if (copies.empty()) {
+            return;
+        }
+        buffer_repair.stats.gpu_checked += num_pages;
+        check.staging = runtime.DownloadStagingBuffer(check.guest.size(), true);
+        std::vector<BufferCopy> batch;
+        for (size_t i = 0; i < copies.size();) {
+            const BufferId buffer_id = copies[i].first;
+            Buffer& buffer = slot_buffers[buffer_id];
+            batch.clear();
+            for (; i < copies.size() && copies[i].first == buffer_id; ++i) {
+                BufferCopy copy = copies[i].second;
+                // A later upload must not be recorded in front of this copy.
+                buffer.MarkUsage(copy.src_offset, copy.size);
+                copy.dst_offset += check.staging.offset;
+                batch.push_back(copy);
+            }
+            runtime.CopyBuffer(check.staging.buffer, buffer, batch, true);
+        }
+        check.tick = runtime.CurrentTick();
+        gpu_page_checks.push_back(std::move(check));
+    }
+}
+
+template <class P>
+void BufferCache<P>::CompareGpuPageChecks() {
+    if constexpr (!IS_OPENGL && USE_MEMORY_MAPS) {
+        while (!gpu_page_checks.empty() && runtime.IsFree(gpu_page_checks.front().tick)) {
+            GpuPageCheck& check = gpu_page_checks.front();
+            const u8* const gpu = check.staging.mapped_span.data();
+            for (const auto& piece : check.pieces) {
+                const u8* const guest = check.guest.data() + piece.offset;
+                if (std::memcmp(guest, gpu + piece.offset, piece.size) != 0) {
+                    ReportGpuPage(piece.addr, piece.size, guest, gpu + piece.offset, piece.kept);
+                }
+            }
+            async_buffers_death_ring.emplace_back(check.staging);
+            gpu_page_checks.pop_front();
         }
     }
-    if (frame_tick % 1800 == 1799) {
-        const auto& stats = buffer_repair.stats;
-        LOG_INFO(HW_GPU,
-                 "Buffer repair: {} pages kept, {} checks; {} changed without a notice, {} with it "
-                 "still queued; {} matching pages uploaded again",
-                 buffer_repair.Entries().size(), stats.checked, stats.missed, stats.late,
-                 stats.refreshed);
+}
+
+template <class P>
+void BufferCache<P>::ReportGpuPage(DAddr addr, u64 size, const u8* guest, const u8* gpu,
+                                   KeptBytes kept) {
+    const DAddr page = Common::AlignDown(addr, DEVICE_PAGESIZE);
+    auto& stats = buffer_repair.stats;
+    if (!buffer_repair.ConfirmDifference(page, frame_tick)) {
+        ++stats.gpu_first;
+        return;
     }
+    const char* cause;
+    if (kept == KeptBytes::None) {
+        // Which side is right is not known: only logged, once a page.
+        if (!buffer_repair.FirstReport(page)) {
+            return;
+        }
+        ++stats.gpu_other;
+        cause = "GPU data was there before, or it was never uploaded whole; left as it is";
+    } else {
+        if (kept == KeptBytes::Same) {
+            ++stats.gpu_lost;
+            cause = "its upload had the right bytes and was lost or overwritten; uploaded again";
+        } else {
+            ++stats.gpu_missed;
+            cause = "the game changed it without a notice; uploaded again";
+        }
+        if (!memory_tracker.IsRegionCpuModified(page, DEVICE_PAGESIZE)) {
+            memory_tracker.MarkRegionAsWrittenTracked(page, DEVICE_PAGESIZE);
+            NoteUniformWrite(page, DEVICE_PAGESIZE);
+            NoteGuestChange(page, DEVICE_PAGESIZE);
+        }
+    }
+    if (!buffer_repair.TakeLine(frame_tick)) {
+        return;
+    }
+    u64 first = size;
+    u64 last = 0;
+    u64 changed = 0;
+    for (u64 i = 0; i < size; ++i) {
+        if (guest[i] != gpu[i]) {
+            first = (std::min)(first, i);
+            last = i;
+            ++changed;
+        }
+    }
+    const auto word_at = [&](const u8* bytes) {
+        u32 word = 0;
+        std::memcpy(&word, bytes + first, (std::min)(sizeof(word), static_cast<size_t>(size - first)));
+        return word;
+    };
+    const u8* const host = device_memory.template GetPointer<u8>(page);
+    LOG_WARNING(HW_GPU,
+                "GPU buffer check: page {:#x} is wrong on the GPU: {} bytes in +{:#x}..{:#x}, the "
+                "first {:#x} instead of {:#x}: {}; page: {}",
+                page, changed, addr - page + first, addr - page + last + 1, word_at(gpu),
+                word_at(guest), cause,
+                host != nullptr ? Common::Nx2PageTrail::Describe(host) : "unmapped");
+}
+
+template <class P>
+void BufferCache<P>::ReportRepairStats() {
+    const auto& stats = buffer_repair.stats;
+    LOG_INFO(HW_GPU,
+             "Buffer repair: {} pages kept, {} checks at use: {} changed without a notice, {} with "
+             "it still queued. GPU buffer check: {} pages read back, {} rounds: {} lost or "
+             "overwritten uploads, {} missed writes, {} others wrong ({} differed at first look)",
+             buffer_repair.KeptPages(), stats.checked, stats.missed, stats.late, stats.gpu_checked,
+             stats.gpu_rounds, stats.gpu_lost, stats.gpu_missed, stats.gpu_other, stats.gpu_first);
 }
 
 template <class P>

@@ -153,6 +153,9 @@ struct ImageBase {
     bool nx2_rt_download_logged = false;
     /// EDEN_NX2_READ_LATCH_AGE: frame_tick of the last guest CPU read (GetFlushArea) here.
     u64 nx2_last_cpu_read = 0;
+    /// EDEN_NX2_BUFFER_REPAIR: a hash of each guest page at the last upload (empty: not checked).
+    std::vector<u64> nx2_page_hashes;
+    u64 nx2_differed_frame = 0;
 
     std::array<u32, MAX_MIP_LEVELS> mip_level_offsets{};
 

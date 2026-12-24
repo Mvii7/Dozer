@@ -21,9 +21,13 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/alignment.h"
+#include "common/cityhash.h"
+#include "common/div_ceil.h"
+#include "common/nx2_page_trail.h"
 #include "common/nx2_zero_check.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_test_fixes.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
 #include "core/nx2_vp9_playing.h"
@@ -615,6 +619,9 @@ void TextureCache<P>::TickFrame() {
     runtime.TickFrame();
     if (read_latch_age != 0 && frame_tick % Nx2Reactive::AgeStep(read_latch_age) == 0) [[unlikely]] {
         AgeReadLatches();
+    }
+    if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
+        CheckGuestImages();
     }
     ++frame_tick;
 
@@ -2251,12 +2258,139 @@ void TextureCache<P>::DownloadImageIntoBuffer(typename TextureCache<P>::Image* i
 }
 
 template <class P>
+u64 TextureCache<P>::GuestPageHash(const ImageBase& image, size_t page) const {
+    const DAddr base = Common::AlignDown(image.cpu_addr, Core::DEVICE_PAGESIZE);
+    const DAddr begin = (std::max<DAddr>)(image.cpu_addr, base + page * Core::DEVICE_PAGESIZE);
+    const DAddr end = (std::min<DAddr>)(image.cpu_addr + image.guest_size_bytes,
+                                        base + (page + 1) * Core::DEVICE_PAGESIZE);
+    const u8* const host = device_memory.template GetPointer<u8>(begin);
+    return host == nullptr
+               ? 0
+               : Common::CityHash64(reinterpret_cast<const char*>(host), end - begin);
+}
+
+template <class P>
+void TextureCache<P>::HashGuestPages(ImageBase& image) {
+    constexpr ImageFlagBits excluded =
+        ImageFlagBits::CpuModified | ImageFlagBits::GpuModified | ImageFlagBits::Sparse |
+        ImageFlagBits::Remapped | ImageFlagBits::Unbacked | ImageFlagBits::UnwrittenSparse |
+        ImageFlagBits::SparseLayers;
+    image.nx2_page_hashes.clear();
+    image.nx2_differed_frame = 0;
+    if (True(image.flags & excluded) || image.guest_size_bytes == 0 ||
+        image.guest_size_bytes > 16_MiB) {
+        return;
+    }
+    const DAddr base = Common::AlignDown(image.cpu_addr, Core::DEVICE_PAGESIZE);
+    const size_t pages = Common::DivCeil(image.cpu_addr + image.guest_size_bytes - base,
+                                         static_cast<DAddr>(Core::DEVICE_PAGESIZE));
+    image.nx2_page_hashes.resize(pages);
+    for (size_t page = 0; page < pages; ++page) {
+        image.nx2_page_hashes[page] = GuestPageHash(image, page);
+    }
+}
+
+template <class P>
+void TextureCache<P>::CheckGuestImages() {
+    constexpr u64 BytesPerFrame = 16_MiB;
+    auto& stats = guest_check_stats;
+    if (frame_tick % 600 == 599) {
+        LOG_INFO(HW_GPU,
+                 "Texture check: {} images ({} MiB) compared, {} rounds: {} changed without a notice",
+                 stats.images, stats.bytes >> 20, stats.rounds, stats.missed);
+    }
+    u64 bytes = 0;
+    ImageId differing{};
+    size_t first_page = 0;
+    size_t num_pages = 0;
+    bool finished = true;
+    for (const auto [image_id, image] : slot_images) {
+        if (image_id.Value() < guest_check_cursor) {
+            continue;
+        }
+        if (bytes >= BytesPerFrame) {
+            guest_check_cursor = image_id.Value();
+            finished = false;
+            break;
+        }
+        // Images sharing memory get each other's GPU data without guest memory.
+        if (image->nx2_page_hashes.empty() || False(image->flags & ImageFlagBits::Tracked) ||
+            True(image->flags & (ImageFlagBits::CpuModified | ImageFlagBits::GpuModified |
+                                 ImageFlagBits::Remapped)) ||
+            !image->aliased_images.empty() || !image->overlapping_images.empty()) {
+            continue;
+        }
+        ++stats.images;
+        stats.bytes += image->guest_size_bytes;
+        bytes += image->guest_size_bytes;
+        for (size_t page = 0; page < image->nx2_page_hashes.size(); ++page) {
+            if (GuestPageHash(*image, page) != image->nx2_page_hashes[page]) {
+                first_page = num_pages++ == 0 ? page : first_page;
+            }
+        }
+        if (num_pages != 0) {
+            differing = image_id;
+            guest_check_cursor = image_id.Value();
+            finished = false;
+            break;
+        }
+    }
+    if (finished) {
+        guest_check_cursor = 0;
+        ++stats.rounds;
+    }
+    if (num_pages == 0) {
+        return;
+    }
+    Image& image = slot_images[differing];
+    if (image.nx2_differed_frame != frame_tick) {
+        // Looked at again in the next frame: a write's notice may not have been handed on yet.
+        image.nx2_differed_frame = frame_tick + 1;
+        return;
+    }
+    const DAddr begin = image.cpu_addr;
+    const DAddr end = begin + image.guest_size_bytes;
+    bool queued = false;
+    if (VideoCore::g_pending_cpu_writes != nullptr) {
+        VideoCore::g_pending_cpu_writes(VideoCore::g_pending_cpu_writes_context,
+                                        [&](DAddr addr, u64 size) {
+                                            queued |= addr < end && addr + size > begin;
+                                        });
+    }
+    if (queued) {
+        guest_check_cursor = differing.Value() + 1;
+        return;
+    }
+    const u64 number = ++stats.missed;
+    const DAddr page_addr =
+        Common::AlignDown(begin, Core::DEVICE_PAGESIZE) + first_page * Core::DEVICE_PAGESIZE;
+    if (number <= 64 || std::has_single_bit(number)) {
+        const u8* const host = device_memory.template GetPointer<u8>(page_addr);
+        LOG_WARNING(HW_GPU,
+                    "Texture check: image {:#x}+{:#x} ({}x{} format {}) changed without a notice "
+                    "({} so far): {} pages, the first {:#x}; uploaded again; page: {}",
+                    begin, image.guest_size_bytes, image.info.size.width, image.info.size.height,
+                    static_cast<u32>(image.info.format), number, num_pages, page_addr,
+                    host != nullptr ? Common::Nx2PageTrail::Describe(host) : "unmapped");
+    }
+    image.nx2_page_hashes.clear();
+    // Not WriteMemory: images sharing the memory may hold newer GPU data.
+    image.flags |= ImageFlagBits::CpuModified;
+    UntrackImage(image, differing);
+}
+
+template <class P>
 void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     if (False(image.flags & ImageFlagBits::CpuModified)) {
         // Only upload modified images
         return;
     }
     ++image.cpu_write_generation;
+    SCOPE_EXIT {
+        if (Common::Nx2TestFixes::BufferRepair()) [[unlikely]] {
+            HashGuestPages(image);
+        }
+    };
     if (image.guest_size_bytes >= 0x80000 && Tegra::Nx2HonorsGobHint() && Core::Nx2Vp9Playing()) {
         // Which order a movie's frames are read in, to set beside the copies' (gob_order.h).
         static u32 logged{};
@@ -3269,6 +3403,7 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         if (True(overlap.flags & ImageFlagBits::GpuModified) &&
             !MissesMaxwellGobs(new_info, overlap)) {
             new_image.flags |= ImageFlagBits::GpuModified;
+            new_image.nx2_page_hashes.clear();
             MarkImageGpuModifiedPages(new_image);
             ArmImageReadTraps(new_image);
             const auto& resolution = Settings::values.resolution_info;
@@ -4400,6 +4535,7 @@ template <class P>
 void TextureCache<P>::MarkModification(ImageBase& image) noexcept {
     const bool was_modified = True(image.flags & ImageFlagBits::GpuModified);
     image.flags |= ImageFlagBits::GpuModified;
+    image.nx2_page_hashes.clear();
     if (!was_modified) {
         MarkImageGpuModifiedPages(image);
     }
@@ -4498,6 +4634,7 @@ void TextureCache<P>::SynchronizeAliases(ImageId image_id) {
     }
     if (any_modified) {
         image.flags |= ImageFlagBits::GpuModified;
+        image.nx2_page_hashes.clear();
         if (!was_modified) {
             MarkImageGpuModifiedPages(image);
         }
@@ -4614,6 +4751,7 @@ void TextureCache<P>::PrepareImage(ImageId image_id, bool is_modification, bool 
             ++image.whole_upload_generation;
         }
         image.flags &= ~(ImageFlagBits::CpuModified | ImageFlagBits::GpuModified);
+        image.nx2_page_hashes.clear();
         if (!is_modification && image.nx2_pages_set && Nx2Stages::GpuPages().Live())
             [[unlikely]] {
             // Marked again below when it is a modification (a full clear): nothing to unmark.

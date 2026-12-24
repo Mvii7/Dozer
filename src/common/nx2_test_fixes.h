@@ -105,7 +105,8 @@ namespace Common::Nx2TestFixes {
     return IsOn(cache, "EDEN_NX2_SPLIT_COPIES");
 }
 
-/// Buffer pages that no longer match guest memory are uploaded again (BufferCache::RepairPage).
+/// Buffers and textures on the GPU that no longer match guest memory are logged and uploaded again
+/// (BufferCache::RepairPage, RecordGpuPageCheck, TextureCache::CheckGuestImages).
 [[nodiscard]] inline bool BufferRepair() noexcept {
     static Nx2Switch::Cache<bool> cache;
     return IsOn(cache, "EDEN_NX2_BUFFER_REPAIR");

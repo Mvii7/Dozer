@@ -939,8 +939,14 @@ private:
     /// their upload to be uploaded again; those of a range about to be used, once a frame.
     void RepairPage(Nx2BufferRepair::Entry& entry);
     void RepairRange(DAddr device_addr, u64 size);
-    /// Checks a slice of all kept pages, and has them uploaded again even if they match.
-    void RepairSlice();
+    /// How the bytes a page was uploaded from compared with guest memory at the read-back
+    enum class KeptBytes : u32 { None, Same, Different };
+    /// Reads the next pages back from the host GPU, with guest memory's bytes as they are now.
+    void RecordGpuPageCheck();
+    /// Compares the read-backs that arrived; pages that differ are logged and uploaded again.
+    void CompareGpuPageChecks();
+    void ReportGpuPage(DAddr addr, u64 size, const u8* guest, const u8* gpu, KeptBytes kept);
+    void ReportRepairStats();
     /// Reads guest memory for an upload, keeping whole pages.
     void ReadKeepingPages(DAddr device_addr, u8* dest, u64 size);
     /// The buffer's bytes there are about to come from elsewhere.
@@ -1568,6 +1574,19 @@ private:
     std::vector<MultiRangeSegment> compute_segments;
     u64 frame_tick = 0;
     Nx2BufferRepair buffer_repair;
+    struct GpuPageCheck {
+        Async_Buffer staging;
+        u64 tick{};
+        struct Piece {
+            DAddr addr;
+            u64 size;
+            u64 offset;
+            KeptBytes kept;
+        };
+        std::vector<Piece> pieces;
+        std::vector<u8> guest;
+    };
+    std::deque<GpuPageCheck> gpu_page_checks;
     /// EDEN_NX2_WRITE_RUNS, since the last log line
     struct WriteRunStats {
         u64 writes{};

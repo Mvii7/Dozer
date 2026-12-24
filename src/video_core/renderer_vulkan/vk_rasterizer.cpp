@@ -3792,7 +3792,7 @@ void RasterizerVulkan::TickMemoryB() {
         return;
     }
     if (buffer_cache.TickMayCollect() || buffer_cache_runtime.MultiRangeUsed() ||
-        Common::Nx2Reactive::StatsEnabled()) {
+        Common::Nx2Reactive::StatsEnabled() || Common::Nx2TestFixes::BufferRepair()) {
         // It may download buffers, or read C's staging pool.
         JoinB([this] { TickMemory(); });
         return;

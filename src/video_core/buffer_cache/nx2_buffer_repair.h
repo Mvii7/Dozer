@@ -5,7 +5,7 @@
 
 #include <array>
 #include <memory>
-#include <span>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -18,12 +18,13 @@ namespace VideoCommon {
 
 /// EDEN_NX2_BUFFER_REPAIR=1: the bytes of guest memory each clean page of the buffer cache was last
 /// uploaded from. A page whose guest memory differs while the tracker has it as clean missed a
-/// write (BufferCache::RepairPage). Pages the GPU writes are not kept.
+/// write (BufferCache::RepairPage). Pages the GPU writes are not kept. Besides, every buffer page is
+/// read back from the host GPU in turn and compared with guest memory (RecordGpuPageCheck).
 class Nx2BufferRepair {
 public:
     static constexpr u64 PageSize = Core::DEVICE_PAGESIZE;
     static constexpr size_t MaxPages = size_t{1} << 17; ///< 512 MiB
-    static constexpr u64 Slices = 32; ///< Frames until every kept page was refreshed
+    static constexpr size_t GpuPagesPerFrame = 1024; ///< Read back from the host GPU: 4 MiB
     static constexpr u32 MaxChecksPerFrame = 8192; ///< At use: 32 MiB compared
 
     using Bytes = std::array<u8, PageSize>;
@@ -82,18 +83,68 @@ public:
         return true;
     }
 
-    [[nodiscard]] std::span<Entry> Entries() {
-        return entries;
+    [[nodiscard]] size_t KeptPages() const {
+        return entries.size();
+    }
+
+    /// GPU reports are written there past guest memory: such pages are not read back.
+    void NoteReports(DAddr addr, u64 size) {
+        for (DAddr page = Common::AlignDown(addr, PageSize); page < addr + size; page += PageSize) {
+            report_pages.insert(page);
+        }
+    }
+
+    [[nodiscard]] bool HoldsReports(DAddr page) const {
+        return report_pages.contains(page);
+    }
+
+    /// Whether a page that differs now also did in the last frames. The first time it is only
+    /// looked at again: a write's notice may just not have been handed on yet.
+    [[nodiscard]] bool ConfirmDifference(DAddr page, u64 frame) {
+        const auto [it, added] = differences.try_emplace(page, frame);
+        if (!added && it->second == frame) {
+            return false;
+        }
+        const bool confirmed = !added && frame - it->second <= 30;
+        if (confirmed) {
+            differences.erase(it);
+        } else {
+            it->second = frame;
+            second_looks.push_back(page);
+        }
+        return confirmed;
+    }
+
+    /// Pages that are left as they are would be reported in every round.
+    [[nodiscard]] bool FirstReport(DAddr page) {
+        return left_pages.insert(page).second;
+    }
+
+    /// At most four lines every 60 frames.
+    [[nodiscard]] bool TakeLine(u64 frame) {
+        if (frame - window_frame >= 60) {
+            window_frame = frame;
+            lines = 0;
+        }
+        return lines++ < 4;
     }
 
     struct Stats {
         u64 checked{};   ///< Pages compared
         u64 missed{};    ///< Of them changed without a notice
         u64 late{};      ///< Of them changed, the notice still queued
-        u64 refreshed{}; ///< Pages marked for upload although they matched
+        u64 gpu_checked{}; ///< Pages read back from the host GPU
+        u64 gpu_first{};   ///< Of them different at the first look
+        u64 gpu_lost{};    ///< Twice, though the upload had the right bytes
+        u64 gpu_missed{};  ///< Twice, guest memory having changed since the upload
+        u64 gpu_other{};   ///< Twice, in a page not kept (GPU data was there before)
+        u64 gpu_rounds{};  ///< Times every buffer was gone through
     };
     Stats stats{};
     u32 checks_this_frame{};
+    std::vector<DAddr> second_looks;
+    /// The buffers left to read back in this round, the last one next.
+    std::vector<std::pair<DAddr, DAddr>> round;
 
 private:
     struct Range {
@@ -105,6 +156,11 @@ private:
     std::vector<Entry> entries;
     Common::unordered_map<DAddr, u32> index;
     std::array<Range, 1024> ranges{};
+    Common::unordered_map<DAddr, u64> differences;
+    std::unordered_set<DAddr> report_pages;
+    std::unordered_set<DAddr> left_pages;
+    u64 window_frame{};
+    u32 lines{};
 };
 
 } // namespace VideoCommon

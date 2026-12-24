@@ -344,10 +344,12 @@
 #EDEN_NX2_IMAGE_GUARD=1
 # SPLIT_COPIES=1: GPU buffer copies and clears over separately mapped memory are split.
 #EDEN_NX2_SPLIT_COPIES=1
-# BUFFER_REPAIR=1 (slower, up to 512 MB of RAM): a buffer page is checked against the game's memory when
-# it is used (once a frame) and uploaded again when it differs; every page is also uploaded again about
-# every 32 frames. Pages the GPU writes are left out. "Buffer repair" lines report pages the game changed
-# without the emulator noticing (with PAGE_TRAIL=1 also who wrote them), and totals every 1800 frames.
+# BUFFER_REPAIR=1 (slower, up to 512 MB of RAM): finds wrong data on the GPU, logs it and uploads it
+# again. A buffer page is compared with the game's memory when it is used (once a frame); all buffer
+# pages are also read back from the GPU in turn, 4 MB a frame ("GPU buffer check" lines say whether the
+# game's write was missed or the upload was lost). Textures up to 16 MB: "Texture check" lines report ones
+# the game changed without the emulator noticing. Totals every 600 frames. With PAGE_TRAIL=1 also who
+# wrote the page. Not covered: what the GPU itself computes or draws.
 #EDEN_NX2_BUFFER_REPAIR=1
 # PAGE_TRAIL=1 (diagnostic, slow, ~340 MB of RAM): remembers the last writers of each page of guest
 # memory. "Old GPU ... over newer guest data" lines report GPU buffer data landing on bytes the game
