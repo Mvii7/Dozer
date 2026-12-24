@@ -311,6 +311,7 @@ bool MeetsBias(const StorageBufferAddr& storage_buffer, const Bias& bias) noexce
 
 struct LowAddrInfo {
     IR::U32 value;
+    IR::U32 high;
     s32 imm_offset;
 };
 
@@ -356,6 +357,7 @@ std::optional<LowAddrInfo> TrackLowAddress(IR::Inst* inst) {
     // Grab the first argument from the CompositeConstructU32x2, this is the low address.
     return LowAddrInfo{
         .value{IR::U32{addr_inst->Arg(0)}},
+        .high{IR::U32{addr_inst->Arg(1)}},
         .imm_offset = imm_offset,
     };
 }
@@ -551,30 +553,54 @@ std::optional<LoadedPointer> TrackLoadedPointer(const IR::U32& low_addr) {
     });
 }
 
+/// The constant buffer word at an immediate offset an instruction reads or extracts
+std::optional<StorageBufferAddr> CbufWord(const IR::Inst* inst) {
+    u32 component{};
+    if (inst->GetOpcode() == IR::Opcode::CompositeExtractU32x2) {
+        if (inst->Arg(0).IsImmediate() || !inst->Arg(1).IsImmediate()) {
+            return std::nullopt;
+        }
+        component = inst->Arg(1).U32();
+        inst = inst->Arg(0).InstRecursive();
+        if (inst->GetOpcode() != IR::Opcode::GetCbufU32x2) {
+            return std::nullopt;
+        }
+    } else if (inst->GetOpcode() != IR::Opcode::GetCbufU32) {
+        return std::nullopt;
+    }
+    if (!inst->Arg(0).IsImmediate() || !inst->Arg(1).IsImmediate()) {
+        return std::nullopt;
+    }
+    return StorageBufferAddr{
+        .index = inst->Arg(0).U32(),
+        .offset = inst->Arg(1).U32() + component * 4,
+    };
+}
+
 /// For an address whose buffer address loaded from a table is not available at the access: phis
 /// carry other branches' values too, so the load may be unrelated data. The buffer address read
 /// straight from a constant buffer when the address is closer to one, otherwise the table's.
-StorageBufferAddr NearestPointer(const IR::U32& low_addr, const LoadedPointer& loaded) {
+StorageBufferAddr NearestPointer(const LowAddrInfo& addr, const LoadedPointer& loaded) {
+    // A word is a buffer address, not an offset, when the next one is in the high half.
+    StorageBufferSet high_words;
+    SearchOutsideLoads(addr.high, [&](const IR::Inst* inst) -> std::optional<StorageBufferAddr> {
+        if (const auto word{CbufWord(inst)}) {
+            high_words.insert(*word);
+        }
+        return std::nullopt;
+    });
     const IR::Inst* const loaded_inst{loaded.low.InstRecursive()};
     const auto found{SearchOutsideLoads(
-        low_addr, [&](const IR::Inst* inst) -> std::optional<StorageBufferAddr> {
+        addr.value, [&](const IR::Inst* inst) -> std::optional<StorageBufferAddr> {
             if (inst == loaded_inst) {
                 return loaded.storage_buffer;
             }
-            if (inst->GetOpcode() != IR::Opcode::CompositeExtractU32x2 ||
-                inst->Arg(0).IsImmediate() || !inst->Arg(1).IsImmediate() ||
-                inst->Arg(1).U32() != 0) {
+            const auto word{CbufWord(inst)};
+            if (!word || !Common::IsAligned(word->offset, 8) ||
+                !high_words.contains(StorageBufferAddr{word->index, word->offset + 4})) {
                 return std::nullopt;
             }
-            const IR::Inst* const cbuf{inst->Arg(0).InstRecursive()};
-            if (cbuf->GetOpcode() != IR::Opcode::GetCbufU32x2 || !cbuf->Arg(0).IsImmediate() ||
-                !cbuf->Arg(1).IsImmediate() || !Common::IsAligned(cbuf->Arg(1).U32(), 8)) {
-                return std::nullopt;
-            }
-            return StorageBufferAddr{
-                .index = cbuf->Arg(0).U32(),
-                .offset = cbuf->Arg(1).U32(),
-            };
+            return word;
         })};
     return found.value_or(loaded.storage_buffer);
 }
@@ -639,7 +665,7 @@ void CollectStorageBuffers(const IR::BlockList& blocks, IR::Block& block, IR::In
                 storage_buffer = loaded->storage_buffer;
                 pointer = loaded->low;
             } else {
-                storage_buffer = NearestPointer(low_addr, *loaded);
+                storage_buffer = NearestPointer(*low_addr_info, *loaded);
                 if (storage_buffer->indirect != ~0U) {
                     // The table the address is loaded from again
                     info.set.insert(
