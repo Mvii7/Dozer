@@ -50,7 +50,7 @@ void Pause() {
 }
 
 void Prefetch(const void* address) {
-#if defined(_M_X64) || defined(__x86_64__)
+#if defined(_MSC_VER) && defined(_M_X64)
     _mm_prefetch(static_cast<const char*>(address), _MM_HINT_T0);
 #elif defined(__GNUC__) || defined(__clang__)
     __builtin_prefetch(address);
