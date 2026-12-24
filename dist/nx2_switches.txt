@@ -315,23 +315,22 @@
 # SAME_SKIP=0: constant buffer writes of bytes memory already holds are still made (default:
 # skipped).
 #EDEN_NX2_SAME_SKIP=0
-# The next five keep the game's memory and the GPU's copies of it in step. On for Yoshi and the
-# Mysterious Book only; =1 turns one on in any game, =0 off in Yoshi. Try them when another game
-# flickers, draws wrong objects or stretched triangles (core/nx2_game_defaults.h in the source).
-# MULTI_WATCH=1: a page the game maps several times for the GPU stays watched for its writes and
+# The next four keep the game's memory and the GPU's copies of it in step (on; =0 as before).
+# MULTI_WATCH: a page the game maps several times for the GPU stays watched for its writes and
 # reads until none of the mappings needs it. Without it the first one done with it ends it for all.
-#EDEN_NX2_MULTI_WATCH=1
-# STORE_AFTER=1: a single store to a page the GPU did not watch looks at it again once its bytes
+#EDEN_NX2_MULTI_WATCH=0
+# STORE_AFTER: a single store to a page the GPU did not watch looks at it again once its bytes
 # landed, as BLOCK_WRITE_AFTER does for block writes: the GPU may have copied the old ones by then.
-#EDEN_NX2_STORE_AFTER=1
-# SHARED_PAGE_TRACK=1: a write to part of a page keeps watching the page for CPU writes while it has
+#EDEN_NX2_STORE_AFTER=0
+# SHARED_PAGE_TRACK: a write to part of a page keeps watching the page for CPU writes while it has
 # GPU-written bytes left, so a later CPU write to those is not lost.
-#EDEN_NX2_SHARED_PAGE_TRACK=1
-# COPYBACK_GUARD=1: GPU data copied back does not land over pending guest writes, and bytes the GPU
+#EDEN_NX2_SHARED_PAGE_TRACK=0
+# COPYBACK_GUARD: GPU data copied back does not land over pending guest writes, and bytes the GPU
 # wrote again since stay marked as newer. A copy back whose bytes a read already brought is dropped.
-#EDEN_NX2_COPYBACK_GUARD=1
+#EDEN_NX2_COPYBACK_GUARD=0
 # COMPUTE_ARGS=1: macro parameters in a block of their own (an indirect dispatch's size) wait for
-# queued work that may still write them.
+# queued work that may still write them. On for Yoshi and the Mysterious Book only, as it costs
+# extra waits. Try it when another game flickers, draws stray lines or wrong effects.
 #EDEN_NX2_COMPUTE_ARGS=1
 # PBFLUSH_WINDOW_KIB=<n>: a GPU-written pushbuffer record is flushed with the n KiB window
 # around it (default 256); 0 flushes the record alone.

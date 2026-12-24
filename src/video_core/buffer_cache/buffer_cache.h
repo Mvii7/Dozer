@@ -271,7 +271,7 @@ void BufferCache<P>::MarkCpuWritten(DAddr device_addr, u64 size, bool engine_wri
     // The first and last page may hold GPU-written bytes next to this write. Untracked, a later
     // CPU write to those goes unseen: the buffer keeps its older bytes, and the next download
     // puts them over the CPU's. Such a page is only marked for upload.
-    // Only with EDEN_NX2_SHARED_PAGE_TRACK=1.
+    // EDEN_NX2_SHARED_PAGE_TRACK=0: untracked, as before.
     const bool track_shared = Common::Nx2SyncFixes::SharedPageTrack();
     const auto keep_page = [&](DAddr page) {
         if (!track_shared || !gpu_modified_ranges.Intersects(page, DEVICE_PAGESIZE)) {
