@@ -17,7 +17,7 @@ repository's Issues, not to them.</p>
 <table align="center">
 <thead>
 <tr>
-<th align="left" width="260">Game</th>
+<th align="left" width="300">Game</th>
 <th align="left" width="80" nowrap>FPS</th>
 <th align="left">Notes</th>
 </tr>
@@ -44,17 +44,27 @@ repository's Issues, not to them.</p>
 <td></td>
 </tr>
 <tr>
-<td>Super Mario Bros. Wonder</td>
-<td>60</td>
-<td>Nintendo Switch 2 Edition</td>
-</tr>
-<tr>
 <td>Yoshi and the Mysterious Book</td>
 <td>60</td>
 <td>Breaks after some time. Fix is being worked on.</td>
 </tr>
 <tr>
 <td>Nintendo Switch Sports Resort</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Super Mario Bros. Wonder (Nintendo Switch 2 Edition)</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Kirby and the Forgotten Land (Nintendo Switch 2 Edition)</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>The Legend of Zelda: Tears of the Kingdom (Nintendo Switch 2 Edition)</td>
 <td>60</td>
 <td></td>
 </tr>
@@ -98,7 +108,7 @@ World options, and frame generation.
 
 - Changes: [`CHANGELOG_DOZER.md`](CHANGELOG_DOZER.md). Every switch: `dist/nx2_switches.txt`.
 - Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md).
-- This is an experimental preview release (0.3.1) with no warranty. The commit is in the window
+- This is an experimental preview release (0.3.2) with no warranty. The commit is in the window
   title and the log.
 
 ## AI disclosure
