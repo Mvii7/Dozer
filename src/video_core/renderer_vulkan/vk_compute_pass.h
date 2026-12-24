@@ -10,7 +10,6 @@
 #include <optional>
 #include <span>
 #include <utility>
-#include <vector>
 
 #include "common/common_types.h"
 #include "video_core/engines/maxwell_3d.h"
@@ -208,66 +207,6 @@ public:
 private:
     Scheduler& scheduler;
     ComputePassDescriptorQueue& compute_pass_descriptor_queue;
-};
-
-/// Recompresses new ASTC textures to BC1 or BC3 many at a time (EDEN_NX2_TRANSCODE_TOGETHER): all
-/// of a group are decoded into one buffer, then all encoded, then all copied into their images, so
-/// the host GPU waits three times per group instead of per texture. The group goes into the upload
-/// command buffer, ahead of all the submission's other commands: only for images no command uses
-/// yet.
-class AstcBatchPass final : public ComputePass {
-public:
-    explicit AstcBatchPass(const Device& device_, Scheduler& scheduler_,
-                           DescriptorPool& descriptor_pool_,
-                           ComputePassDescriptorQueue& compute_pass_descriptor_queue_,
-                           MemoryAllocator& memory_allocator_);
-    ~AstcBatchPass();
-
-    /// Adds a texture whose guest levels from `skip` on are in `map`; the image is in the general
-    /// layout for every later command. False, with nothing recorded, if it is too large.
-    [[nodiscard]] bool Add(VkImage image, VkImageAspectFlags aspect_mask,
-                           const VideoCommon::ImageInfo& info, u32 skip, size_t guest_size_bytes,
-                           const StagingBufferRef& map,
-                           std::span<const VideoCommon::SwizzleParameters> swizzles, bool bc3);
-
-private:
-    struct Encoder final : ComputePass {
-        explicit Encoder(const Device& device_, Scheduler& scheduler_,
-                         DescriptorPool& descriptor_pool_);
-        using ComputePass::descriptor_allocator;
-        using ComputePass::descriptor_template;
-        using ComputePass::layout;
-        using ComputePass::pipeline;
-    };
-    struct Encode {
-        u32 blocks_x;
-        u32 blocks_y;
-        u32 width;
-        u32 height;
-        u32 layers;
-        bool bc3;
-        u64 texels; ///< Offset, in texels
-        u64 blocks; ///< Offset, in bytes
-    };
-    struct Upload {
-        VkImage image;
-        VkImageAspectFlags aspect_mask;
-        std::vector<VkBufferImageCopy> copies;
-    };
-
-    /// Records the encodes and copies of the textures added since the last one.
-    void Flush();
-
-    Scheduler& scheduler;
-    ComputePassDescriptorQueue& compute_pass_descriptor_queue;
-    MemoryAllocator& memory_allocator;
-    Encoder encoder;
-    vk::Buffer texel_buffer;
-    vk::Buffer block_buffer;
-    u64 used_texels{};
-    u64 used_blocks{}; ///< In bytes
-    std::vector<Encode> encodes;
-    std::vector<Upload> uploads;
 };
 
 class BlockLinearUnswizzle3DPass final : public ComputePass {

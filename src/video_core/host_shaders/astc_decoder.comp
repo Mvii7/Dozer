@@ -35,10 +35,6 @@ UNIFORM(5) uint block_height;
 UNIFORM(6) uint block_height_mask;
 UNIFORM(7) uint native_tiling;
 UNIFORM(8) uvec2 level_extent; // Of the decoded level when the image is larger, else 0
-#ifdef TEXEL_BUFFER
-uint input_offset;  // Of the level, in blocks
-uint output_offset; // In texels
-#endif
 END_PUSH_CONSTANTS
 
 struct EncodingData {
@@ -49,11 +45,7 @@ layout(binding = BINDING_INPUT_BUFFER, std430) readonly restrict buffer InputBuf
     uvec4 astc_data[];
 };
 
-#ifdef TEXEL_BUFFER
-layout(binding = BINDING_OUTPUT_IMAGE, std430) writeonly restrict buffer OutputTexels {
-    uint dest_texels[]; // RGBA8, row after row, layer after layer
-};
-#elif defined(VULKAN)
+#ifdef VULKAN
 layout(binding = BINDING_OUTPUT_IMAGE) uniform writeonly restrict image2DArray dest_image;
 #else
 layout(binding = BINDING_OUTPUT_IMAGE, rgba8) uniform writeonly restrict image2DArray dest_image;
@@ -1112,13 +1104,7 @@ ivec3 image_extent;
 
 void StoreTexel(ivec3 texel, vec4 value) {
     if (all(lessThan(texel.xy, image_extent.xy))) {
-#ifdef TEXEL_BUFFER
-        const uvec3 at = uvec3(texel);
-        dest_texels[output_offset + (at.z * level_extent.y + at.y) * level_extent.x + at.x] =
-            packUnorm4x8(value);
-#else
         imageStore(dest_image, texel, value);
-#endif
     }
 }
 
@@ -1448,15 +1434,10 @@ void main() {
     offset += swizzle;
 
     const ivec3 coord = ivec3(gl_GlobalInvocationID * uvec3(block_dims, 1));
-#ifdef TEXEL_BUFFER
-    offset += input_offset << BYTES_PER_BLOCK_LOG2;
-    image_extent = ivec3(level_extent, coord.z + 1); // One invocation per layer
-#else
     image_extent = imageSize(dest_image);
     if (level_extent.x != 0u) {
         image_extent.xy = min(image_extent.xy, ivec2(level_extent));
     }
-#endif
     if (any(greaterThanEqual(coord, image_extent))) {
         return;
     }

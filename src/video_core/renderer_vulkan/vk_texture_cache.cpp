@@ -1169,12 +1169,6 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
             Settings::AstcRecompression::Uncompressed) {
             bc_encoder_pass.emplace(device, scheduler, descriptor_pool,
                                     compute_pass_descriptor_queue);
-            const char* const together = std::getenv("EDEN_NX2_TRANSCODE_TOGETHER");
-            if (together != nullptr && together[0] == '1') {
-                LOG_INFO(Render_Vulkan, "New ASTC textures are recompressed together");
-                astc_batch_pass.emplace(device, scheduler, descriptor_pool,
-                                        compute_pass_descriptor_queue, memory_allocator);
-            }
         }
     }
     if (!device.IsKhrImageFormatListSupported()) {
@@ -3974,17 +3968,6 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     const u32 height = (std::max)(info.size.height >> skip, 1U);
     const u32 levels = static_cast<u32>(info.resources.levels) - skip;
     const u32 layers = static_cast<u32>(info.resources.layers);
-    const bool bc3 = !IsOpaqueBc1Astc(device, info) &&
-                     Settings::values.astc_recompression.GetValue() !=
-                         Settings::AstcRecompression::Bc1;
-    if (astc_batch_pass && image.IsUnused() && image.Handle() != VK_NULL_HANDLE &&
-        False(image.flags & VideoCommon::ImageFlagBits::Rescaled) &&
-        astc_batch_pass->Add(image.Handle(), image.AspectMask(), info, skip,
-                             image.guest_size_bytes, map, swizzles, bc3)) {
-        (void)image.ExchangeInitialization();
-        return;
-    }
-    Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Transcodes, 1);
     constexpr VkFormat DecodeFormat = VK_FORMAT_A8B8G8R8_UNORM_PACK32;
     // A burst of new course textures (~1000 in one frame in Mario Kart World) made a decode image
     // and a view per level for each one, most of the GPU thread's upload time. One image per
@@ -4002,11 +3985,7 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
     };
     const u32 class_width = size_class(width);
     const u32 class_height = size_class(height);
-    const u32 class_levels =
-        static_cast<u32>(std::bit_width((std::max)(class_width, class_height)));
-    // A texture may declare more levels than its size has.
-    const bool shared = reuse_larger && levels <= class_levels &&
-                        u64{class_width} * class_height * layers <= MaxSharedTexels;
+    const bool shared = reuse_larger && u64{class_width} * class_height * layers <= MaxSharedTexels;
     auto scratch_it = transcode_scratch.end();
     if (shared) {
         const auto texels = [](const TranscodeScratch& s) {
@@ -4031,7 +4010,9 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
         Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::DecodeImages, 1);
         const u32 image_width = shared ? class_width : width;
         const u32 image_height = shared ? class_height : height;
-        const u32 image_levels = shared ? class_levels : levels;
+        const u32 image_levels =
+            shared ? static_cast<u32>(std::bit_width((std::max)(class_width, class_height)))
+                   : levels;
         TranscodeScratch created{
             .width = image_width,
             .height = image_height,
@@ -4102,6 +4083,9 @@ void TextureCacheRuntime::TranscodeAstcToBcn(
         map, swizzles);
 
     // Encode every level into one buffer, then copy it into the image.
+    const bool bc3 = !IsOpaqueBc1Astc(device, info) &&
+                     Settings::values.astc_recompression.GetValue() !=
+                         Settings::AstcRecompression::Bc1;
     const u64 block_bytes = bc3 ? 16 : 8;
     boost::container::small_vector<VideoCommon::BufferImageCopy, 16> copies;
     u64 total = 0;

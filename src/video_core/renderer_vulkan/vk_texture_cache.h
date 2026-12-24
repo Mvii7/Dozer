@@ -179,7 +179,6 @@ public:
     RenderPassCache& render_pass_cache;
     std::optional<ASTCDecoderPass> astc_decoder_pass;
     std::optional<BcEncoderPass> bc_encoder_pass;
-    std::optional<AstcBatchPass> astc_batch_pass; ///< EDEN_NX2_TRANSCODE_TOGETHER
 
     /// ASTC decoded on the GPU and re-compressed to BC1/BC3 there (accelerate_astc=Gpu with
     /// astc_recompression=Bc1/Bc3): decode into a temporary RGBA8 image, encode, copy.
@@ -187,8 +186,7 @@ public:
                             std::span<const VideoCommon::SwizzleParameters> swizzles);
 
     /// RGBA8 decode images, one per shape, reused by every transcode of that shape (the decode
-    /// pass's first barrier waits for the previous encode's reads). Freed after 300 frames unused,
-    /// shared ones after 3600.
+    /// pass's first barrier waits for the previous encode's reads). Freed after 300 frames unused.
     /// EDEN_NX2_TRANSCODE_REUSE (on unless =0): `shared` ones, made a size class larger with every
     /// level, serve any texture that fits and hold the buffer its blocks are encoded into.
     struct TranscodeScratch {
@@ -409,11 +407,6 @@ public:
     /// Returns true when the image is already initialized and mark it as initialized
     [[nodiscard]] bool ExchangeInitialization() noexcept {
         return std::exchange(initialized, true);
-    }
-
-    /// No command uses the image yet.
-    [[nodiscard]] bool IsUnused() const noexcept {
-        return !initialized;
     }
 
     VkImageView StorageImageView(s32 level) noexcept;
