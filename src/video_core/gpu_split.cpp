@@ -718,7 +718,9 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
 
 void GpuSplit::StageConsumed(u64 position, bool caught_up) {
     consumed.store(position, std::memory_order_release);
-    Nx2BackCpu::NoteBack();
+    if (!Nx2Stages::Get().fused) {
+        Nx2BackCpu::NoteBack(); // Fused, this is C: AB notes itself (RunStagedBack)
+    }
     if (caught_up && Nx2BusyClock::Tracked()) {
         // EDEN_NX2_GPU_BUSY_CLOCK: caught up while the front waits for a command?
         Nx2BusyClock::BackStored();
@@ -953,6 +955,9 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
         if (unified) {
             Nx2Stages::Detail::SetUnifiedBusy(true);
         }
+        if (fused) {
+            Nx2BackCpu::NoteBack();
+        }
         u64 last_mark = read_position;
         while (read_position != available) {
             const size_t index = read_position & RingMask;
@@ -1033,6 +1038,9 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
             if (read_position - last_mark >= 4096 && read_position != available) {
                 Nx2Stages::PostMark(Nx2Stages::Ring::ToB, read_position);
                 last_mark = read_position;
+                if (fused) {
+                    Nx2BackCpu::NoteBack();
+                }
             }
         }
         Nx2Stages::Detail::PostBatchEnd(read_position);
