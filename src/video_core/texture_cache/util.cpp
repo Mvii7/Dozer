@@ -28,6 +28,7 @@
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/guest_memory.h"
 #include "video_core/memory_manager.h"
+#include "video_core/nx2.h"
 #include "video_core/nx2_gpu_pages.h"
 #include "video_core/surface.h"
 #include "video_core/texture_cache/decode_bc.h"
@@ -1382,6 +1383,23 @@ bool IsLayerStrideCompatible(const ImageInfo& lhs, const ImageInfo& rhs) {
     return false;
 }
 
+/// Whether `candidate` is the first level of the hinted mip chain `image`, whatever their layer
+/// strides: a single layer does not use its stride. Tears of the Kingdom draws its scene into a
+/// target sized for one level and samples it with more. Only for finding aliases.
+static bool IsFirstLevelOfHintedChain(const ImageInfo& candidate, const ImageBase& image,
+                                      GPUVAddr candidate_addr, RelaxedOptions options) {
+    const ImageInfo& existing = image.info;
+    return True(options & RelaxedOptions::Size) && True(options & RelaxedOptions::Format) &&
+           existing.maxwell_gobs && candidate_addr == image.gpu_addr &&
+           existing.type == ImageType::e2D && candidate.type == ImageType::e2D &&
+           existing.resources.levels > 1 && candidate.resources.levels == 1 &&
+           existing.resources.layers == 1 && candidate.resources.layers == 1 &&
+           existing.num_samples == 1 && candidate.num_samples == 1 &&
+           existing.block == candidate.block &&
+           existing.tile_width_spacing == candidate.tile_width_spacing && !existing.is_sparse &&
+           !candidate.is_sparse && Tegra::Nx2AliasesFirstMip();
+}
+
 std::optional<SubresourceBase> FindSubresource(const ImageInfo& candidate, const ImageBase& image,
                                                GPUVAddr candidate_addr, RelaxedOptions options,
                                                bool broken_views, bool native_bgr) {
@@ -1403,7 +1421,8 @@ std::optional<SubresourceBase> FindSubresource(const ImageInfo& candidate, const
             return std::nullopt;
         }
     }
-    if (!IsLayerStrideCompatible(existing, candidate)) {
+    if (!IsLayerStrideCompatible(existing, candidate) &&
+        !IsFirstLevelOfHintedChain(candidate, image, candidate_addr, options)) {
         return std::nullopt;
     }
     if (existing.type != candidate.type) {

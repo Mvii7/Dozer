@@ -6,6 +6,14 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Unreleased
+
+- **Tears of the Kingdom (Switch 2 Edition), a candidate fix for flickering lights and reflections**, not
+  yet confirmed on the game: a texture with mip levels could keep an old picture of the scene when the
+  game draws its first level through a target of another size (`EDEN_NX2_MIP_ALIAS=0`: as before; the case
+  was found by Eglantine), and a render target the CPU had read could be decoded in the wrong block order
+  (`EDEN_NX2_GOB_READBACK=0`: as before). Also applies to Breath of the Wild's Switch 2 Edition.
+
 ## Dozer 0.3.2 (`v0.3.2`)
 
 - **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while

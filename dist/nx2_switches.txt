@@ -170,6 +170,12 @@
 # textures whose header asks for the Switch 1 block order: read that way by default in the Zelda
 # Switch 2 Editions; 0 = never, 1 = every Switch 2 title
 #EDEN_NX2_GOB_HINT=0
+# with GOB_HINT, for pictures the game draws and then samples (lighting, reflections):
+# MIP_ALIAS (on; =0 off): a texture with mip levels follows the render target its first level is
+# drawn in. GOB_READBACK (on; =0 off): a render target the CPU read is not decoded again in the
+# Switch 1 order.
+#EDEN_NX2_MIP_ALIAS=0
+#EDEN_NX2_GOB_READBACK=0
 # the vi2 session's vblank rate in Hz (the vsync events; the pacing grid stays at 60 Hz): by default 60, or
 # the FPS Limit setting when it is 20-60 with NVIDIA Reflex running; read again on every tick
 #EDEN_NX2_VSYNC_HZ=57
