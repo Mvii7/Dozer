@@ -13,6 +13,18 @@ and `=0` brings back the 2.0.0 code path.
   kernel, and the GPU thread waited for the kernel itself when it gave a region memory. Blocks are now
   prepared ahead on the service's helper thread, and the service doesn't hold the lock across kernel calls.
 
+- **Fixed CPU writes the GPU could miss**: a single guest write to memory the GPU uses told the GPU thread
+  before its bytes were stored. If the page was uploaded in between, the GPU kept the old bytes until the
+  next write there, which could show as misplaced or badly animated models. It is now told again afterwards,
+  as block writes already do (`EDEN_NX2_BLOCK_WRITE_AFTER=0`: as before).
+
+- **Fixed an invalid shader that could crash NVIDIA's driver** while Mario Kart World's saved shaders load
+  (`nvgpucomp64.dll`): for a storage buffer whose address may come from a table in memory, unrelated data
+  from another branch of the shader could be taken for the address, and used where it was never set.
+
+- All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
+  MSVC and Linux GCC, macOS had no link-time optimization.
+
 ## Dozer 0.3.1 (`v0.3.1`)
 
 - **Fixed a regression from 0.3.0's restart-free game switching** (`#285`): the Dynamic FPS flags were
