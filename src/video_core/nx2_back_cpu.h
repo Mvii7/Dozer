@@ -36,7 +36,7 @@ namespace VideoCommon::Nx2BackCpu {
 // every thread where Windows puts it. EDEN_NX2_BACK_CORE
 // and EDEN_NX2_FRONT_CORE pick the cores by Windows' CoreIndex, as the log line names them
 // (default: the back takes the third core of processor group 0, the front the second: other
-// programs use the second one more).
+// programs use the second one more; the other way around if the third is a slower core).
 // 2: pinned, and where the back and the front run is logged (verify). 3: not pinned, logged.
 // Read at the first call (the back's StartBack or the front's NoteFront), as the other split
 // switches are, so a front end that sets it in main() is seen.
@@ -78,6 +78,7 @@ struct CpuSet {
     WORD group;
     BYTE logical;
     BYTE core;
+    BYTE efficiency; ///< EfficiencyClass: higher is a faster core
 };
 
 /// The system's CPU Sets (one per logical processor).
@@ -106,6 +107,7 @@ inline std::vector<CpuSet> ReadCpuSets() {
                 .group = info->CpuSet.Group,
                 .logical = info->CpuSet.LogicalProcessorIndex,
                 .core = info->CpuSet.CoreIndex,
+                .efficiency = info->CpuSet.EfficiencyClass,
             });
         }
         offset += info->Size;
@@ -127,6 +129,17 @@ inline bool g_pinned{};
 /// set before the back (stage B) starts and pins, which keeps the process's threads off it too.
 inline u8 g_front_core{0xff};
 inline DWORD g_front_thread{};
+
+/// The back's core without EDEN_NX2_BACK_CORE, of group 0's `cores` (sorted, at least 3): the
+/// third, or the second where the third is a slower one (hybrid CPUs with two fast cores).
+inline BYTE DefaultBackCore(const std::vector<CpuSet>& sets, const std::vector<BYTE>& cores) {
+    const auto efficiency = [&sets](BYTE core) {
+        return std::find_if(sets.begin(), sets.end(), [core](const CpuSet& set) {
+                   return set.group == 0 && set.core == core;
+               })->efficiency;
+    };
+    return efficiency(cores[2]) < efficiency(cores[1]) ? cores[1] : cores[2];
+}
 
 struct Placement {
     std::array<u32, 64> back{};
@@ -178,7 +191,7 @@ inline void StartBack() {
         LOG_INFO(HW_GPU, "GPU thread split: the back is not pinned ({} cores)", cores.size());
         return;
     }
-    BYTE core = cores[2];
+    BYTE core = DefaultBackCore(sets, cores);
     if (const char* value = std::getenv("EDEN_NX2_BACK_CORE"); value != nullptr) {
         char* end = nullptr;
         const unsigned long wanted = std::strtoul(value, &end, 10);
@@ -251,7 +264,7 @@ inline void StartFront() {
         return;
     }
     // The back's core as StartBack picks it.
-    BYTE back = cores[2];
+    BYTE back = DefaultBackCore(sets, cores);
     if (const char* value = std::getenv("EDEN_NX2_BACK_CORE"); value != nullptr) {
         char* end = nullptr;
         const unsigned long wanted = std::strtoul(value, &end, 10);
