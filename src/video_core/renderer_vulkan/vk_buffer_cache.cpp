@@ -545,8 +545,8 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
     size_t stage, u32 index, const UniformSlice& slice, DAddr device_addr, const u8* bytes,
     u32 size, u64 tick) {
     if (!UniformStageEnabled()) {
-        if (slice.tick == tick && slice.device_addr == device_addr && slice.size == size &&
-            std::memcmp(slice.bytes.data(), bytes, size) == 0) {
+        if (slice.has_bytes && slice.tick == tick && slice.device_addr == device_addr &&
+            slice.size == size && std::memcmp(slice.bytes.data(), bytes, size) == 0) {
             return &slice;
         }
         return nullptr;
@@ -558,8 +558,8 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
     // guest's, so `size` bytes bound at its offset give the shader what a new slice would.
     // uniform_stage_reuses counts the binds EDEN_NX2_UBO_REUSE alone would have streamed.
     const auto plain_match = [&] {
-        return slice.tick == tick && slice.device_addr == device_addr && slice.size == size &&
-               std::memcmp(slice.bytes.data(), bytes, size) == 0;
+        return slice.has_bytes && slice.tick == tick && slice.device_addr == device_addr &&
+               slice.size == size && std::memcmp(slice.bytes.data(), bytes, size) == 0;
     };
     // Set when the stage slot's slice is this range's and its bytes differ: the range's own
     // check would compare the same bytes again.
@@ -567,8 +567,8 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
     if (size != 0 && stage < UNIFORM_STAGES && index < UNIFORM_STAGE_SLOTS) {
         const StageUniform& last = stage_uniforms[stage][index];
         const UniformSlice& candidate = uniform_slices[last.slot];
-        if (last.serial != 0 && candidate.serial == last.serial && candidate.tick == tick &&
-            candidate.size >= size) {
+        if (last.serial != 0 && candidate.serial == last.serial && candidate.has_bytes &&
+            candidate.tick == tick && candidate.size >= size) {
             if (std::memcmp(candidate.bytes.data(), bytes, size) == 0) {
                 if ((&candidate != &slice || candidate.device_addr != device_addr ||
                      candidate.size != size) &&
@@ -582,8 +582,8 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
             slice_differs = &candidate == &slice;
         }
     }
-    if (!slice_differs && slice.tick == tick && slice.device_addr == device_addr &&
-        slice.size >= size && std::memcmp(slice.bytes.data(), bytes, size) == 0) {
+    if (!slice_differs && slice.has_bytes && slice.tick == tick &&
+        slice.device_addr == device_addr && slice.size >= size && std::memcmp(slice.bytes.data(), bytes, size) == 0) {
         if (slice.size != size) {
             ++uniform_stage_reuses;
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformStageReuses, 1);
@@ -671,6 +671,7 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, D
     guest_descriptor_queue.AddBuffer(ref.buffer, ref.device_address,
                                      static_cast<u32>(ref.offset), size);
     std::memcpy(ref.mapped_span.data(), slice.bytes.data(), size);
+    slice.has_bytes = true;
     slice.device_addr = device_addr;
     slice.tick = scheduler.CurrentTick();
     slice.buffer = ref.buffer;
@@ -702,16 +703,39 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuseStaged(size_t stage, u32 in
     const u64 epoch = StagedUniformTick();
     UniformSlice& slice =
         uniform_slices[((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> (64 - UNIFORM_SLICE_BITS)];
-    if (const auto* found = FindUniformSlice(stage, index, slice, device_addr, bytes, size, epoch)) {
+    StageUniform* const slot = UniformPredictEnabled() && stage < UNIFORM_STAGES &&
+                                       index < UNIFORM_STAGE_SLOTS
+                                   ? &stage_uniforms[stage][index]
+                                   : nullptr;
+    const bool compare =
+        slot == nullptr || slot->misses < PREDICT_MISSES || slot->skipped >= PREDICT_SKIPS;
+    if (!compare) {
+        ++slot->skipped;
+        ++uniform_predicted;
+    } else if (const auto* found =
+                   FindUniformSlice(stage, index, slice, device_addr, bytes, size, epoch)) {
+        if (slot != nullptr) {
+            slot->misses = 0;
+            slot->skipped = 0;
+        }
         stage_pool->HoldStream(found->offset, size);
         descriptor_queue->AddBuffer(found->buffer, found->buffer_address, found->offset, size);
         NoteStageUniform(stage, index, *found, device_addr, size, sync_serial, writes, cb_writes);
         return true;
+    } else if (slot != nullptr) {
+        if (slot->misses < PREDICT_MISSES) {
+            ++slot->misses;
+        }
+        // The first compare after skipped binds has no bytes to find: the next bind compares too.
+        slot->skipped = static_cast<u8>(slot->skipped == PREDICT_SKIPS ? PREDICT_SKIPS + 1 : 0);
     }
     const StagingBufferRef ref = stage_pool->Request(size, MemoryUsage::Upload);
     descriptor_queue->AddBuffer(ref.buffer, ref.device_address, static_cast<u32>(ref.offset),
                                 size);
-    if (from_scratch) {
+    slice.has_bytes = compare;
+    if (!compare) {
+        std::memcpy(ref.mapped_span.data(), bytes, size);
+    } else if (from_scratch) {
         std::memcpy(ref.mapped_span.data(), bytes, size);
         slice.bytes.swap(uniform_reuse_scratch);
     } else {

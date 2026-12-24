@@ -11,6 +11,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "common/scratch_buffer.h"
@@ -485,6 +486,11 @@ public:
      *               marked as cached or uncached.
      */
     void RasterizerMarkRegionCached(Common::ProcessAddress vaddr, u64 size, bool cached);
+
+    /// RasterizerMarkRegionCached(true) for each (address, size) of `runs`, with one protection
+    /// change for neighbours when the few pages between them are cached already
+    /// (EDEN_NX2_RUN_GAPS).
+    void RasterizerMarkRegionsCached(std::span<const std::pair<u64, u64>> runs);
 
     /// Traps the next guest CPU read of the cached pages in this range (GPU-written buffer data
     /// that is not copied back at fences): the read takes the slow path and flushes them.

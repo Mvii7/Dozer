@@ -35,6 +35,10 @@ and `=0` brings back the 2.0.0 code path.
 - `EDEN_NX2_BACK_SPIN_US=<n>` and `EDEN_NX2_RENDER_SPIN_US=<n>` (0 by default): the split GPU back and the
   render thread watch for new work that many microseconds longer before they sleep.
 
+- Three switches that save the busiest GPU thread work, all off by default: `EDEN_NX2_RUN_GAPS=<n>` (fewer
+  page protection calls), `EDEN_NX2_UBO_PREDICT=1` (constants that keep changing are not compared first) and
+  `EDEN_NX2_DOWNLOAD_MERGE=1` (GPU results that lie close together are copied back in one piece).
+
 ## Dozer 0.3.1 (`v0.3.1`)
 
 - **Fixed a regression from 0.3.0's restart-free game switching** (`#285`): the Dynamic FPS flags were

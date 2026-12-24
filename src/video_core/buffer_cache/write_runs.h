@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <tuple>
 #include <utility>
 
 #include "common/common_types.h"
@@ -70,6 +71,45 @@ public:
                                      opened[first - 1] == first_frame && is_written(first - 1);
              --left) {
             --first;
+        }
+        return {first, end};
+    }
+
+    /// EDEN_NX2_RUN_GAPS: Upload, going on over at most `max_gap` pages in a row that the game
+    /// did not write (`is_clean(page)`: protected, nothing to upload) to pages it opened in the
+    /// same frame.
+    template <typename IsWritten, typename IsClean>
+    [[nodiscard]] std::pair<size_t, size_t> UploadOverGaps(size_t first, size_t end, size_t max_gap,
+                                                           IsWritten&& is_written,
+                                                           IsClean&& is_clean) const {
+        const u16 last_frame = is_written(end - 1) ? opened[end - 1] : u16{0};
+        const u16 first_frame = is_written(first) ? opened[first] : u16{0};
+        std::tie(first, end) = Upload(first, end, is_written);
+        if (last_frame != 0) {
+            const size_t limit = (std::min)(NumPages, end + MaxPages);
+            for (size_t page = end, gap = 0; page < limit && gap <= max_gap; ++page) {
+                if (is_written(page) && opened[page] == last_frame) {
+                    end = page + 1;
+                    gap = 0;
+                } else if (is_clean(page)) {
+                    ++gap;
+                } else {
+                    break;
+                }
+            }
+        }
+        if (first_frame != 0) {
+            const size_t limit = first > MaxPages ? first - MaxPages : 0;
+            for (size_t page = first, gap = 0; page > limit && gap <= max_gap; --page) {
+                if (is_written(page - 1) && opened[page - 1] == first_frame) {
+                    first = page - 1;
+                    gap = 0;
+                } else if (is_clean(page - 1)) {
+                    ++gap;
+                } else {
+                    break;
+                }
+            }
         }
         return {first, end};
     }

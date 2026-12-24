@@ -151,6 +151,12 @@ void BufferCache<P>::TickFrame() {
                      Common::Nx2Reactive::g_writes_told_again.exchange(0));
             write_run_stats = {};
         }
+        if (download_merge_stats.copies != 0) {
+            LOG_INFO(HW_GPU, "nx2 download merge: {} ranges in {} copies, {} KiB between them",
+                     download_merge_stats.ranges, download_merge_stats.copies,
+                     download_merge_stats.gap_bytes >> 10);
+        }
+        download_merge_stats = {};
     }
 
     // Calculate hits and shots and move hit bits to the right
@@ -1727,6 +1733,11 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
         it++;
     }
 
+    // EDEN_NX2_DOWNLOAD_MERGE=1 (off): ranges of a buffer that lie close together are one copy.
+    static Common::Nx2Switch::Cache<bool> merge_cache;
+    const bool merge = merge_cache.Get(
+        [] { return Common::Nx2SwitchMode("EDEN_NX2_DOWNLOAD_MERGE", 0) != 0; });
+    constexpr u64 DownloadMergeGap = 256;
     boost::container::small_vector<std::pair<BufferCopy, BufferId>, 16> downloads;
     u64 total_size_bytes = 0;
     u64 largest_copy = 0;
@@ -1746,6 +1757,33 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                         const auto add_download = [&](DAddr start, DAddr end) {
                             const u64 new_offset = start - buffer_addr;
                             const u64 new_size = end - start;
+                            // Align up to avoid cache conflicts
+                            constexpr u64 align = 64ULL;
+                            constexpr u64 mask = ~(align - 1ULL);
+                            if (merge && !downloads.empty() &&
+                                downloads.back().second == buffer_id) {
+                                // Only the ranges in `downloads` land in guest memory, not the
+                                // bytes between them.
+                                const BufferCopy& last = downloads.back().first;
+                                const u64 last_end = last.src_offset + last.size;
+                                if (new_offset >= last_end &&
+                                    new_offset - last_end <= DownloadMergeGap) {
+                                    const u64 dst_offset =
+                                        last.dst_offset + (new_offset - last.src_offset);
+                                    download_merge_stats.gap_bytes += new_offset - last_end;
+                                    downloads.push_back({
+                                        BufferCopy{
+                                            .src_offset = new_offset,
+                                            .dst_offset = dst_offset,
+                                            .size = new_size,
+                                        },
+                                        buffer_id,
+                                    });
+                                    total_size_bytes = (dst_offset + new_size + align - 1) & mask;
+                                    largest_copy = (std::max)(largest_copy, new_size);
+                                    return;
+                                }
+                            }
                             downloads.push_back({
                                 BufferCopy{
                                     .src_offset = new_offset,
@@ -1754,9 +1792,6 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                                 },
                                 buffer_id,
                             });
-                            // Align up to avoid cache conflicts
-                            constexpr u64 align = 64ULL;
-                            constexpr u64 mask = ~(align - 1ULL);
                             total_size_bytes += (new_size + align - 1) & mask;
                             largest_copy = (std::max)(largest_copy, new_size);
                         };
@@ -1810,14 +1845,31 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                 }
                 Nx2Profile::Add(Nx2Profile::Counter::DownloadBytesOnDmaPages, on_dma_pages);
             }
-            buffer.MarkUsage(copy.src_offset, copy.size);
-            batch_copies.push_back(copy);
             normalized_copies.push_back(second_copy);
             ++i;
+            if (merge && !batch_copies.empty()) {
+                // Laid out in the staging buffer as in the buffer: the same copy goes on.
+                BufferCopy& last = batch_copies.back();
+                const u64 last_end = last.src_offset + last.size;
+                if (copy.src_offset >= last_end &&
+                    copy.src_offset - last_end <= DownloadMergeGap &&
+                    copy.src_offset - last.src_offset == copy.dst_offset - last.dst_offset) {
+                    last.size = copy.src_offset + copy.size - last.src_offset;
+                    continue;
+                }
+            }
+            batch_copies.push_back(copy);
+        }
+        for (const BufferCopy& copy : batch_copies) {
+            buffer.MarkUsage(copy.src_offset, copy.size);
+        }
+        if (merge) {
+            download_merge_stats.copies += batch_copies.size();
         }
         runtime.CopyBuffer(download_staging.buffer, buffer, batch_copies, false);
     }
     runtime.PostCopyBarrier();
+    download_merge_stats.ranges += num_downloads;
     async_downloads.AddMany(normalized_copies.size(), [&normalized_copies](size_t i) {
         const BufferCopy& copy = normalized_copies[i];
         return std::pair<DAddr, size_t>{static_cast<DAddr>(copy.src_offset), copy.size};
@@ -2692,9 +2744,11 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                     LOG_INFO(HW_GPU,
                              "Uniform buffer reuse: {} of {} streamed binds reused, {} MiB not "
                              "copied ({} only through EDEN_NX2_UBO_STAGE); {} kept without "
-                             "reading (EDEN_NX2_UBO_KEEP), {} checked, {} changed",
+                             "reading (EDEN_NX2_UBO_KEEP), {} checked, {} changed; {} not "
+                             "compared (EDEN_NX2_UBO_PREDICT)",
                              reuses, binds, reused_bytes >> 20, runtime.UniformStageReuses(),
-                             uniform_keeps, uniform_keep_checks, uniform_keep_mismatches);
+                             uniform_keeps, uniform_keep_checks, uniform_keep_mismatches,
+                             runtime.UniformPredicted());
                 }
                 return;
             }
@@ -3966,7 +4020,20 @@ void BufferCache<P>::TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
 
 template <class P>
 std::pair<DAddr, u64> BufferCache<P>::UploadRun(Buffer& buffer, DAddr device_addr, u64 size) {
-    const auto [run_addr, run_size] = memory_tracker.UploadRun(device_addr, size);
+    if (const size_t max_gap = Common::Nx2Reactive::RunGaps(); max_gap != 0) {
+        // The GPU may use the pages of a gap: then the run without gaps can still do.
+        const auto run = UploadRun(buffer, device_addr, size, max_gap);
+        if (run.second != size) {
+            return run;
+        }
+    }
+    return UploadRun(buffer, device_addr, size, 0);
+}
+
+template <class P>
+std::pair<DAddr, u64> BufferCache<P>::UploadRun(Buffer& buffer, DAddr device_addr, u64 size,
+                                                size_t max_gap) {
+    const auto [run_addr, run_size] = memory_tracker.UploadRun(device_addr, size, max_gap);
     if (run_size <= size) {
         return {device_addr, size};
     }

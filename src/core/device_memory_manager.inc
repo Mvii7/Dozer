@@ -659,12 +659,32 @@ void DeviceMemoryManager<Traits>::UnregisterProcess(Asid asid) {
 }
 
 template <typename Traits>
-void DeviceMemoryManager<Traits>::UpdatePagesCachedCountNoLock(DAddr addr, size_t size, s32 delta) {
+void DeviceMemoryManager<Traits>::MarkRunsCached(CachedRuns& cached) {
+    if (cached.memory != nullptr && !cached.runs.empty()) {
+        DeviceMethods::MarkRegionsCached(cached.memory, cached.runs);
+    }
+    cached.runs.clear();
+}
+
+template <typename Traits>
+void DeviceMemoryManager<Traits>::UpdatePagesCachedCountNoLock(DAddr addr, size_t size, s32 delta,
+                                                               CachedRuns* collect) {
     u64 uncache_begin = 0;
     u64 cache_begin = 0;
     u64 uncache_bytes = 0;
     u64 cache_bytes = 0;
-    const auto MarkRegionCaching = &DeviceMemoryManager<Traits>::DeviceMethods::MarkRegionCaching;
+    const auto MarkRegionCaching = [collect](Memory::Memory* memory, VAddr begin, size_t bytes,
+                                             bool caching) {
+        if (collect == nullptr || !caching) {
+            DeviceMethods::MarkRegionCaching(memory, begin, bytes, caching);
+            return;
+        }
+        if (collect->memory != memory) {
+            MarkRunsCached(*collect);
+            collect->memory = memory;
+        }
+        collect->runs.emplace_back(begin, bytes);
+    };
 
     std::atomic_thread_fence(std::memory_order_acquire);
     const size_t page_end = Common::DivCeil(addr + size, Memory::YUZU_PAGESIZE);
@@ -775,6 +795,14 @@ void DeviceMemoryManager<Traits>::UpdatePagesCachedBatch(std::span<const std::pa
     const DAddr lock_end = coalesced.back().first + coalesced.back().second;
     Common::ScopedRangeLock lk(counter_guard, lock_begin, static_cast<size_t>(lock_end - lock_begin));
 
+    if (delta > 0 && coalesced.size() > 1 && Common::Nx2Reactive::RunGaps() != 0) {
+        CachedRuns cached;
+        for (const auto& [addr, size] : coalesced) {
+            UpdatePagesCachedCountNoLock(addr, size, delta, &cached);
+        }
+        MarkRunsCached(cached);
+        return;
+    }
     for (const auto& [addr, size] : coalesced) {
         UpdatePagesCachedCountNoLock(addr, size, delta);
     }

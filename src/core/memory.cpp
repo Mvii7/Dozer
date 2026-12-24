@@ -574,7 +574,64 @@ struct Memory::Impl {
         if (!cached) {
             DisarmSoftwareReadTraps(vaddr, size);
         }
+        MarkCachedPageTypes(vaddr, size, cached);
+    }
 
+    void RasterizerMarkRegionsCached(std::span<const std::pair<u64, u64>> runs) {
+        // With reactive flushing a cached page has no access at all and no read trap: protecting
+        // one again changes nothing.
+        if (runs.size() < 2 || !current_page_table->fastmem_arena ||
+            !Settings::values.use_reactive_flushing.GetValue()) {
+            for (const auto& [vaddr, size] : runs) {
+                RasterizerMarkRegionCached(vaddr, size, true);
+            }
+            return;
+        }
+        // Page types change under this lock, so the pages between two runs stay cached.
+        std::scoped_lock lk{read_trap_mutex};
+        const auto usable = [this](const std::pair<u64, u64>& run) {
+            return run.first != 0 && AddressSpaceContains(*current_page_table, run.first, run.second);
+        };
+        const auto all_cached = [this](u64 begin, u64 end) {
+            for (u64 page = begin >> YUZU_PAGEBITS; page != end >> YUZU_PAGEBITS; ++page) {
+                if (std::as_const(current_page_table->entries)[page].Type() !=
+                    Common::PageType::RasterizerCachedMemory) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        constexpr u64 MaxGap = 16 * YUZU_PAGESIZE;
+        u64 begin = 0;
+        u64 end = 0;
+        const auto protect = [&] {
+            if (begin != end) {
+                host_buffer->Protect(begin, end - begin, Common::MemoryPermission{});
+            }
+        };
+        for (const auto& run : runs) {
+            if (!usable(run)) {
+                continue;
+            }
+            if (begin != end && run.first >= end && run.first - end <= MaxGap &&
+                all_cached(end, run.first)) {
+                end = run.first + run.second;
+                continue;
+            }
+            protect();
+            begin = run.first;
+            end = run.first + run.second;
+        }
+        protect();
+        for (const auto& run : runs) {
+            if (usable(run)) {
+                MarkCachedPageTypes(run.first, run.second, true);
+            }
+        }
+    }
+
+    /// The page table's part of RasterizerMarkRegionCached.
+    void MarkCachedPageTypes(u64 vaddr, u64 size, bool cached) {
         // Iterate over a contiguous CPU address space, which corresponds to the specified GPU
         // address space, marking the region as un/cached. The region is marked un/cached at a
         // granularity of CPU pages, hence why we iterate on a CPU page basis (note: GPU page size
@@ -1586,6 +1643,10 @@ Result Memory::FlushDataCache(Common::ProcessAddress dest_addr, const std::size_
 
 void Memory::RasterizerMarkRegionCached(Common::ProcessAddress vaddr, u64 size, bool cached) {
     impl->RasterizerMarkRegionCached(GetInteger(vaddr), size, cached);
+}
+
+void Memory::RasterizerMarkRegionsCached(std::span<const std::pair<u64, u64>> runs) {
+    impl->RasterizerMarkRegionsCached(runs);
 }
 
 void Memory::RasterizerArmReadTraps(Common::ProcessAddress vaddr, u64 size) {

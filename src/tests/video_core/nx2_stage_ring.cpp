@@ -3568,6 +3568,23 @@ TEST_CASE("WriteRuns opens and uploads the pages a game rewrites together", "[vi
     REQUIRE(runs.Upload(10, 11, is_written) == Pages{10, 12});
     REQUIRE(runs.Upload(12, 13, is_written) == Pages{12, 13});
 
+    open[12] = true;
+
+    // Over clean pages, but not over open ones of another frame or more than the gap allows.
+    write(17, 1);
+    write(20, 1);
+    const auto over_gaps = [&](size_t first, size_t end, size_t gap) {
+        return runs.UploadOverGaps(first, end, gap, is_written, can_open);
+    };
+    REQUIRE(over_gaps(11, 12, 2) == Pages{10, 14});
+    REQUIRE(over_gaps(17, 18, 1) == Pages{17, 18});
+    REQUIRE(over_gaps(17, 18, 2) == Pages{17, 21});
+    REQUIRE(over_gaps(20, 21, 2) == Pages{17, 21});
+    open[14] = open[15] = false;
+    REQUIRE(over_gaps(11, 12, 2) == Pages{10, 14});
+    REQUIRE(over_gaps(11, 12, 3) == Pages{10, 21});
+    REQUIRE(over_gaps(20, 21, 3) == Pages{10, 21});
+
     open.fill(false);
     REQUIRE(write(11, 4) == Pages{10, 14});
     REQUIRE(write(14, 4) == Pages{14, 16});

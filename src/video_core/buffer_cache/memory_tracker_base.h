@@ -264,8 +264,10 @@ public:
     }
 
     /// EDEN_NX2_WRITE_RUNS: the range to upload for a use of [addr, addr + size): that range, or
-    /// whole pages around it that the game rewrote together with it.
-    [[nodiscard]] std::pair<VAddr, u64> UploadRun(VAddr addr, u64 size) const noexcept {
+    /// whole pages around it that the game rewrote together with it, over gaps of at most
+    /// `max_gap` pages.
+    [[nodiscard]] std::pair<VAddr, u64> UploadRun(VAddr addr, u64 size,
+                                                  size_t max_gap = 0) const noexcept {
         const size_t index = static_cast<size_t>(addr >> HIGHER_PAGE_BITS);
         const u64 offset = addr & HIGHER_PAGE_MASK;
         const Manager* const manager = top_tier[index];
@@ -275,7 +277,7 @@ public:
         }
         const size_t first = static_cast<size_t>(offset / BYTES_PER_PAGE);
         const size_t end = static_cast<size_t>((offset + size - 1) / BYTES_PER_PAGE + 1);
-        const auto [run_first, run_end] = manager->UploadRun(first, end);
+        const auto [run_first, run_end] = manager->UploadRun(first, end, max_gap);
         if (run_first == first && run_end == end) {
             return {addr, size};
         }

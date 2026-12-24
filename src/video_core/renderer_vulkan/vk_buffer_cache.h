@@ -264,6 +264,22 @@ public:
         return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_UBO_STAGE");
     }
 
+    /// EDEN_NX2_UBO_PREDICT=1 (off): a stage's slot whose last binds all found other bytes than
+    /// before streams them without comparing, and without the copy kept to compare with; two binds
+    /// in 17 still compare. Not with EDEN_NX2_UBO_KEEP=2, which reads the kept bytes.
+    [[nodiscard]] static bool UniformPredictEnabled() noexcept {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            return Common::Nx2SwitchMode("EDEN_NX2_UBO_PREDICT", 0) != 0 &&
+                   Common::Nx2SwitchMode("EDEN_NX2_UBO_KEEP", 1) != 2;
+        });
+    }
+
+    /// Binds EDEN_NX2_UBO_PREDICT streamed without comparing, for the log.
+    [[nodiscard]] u64 UniformPredicted() const noexcept {
+        return uniform_predicted;
+    }
+
     /// Binds reused that EDEN_NX2_UBO_REUSE alone would have streamed (EDEN_NX2_UBO_STAGE), for
     /// the log.
     [[nodiscard]] u64 UniformStageReuses() const noexcept {
@@ -573,6 +589,7 @@ private:
         u32 offset{};
         u32 size{};
         u64 serial{}; ///< A new one each time the slice is streamed (EDEN_NX2_UBO_STAGE)
+        bool has_bytes{}; ///< `bytes` are the slice's; without them only a kept bind takes it
         std::vector<u8> bytes;
     };
     static constexpr u32 UNIFORM_SLICE_BITS = 7;
@@ -591,11 +608,17 @@ private:
         u64 keep_sync{};
         u64 keep_writes{};
         u64 keep_cb_writes{};
+        // EDEN_NX2_UBO_PREDICT
+        u8 misses{};  ///< Compares in a row that found other bytes, up to PREDICT_MISSES
+        u8 skipped{}; ///< Binds since that did not compare
     };
+    static constexpr u8 PREDICT_MISSES = 8;
+    static constexpr u8 PREDICT_SKIPS = 15;
     static constexpr size_t UNIFORM_STAGES = 5;
     static constexpr size_t UNIFORM_STAGE_SLOTS = 18;
     std::array<std::array<StageUniform, UNIFORM_STAGE_SLOTS>, UNIFORM_STAGES> stage_uniforms{};
     u64 uniform_serial{};
+    u64 uniform_predicted{};
     u64 uniform_stage_reuses{};
 
 public:

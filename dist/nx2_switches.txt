@@ -246,6 +246,15 @@
 # for new work before it sleeps (at most 20000). Uses more CPU.
 #EDEN_NX2_BACK_SPIN_US=2000
 #EDEN_NX2_RENDER_SPIN_US=300
+# RUN_GAPS=<n> (0, at most 16): with WRITE_RUNS, an upload goes on over up to n unwritten pages to
+# the next rewritten ones, and one call protects them all. "nx2 write runs" in the log counts them.
+#EDEN_NX2_RUN_GAPS=8
+# UBO_PREDICT=1 (off): uniform buffer slots whose bytes keep changing are streamed without comparing
+# them first. "Uniform buffer reuse" in the log counts them.
+#EDEN_NX2_UBO_PREDICT=1
+# DOWNLOAD_MERGE=1 (off): GPU-written ranges at most 256 bytes apart are copied back in one piece.
+# Only the ranges themselves reach the game's memory. "nx2 download merge" in the log counts them.
+#EDEN_NX2_DOWNLOAD_MERGE=1
 # WRITE_BATCH=0: every macro write is a ring entry of its own (default: batched).
 #EDEN_NX2_WRITE_BATCH=0
 # BATCH_DIRECT=0: a batch entry's writes reach the engine one virtual call each (default:
