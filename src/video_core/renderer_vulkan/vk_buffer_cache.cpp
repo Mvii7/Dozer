@@ -6,15 +6,18 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstring>
 #include <limits>
 #include <new>
 #include <optional>
 #include <span>
+#include <string>
 #include <tuple>
 #include <vector>
 
 #include "common/logging.h"
+#include "common/nx2_slow_frame.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
@@ -29,8 +32,41 @@
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/texture_cache/util.h"
 
+#ifdef _WIN32
+#include <windows.h>
+#endif
+
 namespace Vulkan {
 namespace {
+/// EDEN_NX2_SLOW_FRAME_MS: logs who waited for the host GPU for a millisecond or more, since
+/// `start` (0: off). Frames of the executable, relative to it: resolve them with its PDB.
+void LogLongFinish([[maybe_unused]] s64 start) {
+#ifdef _WIN32
+    if (start == 0) {
+        return;
+    }
+    const s64 waited = Common::Nx2SlowFrame::NowNs() - start;
+    static std::atomic<u32> logged{};
+    if (waited < 1'000'000 || logged.fetch_add(1, std::memory_order_relaxed) >= 1000) {
+        return;
+    }
+    std::array<void*, 24> frames;
+    const USHORT count =
+        RtlCaptureStackBackTrace(1, static_cast<DWORD>(frames.size()), frames.data(), nullptr);
+    const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+    std::string callers;
+    for (USHORT i = 0; i < count; ++i) {
+        callers += fmt::format(" {:x}", reinterpret_cast<uintptr_t>(frames[i]) - base);
+    }
+    LOG_INFO(Render_Vulkan, "nx2 buffer finish: waited {:.2f} ms, called from{}",
+             static_cast<double>(waited) / 1e6, callers);
+#endif
+}
+
+s64 LongFinishStart() {
+    return Common::Nx2SlowFrame::Enabled() ? Common::Nx2SlowFrame::NowNs() : 0;
+}
+
 VkBufferCopy MakeBufferCopy(const VideoCommon::BufferCopy& copy) {
     return VkBufferCopy{
         .srcOffset = copy.src_offset,
@@ -806,6 +842,7 @@ void BufferCacheRuntime::Wait(u64 tick) {
 }
 
 void BufferCacheRuntime::Finish() {
+    const s64 start = LongFinishStart();
     if (target.list != nullptr) [[unlikely]] {
         // Right through JoinFromBLocked, but the CPU threads wait on the buffer cache mutex for
         // the GPU meanwhile (K3 (a)): a download belongs outside the packet (T9a, STAGE_CHECK).
@@ -814,9 +851,11 @@ void BufferCacheRuntime::Finish() {
         JoinRecordOwner(StageJoin::Finish, [this] {
             scheduler.Finish({}, {}, GpuWaitSource::BufferFinish);
         });
+        LogLongFinish(start);
         return;
     }
     scheduler.Finish({}, {}, GpuWaitSource::BufferFinish);
+    LogLongFinish(start);
 }
 
 u64 BufferCacheRuntime::ReadTick() const {
@@ -870,12 +909,15 @@ void BufferCacheRuntime::WaitStaged(u64 tick) {
             scheduler.Finish({}, {}, GpuWaitSource::BufferFinish);
         }
     };
+    const s64 start = LongFinishStart();
     if (target.list != nullptr) {
         JoinRecordOwner(StageJoin::Wait, wait);
+        LogLongFinish(start);
         return;
     }
     // The record owner: a join, C with B parked, or the stages stopped.
     wait();
+    LogLongFinish(start);
 }
 
 void BufferCacheRuntime::BeginStages() {
