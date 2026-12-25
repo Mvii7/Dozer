@@ -82,8 +82,9 @@ inline constexpr auto Table = std::to_array<Row>({
     {Duskbloods, "EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE", "1",
      "a texture drawn once while its pipeline compiles stays unmade: the start menu misses letters "
      "on a fresh shader cache"},
-    {Duskbloods, "EDEN_NX2_QUERY_FENCE_HOLD", "1",
-     "a fence-flagged query report landed before the work it follows: black flashes"},
+    {Duskbloods, "EDEN_NX2_REPORT_WAIT", "1",
+     "a release or occlusion count landed before the work it follows: black flashes, and distant "
+     "scenery that comes and goes"},
     {Duskbloods, "EDEN_NX2_SSBO_NATIVE_BARE", "1",
      "the word after a native pointer is another parameter: taken as a size it cut bindings short "
      "and reads past it came back zero"},

@@ -410,10 +410,6 @@
 # binding).
 #EDEN_NX2_SSBO_CBUF0_SIZE=0
 #EDEN_NX2_SSBO_NATIVE_BARE=0
-# QUERY_FENCE_HOLD (on for The Duskbloods network test, core/nx2_game_defaults.h): a fence-flagged
-# query report waits for its fence, which is never skipped, as at fence behaviour Balanced. Off
-# elsewhere: it turns off the empty-fence skip and RX_COALESCE for every such report.
-#EDEN_NX2_QUERY_FENCE_HOLD=1
 #EDEN_NX2_SYNC_SETS=0
 #EDEN_NX2_SYNC_SKIP=0
 #EDEN_NX2_SYNC_EXACT=0
@@ -871,5 +867,6 @@
 
 # REPORT_WAIT: query reports a fence carries are written in fence order, after the downloads before
 # them, and a CPU read of a pending counter waits. With the split GPU thread each such report is a join. Off;
-# Orbitals' rows turn it on (see-through scenes, a freeze on load, split-screen flicker).
+# Orbitals' rows turn it on (see-through scenes, a freeze on load, split-screen flicker), as does
+# The Duskbloods network test's (black flashes, distant scenery that comes and goes).
 #EDEN_NX2_REPORT_WAIT=1

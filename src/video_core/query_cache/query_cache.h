@@ -185,10 +185,7 @@ QueryCacheBase<Traits>::QueryCacheBase(Tegra::GPU& gpu_,
                                        VideoCore::RasterizerInterface& rasterizer_,
                                        Tegra::MaxwellDeviceMemoryManager& device_memory_,
                                        RuntimeType& runtime_)
-    : cached_queries{}, hold_fence_reports{[] {
-          const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_QUERY_FENCE_HOLD");
-          return value != nullptr && value[0] != '0';
-      }()} {
+    : cached_queries{} {
     impl = std::make_unique<QueryCacheBase<Traits>::QueryCacheBaseImpl>(
         this, rasterizer_, device_memory_, runtime_, gpu_);
 }
@@ -293,12 +290,10 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     };
     u8* pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);
     u8* pointer_timestamp = impl->device_memory.template GetPointer<u8>(cpu_addr + 8);
-    // Freed at once, its fence may run before the work it reports (EDEN_NX2_REPORT_WAIT). Held
-    // (EDEN_NX2_QUERY_FENCE_HOLD): otherwise the report can land before the host GPU ran the work
-    // it follows (The Duskbloods' black flashes, Lichii's white flashes in Ocarina of Time).
+    // Freed at once, its fence may run before the work it reports (EDEN_NX2_REPORT_WAIT).
     const bool report_wait = Common::Nx2SyncFixes::ReportWait();
     const bool is_synced =
-        is_fence && !report_wait && !hold_fence_reports &&
+        is_fence && !report_wait &&
         (Settings::IsGPUFenceBehaviorDefault()
              ? !VideoCommon::HighPartOn(VideoCommon::HighPart::Queries)
              : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate());
@@ -369,8 +364,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     };
     if (is_fence) {
         arm_read_trap();
-        // Either way the fence is never skipped as empty (FenceManager::SignalFence).
-        VideoCore::g_signaling_query_report_fence = report_wait || hold_fence_reports;
+        VideoCore::g_signaling_query_report_fence = report_wait;
         impl->rasterizer.SignalFence(std::move(operation));
         VideoCore::g_signaling_query_report_fence = false;
     } else {

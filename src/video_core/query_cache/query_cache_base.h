@@ -218,10 +218,6 @@ protected:
 
     ::Common::unordered_map<u64, ::Common::unordered_map<u32, QueryLocation>> cached_queries;
     std::mutex cache_mutex;
-    /// EDEN_NX2_QUERY_FENCE_HOLD (unset: on for The Duskbloods network test): a fence-flagged
-    /// report stays registered until its fence runs, and that fence is never skipped or run at
-    /// once, as at Balanced. Decided per emulation session, when the cache is made.
-    const bool hold_fence_reports;
     /// Lowest and highest page ever added to cached_queries (never shrink; written under
     /// cache_mutex, read without it by IterateCache).
     std::atomic<u64> lowest_query_page{~u64{}};
