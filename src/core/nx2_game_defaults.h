@@ -23,7 +23,8 @@
 //                                      thread waits about 6 more times a frame with it
 //   EDEN_NX2_READ_TRAPS=0              objects flash
 //   EDEN_NX2_ASYNC_READBACK=0          wrong or stretched objects
-//   EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1  objects missing or wrong while shaders build
+//   EDEN_NX2_ASYNC_SKIP=0 and
+//   EDEN_NX2_ASYNC_TRANSLATION=0       objects missing or wrong while shaders build (more hitches)
 // Yoshi also needs EDEN_NX2_MULTI_WATCH, STORE_AFTER, SHARED_PAGE_TRACK and COPYBACK_GUARD. They
 // are on for every game (common/nx2_sync_fixes.h).
 //
@@ -95,8 +96,8 @@ inline constexpr auto Table = std::to_array<Row>({
      "dispatches run with garbage sizes: stray lines in the book"},
     {Yoshi, "EDEN_NX2_READ_TRAPS", "0", "objects flash, then draws break"},
     {Yoshi, "EDEN_NX2_ASYNC_READBACK", "0", "draws break"},
-    {Yoshi, "EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE", "1",
-     "a skipped draw leaves what later ones read unmade"},
+    {Yoshi, "EDEN_NX2_ASYNC_SKIP", "0", "a skipped draw leaves what later ones read unmade"},
+    {Yoshi, "EDEN_NX2_ASYNC_TRANSLATION", "0", "draws are still skipped with ASYNC_SKIP=0 alone"},
 });
 
 /// Whether two ids are the same game: the platform byte and the program index don't count.

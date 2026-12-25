@@ -474,7 +474,7 @@ size_t GetTotalPipelineWorkers() {
 // (for A/B tests). Otherwise, with asynchronous shaders on, native graphics pipelines are
 // translated on worker threads.
 bool IsAsyncTranslationAllowed() {
-    const char* const value = std::getenv("EDEN_NX2_ASYNC_TRANSLATION");
+    const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_ASYNC_TRANSLATION");
     return value == nullptr || value[0] != '0';
 }
 
@@ -494,7 +494,7 @@ std::chrono::microseconds GetTranslationWaitBudget() {
 // Unset: waits for it within a per-frame budget, then is skipped. =0 waits in full (before 0.1.7);
 // =1 is skipped at once (Selevet 8b076b167f).
 PipelineCache::NativeDrawWait GetNativeDrawWait() {
-    const char* const value = std::getenv("EDEN_NX2_ASYNC_SKIP");
+    const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_ASYNC_SKIP");
     if (value != nullptr && value[0] == '0') {
         return PipelineCache::NativeDrawWait::Full;
     }
