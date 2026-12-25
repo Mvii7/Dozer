@@ -386,6 +386,11 @@
 # =2 compares anyway and logs "EDEN_NX2_UBO_KEEP: ... changed" for any range a keep would have
 # got wrong; the "Uniform buffer reuse" line counts kept, checked and changed binds.
 #EDEN_NX2_UBO_KEEP=0
+# UBO_STREAM: Switch 2 games always stream small uniform buffers. With =0 a check at the end of a
+# frame that bound none can switch them to the buffer cache, where they may stay: Donkey Kong
+# Bananza did ten times the render passes and lost up to 20 fps. The log says "Uniform buffers:
+# cache hits ... prefer ..." each time that check changes its mind.
+#EDEN_NX2_UBO_STREAM=0
 #EDEN_NX2_SSBO_FAST=0
 #EDEN_NX2_SSBO_MEMO=0
 #EDEN_NX2_SYNC_SETS=0
