@@ -60,6 +60,7 @@ struct Row {
 inline constexpr auto Table = std::to_array<Row>({
     {BreathOfTheWild, "EDEN_NX2_GOB_HINT", "1",
      "its Switch 1 textures are in the Switch 1 block order"},
+    {BreathOfTheWild, "EDEN_NX2_RELEASE_PACE", "1", "stays at 30 fps"},
     {BreathOfTheWild, "EDEN_NX2_PRESENT_INTERVAL_WORD", "12:16:4",
      "runs at twice the speed when it asks for two vblanks a frame"},
 
