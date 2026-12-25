@@ -11,8 +11,9 @@ and `=0` brings back the 2.0.0 code path.
 - **Orbitals** (base game and Deluxe Edition) runs. Its rows of the game table turn on
   `EDEN_NX2_REPORT_WAIT`: query reports are written once the GPU did the work before them, and the
   game's reads of them wait (see-through scenes, a freeze on load, split-screen flicker). For every game:
-  - About 40 more Switch 2 compute shader forms are lowered (from Lichii and Orchid): surface loads on
-    buffers and 3D surfaces, TXD and TXQ forms, SURED, REDUX, ATOMS, F2I and I2F modes, IADD3.X and others.
+  - More Switch 2 shader forms are lowered (from Lichii and Orchid): TXD with a uniform handle, SURED with
+    a register handle, IMAD with a negated addend and IADD3.X with a second carry. Texture operands
+    that would overlap the registers the lowering reserves are rejected.
   - 2D-engine copies between 3D surfaces copy the addressed slice.
   - Vertex and index buffers are bound again when a submission lands before the draw, and the query sum
     shader keeps its last batch.
