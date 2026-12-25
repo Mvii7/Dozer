@@ -530,6 +530,26 @@ bool DmaPusher::Step() {
                             ->FrontTakeIndirectRecord(system, VideoCommon::GpuSplit::Get(),
                                                       dma_state.method, address);
                 }
+                // NVN's multi-draw with a count: the count's entry, then the records' (the same
+                // way, Maxwell3D::FrontTakeMultiDraw).
+                if (macro_payload && multi_draw_records != 0) {
+                    indirect_record = std::exchange(multi_draw_records, GPUVAddr{0}) == address;
+                } else if (macro_payload && header.size == 1 && dma_state.method_count > 5 &&
+                           dma_pushbuffer_subindex + 1 < command_list_size &&
+                           VideoCommon::GpuSplit::Get().Active() &&
+                           IsGpuWrittenRange(address, bytes)) {
+                    const CommandListHeader& next =
+                        command_list.command_lists[dma_pushbuffer_subindex + 1];
+                    const GPUVAddr records = next.addr;
+                    const u32 record_words = dma_state.method_count - 1;
+                    if (next.size == record_words) {
+                        indirect_record = static_cast<Engines::Maxwell3D*>(engine_state)
+                                              ->FrontTakeMultiDraw(
+                                                  system, VideoCommon::GpuSplit::Get(),
+                                                  dma_state.method, address, records, record_words);
+                        multi_draw_records = indirect_record ? records : 0;
+                    }
+                }
                 if (flush_parameters && words <= 64 && !indirect_record) {
                     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterBlocks, 1);
                     if (flush_all_parameters || IsGpuWrittenRange(address, bytes)) {
