@@ -60,6 +60,9 @@ struct Row {
 inline constexpr auto Table = std::to_array<Row>({
     {BreathOfTheWild, "EDEN_NX2_GOB_HINT", "1",
      "its Switch 1 textures are in the Switch 1 block order"},
+    {BreathOfTheWild, "EDEN_NX2_RELEASE_PACE", "1", "runs at twice the speed"},
+    {BreathOfTheWild, "EDEN_NX2_PRESENT_INTERVAL_WORD", "12:16:4",
+     "may run a bit fast: presents ignore the swap interval it asks for"},
 
     {Duskbloods, "EDEN_NX2_REMOTE_MEMORY", "1",
      "its heap asks for more than the 12 GB layout leaves, and it asks for remote memory"},
