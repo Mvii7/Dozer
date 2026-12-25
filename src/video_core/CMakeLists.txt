@@ -19,9 +19,12 @@ add_library(video_core STATIC
     buffer_cache/buffer_cache.cpp
     buffer_cache/buffer_cache.h
     buffer_cache/memory_tracker_base.h
+    buffer_cache/storage_descriptor.h
+    buffer_cache/tracked_write_stamps.h
     buffer_cache/usage_tracker.h
     buffer_cache/virtual_range_cache.h
     buffer_cache/word_manager.h
+    buffer_cache/write_runs.h
     cache_types.h
     capture.h
     cdma_pusher.cpp
@@ -106,6 +109,7 @@ add_library(video_core STATIC
     gpu_split.h
     gpu_thread.cpp
     gpu_thread.h
+    gpu_command_completion.h
     guest_memory.h
     invalidation_accumulator.h
     memory_manager.cpp
@@ -130,8 +134,13 @@ add_library(video_core STATIC
     nx2_sync_diag.h
     nx2_hle_render_enable.h
     nx2_hle_direct.h
+    nx2_list_read.h
     nx2_macro_dump.h
+    nx2_draw_options.h
     nx2_profile.h
+    nx2_thread_sampler.h
+    nx2_profile_counters.h
+    nx2_resident_grid.h
     nx2_read_budget.h
     nx2_stage_api.cpp
     nx2_stage_api.h
@@ -140,8 +149,10 @@ add_library(video_core STATIC
     nx2_stage_proxy.cpp
     nx2_stage_proxy.h
     nx2_stage_ring.h
+    query_cache/fence_operations.h
     nx2_stages.cpp
     nx2_stages.h
+    nx2_target_ranges.h
     nx2_uniform_census.h
     present.h
     pte_kind.h
@@ -193,6 +204,8 @@ add_library(video_core STATIC
     renderer_vulkan/maxwell_to_vk.h
     renderer_vulkan/nx2_desc_secondary.h
     renderer_vulkan/nx2_record_list.h
+    renderer_vulkan/nx2_submission_queue.h
+    renderer_vulkan/recording_queue.h
     renderer_vulkan/pipeline_helper.h
     renderer_vulkan/pipeline_build_trace.h
     renderer_vulkan/pipeline_statistics.cpp
@@ -230,6 +243,9 @@ add_library(video_core STATIC
     renderer_vulkan/vk_query_cache.h
     renderer_vulkan/vk_rasterizer.cpp
     renderer_vulkan/vk_rasterizer.h
+    renderer_vulkan/rescaling_mask.h
+    renderer_vulkan/stage_image_layout.h
+    renderer_vulkan/vertex_input_key.h
     renderer_vulkan/vk_render_pass_cache.cpp
     renderer_vulkan/vk_render_pass_cache.h
     renderer_vulkan/vk_resource_pool.cpp

@@ -52,6 +52,7 @@ class RasterizerInterface;
 }
 
 namespace Tegra::Engines {
+class KeplerCompute;
 
 /**
  * This Engine is known as GF100_3D. Documentation can be found in:
@@ -3185,12 +3186,17 @@ public:
     void SetNativeTuringMacroMode(bool enabled) {
         GetNativeMacroEngine().native_turing = enabled;
         upload_state.SetNativePartialTransfers(enabled);
+        const char* fast = std::getenv("EDEN_NX2_AB_FAST_METHODS");
+        fast_methods = enabled && (!fast || *fast != '0');
+        const char* cb = std::getenv("EDEN_NX2_AB_CB");
+        fast_cb = enabled && (!cb || *cb != '0');
     }
     void SetNativeMacroContext(std::shared_ptr<NativeMacroContext> context) {
         native_macro_context = std::move(context);
     }
     MacroEngine& GetNativeMacroEngine() { return native_macro_context ? native_macro_context->engine : macro_engine; }
     /// This channel's MME data RAM (shared with its compute engine).
+    void SetGridOwner(KeplerCompute* owner) { grid_owner = owner; }
     std::array<u32, 0xc00>& GetNativeDataRam() { return native_data_ram; }
     std::span<u32> GetNativeMacroPositions() { return native_macro_context ? std::span<u32>{native_macro_context->positions} : std::span<u32>{macro_positions}; }
 
@@ -3210,6 +3216,13 @@ public:
 
     /// Write the value to the register identified by method.
     void CallMethod(Core::System& system, u32 method, u32 method_argument, bool is_last_call) override;
+
+    /// The ring already checked execution_mask for this DMA method.
+    void CallExecutable(Core::System& system, u32 method, u32 argument, bool is_last);
+
+    bool CanBatchDmaWords() const {
+        return OwnsCbData() && !record_write_history && executing_macro == 0;
+    }
 
     /// Write multiple values to the register identified by method.
     void CallMultiMethod(Core::System& system, u32 method, const u32* base_start, u32 amount, u32 methods_pending) override;
@@ -3275,6 +3288,7 @@ public:
             Textures = 1 << 7,      ///< Texture header and sampler pools
             State = 1 << 8,         ///< Any other register: pipeline, fixed function state
             Command = 1 << 9,       ///< Memory writes (inline, DMA, semaphores), clears, barriers
+            VertexFormat = 1 << 10, ///< Attribute words only. Requires a dynamic pipeline check.
             /// What a light draw sets up again or no draw reads.
             Light = VertexStreams | IndexBuffer | DrawParams | UniformSelect | UniformSame,
             /// What a light draw with uniform buffers (EDEN_NX2_LIGHT_UNIFORM) sets up again.
@@ -3325,8 +3339,13 @@ public:
     /// The primary's register capture while its channel is staged (null otherwise and in
     /// replicas): ProcessDirtyRegisters notes each write in it, after its DrawDeferred (S18).
     VideoCommon::Nx2RegReplica::RegCapture* stage_capture{};
-    /// The primary's replicas while staged: B's (BC with cut a alone) and C's (cut c).
+    /// The primary's replicas while staged: B's (BC with cut a alone; the primary itself with
+    /// Nx2Stages::Config::ab_primary) and C's (cut c).
     std::array<Maxwell3D*, 2> stage_replicas{};
+    /// Whether B's caches read this engine: constant buffer data is written here, not forwarded.
+    [[nodiscard]] bool OwnsCbData() const {
+        return !stage_capture || stage_replicas[0] == this;
+    }
     /// The primary's side state (nx2_reg_replica.h, SidePart) as A last sent it.
     struct StageSent;
     std::unique_ptr<StageSent> stage_sent;
@@ -3355,6 +3374,8 @@ public:
     /// StageWriteSide writes them (after StageSideWords) and notes them sent.
     u32 StageSideWords();
     void StageWriteSide(u64* out);
+    /// Fused AB: transfer the changed parts selected by StageSideWords directly to B.
+    void StageTransferSide(Maxwell3D& replica, bool check);
     /// Replica: applies a side state (light.rebound ORed in, S2; =2 checks the light changes).
     void StageApplySide(const u64* words, u32 count);
     /// Primary, =2 (VerifyReplica, K2): whether `replica` holds its registers and A's light
@@ -3407,6 +3428,12 @@ private:
 
     u32 ProcessShadowRam(u32 method, u32 argument);
 
+    void StoreRegister(u32 method, u32 argument) {
+        regs.reg_array[method] = argument;
+        for (const auto& table : dirty.tables) {
+            dirty.flags[table[method]] = true;
+        }
+    }
     void ProcessDirtyRegisters(u32 method, u32 argument);
 
     /// EDEN_NX2_ROOT_DIAG: logs a write to 0x504 / 0x508 (RootTables).
@@ -3428,9 +3455,21 @@ private:
 
     void ConsumeSinkImpl(Core::System& system) override;
 
+    /// Whether StoreStateRun may take the next writes: nothing they do depends on more than the
+    /// register written.
+    [[nodiscard]] bool CanStoreStateRun() const;
+    /// Makes the leading writes of `count` that only set a state register, `write(i)` giving each
+    /// (method, value), as ProcessShadowRam and ProcessDirtyRegisters would one by one. Returns
+    /// how many; `same` counts those that wrote the value held.
+    template <typename Write>
+    u32 StoreStateRun(u32 count, u32& same, Write&& write);
+    /// CallMethodBatch without StoreStateRun.
+    void CallMethodSpan(Core::System& system, const u64* writes, u32 count);
+
     void ProcessMethodCall(u32 method, u32 argument, u32 nonshadow_argument, bool is_last_call);
 
     /// What CallMethod does (inlined into CallMethodBatch).
+    template <bool Executable = false>
     void CallMethodImpl(Core::System& system, u32 method, u32 method_argument, bool is_last_call);
 
     /// Retrieves information about a specific TIC entry from the TIC buffer.
@@ -3483,11 +3522,17 @@ private:
     /// ProcessCBMultiData's write at `address` (and StageCbWrite's): light tracking, SAME_SKIP,
     /// the cached write; the offset moves on.
     void CbWriteImpl(GPUVAddr address, const u32* start_base, u32 amount);
+    bool TryFastCbWrite(GPUVAddr address, const u32* start_base, u32 amount);
+    void InvalidateConstBufferBindTokens() noexcept {
+        for (auto& stage : const_buffer_bind_tokens) {
+            stage.fill(~u64{0});
+        }
+    }
 
     // Back stages, the primary on A while staged (T2): the paths the old functions take there.
-    void StageNoteWrite(u32 method, u32 argument);
     void StageNoteDirect(u32 method, bool note_primary_light);
     void StageCbForward(const u32* start_base, u32 amount);
+    void StageCbAsB(GPUVAddr address, const u32* start_base, u32 amount);
     void StageQueryCondition();
 
     /// Handles counter resets.
@@ -3504,6 +3549,21 @@ private:
 
     VideoCore::RasterizerInterface* rasterizer = nullptr;
 
+    struct BoundConstantBuffer {
+        GPUVAddr gpu_base{};
+        u32 size{};
+        DAddr device_base{};
+        u64 map_epoch{~u64{0}};
+        u64 trans_gen{~u64{0}};
+        DAddr last_page{~DAddr{0}};
+        u8* last_ptr{};
+        u64 last_use{};
+    };
+    std::array<BoundConstantBuffer, 4> bound_cb_cache{};
+    u64 bound_cb_use{};
+    std::array<std::array<u64, Regs::MaxConstBuffers>, Regs::MaxShaderStage>
+        const_buffer_bind_tokens{};
+
     /// Start offsets of each macro in macro_memory
     std::array<u32, 0x80> macro_positions{};
 
@@ -3517,6 +3577,12 @@ private:
         u32 pending;
     };
     std::array<RecentWrite, 48> recent_writes{};
+    bool fast_methods{};
+    bool fast_cb{};
+    bool state_runs{}; ///< EDEN_NX2_STATE_RUNS (StoreStateRun)
+    /// Per register its LightChange class, and PlainState when a write only sets it.
+    static constexpr u16 PlainState = 1 << 15;
+    std::array<u16, Regs::NUM_REGS> state_classes{};
     size_t recent_write_index = 0;
     const bool record_write_history{
 #ifdef NDEBUG
@@ -3542,6 +3608,7 @@ private:
 
     /// Interpreter for the macro codes uploaded to the GPU.
     std::shared_ptr<NativeMacroContext> native_macro_context;
+    KeplerCompute* grid_owner{};
     std::array<u32, 0xc00> native_data_ram{};
     MacroEngine macro_engine;
 

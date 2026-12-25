@@ -222,7 +222,7 @@ void BlitScreen::DrawHdr10(const Device& device, RasterizerVulkan& rasterizer, F
     if (hdr10_composite.size() != image_count || hdr10_composite_extent.width != extent.width ||
         hdr10_composite_extent.height != extent.height) {
         for (const auto& composite : hdr10_composite) {
-            scheduler.Wait(composite.tick);
+            scheduler.Wait(composite.tick, GpuWaitSource::Composite);
         }
         hdr10_composite.clear();
         hdr10_composite_extent = extent;
@@ -237,7 +237,7 @@ void BlitScreen::DrawHdr10(const Device& device, RasterizerVulkan& rasterizer, F
         }
     }
     auto& composite = hdr10_composite[image_index];
-    scheduler.Wait(composite.tick);
+    scheduler.Wait(composite.tick, GpuWaitSource::Composite);
 
     HdrPresent linear{output};
     linear.color_space = VK_COLOR_SPACE_EXTENDED_SRGB_LINEAR_EXT;

@@ -1,4 +1,5 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Eden Discord
-    url: https://discord.gg/HstXbPch7X
+  - name: Questions and help
+    url: https://github.com/Mvii7/Dozer/discussions
+    about: Ask questions and get help here. Issues are for bugs and feature requests.

@@ -100,6 +100,8 @@ struct SampledTextureMemo {
     const void* memory{};
     const void* image_table{};
     u64 mapping_epoch{};
+    u64 device_generation{};
+    GPUVAddr syncpoint_shim{};
     u64 sparse_epoch{};
     u64 image_changes{};
     u64 sampler_changes{};
@@ -323,6 +325,10 @@ public:
     /// Refresh the state for graphics/compute image view and sampler descriptors
     void SynchronizeDescriptors(bool compute);
 
+    /// The compute half of it, with the pools given.
+    void SynchronizeComputeDescriptors(GPUVAddr tic_address, u32 tic_limit, GPUVAddr tsc_address,
+                                       u32 tsc_limit);
+
     /// Updates the Render Targets if they can be rescaled
     /// @retval True if the Render Targets have been rescaled.
     bool RescaleRenderTargets();
@@ -449,6 +455,14 @@ public:
     /// The pages an image was ever registered or tracked on: elsewhere the cache holds nothing,
     /// and guest accesses skip its lock (RasterizerVulkan::MayHoldImages).
     VideoCommon::PageFilter page_filter;
+    /// Subset of page_filter: pages an image marked ImageFlagBits::GpuModified has ever covered.
+    /// Flush/read-area paths that only inspect GPU-modified images skip texture_cache.mutex
+    /// elsewhere (RasterizerVulkan::MayHoldGpuModifiedImages).
+    VideoCommon::PageFilter gpu_modified_page_filter;
+
+    [[nodiscard]] bool HasReadLatchAge() const noexcept {
+        return read_latch_age != 0;
+    }
 
 private:
     /// Iterate over all page indices in a range
@@ -757,6 +771,19 @@ private:
         const DAddr begin = Common::AlignDown(cpu_addr, Core::DEVICE_PAGESIZE);
         const DAddr end = Common::AlignUp(cpu_addr + size, Core::DEVICE_PAGESIZE);
         device_memory.ArmSoftwareReadTraps(begin, end - begin);
+    }
+
+    void MarkImageGpuModifiedPages(ImageBase& image) {
+        if (False(image.flags & ImageFlagBits::Sparse)) {
+            if (image.cpu_addr < ~(1ULL << 40)) {
+                gpu_modified_page_filter.Mark(image.cpu_addr, image.guest_size_bytes);
+            }
+            return;
+        }
+        ForEachSparseSegment(image, [this]([[maybe_unused]] GPUVAddr gpu_addr, DAddr cpu_addr,
+                                           size_t size) {
+            gpu_modified_page_filter.Mark(cpu_addr, size);
+        });
     }
 
     void ArmImageReadTraps(ImageBase& image) {

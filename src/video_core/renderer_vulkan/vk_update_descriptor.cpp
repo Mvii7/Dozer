@@ -28,9 +28,20 @@ UpdateDescriptorQueue::UpdateDescriptorQueue(const Device& device_, size_t frame
 
 UpdateDescriptorQueue::~UpdateDescriptorQueue() = default;
 
-void UpdateDescriptorQueue::TickFrame() {
+void UpdateDescriptorQueue::TickFrame(Scheduler* recorder) {
+    // C reads descriptor payloads until the last command of this frame executes.
+    // Backpressure is needed only when the recorder falls a full ring behind.
+    if (recorder) {
+        pending_reads[frame_index].store(true, std::memory_order_relaxed);
+        recorder->Record([this, slot = frame_index](vk::CommandBuffer) {
+            pending_reads[slot].store(false, std::memory_order_release);
+        });
+    }
     if (++frame_index >= FRAMES_IN_FLIGHT) {
         frame_index = 0;
+    }
+    if (recorder && pending_reads[frame_index].load(std::memory_order_acquire)) {
+        recorder->WaitForRecording();
     }
     payload_start = payload.data() + frame_index * frame_payload_size;
     payload_cursor = payload_start;
@@ -47,7 +58,7 @@ void UpdateDescriptorQueue::Acquire(Scheduler& scheduler, size_t required_entrie
     if (used + reserve >= frame_payload_size) {
         LOG_WARNING(Render_Vulkan, "Payload overflow (used={}, reserve={}, capacity={})",
                     used, reserve, frame_payload_size);
-        scheduler.WaitWorker();
+        scheduler.WaitForRecording();
         payload_cursor = payload_start;
     }
     upload_start = payload_cursor;

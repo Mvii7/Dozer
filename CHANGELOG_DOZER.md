@@ -6,7 +6,7 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
-## Unreleased
+## Dozer 0.3.2 (`v0.3.2`)
 
 - **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while
   driving): the graphics service could hold a lock the GPU thread needs while it waited for the emulated
@@ -22,8 +22,26 @@ and `=0` brings back the 2.0.0 code path.
   (`nvgpucomp64.dll`): for a storage buffer whose address may come from a table in memory, unrelated data
   from another branch of the shader could be taken for the address, and used where it was never set.
 
+- **Fixed Kirby and the Forgotten Land (Switch 2 Edition)** (`#307`): the picture was shown upside down
+  (the game's present flag for a flip was ignored), and the video went black after the menu because a
+  vertex shader and some compute shaders were rejected, so their draws were skipped.
+
+- **Fixed crashes, garbled graphics, speed and movies in Zelda: Tears of the Kingdom (Switch 2 Edition)**
+  (`#309`): hinted textures are read and written in the Switch 1 block order, a texture-sample operand
+  that was read wrongly (the 3D block compression shader read one texel 16 times) is fixed, the movie
+  network and skipped draws are lowered, and presents are paced by the buffers' release fences. Its
+  tensor programs that the driver has not built yet are skipped by default, so the first movie no
+  longer stands still. For the driver crash in `nvgpucomp64.dll` while pipelines build, there are new
+  diagnostics: `EDEN_NX2_PIPELINE_BUILD_TRACE=<file>` logs each driver build, `EDEN_NX2_PIPELINE_BUILD_SERIAL=1`
+  builds them one at a time, and `EDEN_NX2_PIPELINE_NO_OPT=<shader hash>,...` builds chosen pipelines
+  unoptimised. The switches are in `dist/nx2_switches.txt`.
+
 - All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
   MSVC and Linux GCC, macOS had no link-time optimization.
+
+- The busiest GPU thread runs on the third CPU core and the next busiest on the second, the other way
+  around than before: other programs use the second core more, which slowed it down
+  (`EDEN_NX2_BACK_CORE`, `EDEN_NX2_FRONT_CORE`).
 
 ## Dozer 0.3.1 (`v0.3.1`)
 
@@ -94,9 +112,41 @@ and `=0` brings back the 2.0.0 code path.
     the shared cache so each block is compiled once instead of once per core.
 - Windows: a low-priority `ZeroTrim` thread in `DeviceMemory` trims all-zero resident guest pages
   out of the process working set (`HostMemory::TrimZeroPages`, ported from Lichii #961 and #1451),
-  reducing RAM usage in Donkey Kong Bananza and other titles without disk paging.
+  reducing RAM usage in Donkey Kong Bananza and other titles without disk paging. Only while host
+  RAM is short.
 - Linux: `HostMemory::ClearBackingRegion` punches holes (`fallocate` `FALLOC_FL_PUNCH_HOLE`) when
   clearing whole dirty granules to zero (`EDEN_PUNCH_HOLE=0` disables it).
+- `EDEN_NX2_UPLOAD_AHEAD` (on unless `=0`): a buffer upload to bytes only earlier
+  frames used goes ahead of the frame's draws, behind one barrier, instead of ending their render
+  pass. A buffer used every frame never lost its marks before, so its uploads all stayed among the
+  draws. `EDEN_NX2_SLOW_FRAME_MS` lines now count render passes and uploads of both kinds.
+- The split GPU thread now leaves the texture cache, descriptors and render targets to the recording
+  thread (`EDEN_NX2_AB_CACHES=1`: the back thread owns every cache). The back thread now works on
+  the engine's own 3D registers there and sends only changes, with the direct path's fast constant
+  buffer writes (`EDEN_NX2_AB_PRIMARY=0`: on a copy of them), and render target page ranges are kept
+  across frames. Longer GPU-written command lists no longer make the front wait there.
+  `EDEN_NX2_UBO_KEEP` works there now (it never kept a uniform buffer before), and a draw no longer
+  reads the recording thread's position to note its render targets and texture pools.
+- State register writes that only set a register are stored in one loop on the back thread
+  (`EDEN_NX2_STATE_RUNS=0`: one by one as before). Index buffer size lookups and the check of constant
+  buffer writes against the texture pools in flight remember their last answers.
+- Fences, semaphore releases and the end of a frame go to the recording thread too
+  (`EDEN_NX2_FENCES_TO_C=0`: as before). The back thread stopped for it at each.
+- Compute dispatches are sent to the recording thread as well, which was stopped for each group of
+  them (`EDEN_NX2_COMPUTE_TO_C=0`: as before).
+- Conditional rendering that reads memory no longer waits for everything the recording thread has
+  queued (`EDEN_NX2_COND_AHEAD=0`: as before).
+- Buffer pages the game rewrites together each frame are opened by its first write to one of them, and
+  uploaded together, instead of page by page (`EDEN_NX2_WRITE_RUNS=0`: as before).
+- ASTC textures recompressed on the GPU share a few larger temporary images instead of needing one of
+  their exact size, which each new size had to make on the GPU thread while a course streamed in
+  (`EDEN_NX2_TRANSCODE_REUSE=0`: as before).
+- `EDEN_NX2_SLOW_FRAME_MS` logs once a second which other programs use the CPU (Windows). In a Mario
+  Kart World race both split GPU threads slowed down with it.
+- Switch 2 movies: the next frame is converted before the game gives an image back. Mario Kart World
+  could miss it by a fraction of a millisecond, and its race intro then stuttered.
+- The storage range cache checks a range against new unmaps when it is next used, not all of its up
+  to 65,536 ranges at each unmap, and its entries are about a third of the size.
 - Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory
   and GPU-only/sparse backing are hinted cold (`VirtualUnlock` on Windows, `MADV_COLD` on Linux)
   only while available host RAM is below 25% and below 4 GiB.
@@ -122,6 +172,8 @@ and `=0` brings back the 2.0.0 code path.
   - Games: the Switch 2 Joy-Con pair style (`NpadStyleTag` bit 12) is served by the dual Joy-Con
     pad only to games that ask for it by name, and the Joy-Con mouse sensor (`hid` 3110-3113)
     is answered, driven from the sticks (stick click lifts that Joy-Con off the surface).
+- Fixed crash when stopping and starting a game in the same emulator session. Removed warning that a
+  restart is required.
 
 ## Dozer 0.2.9 (`v0.2.9`)
 
@@ -137,7 +189,7 @@ and `=0` brings back the 2.0.0 code path.
   starts.
   `EDEN_NX2_REFLEX=0/1/2` overrides it. Needs a restart.
 - **FPS Limit** setting under it (0, no limit, by default; grayed out while Reflex is Off): a
-  frame cap held where the Reflex sleep is, counted from the previous frame's start, and it can be changed while a game runs.
+  frame cap held where the Reflex sleep is, on a fixed schedule that lets a slow frame catch up at most one frame, and it can be changed while a game runs.
 - A Switch 2 game's vblank rate follows an FPS Limit of 20-60 (the vsync events tick at it, read again
   on every tick; the pacing grid stays at 60 Hz), so a capped cutscene stays with its audio.
   `EDEN_NX2_VSYNC_HZ` sets it instead; above 60 stays at 60 Hz. Both stay on while a VP9 video

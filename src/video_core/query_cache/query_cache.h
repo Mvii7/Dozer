@@ -27,6 +27,7 @@
 #include "video_core/nx2_gpu_pages.h"
 #include "video_core/nx2_mode_diag.h"
 #include "video_core/query_cache/bank_base.h"
+#include "video_core/query_cache/fence_operations.h"
 #include "video_core/query_cache/query_base.h"
 #include "video_core/query_cache/query_cache_base.h"
 #include "video_core/query_cache/query_stream.h"
@@ -307,9 +308,11 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         query_base->value += streamer->GetAmendValue();
         streamer->SetAccumulationValue(query_base->value);
         // EDEN_NX2_ASYNC_READBACK: a read download not yet in guest memory lands first.
-        if (VideoCore::ReadDownloadsMayCover(cpu_addr, 2 * sizeof(u64)) ||
+        const u64 write_size =
+            True(query_base->flags & QueryFlagBits::HasTimestamp) ? 2 * sizeof(u64) : sizeof(u32);
+        if (VideoCore::ReadDownloadsMayCover(cpu_addr, write_size) ||
             VideoCore::g_read_checks.load(std::memory_order_relaxed)) [[unlikely]] {
-            impl->rasterizer.FinishGpuSideWrite(cpu_addr, 2 * sizeof(u64));
+            impl->rasterizer.FinishGpuSideWrite(cpu_addr, write_size);
         }
         if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
             u64 timestamp = impl->gpu.GetTicks();
@@ -348,27 +351,14 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         impl->rasterizer.SignalFence(std::move(operation));
     } else {
         if (!Settings::IsGPULevelHigh() && counter_type == QueryType::Payload) {
-            if (VideoCore::ReadDownloadsMayCover(cpu_addr, 2 * sizeof(u64)) ||
-                VideoCore::g_read_checks.load(std::memory_order_relaxed)) [[unlikely]] {
-                impl->rasterizer.FinishGpuSideWrite(cpu_addr, 2 * sizeof(u64));
+            const u64 timestamp = WritePayload(cpu_addr, has_timestamp, payload, false);
+            if (has_timestamp && diag_issued != 0) [[unlikely]] {
+                Nx2ModeDiag::Timestamp(addr, timestamp, payload, false, diag_source, diag_issued);
             }
-            if (has_timestamp) {
-                u64 timestamp = impl->gpu.GetTicks();
-                u64 value = static_cast<u64>(payload);
-                std::memcpy(pointer_timestamp, &timestamp, sizeof(timestamp));
-                std::memcpy(pointer, &value, sizeof(value));
-                if (diag_issued != 0) [[unlikely]] {
-                    Nx2ModeDiag::Timestamp(addr, timestamp, payload, false, diag_source,
-                                           diag_issued);
-                }
-            } else {
-                std::memcpy(pointer, &payload, sizeof(payload));
-            }
-            Tegra::Nx2SemaphoreWaiters::Get().OnWrite(cpu_addr, payload, Tegra::Nx2LatchSource::Query);
             streamer->Free(new_query_id);
             return;
         }
-        impl->rasterizer.SyncOperation(std::move(operation));
+        impl->rasterizer.SyncQueryOperation(FenceOperation::Report, std::move(operation));
     }
     if (is_synced) {
         streamer->Free(new_query_id);
@@ -394,6 +384,31 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         old_query->flags |= QueryFlagBits::IsRewritten;
         sub_container.insert_or_assign(base, query_location);
     }
+}
+
+template <typename Traits>
+u64 QueryCacheBase<Traits>::WritePayload(DAddr cpu_addr, bool has_timestamp, u32 payload,
+                                         bool is_fence) {
+    const u64 write_size = has_timestamp ? 2 * sizeof(u64) : sizeof(u32);
+    if (VideoCore::ReadDownloadsMayCover(cpu_addr, write_size) ||
+        VideoCore::g_read_checks.load(std::memory_order_relaxed)) [[unlikely]] {
+        impl->rasterizer.FinishGpuSideWrite(cpu_addr, write_size);
+    }
+    u8* const pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);
+    u64 timestamp = 0;
+    if (has_timestamp) {
+        timestamp = impl->gpu.GetTicks();
+        const u64 value = payload;
+        std::memcpy(impl->device_memory.template GetPointer<u8>(cpu_addr + 8), &timestamp,
+                    sizeof(timestamp));
+        std::memcpy(pointer, &value, sizeof(value));
+    } else {
+        std::memcpy(pointer, &payload, sizeof(payload));
+    }
+    Tegra::Nx2SemaphoreWaiters::Get().OnWrite(
+        cpu_addr, payload,
+        is_fence ? Tegra::Nx2LatchSource::QueryFence : Tegra::Nx2LatchSource::Query);
+    return timestamp;
 }
 
 template <typename Traits>
@@ -558,7 +573,7 @@ void QueryCacheBase<Traits>::CommitAsyncFlushes() {
         impl->flushes_pending.push_back(mask);
     }
     std::function<void()> func([this] { UnregisterPending(); });
-    impl->rasterizer.SyncOperation(std::move(func));
+    impl->rasterizer.SyncQueryOperation(FenceOperation::Cleanup, std::move(func));
     if (mask == 0) {
         return;
     }

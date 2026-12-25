@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: 2022 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include "video_core/nx2_async_readback.h"
 #include "common/assert.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/dma_pusher.h"
@@ -82,6 +83,9 @@ void ChannelState::Init(Core::System& system, u64 program_id_) {
         payload->maxwell_3d.SetNativeTuringMacroMode(true);
         payload->kepler_compute.SetNativeMacroMode(&macros->engine, macros->positions,
                                                    macros.get());
+        if (VideoCommon::Nx2AsyncReadback::GridHandoff()) {
+            payload->maxwell_3d.SetGridOwner(&payload->kepler_compute);
+        }
         payload->kepler_compute.SetNativeDataRam(&payload->maxwell_3d.GetNativeDataRam());
     }
     initialized = true;

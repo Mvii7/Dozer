@@ -525,7 +525,7 @@ jobs:
           cp -r dl/dozer-windows-x86_64-*/. "$win/"
           cp dist/dozer/*.bat dist/dozer/dozer-config.ps1 "$win/"
           cp -r dist/dozer/Games "$win/Games"
-          cp README.md LICENSE.txt "$win/"
+          cp README.md GUIDE_DOZER.md LICENSE.txt "$win/"
           cp -r LICENSES "$win/LICENSES"
           mkdir -p "$win/user"
           test -f "$win/dozer.exe" && test -f "$win/dozer-cli.exe"
@@ -555,7 +555,7 @@ jobs:
             echo
             echo "Dozer is a preview emulator tuned for Donkey Kong Bananza and Mario Kart World."
             echo "Support is limited, and more games may be added later."
-            echo "Not affiliated with Nintendo or the Eglantine project. See README.md in the zip."
+            echo "Not affiliated with Nintendo or the Eglantine project. See README.md and GUIDE_DOZER.md in the zip."
             echo "The macOS build is experimental and has never been run."
             echo "The symbols zip is only for reading crash addresses; it is not needed to play."
           } > notes.md

@@ -15,26 +15,52 @@ namespace Common {
 
 namespace Nx2Switch {
 
-inline std::atomic<u32> g_generation{1};
+/// On a cache line of its own: every switch check reads it, many times a draw, and a counter
+/// another thread writes must not share the line.
+struct alignas(64) GenerationLine {
+    std::atomic<u32> value{1};
+};
+inline GenerationLine g_generation;
 
 [[nodiscard]] inline u32 Generation() noexcept {
-    return g_generation.load(std::memory_order_acquire);
+    return g_generation.value.load(std::memory_order_acquire);
 }
 
 inline void BumpGeneration() noexcept {
-    g_generation.fetch_add(1, std::memory_order_release);
+    g_generation.value.fetch_add(1, std::memory_order_release);
 }
 
-[[nodiscard]] inline const char* GetEnv(const char* name) noexcept {
+/// The running game's own value for a switch, or nullptr (core/nx2_game_defaults.h).
+using GameDefaultFn = const char* (*)(const char* name) noexcept;
+inline std::atomic<GameDefaultFn> g_game_default{nullptr};
+
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4996)
 #endif
-    return std::getenv(name);
+/// The user's own value for a switch, or nullptr. Dozer's launchers (dist/dozer) set
+/// EDEN_NX2_LAUNCHER and keep the variables that were there before them as DOZER_USER_<name>.
+[[nodiscard]] inline const char* UserValue(const char* name) {
+    const char* const value = std::getenv("EDEN_NX2_LAUNCHER") != nullptr
+                                  ? std::getenv((std::string{"DOZER_USER_"} + name).c_str())
+                                  : std::getenv(name);
+    return value != nullptr && value[0] != '\0' ? value : nullptr;
+}
+
+/// The variable. For a switch the running game has a value of its own for: the user's, else the
+/// game's.
+[[nodiscard]] inline const char* GetEnv(const char* name) noexcept {
+    const GameDefaultFn game_default = g_game_default.load(std::memory_order_acquire);
+    const char* const game = game_default != nullptr ? game_default(name) : nullptr;
+    if (game == nullptr) {
+        return std::getenv(name);
+    }
+    const char* const user = UserValue(name);
+    return user != nullptr ? user : game;
+}
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
-}
 
 [[nodiscard]] inline bool DefaultOn(const char* name) noexcept {
     const char* value = GetEnv(name);

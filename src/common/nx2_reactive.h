@@ -76,6 +76,10 @@ inline std::array<std::atomic<u64>, SwTrapBucketCount> g_sw_trap_disarm_buckets{
 inline std::atomic<u64> g_sw_trap_disarm_any{1};
 inline std::atomic<u64> g_sw_trap_clear_gen{1};
 
+/// Single guest writes whose page, without newer GPU data, was tracked again once their bytes had
+/// landed (Memory's HandleCachedAgain). Logged with "nx2 write runs".
+inline std::atomic<u64> g_writes_told_again{0};
+
 /// EDEN_NX2_TRAP_FASTMEM=0: a read trap fault takes the guest instruction off fastmem for good,
 /// as any other fastmem fault does. Unset: it keeps fastmem (dynarmic's
 /// fastmem_read_faults_transient), unless that location keeps faulting.
@@ -112,6 +116,24 @@ enum class Counter : u32 {
     FencesReal,             ///< Made with a backend fence (not stubbed): each one a submission
     FencesBufferCommit,     ///< That committed the buffer cache's copy backs
     FencesTextureCommit,    ///< That committed the texture cache's downloads
+    QueryReset,
+    QueryAmend,
+    QueryReport,
+    QueryReplica,
+    QueryCleanup,
+    QueryOther,
+    QueryStateDeferred,
+    QueryStateRestored,
+    CommitUncoalesced,
+    CommitDelayed,
+    CommitTexture,
+    CommitQueryFlush,
+    CommitSkipLimit,
+    CommitPendingQuery,
+    CommitOperation,
+    CommitFrame,
+    CommitLimit,
+    CommitAfterDeferral,
     FencesBufferDeferred,   ///< EDEN_NX2_RX_COALESCE: buffer copy backs left for a later fence
     FenceExtraFlushes,      ///< FlushCommands after a real fence's own submission
     FenceNs,                ///< Time in SignalFence (all of it), nanoseconds
@@ -140,7 +162,7 @@ enum class Counter : u32 {
     CopyBackWaitUs,         ///< Their wait, microseconds
     CopyBackWaitMisses,     ///< Of them, the ones that still sync flushed (timeout, newer write)
     CoalesceDeferredReads,  ///< EDEN_NX2_RX_COALESCE: reads that fetched data a fence held back
-    // Of PopBufferNs, by part (BufferCache::PopAsyncBuffers):
+    // Of PopBufferNs, by part (BufferCache::PopAsyncFlushesBatch):
     PopReadDownloadsNs,     ///< Read downloads landing before the copy back
     PopWriteNs,             ///< Copies written to guest memory, GPU-written ranges subtracted
     PopDisarmNs,            ///< Read traps disarmed (EDEN_NX2_TRAP_POP_DISARM)
@@ -155,6 +177,9 @@ enum class Gauge : u32 {
     StagingDownloadBytes,  ///< Of them, download (host memory) buffers
     LatchedImages,         ///< Images latched by a CPU read (tracked by EDEN_NX2_READ_LATCH_AGE)
     CoalesceLimit,         ///< EDEN_NX2_RX_COALESCE: fences a copy back may wait, at report time
+    ReadPages60,           ///< CPU-read pages last read within 60 frames (while they age)
+    ReadPages120,          ///< Within 120 frames
+    ReadPages300,          ///< Within 300 frames
     Count,
 };
 
@@ -312,7 +337,11 @@ struct Window {
                        "barriers {} (light {}); fastmem read fallbacks {}, read faults kept {}; traps "
                        "disarmed at copy back {}; copy back waits {} ({} us, {} missed); coalesce limit {} ({} "
                        "reads of held back copies); copy back pops by part: read downloads {} us, "
-                       "{} copies {} us, disarm {} us ({} runs)",
+                       "{} copies {} us, disarm {} us ({} runs); operation batches: reset {}, "
+                       "amend {}, report {}, replica {}, cleanup {}, other {}, state deferred {}, "
+                       "restored {}; buffer commit reasons: "
+                       "uncoalesced {}, delayed {}, texture {}, query flush {}, skip limit {}, "
+                       "pending query {}, operation {}, frame {}, limit {} ({} after deferral)",
                        w.Get(C::Fences), w.Get(C::FencesSkipped), w.Get(C::FencesReal),
                        w.Get(C::FencesBufferCommit), w.Get(C::FencesTextureCommit),
                        w.Get(C::FencesBufferDeferred), w.Get(C::FenceExtraFlushes),
@@ -329,7 +358,14 @@ struct Window {
                        w.Get(C::CopyBackWaitMisses), w.Get(Gauge::CoalesceLimit),
                        w.Get(C::CoalesceDeferredReads), us(C::PopReadDownloadsNs),
                        w.Get(C::PopCopies), us(C::PopWriteNs), us(C::PopDisarmNs),
-                       w.Get(C::PopDisarmRuns));
+                       w.Get(C::PopDisarmRuns), w.Get(C::QueryReset), w.Get(C::QueryAmend),
+                       w.Get(C::QueryReport), w.Get(C::QueryReplica), w.Get(C::QueryCleanup),
+                       w.Get(C::QueryOther), w.Get(C::QueryStateDeferred),
+                       w.Get(C::QueryStateRestored), w.Get(C::CommitUncoalesced),
+                       w.Get(C::CommitDelayed), w.Get(C::CommitTexture), w.Get(C::CommitQueryFlush),
+                       w.Get(C::CommitSkipLimit), w.Get(C::CommitPendingQuery),
+                       w.Get(C::CommitOperation), w.Get(C::CommitFrame), w.Get(C::CommitLimit),
+                       w.Get(C::CommitAfterDeferral));
 }
 
 [[nodiscard]] inline std::string FormatWindow(const Window& w) {
@@ -354,7 +390,8 @@ struct Window {
         "wait {} us max {} us; flush area {} calls {} us, buffer lock {} us, texture lock {} us; "
         "rt downloads forced {} ({} KiB) latched {} ({} KiB); buffer copy back {} ({} KiB); read "
         "pages {}; staging {:.1f} MiB download {:.1f} MiB; fastmem fallbacks {} (total {}); first "
-        "read flushes {}; latch age dropped {} pages {} images, latched images {}",
+        "read flushes {}; latch age dropped {} pages {} images, latched images {}; pages read within "
+        "60/120/300 frames {}/{}/{}",
         w.seconds, w.Get(C::Frames), slow_reads, per_slot, w.Get(C::CpuReads),
         w.Get(C::SyncFlushes), w.Get(C::SyncFlushUs), w.Get(C::SyncFlushMaxUs),
         w.Get(C::FlushAreaCalls), w.Get(C::FlushAreaUs), w.Get(C::BufferLockUs),
@@ -363,7 +400,8 @@ struct Window {
         w.Get(C::BufferDownloads), kib(w.Get(C::BufferDownloadBytes)), w.Get(G::ReadPages),
         mib(w.Get(G::StagingBytes)), mib(w.Get(G::StagingDownloadBytes)), w.fastmem_fallbacks,
         w.fastmem_fallbacks_total, w.Get(C::FirstReadFlushes), w.Get(C::LatchPagesDropped),
-        w.Get(C::LatchImagesCleared), w.Get(G::LatchedImages)) +
+        w.Get(C::LatchImagesCleared), w.Get(G::LatchedImages), w.Get(G::ReadPages60),
+        w.Get(G::ReadPages120), w.Get(G::ReadPages300)) +
            FormatFences(w);
 }
 

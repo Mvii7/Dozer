@@ -20,6 +20,7 @@
 #include "common/div_ceil.h"
 #include "common/logging.h"
 #include "common/nx2_switch.h"
+#include "video_core/buffer_cache/write_runs.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 
 namespace VideoCommon {
@@ -92,6 +93,11 @@ inline thread_local DeferredPageCaching* t_deferred_page_caching{};
 [[nodiscard]] inline bool Nx2SyncExact() noexcept {
     static Common::Nx2Switch::Cache<bool> cache;
     return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_SYNC_EXACT");
+}
+/// EDEN_NX2_WRITE_RUNS (WriteRuns): on unless =0, 2 only opens runs.
+[[nodiscard]] inline int Nx2WriteRunsMode() noexcept {
+    static Common::Nx2Switch::Cache<s8> cache;
+    return cache.Get([] { return static_cast<s8>(Common::Nx2SwitchMode("EDEN_NX2_WRITE_RUNS", 1)); });
 }
 
 template <class DeviceTracker, size_t stack_words, size_t size_bytes>
@@ -302,6 +308,28 @@ struct WordManager {
             cpu_words[index] |= mask;
             cached_words[index] &= ~mask;
             RefreshDirtyWord(index);
+        });
+    }
+
+    /// WriteRuns::Open for a write to page `page` of this region; that page alone if it is open.
+    std::pair<size_t, size_t> OpenRun(size_t page, u64 frame) noexcept {
+        const auto can_open = [this](size_t other) {
+            const u64 bit = u64{1} << (other % PAGES_PER_WORD);
+            const size_t word = other / PAGES_PER_WORD;
+            return ((Span(Type::Untracked)[word] | Span(Type::GPU)[word]) & bit) == 0;
+        };
+        if (!can_open(page)) {
+            return {page, page + 1};
+        }
+        return write_runs.Open(page, frame, can_open);
+    }
+
+    /// WriteRuns::Upload for pages [first, end) of this region.
+    [[nodiscard]] std::pair<size_t, size_t> UploadRun(size_t first, size_t end) const noexcept {
+        return write_runs.Upload(first, end, [this](size_t page) {
+            const u64 bit = u64{1} << (page % PAGES_PER_WORD);
+            const size_t word = page / PAGES_PER_WORD;
+            return (Span(Type::Untracked)[word] & Span(Type::CPU)[word] & bit) != 0;
         });
     }
 
@@ -555,14 +583,25 @@ struct WordManager {
         return std::span<const u64>(heap.data() + num_words * size_t(type), num_words);
     }
 
+    [[nodiscard]] bool AllCpuClean() const noexcept {
+        if constexpr (num_words > 64) {
+            return false;
+        } else {
+            return cpu_dirty_words == 0;
+        }
+    }
+
     std::array<u64, size_t(Type::Max) * num_words> heap = {};
     DeviceTracker* tracker = nullptr;
     VAddr cpu_addr = 0;
     /// Bit i is set exactly while word i of CPU or Untracked is non-zero (EDEN_NX2_SYNC_SKIP).
     u64 cpu_dirty_words = 0;
+    WriteRuns<num_words * PAGES_PER_WORD> write_runs;
     /// MemoryTrackerBase's CPU-set epoch when a call that may set a CPU, CachedCPU or Untracked bit
     /// here last ran, or when the region was made with all of them set (EDEN_NX2_SYNC_MEMO).
     u64 cpu_set_stamp = 0;
+    /// MemoryTrackerBase's external CPU-set epoch (excludes MarkRegionAsWrittenTracked).
+    u64 external_cpu_stamp = 0;
 };
 
 } // namespace VideoCommon

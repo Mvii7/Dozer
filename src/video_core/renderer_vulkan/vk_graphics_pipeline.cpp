@@ -389,20 +389,23 @@ GraphicsPipeline::GraphicsPipeline(
         is_mesh = is_mesh || info->is_task || info->is_mesh;
         enabled_uniform_buffer_masks[stage] = info->constant_buffer_mask;
         std::ranges::copy(info->constant_buffer_used_sizes, uniform_buffer_sizes[stage].begin());
-        num_image_elements += Shader::NumDescriptors(info->texture_buffer_descriptors);
-        num_image_elements += Shader::NumDescriptors(info->image_buffer_descriptors);
-        num_textures += Shader::NumDescriptors(info->texture_descriptors);
-        num_image_elements += Shader::NumDescriptors(info->texture_descriptors);
-        num_image_elements += Shader::NumDescriptors(info->image_descriptors);
+        auto& layout = image_layouts[stage];
+        layout = StageImageLayout{Shader::NumDescriptors(info->texture_buffer_descriptors) +
+                                      Shader::NumDescriptors(info->image_buffer_descriptors),
+                                  Shader::NumDescriptors(info->texture_descriptors),
+                                  info->image_descriptors};
+        num_textures += layout.textures;
+        num_image_elements += layout.buffers + layout.views;
         num_descriptor_entries += NumDescriptorEntries(*info);
         const auto any_written = [](const auto& descriptors) {
             return std::any_of(descriptors.begin(), descriptors.end(),
                                [](const auto& desc) { return desc.is_written; });
         };
+        writes_storage_images |= any_written(info->image_descriptors);
         writes_memory |= info->stores_global_memory ||
                          any_written(info->storage_buffers_descriptors) ||
                          any_written(info->image_buffer_descriptors) ||
-                         any_written(info->image_descriptors);
+                         writes_storage_images;
         // The words config_stage reads from constant buffers (ConfigureImpl), in its order.
         const auto add_word = [&](u32 slot, u32 offset, u32 kind) {
             descriptor_words.push_back({static_cast<u8>(stage), static_cast<u8>(slot),
@@ -589,6 +592,18 @@ void GraphicsPipeline::AddTransition(GraphicsPipeline* transition) {
     transitions.push_back(transition);
 }
 
+void GraphicsPipeline::BindStageStorageBuffers(size_t stage, u32* capture) {
+    size_t index = 0;
+    for (const auto& desc : stage_infos[stage].storage_buffers_descriptors) {
+        ASSERT(desc.count == 1);
+        buffer_cache.BindGraphicsStorageBuffer(stage, index++, desc.cbuf_index, desc.cbuf_offset,
+                                               desc.is_written, desc.indirect_offset, capture);
+        if (capture) {
+            capture += 4;
+        }
+    }
+}
+
 template <typename Spec>
 bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     boost::container::small_vector<VideoCommon::ImageViewInOut, 160> views;
@@ -696,21 +711,17 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
         buffer_cache.UnbindGraphicsStorageBuffers(stage);
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
         if constexpr (Spec::has_storage_buffers) {
-            size_t ssbo_index{};
-            for (const auto& desc : info.storage_buffers_descriptors) {
-                ASSERT(desc.count == 1);
-                if (capture) {
-                    // What BufferCache::StorageBufferBinding reads: address, then size.
-                    const GPUVAddr ssbo_addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset};
-                    for (u32 word = 0; word < 4; ++word) {
-                        capture_value(gpu_memory->Read<u32>(ssbo_addr + word * 4));
-                    }
+            u32* storage = nullptr;
+            if (capture) {
+                const size_t words = 4 * info.storage_buffers_descriptors.size();
+                if (words <= static_cast<size_t>(value_end - value_it)) {
+                    storage = value_it;
+                    value_it += words;
+                } else {
+                    values_fit = false;
                 }
-                buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                       desc.cbuf_offset, desc.is_written,
-                                                       desc.indirect_offset);
-                ++ssbo_index;
             }
+            BindStageStorageBuffers(stage, storage);
         }
         if (memo_hit) {
             if (capture) {
@@ -909,10 +920,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                 add_buffer(desc);
             }
         }
-        texture_buffer_it += Shader::NumDescriptors(info.texture_descriptors);
-        if constexpr (Spec::has_images) {
-            texture_buffer_it += Shader::NumDescriptors(info.image_descriptors);
-        }
+        texture_buffer_it += image_layouts[stage].views;
     }};
     {
         Profile::Scope scope{Profile::Zone::TextureBuffers};
@@ -1026,10 +1034,7 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
     const u64 texture_epoch = texture_cache.ImageViewEpoch();
     const u64 sampler_generation = Sampler::VariantGeneration();
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-        const Shader::Info& info{stage_infos[stage]};
-        if (!Spec::enabled_stages[stage] || Shader::NumDescriptors(info.texture_descriptors) +
-                                                    Shader::NumDescriptors(info.image_descriptors) ==
-                                                0) {
+        if (!Spec::enabled_stages[stage] || image_layouts[stage].views == 0) {
             continue;
         }
         const ImageDescriptorMemo& memo{image_descriptor_memos[stage]};
@@ -1055,19 +1060,7 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
             Profile::FineScope storage_scope{Profile::Zone::UniformStorage};
             const auto bind_stage{[&](size_t stage) LAMBDA_FORCEINLINE {
                 buffer_cache.UnbindGraphicsStorageBuffers(stage);
-                const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
-                u32* value_it = descriptor_values.data() + storage_word_begin[stage];
-                size_t ssbo_index{};
-                for (const auto& desc : stage_infos[stage].storage_buffers_descriptors) {
-                    const GPUVAddr ssbo_addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset};
-                    for (u32 word = 0; word < 4; ++word) {
-                        *value_it++ = gpu_memory->Read<u32>(ssbo_addr + word * 4);
-                    }
-                    buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                           desc.cbuf_offset, desc.is_written,
-                                                       desc.indirect_offset);
-                    ++ssbo_index;
-                }
+                BindStageStorageBuffers(stage, descriptor_values.data() + storage_word_begin[stage]);
             }};
             if constexpr (Spec::enabled_stages[0]) {
                 bind_stage(0);
@@ -1101,22 +1094,8 @@ bool GraphicsPipeline::ConfigureUniformsImpl(bool is_indexed, bool rebind_storag
     const auto prepare_stage{[&](size_t stage) LAMBDA_FORCEINLINE {
         Profile::FineScope binds_scope{Profile::Zone::UniformBinds};
         buffer_cache.BindHostStageBuffers(stage);
-        const Shader::Info& info{stage_infos[stage]};
-        const u32 stage_textures = Shader::NumDescriptors(info.texture_descriptors);
-        if (stage_textures + Shader::NumDescriptors(info.image_descriptors) == 0) {
-            return;
-        }
-        const ImageDescriptorMemo& memo{image_descriptor_memos[stage]};
-        guest_descriptor_queue.AddEntries(memo.entries.data(), memo.entries.size());
-        // Written storage images are marked modified, as PushStageImageDescriptors does.
-        const u32* image_id = memo.ids.data() + stage_textures;
-        for (const auto& desc : info.image_descriptors) {
-            for (u32 index = 0; index < desc.count; ++index, ++image_id) {
-                if (desc.is_written) {
-                    texture_cache.MarkModification(
-                        texture_cache.GetImageView(VideoCommon::ImageViewId{*image_id}).image_id);
-                }
-            }
+        if (image_layouts[stage].views != 0) {
+            ReplayStageImages(stage);
         }
     }};
     if constexpr (Spec::enabled_stages[0]) {
@@ -1234,21 +1213,17 @@ GraphicsPipeline::BufferHalf GraphicsPipeline::ConfigureBuffersImpl(bool is_inde
         buffer_cache.UnbindGraphicsStorageBuffers(stage);
         const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
         if constexpr (Spec::has_storage_buffers) {
-            size_t ssbo_index{};
-            for (const auto& desc : info.storage_buffers_descriptors) {
-                ASSERT(desc.count == 1);
-                if (capture) {
-                    // What BufferCache::StorageBufferBinding reads: address, then size.
-                    const GPUVAddr ssbo_addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset};
-                    for (u32 word = 0; word < 4; ++word) {
-                        capture_value(gpu_memory->Read<u32>(ssbo_addr + word * 4));
-                    }
+            u32* storage = nullptr;
+            if (capture) {
+                const size_t words = 4 * info.storage_buffers_descriptors.size();
+                if (words <= static_cast<size_t>(value_end - value_it)) {
+                    storage = value_it;
+                    value_it += words;
+                } else {
+                    values_fit = false;
                 }
-                buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                       desc.cbuf_offset, desc.is_written,
-                                                       desc.indirect_offset);
-                ++ssbo_index;
             }
+            BindStageStorageBuffers(stage, storage);
         }
         const auto read_handle{[&](const auto& desc, u32 index) {
             if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&>) {
@@ -1571,19 +1546,7 @@ bool GraphicsPipeline::ConfigureUniformsBuffersImpl(bool is_indexed, bool rebind
         if (rebind_storage) {
             const auto bind_stage{[&](size_t stage) LAMBDA_FORCEINLINE {
                 buffer_cache.UnbindGraphicsStorageBuffers(stage);
-                const auto& cbufs{maxwell3d->state.shader_stages[stage].const_buffers};
-                u32* value_it = descriptor_values.data() + storage_word_begin[stage];
-                size_t ssbo_index{};
-                for (const auto& desc : stage_infos[stage].storage_buffers_descriptors) {
-                    const GPUVAddr ssbo_addr{cbufs[desc.cbuf_index].address + desc.cbuf_offset};
-                    for (u32 word = 0; word < 4; ++word) {
-                        *value_it++ = gpu_memory->Read<u32>(ssbo_addr + word * 4);
-                    }
-                    buffer_cache.BindGraphicsStorageBuffer(stage, ssbo_index, desc.cbuf_index,
-                                                           desc.cbuf_offset, desc.is_written,
-                                                       desc.indirect_offset);
-                    ++ssbo_index;
-                }
+                BindStageStorageBuffers(stage, descriptor_values.data() + storage_word_begin[stage]);
             }};
             if constexpr (Spec::enabled_stages[0]) {
                 bind_stage(0);
@@ -1650,10 +1613,7 @@ bool GraphicsPipeline::RecordUniformsFromImpl(const StageDrawReader& in) {
     const u64 texture_epoch = texture_cache.ImageViewEpoch();
     const u64 sampler_generation = Sampler::VariantGeneration();
     for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-        const Shader::Info& info{stage_infos[stage]};
-        if (!Spec::enabled_stages[stage] || Shader::NumDescriptors(info.texture_descriptors) +
-                                                    Shader::NumDescriptors(info.image_descriptors) ==
-                                                0) {
+        if (!Spec::enabled_stages[stage] || image_layouts[stage].views == 0) {
             continue;
         }
         const ImageDescriptorMemo& memo{image_descriptor_memos[stage]};
@@ -1671,22 +1631,8 @@ bool GraphicsPipeline::RecordUniformsFromImpl(const StageDrawReader& in) {
         guest_descriptor_queue.AddEntries(
             reinterpret_cast<const DescriptorUpdateEntry*>(in.StageEntries(stage_index)),
             in.StageEntryCount(stage_index));
-        const Shader::Info& info{stage_infos[stage]};
-        const u32 stage_textures = Shader::NumDescriptors(info.texture_descriptors);
-        if (stage_textures + Shader::NumDescriptors(info.image_descriptors) == 0) {
-            return;
-        }
-        const ImageDescriptorMemo& memo{image_descriptor_memos[stage]};
-        guest_descriptor_queue.AddEntries(memo.entries.data(), memo.entries.size());
-        // Written storage images are marked modified, as PushStageImageDescriptors does.
-        const u32* image_id = memo.ids.data() + stage_textures;
-        for (const auto& desc : info.image_descriptors) {
-            for (u32 index = 0; index < desc.count; ++index, ++image_id) {
-                if (desc.is_written) {
-                    texture_cache.MarkModification(
-                        texture_cache.GetImageView(VideoCommon::ImageViewId{*image_id}).image_id);
-                }
-            }
+        if (image_layouts[stage].views != 0) {
+            ReplayStageImages(stage);
         }
     }};
     if constexpr (Spec::enabled_stages[0]) {
@@ -2001,6 +1947,15 @@ std::string GraphicsPipeline::CompareSetups(const SetupSnapshot& split, const Se
     return mismatch;
 }
 
+void GraphicsPipeline::ReplayStageImages(size_t stage) {
+    const auto& memo = image_descriptor_memos[stage];
+    guest_descriptor_queue.AddEntries(memo.entries.data(), memo.entries.size());
+    for (const u32 slot : image_layouts[stage].written_views) {
+        const VideoCommon::ImageViewId view{memo.ids[slot]};
+        texture_cache.MarkModification(texture_cache.GetImageView(view).image_id);
+    }
+}
+
 void GraphicsPipeline::PushStageImageDescriptors(size_t stage, RescalingPushConstant& rescaling,
                                                  const VideoCommon::SamplerId*& samplers,
                                                  const VideoCommon::ImageViewInOut*& views) {
@@ -2013,18 +1968,17 @@ void GraphicsPipeline::PushStageImageDescriptors(size_t stage, RescalingPushCons
     // EDEN_NX2_DESC_REUSE=0 turns it off.
     const bool reuse = DescriptorReuseEnabled();
     const Shader::Info& info{stage_infos[stage]};
-    const u32 stage_textures = Shader::NumDescriptors(info.texture_descriptors);
-    const u32 stage_images = Shader::NumDescriptors(info.image_descriptors);
-    if (!reuse || stage_textures + stage_images == 0) {
+    const auto& layout = image_layouts[stage];
+    const u32 stage_textures = layout.textures;
+    const u32 stage_views = layout.views;
+    views += layout.buffers;
+    if (!reuse || stage_views == 0) {
         PushImageDescriptors(texture_cache, guest_descriptor_queue, info, rescaling, samplers,
                              views);
         return;
     }
     namespace Profile = VideoCommon::Nx2Profile;
-    const u32 stage_views = stage_textures + stage_images;
-    const VideoCommon::ImageViewInOut* const first_view =
-        views + Shader::NumDescriptors(info.texture_buffer_descriptors) +
-        Shader::NumDescriptors(info.image_buffer_descriptors);
+    const VideoCommon::ImageViewInOut* const first_view = views;
     const VideoCommon::SamplerId* const first_sampler = samplers;
     const u64 texture_epoch = texture_cache.ImageViewEpoch();
     const u64 sampler_generation = Sampler::VariantGeneration();
@@ -2043,30 +1997,16 @@ void GraphicsPipeline::PushStageImageDescriptors(size_t stage, RescalingPushCons
     Profile::Add(Profile::Counter::DescriptorStages, 1);
     if (same) {
         Profile::Add(Profile::Counter::DescriptorStagesReused, 1);
-        guest_descriptor_queue.AddEntries(memo.entries.data(), memo.entries.size());
-        const u8* rescaled = memo.rescaled.data();
-        for (size_t i = 0; i < info.texture_descriptors.size(); ++i) {
-            rescaling.PushTexture(*rescaled++ != 0);
-        }
-        const VideoCommon::ImageViewInOut* image_it = first_view + stage_textures;
-        for (const auto& desc : info.image_descriptors) {
-            for (u32 index = 0; index < desc.count; ++index) {
-                if (desc.is_written) {
-                    texture_cache.MarkModification(
-                        texture_cache.GetImageView(image_it->id).image_id);
-                }
-                ++image_it;
-            }
-            rescaling.PushImage(*rescaled++ != 0);
-        }
+        ReplayStageImages(stage);
+        rescaling.ApplyStage(memo.rescaling);
         views = first_view + stage_views;
         samplers = first_sampler + stage_textures;
         return;
     }
     const DescriptorUpdateEntry* const first_entry = guest_descriptor_queue.Cursor();
-    memo.rescaled.resize(info.texture_descriptors.size() + info.image_descriptors.size());
-    PushImageDescriptors(texture_cache, guest_descriptor_queue, info, rescaling, samplers, views,
-                         memo.rescaled.data());
+    const auto before = rescaling;
+    PushImageDescriptors(texture_cache, guest_descriptor_queue, info, rescaling, samplers, views);
+    memo.rescaling = rescaling.StageSince(before);
     memo.entries.assign(first_entry, guest_descriptor_queue.Cursor());
     memo.ids.resize(size_t{stage_views} + stage_textures);
     for (u32 i = 0; i < stage_views; ++i) {
@@ -2083,17 +2023,11 @@ void GraphicsPipeline::PushStageImageDescriptors(size_t stage, RescalingPushCons
 
 void GraphicsPipeline::CheckColorFeedbackLoop(std::span<const VideoCommon::ImageViewInOut> views,
                                               size_t first_fragment_view, size_t fragment_entry) {
-    for (const Shader::Info& stage_info : stage_infos) {
-        for (const auto& desc : stage_info.image_descriptors) {
-            if (desc.is_written) {
-                return;
-            }
-        }
+    if (writes_storage_images) {
+        return;
     }
     const Shader::Info& info{stage_infos[4]};
-    size_t view_index = first_fragment_view +
-                        Shader::NumDescriptors(info.texture_buffer_descriptors) +
-                        Shader::NumDescriptors(info.image_buffer_descriptors);
+    size_t view_index = first_fragment_view + image_layouts[4].buffers;
     bool snapshot_used{};
     for (const auto& desc : info.texture_descriptors) {
         for (u32 element = 0; element < desc.count; ++element, ++view_index, ++fragment_entry) {
@@ -2168,13 +2102,13 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
             }
         }
     }
-    const void* const descriptor_data{guest_descriptor_queue.UpdateData()};
+    const auto* const descriptor_data = guest_descriptor_queue.UpdateData();
 
     VkDeviceSize descriptor_buffer_offset{};
     u32 descriptor_buffer_chunk{};
     if (descriptor_set_layout && uses_descriptor_buffer &&
-        !PrepareDescriptorBuffer(static_cast<const DescriptorUpdateEntry*>(descriptor_data),
-                                 descriptor_buffer_offset, descriptor_buffer_chunk)) {
+        !PrepareDescriptorBuffer(descriptor_data, descriptor_buffer_offset,
+                                 descriptor_buffer_chunk)) {
         return false;
     }
 
@@ -2329,12 +2263,11 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         GPU::Logging::GPULogger::GetInstance().LogPipelineBind(false, pipeline_info);
     }
 
-    bool update_descriptors = true;
-    if (descriptor_set_layout && !mesh_emulation && !uses_push_descriptor &&
-        !uses_descriptor_buffer) {
-        update_descriptors = UpdateDescriptorPayload(
-            static_cast<const DescriptorUpdateEntry*>(descriptor_data), bind_pipeline);
-    }
+    // With separate submission, GPURender owns the set memo and reads retained frame data.
+    const bool defer_set = scheduler.SeparateSubmission();
+    const bool update_descriptors =
+        descriptor_set_layout && !mesh_emulation && !uses_push_descriptor && !uses_descriptor_buffer &&
+        (defer_set || UpdateDescriptorPayload(descriptor_data, bind_pipeline));
     if (LightUniformMode() == 2) {
         // What a light draw with uniforms would not do again (RasterizerVulkan::TryLightDraw).
         last_draw_changes = (bind_pipeline ? 1U : 0U) |
@@ -2348,7 +2281,7 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         last_render_area = render_area.words;
         last_uses_render_area = render_area.uses_render_area;
     }
-    scheduler.Record([this, descriptor_data, bind_pipeline, update_descriptors,
+    scheduler.Record([this, descriptor_data, bind_pipeline, update_descriptors, defer_set,
                       descriptor_buffer_offset, descriptor_buffer_chunk, bind_descriptor_buffer,
                       rescaling_data = rescaling.Data(), is_rescaling, update_rescaling,
                       uses_render_area = render_area.uses_render_area,
@@ -2396,7 +2329,8 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         } else if (uses_push_descriptor) {
             cmdbuf.PushDescriptorSetWithTemplateKHR(*descriptor_update_template, *pipeline_layout,
                                                     0, descriptor_data);
-        } else if (update_descriptors) {
+        } else if (update_descriptors &&
+                   (!defer_set || UpdateDescriptorPayload(descriptor_data, bind_pipeline))) {
             const VkDescriptorSet descriptor_set{descriptor_allocator.Commit()};
             const vk::Device& dev{device.GetLogical()};
             dev.UpdateDescriptorSet(descriptor_set, *descriptor_update_template, descriptor_data);
@@ -2426,7 +2360,15 @@ bool GraphicsPipeline::PrepareDescriptorBuffer(const DescriptorUpdateEntry* entr
         LOG_DEBUG(Render_Vulkan, "Failed to reserve descriptor memory, skipping draw");
         return false;
     }
-    WriteDescriptorBuffer(device, descriptor_buffer_layout, entries, alloc.host);
+    if (scheduler.SeparateSubmission()) {
+        // The guest queue retains the payload as for push descriptors. The destination
+        // belongs to this tick until the ring waits for it before reuse.
+        scheduler.Record([this, entries, host = alloc.host](vk::CommandBuffer) {
+            WriteDescriptorBuffer(device, descriptor_buffer_layout, entries, host);
+        });
+    } else {
+        WriteDescriptorBuffer(device, descriptor_buffer_layout, entries, alloc.host);
+    }
     offset = alloc.offset;
     chunk = alloc.chunk;
     last_descriptor_buffer_offset = alloc.offset;
@@ -2454,22 +2396,24 @@ bool GraphicsPipeline::RecordDescriptors() {
     if (!descriptor_set_layout) {
         return true;
     }
-    const void* const descriptor_data{guest_descriptor_queue.UpdateData()};
-    const auto* const entries = static_cast<const DescriptorUpdateEntry*>(descriptor_data);
+    const auto* const descriptor_data = guest_descriptor_queue.UpdateData();
     VkDeviceSize descriptor_buffer_offset{};
     u32 descriptor_buffer_chunk{};
-    if (uses_descriptor_buffer &&
-        !PrepareDescriptorBuffer(entries, descriptor_buffer_offset, descriptor_buffer_chunk)) {
+    if (uses_descriptor_buffer && !PrepareLightDescriptors(scheduler, [&] {
+            return PrepareDescriptorBuffer(descriptor_data, descriptor_buffer_offset,
+                                           descriptor_buffer_chunk);
+        })) {
         return false;
     }
     const bool bind_descriptor_buffer =
         uses_descriptor_buffer && scheduler.UpdateDescriptorBufferChunk(descriptor_buffer_chunk);
-    if (!uses_push_descriptor && !uses_descriptor_buffer &&
-        !UpdateDescriptorPayload(entries, false)) {
+    const bool defer_set = scheduler.SeparateSubmission();
+    if (!defer_set && !uses_push_descriptor && !uses_descriptor_buffer &&
+        !UpdateDescriptorPayload(descriptor_data, false)) {
         return true; // The set bound last holds these descriptors
     }
-    scheduler.Record([this, descriptor_data, descriptor_buffer_offset, descriptor_buffer_chunk,
-                      bind_descriptor_buffer](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([this, descriptor_data, defer_set, descriptor_buffer_offset,
+                      descriptor_buffer_chunk, bind_descriptor_buffer](vk::CommandBuffer cmdbuf) {
         if (bind_descriptor_buffer) {
             const VkDescriptorBufferBindingInfoEXT binding_info{
                 descriptor_buffer_ring.BindingInfo(descriptor_buffer_chunk)};
@@ -2482,7 +2426,7 @@ bool GraphicsPipeline::RecordDescriptors() {
         } else if (uses_push_descriptor) {
             cmdbuf.PushDescriptorSetWithTemplateKHR(*descriptor_update_template, *pipeline_layout,
                                                     0, descriptor_data);
-        } else {
+        } else if (!defer_set || UpdateDescriptorPayload(descriptor_data, false)) {
             const VkDescriptorSet descriptor_set{descriptor_allocator.Commit()};
             const vk::Device& dev{device.GetLogical()};
             dev.UpdateDescriptorSet(descriptor_set, *descriptor_update_template, descriptor_data);

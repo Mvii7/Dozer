@@ -31,7 +31,9 @@
 #include "common/display_hdr.h"
 #include "common/div_ceil.h"
 #include "common/memory_detect.h"
+#include "common/nx2_cpu_load.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_sync_diag.h"
 #include "common/nx2_vdec_recorder.h"
 #include "common/settings.h"
@@ -1229,11 +1231,11 @@ private:
         return enabled;
     }
 
-    // The Duskbloods network test binds constant buffers in GPU-only regions and writes them from
-    // the CPU, so unbacked blocks would read as zero and draw nothing.
-    bool KeepsConstantsInGpuOnlyRegions() const {
-        const auto* const process = system.ApplicationProcess();
-        return process != nullptr && process->GetProgramId() == 0x0400D1D02399A000ULL;
+    // EDEN_NX2_GPU_ONLY_BACKED=1: The Duskbloods network test binds constant buffers in GPU-only
+    // regions and writes them from the CPU, so unbacked blocks would read as zero and draw nothing.
+    static bool KeepsConstantsInGpuOnlyRegions() {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_GPU_ONLY_BACKED");
+        return value != nullptr && value[0] == '1';
     }
 
     // EDEN_NX2_GPU_ONLY_LAZY=0 backs non-sparse GPU-only regions (sub 214) whole at creation.
@@ -1495,6 +1497,8 @@ struct Nx2DecoderImageLayout {
     u64 pitch;
     u64 chroma_offset;
     u64 size;
+
+    bool operator==(const Nx2DecoderImageLayout&) const = default;
 };
 
 inline Nx2DecoderImageLayout Nx2CalculateDecoderImageLayout(const u32* preference) {
@@ -1970,8 +1974,8 @@ private:
                              queued ? ~m_release_syncpoint : 0U, 0, queued ? queued->value : 0U, 0});
     }
 
-    // EDEN_NX2_RELEASE_PACE=1/0 (unset: only Tears of the Kingdom): pace the game by its buffers'
-    // release fences instead of holding the present call. The present returns at once; its buffer's fence is reached at the
+    // EDEN_NX2_RELEASE_PACE=1 (off by default, on for Tears of the Kingdom): pace the game by its
+    // buffers' release fences instead of holding the present call. The present returns at once; its buffer's fence is reached at the
     // time the present would have returned (PaceToVblank's), once the renderer composited it. A game
     // that times its frames by the present call sees how long the frame really took: Tears of the
     // Kingdom measured 33 ms while held, and so never left 30 fps (found by Lichii).
@@ -1983,14 +1987,11 @@ private:
     };
 
     static bool ReleasePaceEnabled() {
-        static const int setting = [] {
-            const char* text = std::getenv("EDEN_NX2_RELEASE_PACE");
-            return text == nullptr || text[0] == '\0' ? -1 : text[0] == '1' ? 1 : 0;
-        }();
-        if (setting >= 0) {
-            return setting != 0;
-        }
-        return Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == 0x0400F2C0115B6001ULL;
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_RELEASE_PACE");
+            return text != nullptr && text[0] == '1';
+        });
     }
 
     // Nothing: the present is paced (or not) in the call, as without the switch. CoreTiming's clock
@@ -2174,7 +2175,6 @@ private:
         u32 word{}; // 0: none
         u32 shift{};
         u32 mask{};
-        bool word_set{}; // EDEN_NX2_PRESENT_INTERVAL_WORD given: no per-title default
     };
 
     static const IntervalSource& PresentIntervalSource() {
@@ -2190,8 +2190,7 @@ private:
                     s.minimum =
                         static_cast<u32>(std::clamp(std::strtol(text, nullptr, 10), 1L, 4L));
                 }
-                if (const char* text = std::getenv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
-                    s.word_set = true;
+                if (const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
                     char* end{};
                     const unsigned long word = std::strtoul(text, &end, 10);
                     unsigned long shift = 0;
@@ -2227,7 +2226,8 @@ private:
     // interval in the high half (12:16:4); off with EDEN_NX2_VBLANK_GRID (a 60 Hz grid, the vsync
     // events' too) and EDEN_NX2_MODE_PACE (its holds and thresholds are 60 Hz vblanks).
     static bool PresentRateOn() {
-        static const bool on = [] {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
             const char* text = std::getenv("EDEN_NX2_PRESENT_RATE");
             if (text == nullptr || text[0] == '0') {
                 return false;
@@ -2253,8 +2253,7 @@ private:
                               "vblanks at that rate",
                      source.word);
             return true;
-        }();
-        return on;
+        });
     }
 
     // The refresh rate EDEN_NX2_PRESENT_RATE paces at, 0: 60 Hz.
@@ -2265,16 +2264,21 @@ private:
     // The swap interval the present asks for, 0 when nothing says which word holds it. Tears of the
     // Kingdom steps its world by this interval (word 12's high half): paced to every vblank
     // regardless, it ran at twice the speed whenever it asked for two.
-    // EDEN_NX2_PRESENT_INTERVAL_WORD=0 turns that default off.
     static u32 RequestedInterval(const u32* w) {
         const IntervalSource& source = PresentIntervalSource();
         if (source.word != 0) {
             return std::clamp((w[source.word] >> source.shift) & source.mask, 1U, 4U);
         }
-        if (!source.word_set && Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == 0x0400F2C0115B6001ULL) {
-            return std::clamp((w[12] >> 16) & 0xf, 1U, 4U);
-        }
         return 0;
+    }
+
+    // EDEN_NX2_PRESENT_CORNER=1 (off by default, on for Mario Kart World): see the crop in the present.
+    static bool DrawsIntoPresentCorner() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_PRESENT_CORNER");
+            return value != nullptr && value[0] == '1';
+        });
     }
 
     static u32 PresentInterval(const u32* w) {
@@ -2412,13 +2416,21 @@ private:
     // EDEN_NX2_SLOW_FRAME_MS: what happened since the previous present, when it came late.
     void LogSlowFrame(long long frame_us, long long fence_us, long long composite_us) {
         namespace Slow = Common::Nx2SlowFrame;
-        const auto c = Slow::Take();
+        const auto [c, gpu_waits] = Slow::Take();
         const auto by_format = Slow::TakeCpuUnswizzleByFormat();
+        const auto cpu = Common::Nx2CpuLoad::Take();
         const Slow::JitCounts jit = Slow::g_take_jit ? Slow::g_take_jit() : Slow::JitCounts{};
         if (static_cast<u64>(frame_us) <= Slow::ThresholdUs()) {
             return;
         }
         const auto get = [&](Slow::Counter counter) { return c[static_cast<size_t>(counter)]; };
+        std::string wait_sources;
+        for (size_t i = 0; i < gpu_waits.size(); ++i) {
+            if (i != static_cast<size_t>(Slow::GpuWaitSource::Fence) && gpu_waits[i]) {
+                wait_sources += fmt::format(" {} {:.2f}", Slow::gpu_wait_names[i],
+                                            static_cast<double>(gpu_waits[i]) / 1e6);
+            }
+        }
         // The formats with the most MB unswizzled on the CPU.
         std::string formats;
         {
@@ -2440,16 +2452,36 @@ private:
         const auto ms = [&](Slow::Counter counter) {
             return static_cast<double>(get(counter)) / 1e6;
         };
+        if (get(Slow::Counter::GpfifoComputeTripleNs) || get(Slow::Counter::GpfifoComputeMacroNs) ||
+            get(Slow::Counter::GpfifoOtherListNs) || get(Slow::Counter::GpfifoMaxwellNs) ||
+            get(Slow::Counter::GpfifoInlineNs)) {
+            LOG_INFO(Service,
+                     "GPFIFO costs for frame #{} (ms): 0xe74 triple {:.3f}, other compute macro "
+                     "{:.3f}, other list {:.3f}, Maxwell parameters {:.3f}, inline parameters {:.3f}",
+                     m_presents, ms(Slow::Counter::GpfifoComputeTripleNs),
+                     ms(Slow::Counter::GpfifoComputeMacroNs), ms(Slow::Counter::GpfifoOtherListNs),
+                     ms(Slow::Counter::GpfifoMaxwellNs), ms(Slow::Counter::GpfifoInlineNs));
+        }
         LOG_INFO(Service,
                  "nx2 slow frame: {:.1f} ms (present #{}) | present wait {:.1f} ms composite {:.1f} "
                  "ms | images +{} ({:.1f} ms) -{} upload {:.1f} MB ({:.1f} ms, {:.1f} MB unswizzled on "
                  "the CPU{}; staging {:.1f} ms, read {:.1f} ms, unswizzle {:.1f} ms, record {:.1f} "
                  "ms; {:.1f} MB as zeros: zero check {:.1f} ms, zero fill {:.1f} ms) | host GPU waits {} {:.1f} ms (max {:.1f}), worker waits {} {:.1f} ms (max "
-                 "{:.1f}) | pipelines {} lower "
+                 "{:.1f}) | background fence {} {:.2f} ms (max {:.2f}) | pipelines {} lower "
                  "{:.1f} ms driver {:.1f} ms | back drains {} {:.1f} ms (max {:.1f}) | read "
                  "flushes {} {:.1f} ms (max {:.1f}) | file reads {} {:.1f} MB {:.1f} ms (throttle "
                  "{:.1f} ms) | jit {} blocks {:.1f} ms ({} compiled before on the same core, {} on "
-                 "another), {} cache clears, {} ranges invalidated, {} fastmem faults recompiled",
+                 "another), {} cache clears, {} ranges invalidated, {} fastmem faults recompiled"
+                 " | GPU waits by source (ms){} | direct buffer read waits {:.2f} ms"
+                 " | accelerated reads >=1 MiB {:.1f} MiB in {:.2f} ms"
+                 " | {} draws {} dispatches {} render passes, uploads {} ahead, {} copies in order "
+                 "({} ended a pass) | back idle {:.1f} ms, Reflex {:.1f} ms, FPS limit "
+                 "{:.1f} ms | front idle {:.1f} ms, held {:.1f} ms"
+                 " | CPU time of {:.0f} ms: Dozer {:.1f}, others {:.1f}; front on a core {:.1f}, "
+                 "back {:.1f} (slept {:.1f} for the front); clock probe {:.2f} us, cache probe "
+                 "{:.2f} us | write traps set {} {:.2f} ms, taken off {} {:.2f} ms"
+                 " | made {} decode images {:.2f} ms, {} staging buffers {:.2f} ms"
+                 " | others on the front's core {:.1f} ms, on the back's {:.1f} ms",
                  static_cast<double>(frame_us) / 1e3, m_presents,
                  static_cast<double>(fence_us) / 1e3, static_cast<double>(composite_us) / 1e3,
                  get(Slow::Counter::ImagesCreated), ms(Slow::Counter::ImageCreateNs),
@@ -2464,6 +2496,9 @@ private:
                  get(Slow::Counter::GpuWaits), ms(Slow::Counter::GpuWaitNs),
                  ms(Slow::Counter::GpuWaitMaxNs), get(Slow::Counter::WorkerWaits),
                  ms(Slow::Counter::WorkerWaitNs), ms(Slow::Counter::WorkerWaitMaxNs),
+                 get(Slow::Counter::FenceWaits),
+                 static_cast<double>(gpu_waits[static_cast<size_t>(Slow::GpuWaitSource::Fence)]) / 1e6,
+                 ms(Slow::Counter::FenceWaitMaxNs),
                  get(Slow::Counter::Pipelines), ms(Slow::Counter::LowerNs),
                  ms(Slow::Counter::DriverNs), get(Slow::Counter::Drains),
                  ms(Slow::Counter::DrainNs), ms(Slow::Counter::DrainMaxNs),
@@ -2472,7 +2507,22 @@ private:
                  static_cast<double>(get(Slow::Counter::FsReadBytes)) / (1 << 20),
                  ms(Slow::Counter::FsReadNs), ms(Slow::Counter::FsThrottleNs), jit.blocks,
                  static_cast<double>(jit.ns) / 1e6, jit.again, jit.other_jit, jit.clears,
-                 jit.ranges, get(Slow::Counter::FastmemRecompiles));
+                 jit.ranges, get(Slow::Counter::FastmemRecompiles), wait_sources,
+                 ms(Slow::Counter::ReadTickNs),
+                 static_cast<double>(get(Slow::Counter::LargeReadBytes)) / (1 << 20),
+                 ms(Slow::Counter::LargeReadNs), get(Slow::Counter::Draws),
+                 get(Slow::Counter::Dispatches), get(Slow::Counter::RenderPasses),
+                 get(Slow::Counter::UploadsAhead), get(Slow::Counter::CopiesInOrder),
+                 get(Slow::Counter::CopyPassEnds), ms(Slow::Counter::BackIdleNs),
+                 ms(Slow::Counter::ReflexNs), ms(Slow::Counter::LimiterNs),
+                 ms(Slow::Counter::FrontIdleNs), ms(Slow::Counter::FrontHeldNs),
+                 cpu.capacity_ms, cpu.process_ms, cpu.other_ms, cpu.front_ms, cpu.back_ms,
+                 ms(Slow::Counter::BackSleepNs), cpu.clock_us, cpu.cache_us,
+                 get(Slow::Counter::ProtectClose), ms(Slow::Counter::ProtectCloseNs),
+                 get(Slow::Counter::ProtectOpen), ms(Slow::Counter::ProtectOpenNs),
+                 get(Slow::Counter::DecodeImages), ms(Slow::Counter::DecodeImageNs),
+                 get(Slow::Counter::StagingMade), ms(Slow::Counter::StagingMadeNs),
+                 cpu.front_core_other_ms, cpu.back_core_other_ms);
     }
 
     void DiagPresent(const u32* w, std::chrono::steady_clock::time_point entered,
@@ -2730,7 +2780,7 @@ private:
         // (in 3840x2160 images), 1920x1080 handheld. It keeps its docked images after a switch to
         // handheld, and showing all of them put the frame in a corner with stale docked frames
         // around it.
-        if (!has_present_crop && system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL) {
+        if (!has_present_crop && DrawsIntoPresentCorner()) {
             if (!Settings::IsDockedMode()) {
                 crop_width = (std::min)(crop_width, 1920U);
                 crop_height = (std::min)(crop_height, 1080U);
@@ -4020,6 +4070,12 @@ private:
         u64 pts;
         bool end;
     };
+    struct FrameTarget {
+        Nx2DecoderImageLayout layout;
+        bool block_linear;
+
+        bool operator==(const FrameTarget&) const = default;
+    };
     struct Fence {
         u32 syncpoint;
         u32 value;
@@ -4364,6 +4420,16 @@ private:
         std::vector<u8> bytes;
         std::unique_lock lk{m_mutex};
         while (true) {
+            // Mario Kart World has two images and shows a frame a vblank late when it is not in
+            // the image about 1 ms after its release: convert the next one before that.
+            if (!m_quit && !m_flush && !m_converted && m_target && m_free.empty() && decoder &&
+                !m_decoded.empty() && m_decoded.front().picture) {
+                const auto& picture = *m_decoded.front().picture;
+                lk.unlock();
+                ConvertFrame(*decoder, picture, *m_target, bytes);
+                lk.lock();
+                m_converted = true;
+            }
             m_cv.wait(lk, [&] {
                 return m_quit || m_flush || (!m_decoded.empty() && !m_free.empty()) ||
                        (!m_inputs.Empty() && m_decoded.size() < MaxDecodedAhead);
@@ -4376,6 +4442,7 @@ private:
                 Common::Nx2VdecRecorder::Record("vdec#{} flushed, {} decoded frames dropped", m_id,
                                                 m_decoded.size());
                 m_decoded.clear();
+                m_converted = false;
                 if (decoder) {
                     lk.unlock();
                     decoder->Reset();
@@ -4398,6 +4465,7 @@ private:
                     WaitForRelease(*fence);
                 }
                 const auto [width, height] = WriteImage(decoder.get(), image, frame, bytes);
+                m_converted = false;
                 lk.lock();
                 // Even an image written during a flush counts: the client waits for its value.
                 m_outputs.push_back({image, width, height, frame.pts, frame.end});
@@ -4473,13 +4541,13 @@ private:
         }
     }
 
-    // EDEN_NX2_VDEC_EOS_DRAIN=0 turns the end-of-stream drain off.
-    bool DrainsEndOfStream() const {
-        static const bool enabled = [] {
-            const char* value = std::getenv("EDEN_NX2_VDEC_EOS_DRAIN");
-            return value == nullptr || value[0] != '0';
-        }();
-        return enabled && system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL;
+    // EDEN_NX2_VDEC_EOS_DRAIN=1 (off by default, on for Mario Kart World): the end-of-stream drain.
+    static bool DrainsEndOfStream() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_VDEC_EOS_DRAIN");
+            return value != nullptr && value[0] != '0';
+        });
     }
 
     // Hands every free image out as an end-of-stream frame (m_mutex held); returns the syncpoint.
@@ -4521,6 +4589,29 @@ private:
         }
     }
 
+    // Converts a decoded frame for an output image, into bytes (block-linear: then into m_tiled).
+    void ConvertFrame(Tegra::Host1x::Nx2VideoDecoder& decoder,
+                      const Tegra::Host1x::Nx2Picture& picture, const FrameTarget& target,
+                      std::vector<u8>& bytes) {
+        const auto& layout = target.layout;
+        // A frame larger than the image is scaled down to it.
+        const u32 width = std::min(picture.width, layout.width);
+        const u32 height = std::min(picture.height, layout.height);
+        bytes.resize(layout.size);
+        if (!target.block_linear) {
+            decoder.Render(picture, layout.format, width, height, layout.pitch,
+                           layout.chroma_offset, bytes);
+            return;
+        }
+        // Read on the GPU: RGBA (the blit's format 0xd5) in the native block-linear layout,
+        // 16-GOB blocks.
+        decoder.Render(picture, Tegra::Host1x::Nx2PictureFormat::Rgba8, width, height,
+                       layout.pitch, 0, bytes);
+        m_tiled.resize(layout.size);
+        Tegra::Texture::SwizzleTexture(m_tiled, bytes, 4, static_cast<u32>(layout.pitch / 4),
+                                       layout.height, 1, 4, 0, 1, true);
+    }
+
     // Writes a decoded frame into an output image; returns the size the frame reports.
     std::pair<u32, u32> WriteImage(Tegra::Host1x::Nx2VideoDecoder* decoder, u32 image_id,
                                    const Decoded& frame, std::vector<u8>& bytes) {
@@ -4550,19 +4641,15 @@ private:
             system.ApplicationProcess() == nullptr) {
             return {std::min(m_width, layout.width), std::min(m_height, layout.height)};
         }
-        // A frame larger than the image is scaled down to it.
         const u32 width = std::min(frame.picture->width, layout.width);
         const u32 height = std::min(frame.picture->height, layout.height);
-        bytes.resize(layout.size);
+        const FrameTarget target{layout, block_linear};
+        if (!m_converted || m_target != target) {
+            ConvertFrame(*decoder, *frame.picture, target, bytes);
+        }
+        m_target = target;
         auto& memory = system.ApplicationMemory();
         if (block_linear) {
-            // Read on the GPU: RGBA (the blit's format 0xd5) in the native block-linear layout,
-            // 16-GOB blocks.
-            decoder->Render(*frame.picture, Tegra::Host1x::Nx2PictureFormat::Rgba8, width, height,
-                            layout.pitch, 0, bytes);
-            m_tiled.resize(layout.size);
-            Tegra::Texture::SwizzleTexture(m_tiled, bytes, 4, static_cast<u32>(layout.pitch / 4),
-                                           layout.height, 1, 4, 0, 1, true);
             memory.WriteBlock(address, m_tiled.data(), m_tiled.size());
             if (const auto device =
                     Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DeviceAddressOf(address)) {
@@ -4570,8 +4657,6 @@ private:
             }
             return {width, height};
         }
-        decoder->Render(*frame.picture, layout.format, width, height, layout.pitch,
-                        layout.chroma_offset, bytes);
         DumpFrame(bytes, layout, width, height);
         memory.WriteBlock(address, bytes.data(), layout.pitch * height);
         if (layout.format == Tegra::Host1x::Nx2PictureFormat::Nv12) {
@@ -4690,7 +4775,9 @@ private:
     std::shared_ptr<ReadyState> m_ready = std::make_shared<ReadyState>();
     std::shared_ptr<Core::Timing::EventType> m_ready_timer;
     u64 m_submitted{};
-    std::vector<u8> m_tiled; ///< Decode thread: block-linear copy of a frame (WriteImage)
+    std::vector<u8> m_tiled; ///< Decode thread: block-linear copy of a frame (ConvertFrame)
+    std::optional<FrameTarget> m_target; ///< Decode thread: of the last frame written
+    bool m_converted{}; ///< Decode thread: the first of m_decoded is converted for m_target
     const u32 m_id = NextSessionId(); ///< Tells sessions apart in the recorder
     u32 m_syncpoint{NoSyncpoint}; ///< Counts finished frames (allocated at the first register)
     u32 m_sync_base{};            ///< Its value before the first frame
@@ -5051,13 +5138,13 @@ private:
 
     // 115(u64 requested feature flags): the subset that is granted. A zeroed reply denies every
     // feature (the Duskbloods network test asks for 0x2 and tears its GPU context down without
-    // it), so that title gets all it asks for. Other titles keep the zeroed reply, the
-    // nvdrv-compatible path, until their features are implemented.
+    // it), so EDEN_NX2_GRANT_FEATURES=1 grants all it asks for. Other titles keep the zeroed reply,
+    // the nvdrv-compatible path, until their features are implemented.
     void QueryGrantedFeatures(HLERequestContext& ctx) {
-        constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
         const auto* w = ctx.CommandBuffer();
         LOG_INFO(Service, "nx2:gsv TIPC 115 features {:#x}", u64{w[2]} | (u64{w[3]} << 32));
-        if (Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == DuskbloodsNetworkTestProgramId) {
+        if (const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_GRANT_FEATURES");
+            value != nullptr && value[0] == '1') {
             TipcReplyWords(ctx, {w[2], w[3]});
         } else {
             TipcReplyWords(ctx, {0, 0});

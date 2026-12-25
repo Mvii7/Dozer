@@ -30,6 +30,11 @@ enum class Counter : size_t {
     Drains,
     DrainNs,
     DrainMaxNs,
+    GpfifoComputeTripleNs,
+    GpfifoComputeMacroNs,
+    GpfifoOtherListNs,
+    GpfifoMaxwellNs,
+    GpfifoInlineNs,
     ReadFlushes,
     ReadFlushNs,
     ReadFlushMaxNs,
@@ -41,18 +46,63 @@ enum class Counter : size_t {
     UploadStagingNs,   ///< Staging buffers for whole-image uploads
     UploadReadNs,      ///< Guest memory read for them
     UploadUnswizzleNs, ///< CPU unswizzle (and conversion)
-    UploadRecordNs,    ///< Image::UploadMemory (the copy recorded)
+    UploadRecordNs,    ///< Recording the CPU or accelerated upload
+    LargeReadBytes,    ///< Contiguous accelerated upload reads of at least 1 MiB
+    LargeReadNs,       ///< Subset of UploadReadNs, including coherency checks
     UploadZeroScanNs,  ///< EDEN_NX2_ZERO_UPLOAD: the check for all-zero guest memory
     UploadFillNs,      ///< EDEN_NX2_ZERO_UPLOAD: zeros written to the staging buffer
     ZeroUploadBytes,   ///< EDEN_NX2_ZERO_UPLOAD: guest bytes uploaded as zeros
-    GpuWaits,          ///< The host GPU waited for (Vulkan Scheduler::Wait that blocked)
+    GpuWaits,          ///< Scheduler waits whose tick was not known complete on entry
     GpuWaitNs,
     GpuWaitMaxNs,
+    FenceWaits,
+    FenceWaitMaxNs,
+    ReadTickNs,  ///< Direct buffer read waits bypass Scheduler::Wait
     WorkerWaits, ///< Vulkan Scheduler::WaitWorker
     WorkerWaitNs,
     WorkerWaitMaxNs,
+    Draws,
+    Dispatches,
+    RenderPasses,
+    UploadsAhead,  ///< Buffer uploads in the upload command buffer, ahead of the draws
+    CopiesInOrder, ///< Buffer uploads and copies among the draws, each with two barriers
+    CopyPassEnds,  ///< CopiesInOrder that ended an active render pass
+    BackIdleNs,  ///< Split GPU thread: the back waits for the front
+    FrontIdleNs, ///< The front waits for the guest's next command list
+    FrontHeldNs, ///< The front waits on a suspended channel (acquires, GPU-written lists)
+    ReflexNs,    ///< The driver's Reflex sleep, on the back
+    LimiterNs,   ///< The FPS limit's sleep, on the back
+    BackSleepNs, ///< Of BackIdleNs: blocked in the OS
+    ProtectClose,   ///< Page protection calls that take write access away (the GPU caches pages)
+    ProtectCloseNs,
+    ProtectOpen,    ///< Ones that give it back (mostly the game's first write to such a page)
+    ProtectOpenNs,
+    DecodeImages, ///< Temporary images made to transcode ASTC textures
+    DecodeImageNs,
+    StagingMade, ///< Buffers made because the staging pool had none free
+    StagingMadeNs,
     Count,
 };
+
+enum class GpuWaitSource : size_t {
+    Fence,
+    BufferReuse,
+    BufferFinish,
+    TextureFinish,
+    Descriptor,
+    MultiRange,
+    Composite,
+    Swapchain,
+    Finish,
+    Count,
+};
+
+inline constexpr std::array gpu_wait_names{
+    "fence", "buffer reuse", "buffer finish", "texture finish", "descriptor",
+    "multi-range", "composite", "swapchain", "finish",
+};
+static_assert(gpu_wait_names.size() == static_cast<size_t>(GpuWaitSource::Count));
+inline std::array<std::atomic<u64>, gpu_wait_names.size()> g_gpu_wait_ns{};
 
 /// The CPU JIT's compiles since the last call (blocks, ns, full cache clears), set by the CPU
 /// backend; null without one.
@@ -108,14 +158,25 @@ inline void Max(Counter counter, u64 value) {
 }
 
 /// A timed wait: its count, its time and the longest of the frame.
-inline void AddWait(Counter count, Counter total, Counter longest, s64 start_ns) {
+inline void AddWait(Counter count, std::atomic<u64>& total, Counter longest, s64 start_ns) {
     if (start_ns == 0) {
         return;
     }
     const u64 ns = static_cast<u64>(NowNs() - start_ns);
     g_counters[static_cast<size_t>(count)].fetch_add(1, std::memory_order_relaxed);
-    g_counters[static_cast<size_t>(total)].fetch_add(ns, std::memory_order_relaxed);
+    total.fetch_add(ns, std::memory_order_relaxed);
     Max(longest, ns);
+}
+
+inline void AddWait(Counter count, Counter total, Counter longest, s64 start_ns) {
+    AddWait(count, g_counters[static_cast<size_t>(total)], longest, start_ns);
+}
+
+inline void AddGpuWait(GpuWaitSource source, s64 start_ns) {
+    const bool fence = source == GpuWaitSource::Fence;
+    AddWait(fence ? Counter::FenceWaits : Counter::GpuWaits,
+            g_gpu_wait_ns[static_cast<size_t>(source)],
+            fence ? Counter::FenceWaitMaxNs : Counter::GpuWaitMaxNs, start_ns);
 }
 
 /// Adds the time from its construction to its destruction.
@@ -152,13 +213,25 @@ inline void AddCpuUnswizzle(u32 format, u64 bytes) {
     }
 }
 
-/// The counters since the last present, cleared.
-[[nodiscard]] inline std::array<u64, static_cast<size_t>(Counter::Count)> Take() {
+struct FrameCounters {
     std::array<u64, static_cast<size_t>(Counter::Count)> values{};
-    for (size_t i = 0; i < values.size(); ++i) {
-        values[i] = g_counters[i].exchange(0, std::memory_order_relaxed);
+    std::array<u64, gpu_wait_names.size()> gpu_wait_ns{};
+};
+
+/// The counters since the last present, cleared.
+[[nodiscard]] inline FrameCounters Take() {
+    FrameCounters frame;
+    for (size_t i = 0; i < frame.values.size(); ++i) {
+        frame.values[i] = g_counters[i].exchange(0, std::memory_order_relaxed);
     }
-    return values;
+    // Derive the total from the same snapshot even if a wait ends during the exchanges.
+    for (size_t i = 0; i < frame.gpu_wait_ns.size(); ++i) {
+        frame.gpu_wait_ns[i] = g_gpu_wait_ns[i].exchange(0, std::memory_order_relaxed);
+        if (i != static_cast<size_t>(GpuWaitSource::Fence)) {
+            frame.values[static_cast<size_t>(Counter::GpuWaitNs)] += frame.gpu_wait_ns[i];
+        }
+    }
+    return frame;
 }
 
 [[nodiscard]] inline std::array<u64, 256> TakeCpuUnswizzleByFormat() {

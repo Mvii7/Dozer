@@ -65,6 +65,7 @@ public:
     static constexpr u64 Blocks = Pages >> BlockBits;
     static constexpr u64 BlockPages = u64{1} << BlockBits;
     static constexpr u32 MaxPresets = 64;  ///< B's set ranges in flight; more: all pages hold
+    static constexpr u32 ExpireAt = 16;    ///< Set ranges from which PreSet drops those C ran
     static constexpr u32 MaxClears = 1024; ///< Clean-ups queued until C's next safe point; more:
                                            ///< dropped, the pages stay marked (the safe side)
     static constexpr u64 SourceOther = 1;  ///< Set / Clear
@@ -94,15 +95,9 @@ public:
         if (size == 0) {
             return;
         }
-        // What C ran is in its marks now.
-        const u64 done = ran.load(std::memory_order_relaxed);
-        u32 expired = 0;
-        while (expired < preset_count && presets[expired].seq <= done) {
-            ++expired;
-        }
-        if (expired != 0) {
-            std::copy(presets.begin() + expired, presets.begin() + preset_count, presets.begin());
-            preset_count -= expired;
+        // Only now and then: C writes `ran` for every packet, so each look takes its cache line.
+        if (preset_count >= ExpireAt) {
+            ExpirePresets();
         }
         const DAddr end = begin + size;
         // Kept in seq order: Holds stops at the first range C ran.
@@ -119,6 +114,29 @@ public:
             return;
         }
         presets[preset_count++] = Preset{begin, end, seq};
+    }
+
+    /// B: PreSet for each (begin, size) of `ranges`. The set last made, again (draw after draw to
+    /// the same targets), only moves its seq.
+    template <typename Ranges>
+    void PreSetRanges(const Ranges& ranges, u64 seq) {
+        const u32 count = static_cast<u32>(ranges.size());
+        if (count != 0 && count <= preset_count) {
+            const auto last = presets.begin() + (preset_count - count);
+            if (std::equal(ranges.begin(), ranges.end(), last,
+                           [](const auto& range, const Preset& preset) {
+                               return preset.begin == range.first &&
+                                      preset.end == range.first + range.second;
+                           })) {
+                seq = (std::max)(seq, presets[preset_count - 1].seq);
+                b_next = (std::max)(b_next, seq);
+                std::for_each(last, last + count, [seq](Preset& preset) { preset.seq = seq; });
+                return;
+            }
+        }
+        for (const auto& [begin, size] : ranges) {
+            PreSet(begin, size, seq);
+        }
     }
 
     /// C: pages it holds GPU-written data for, as of its `seq` (an image marked GPU-modified, a
@@ -143,33 +161,38 @@ public:
         if (!live.load(std::memory_order_relaxed)) {
             return true;
         }
-        // Acquire: C's marks for every record up to `done` (see Memory order above).
-        const u64 done = ran.load(std::memory_order_acquire);
         const DAddr end = begin + (std::max)(size, u64{1});
-        if (all_until > done) {
-            return true;
-        }
-        for (u32 i = preset_count; i-- > 0;) {
-            const Preset& preset = presets[i];
-            if (preset.seq <= done) {
-                break;
-            }
-            if (preset.begin < end && begin < preset.end) {
-                return true;
-            }
-        }
-        const u64 first = begin >> PageBits;
-        const u64 last = (end - 1) >> PageBits;
-        for (u64 page = first; page <= last; ++page) {
-            if (page >= Pages || (Word(held_blocks, page) & SourceMask) != 0) {
-                return true;
-            }
-        }
-        if (Tegra::Nx2UntrackedWritten(begin, end - begin)) {
+        if (InFlight(all_until) || HoldsPlaced(begin, size) ||
+            Tegra::Nx2UntrackedWritten(begin, end - begin)) {
             return true;
         }
         if (check.load(std::memory_order_relaxed)) [[unlikely]] {
-            NoteRelied(first, last);
+            NoteRelied(begin >> PageBits, (end - 1) >> PageBits);
+        }
+        return false;
+    }
+
+    /// B: Holds without the work in flight that has no place (PreSetAll) and the pages written
+    /// around the caches.
+    [[nodiscard]] bool HoldsPlaced(DAddr begin, u64 size) const {
+        if (!live.load(std::memory_order_relaxed)) {
+            return true;
+        }
+        const DAddr end = begin + (std::max)(size, u64{1});
+        for (u32 i = preset_count; i-- > 0;) {
+            const Preset& preset = presets[i];
+            if (preset.seq <= b_ran) {
+                break;
+            }
+            if (preset.begin < end && begin < preset.end && InFlight(preset.seq)) {
+                return true;
+            }
+        }
+        const u64 last = (end - 1) >> PageBits;
+        for (u64 page = begin >> PageBits; page <= last; ++page) {
+            if (page >= Pages || (Word(held_blocks, page) & SourceMask) != 0) {
+                return true;
+            }
         }
         return false;
     }
@@ -295,12 +318,23 @@ public:
         preset_count = 0;
         all_until = 0;
         b_next = 0;
+        b_ran = 0;
         clear_count = 0;
         c_gen = 0;
         ran.store(0, std::memory_order_release);
     }
 
 private:
+    /// B: whether C may not have run `seq` yet. C's marks for every record up to `b_ran` are
+    /// visible (see Memory order above). Only a set that B does not know C ran yet needs a newer
+    /// value.
+    [[nodiscard]] bool InFlight(u64 seq) const {
+        if (seq > b_ran) {
+            b_ran = ran.load(std::memory_order_acquire);
+        }
+        return seq > b_ran;
+    }
+
     using Directory = std::array<std::atomic<std::atomic<u64>*>, Blocks>;
 
     struct Preset {
@@ -314,6 +348,19 @@ private:
         u64 gen;
         u64 source;
     };
+
+    /// B: drops the sets C ran: they are in its marks.
+    void ExpirePresets() {
+        b_ran = ran.load(std::memory_order_acquire);
+        u32 expired = 0;
+        while (expired < preset_count && presets[expired].seq <= b_ran) {
+            ++expired;
+        }
+        if (expired != 0) {
+            std::copy(presets.begin() + expired, presets.begin() + preset_count, presets.begin());
+            preset_count -= expired;
+        }
+    }
 
     static u64 Word(const Directory& dir, u64 page) {
         const std::atomic<u64>* const block =
@@ -391,6 +438,7 @@ private:
     // B's own.
     alignas(64) u32 preset_count{};
     u64 all_until{}; ///< Every page holds until C ran this seq (MaxPresets ranges in flight)
+    mutable u64 b_ran{}; ///< `ran` as B read it last
     u64 b_next{};    ///< The last seq B set pages for: where B is in the stream (STAGE_CHECK)
     std::array<Preset, MaxPresets> presets{};
 

@@ -19,6 +19,7 @@
 #include "common/logging.h"
 #include "common/nx2_switch.h"
 #include "common/settings.h"
+#include "core/nx2_game_defaults.h"
 #include "core/nx2_perf_settings.h"
 #include "qt_common/config/uisettings.h"
 #include "yuzu/nx2_switches_file.h"
@@ -98,6 +99,14 @@ const char* GameName(Perf::Game game) {
     return "";
 }
 
+/// What the settings set for a title. Its own switches (core/nx2_game_defaults.h) win over them, so
+/// those are left unset, and the title's are read.
+std::vector<Perf::Var> PlanFor(u64 program_id, Perf::Game game) {
+    return Perf::Plan(SwitchesFor(program_id), game, [program_id](std::string_view name) {
+        return SetOutside(name) || Core::Nx2GameDefaults::Find(program_id, name) != nullptr;
+    });
+}
+
 } // Anonymous namespace
 
 Perf::Switches SwitchesFor(u64 program_id) {
@@ -153,7 +162,7 @@ bool SetOutside(std::string_view name) {
 Boot Prepare([[maybe_unused]] QWidget* parent, u64 program_id, [[maybe_unused]] const QString& game,
              [[maybe_unused]] bool fullscreen, bool applet) {
     const Perf::Game kind = Perf::GameOf(program_id);
-    auto plan = Perf::Plan(SwitchesFor(program_id), kind, SetOutside);
+    auto plan = PlanFor(program_id, kind);
     if (!g_applied) {
         for (const auto& var : plan) {
             SetVariable(var);
@@ -211,7 +220,7 @@ bool OfferRestart(QWidget* parent, const QString& running_game, bool fullscreen)
         game = g_applied->game;
         program_id = g_applied->program_id;
     }
-    const auto plan = Perf::Plan(SwitchesFor(program_id), game, SetOutside);
+    const auto plan = PlanFor(program_id, game);
     const bool pending = HasPendingGraphics();
     const bool pending_new = std::exchange(g_pending_unasked, false);
     if (!Perf::NeedsRestart(applied, plan) && !(applied && pending_new)) {

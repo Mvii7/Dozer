@@ -27,6 +27,7 @@
 #include "video_core/nx2_stage_draw.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/pipeline_helper.h"
+#include "video_core/renderer_vulkan/stage_image_layout.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
 #include "video_core/renderer_vulkan/vk_descriptor_buffer.h"
 #include "video_core/renderer_vulkan/vk_descriptor_pool.h"
@@ -82,7 +83,6 @@ using GraphicsShaderModules =
 class Device;
 class PipelineStatistics;
 class RenderPassCache;
-class RescalingPushConstant;
 class RenderAreaPushConstant;
 class Scheduler;
 
@@ -144,6 +144,9 @@ public:
     }
 
     bool HasDynamicVertexInput() const noexcept { return key.state.dynamic_vertex_input; }
+    bool MatchesDynamicVertexTypes(u64 types) const noexcept {
+        return HasDynamicVertexInput() && key.state.attribute_types == types;
+    }
     bool SupportsAlphaToCoverage() const noexcept {
         return fragment_has_color0_output;
     }
@@ -472,6 +475,10 @@ private:
     /// ConfigureUniforms: records the descriptors of the payload just built, nothing else.
     bool RecordDescriptors();
 
+    void BindStageStorageBuffers(size_t stage, u32* capture);
+
+    void ReplayStageImages(size_t stage);
+
     void PushStageImageDescriptors(size_t stage, RescalingPushConstant& rescaling,
                                    const VideoCommon::SamplerId*& samplers,
                                    const VideoCommon::ImageViewInOut*& views);
@@ -507,6 +514,8 @@ private:
     std::shared_ptr<const GraphicsShaderModules> spv_modules;
 
     std::array<Shader::Info, NUM_STAGES> stage_infos;
+    std::array<StageImageLayout, NUM_STAGES> image_layouts;
+    bool writes_storage_images{};
     bool is_mesh{};
     std::array<u32, 5> enabled_uniform_buffer_masks{};
     VideoCommon::UniformBufferSizes uniform_buffer_sizes{};
@@ -559,7 +568,7 @@ private:
     struct ImageDescriptorMemo {
         std::vector<u32> ids; ///< Texture and image view ids, then sampler ids
         std::vector<DescriptorUpdateEntry> entries; ///< What PushImageDescriptors wrote
-        std::vector<u8> rescaled; ///< Rescale bit of each texture, then image descriptor
+        RescalingPushConstant rescaling;
         u64 texture_epoch{};
         u64 sampler_generation{};
         bool valid{};

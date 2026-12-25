@@ -39,41 +39,15 @@ inline bool Nx2MembarEnabled() {
     return enabled;
 }
 
-// The running title, for the few places that must behave differently per game.
-inline std::atomic<u64> g_nx2_program_id{0};
-
 // Whether a texture header's load_store_hint is taken as "this texture is in the Switch 1 GOB order".
-// The Zelda Switch 2 Editions upload their Switch 1 textures that way. EDEN_NX2_GOB_HINT: 0 never,
-// 1 in every Switch 2 title.
+// The Zelda Switch 2 Editions upload their Switch 1 textures that way (EDEN_NX2_GOB_HINT=1, off by
+// default; core/nx2_game_defaults.h).
 inline bool Nx2HonorsGobHint() {
-    static const int setting = [] {
-        const char* text = std::getenv("EDEN_NX2_GOB_HINT");
-        return text == nullptr || text[0] == '\0' ? -1 : text[0] != '0' ? 1 : 0;
-    }();
-    if (setting >= 0) {
-        return setting != 0;
-    }
-    switch (g_nx2_program_id.load(std::memory_order_relaxed)) {
-    case 0x0400F2C0115B6001ULL: // Tears of the Kingdom
-    case 0x04007EF00011E001ULL: // Breath of the Wild
-        return true;
-    default:
-        return false;
-    }
-}
-
-// Titles whose guest side reads GPU-written buffer data through a path the buffer cache does not
-// see, so their buffers must be copied back to guest memory at every fence
-// (BufferCache::AsyncBufferDownloads, EDEN_NX2_BUFFER_DOWNLOADS). 0400A3A01EE4C000 is Pokemon
-// Pokopia: with the copy-back off its sky is black or flickers. Open work: find what reads it,
-// then the list goes.
-inline bool Nx2NeedsBufferDownloads() {
-    switch (g_nx2_program_id.load(std::memory_order_relaxed)) {
-    case 0x0400A3A01EE4C000ULL:
-        return true;
-    default:
-        return false;
-    }
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_GOB_HINT");
+        return text != nullptr && text[0] != '\0' && text[0] != '0';
+    });
 }
 
 // Device pages the GPU has written through the buffer cache (shader stores, copies), ever. Title 1
@@ -188,11 +162,21 @@ inline void Nx2MarkUntrackedWritePages(u64 device_address, u64 size) {
     if (size == 0) {
         return;
     }
-    const u64 last = (std::min)((device_address + size - 1) >> Nx2WrittenPageBits,
-                                u64{g_nx2_untracked_pages.size() * 64 - 1});
-    for (u64 page = device_address >> Nx2WrittenPageBits; page <= last; ++page) {
-        auto& word = g_nx2_untracked_pages[page / 64];
-        const u64 bit = u64{1} << (page % 64);
+    const u64 first = device_address >> Nx2WrittenPageBits;
+    const u64 last_raw = (device_address + size - 1) >> Nx2WrittenPageBits;
+    const u64 max_page = u64{g_nx2_untracked_pages.size() * 64 - 1};
+    if (first == last_raw && first <= max_page) {
+        auto& word = g_nx2_untracked_pages[first >> 6];
+        const u64 bit = u64{1} << (first & 63);
+        if ((word.load(std::memory_order_relaxed) & bit) == 0) {
+            word.fetch_or(bit, std::memory_order_relaxed);
+        }
+        return;
+    }
+    const u64 last = (std::min)(last_raw, max_page);
+    for (u64 page = first; page <= last; ++page) {
+        auto& word = g_nx2_untracked_pages[page >> 6];
+        const u64 bit = u64{1} << (page & 63);
         if ((word.load(std::memory_order_relaxed) & bit) == 0) {
             word.fetch_or(bit, std::memory_order_relaxed);
         }
@@ -248,6 +232,23 @@ inline void Nx2ClearGpuWrittenPages() {
         return false;
     }
     return (g_nx2_gpu_written_pages[page / 64].load(std::memory_order_relaxed) >> (page % 64)) & 1;
+}
+
+[[nodiscard]] inline bool Nx2MayBeGpuWritten(u64 device_address, u64 size) noexcept {
+    if (size == 0) {
+        return false;
+    }
+    const u64 first = device_address >> Nx2WrittenPageBits;
+    const u64 last = (device_address + size - 1) >> Nx2WrittenPageBits;
+    for (u64 page = first; page <= last; ++page) {
+        if (page >= g_nx2_gpu_written_pages.size() * 64) {
+            return true;
+        }
+        if ((g_nx2_gpu_written_pages[page / 64].load(std::memory_order_relaxed) >> (page % 64)) & 1) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// Whether the GPU wrote the page within the last EDEN_NX2_WRITTEN_AGE to twice that many frames
