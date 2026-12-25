@@ -9,7 +9,6 @@
 #include <algorithm>
 #include <cstdlib>
 #include <array>
-#include <source_location>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -34,6 +33,7 @@
 #include "common/range_sets.h"
 #include "common/scope_exit.h"
 #include "common/nx2_switch.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
 #include "video_core/buffer_cache/buffer_base.h"
@@ -92,11 +92,11 @@ inline int Nx2SsboFast() {
     static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_SSBO_FAST");
 }
-/// EDEN_NX2_NATIVE_SSBO_SIZE=0: a native compute program's storage pointer takes the word after it
-/// as its size, as an NVN descriptor's (StorageBufferBindingAt).
+/// EDEN_NX2_NATIVE_SSBO_SIZE=1: a native compute program's storage pointer does not take the word
+/// after it as its size, as an NVN descriptor's (StorageBufferBindingAt).
 inline bool Nx2NativeSsboSize() {
-    static Common::Nx2Switch::Cache<s8> mode;
-    return ReadNx2Mode(mode, "EDEN_NX2_NATIVE_SSBO_SIZE") != 0;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2SyncFixes::IsOn(cache, "EDEN_NX2_NATIVE_SSBO_SIZE", false);
 }
 /// EDEN_NX2_GPU_WRITTEN_FILTER: the GPU-written ranges and the download range sets answer queries
 /// far from their ranges from a summary instead of their trees (SummarizedRangeSet: hull, and for
@@ -940,8 +940,7 @@ private:
 
     void TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept;
 
-    bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size,
-                           std::source_location caller = std::source_location::current());
+    bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size);
 
     /// EDEN_NX2_WRITE_RUNS: what SynchronizeBuffer uploads for the range, with the rest of the
     /// run of pages the game rewrote when that costs no render pass.
@@ -997,9 +996,6 @@ private:
     void UpdateVertexBufferSlot(u32 index, const Binding& binding);
 
     void ClearDownload(DAddr base_addr, u64 size);
-
-    /// EDEN_NX2_SYNC_AUDIT: hashes the pages a sync reads to find CPU writes it missed.
-    void AuditSync(DAddr device_addr, u32 size, u32 caller_line);
 
     /// Guest CPU writes to [begin, end) collected and not applied yet: a download landing there
     /// keeps their bytes. Asked inside the landing's DownloadLanding.

@@ -21,6 +21,7 @@
 #include "common/scope_exit.h"
 #include "common/logging.h"
 #include "common/nx2_switch.h"
+#include "common/nx2_sync_fixes.h"
 #include "shader_recompiler/exception.h"
 #include "core/core.h"
 #include "video_core/front_qmd.h"
@@ -471,9 +472,10 @@ bool KeplerCompute::ProcessNativeMethod(Core::System& system, u32 method, u32 ar
                                 device.value_or(0), 0, value, 1U << 26);
                         }
                     });
-                } else if (four_words) {
-                    // A four-word release (payload and timestamp) stays a query, even with bit 19:
-                    // as before #143's review change, which Orbitals' gameplay hangs after.
+                } else if (four_words && ((flags & (1U << 19)) == 0 ||
+                                          Common::Nx2SyncFixes::QmdTimestampQuery())) {
+                    VideoCommon::Nx2AcquireWho::Note(address,
+                                                     VideoCommon::Nx2AcquireWho::Kind::QmdQuery);
                     rasterizer->Query(address, VideoCommon::QueryType::Payload,
                         VideoCommon::QueryPropertiesFlags::IsAFence | VideoCommon::QueryPropertiesFlags::HasTimeout,
                         payload, 0);

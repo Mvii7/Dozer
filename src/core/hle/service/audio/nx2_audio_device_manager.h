@@ -18,7 +18,6 @@
 
 #include <fmt/ranges.h>
 
-#include "common/nx2_switch.h"
 #include "audio_core/audio_core.h"
 #include "audio_core/common/common.h"
 #include "audio_core/sink/sink.h"
@@ -400,10 +399,7 @@ public:
                 Drain(system, *streams, owner);
                 return std::nullopt;
             });
-        // EDEN_NX2_SYSMIX_MODE: 1 drain and play (default), 2 drain silently, 0 no drain.
-        if (Common::Nx2SwitchMode("EDEN_NX2_SYSMIX_MODE", 1) != 0) {
-            system.CoreTiming().ScheduleLoopingEvent(DrainInterval, DrainInterval, drain_timer);
-        }
+        system.CoreTiming().ScheduleLoopingEvent(DrainInterval, DrainInterval, drain_timer);
     }
 
     ~INx2SysmixUserSession() override {
@@ -465,8 +461,7 @@ private:
                     taken = 0;
                 }
                 if (taken != 0) {
-                    static const bool silent = Common::Nx2SwitchMode("EDEN_NX2_SYSMIX_MODE", 1) == 2;
-                    if (stream->host && !silent) {
+                    if (stream->host) {
                         PlayFrames(system, *stream, read, taken, capacity);
                     }
                     const u32 next = (read + taken) % capacity;

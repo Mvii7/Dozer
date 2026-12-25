@@ -6,7 +6,7 @@
 #include "common/nx2_switch.h"
 
 /// Fixes that keep guest and GPU memory in step, one switch each (dist/nx2_switches.txt): on
-/// unless it is 0, but for COMPUTE_ARGS, on only for the games that need it
+/// unless it is 0, but for COMPUTE_ARGS and those after it, on only for the games that need them
 /// (core/nx2_game_defaults.h).
 namespace Common::Nx2SyncFixes {
 
@@ -46,6 +46,25 @@ namespace Common::Nx2SyncFixes {
 [[nodiscard]] inline bool ComputeArgs() noexcept {
     static Nx2Switch::Cache<bool> cache;
     return IsOn(cache, "EDEN_NX2_COMPUTE_ARGS", false);
+}
+
+/// Fence-flagged query reports are written once the host GPU did the work before them, and a CPU
+/// read of a report still pending waits for it.
+[[nodiscard]] inline bool ReportWait() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_REPORT_WAIT", false);
+}
+
+/// Macro reads of query reports wait for them, and samples keep counting across submissions.
+[[nodiscard]] inline bool QueryReadWait() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_QUERY_READ_WAIT", false);
+}
+
+/// Four-word QMD releases with a max flag stay timestamp queries.
+[[nodiscard]] inline bool QmdTimestampQuery() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_QMD_TIMESTAMP_QUERY", false);
 }
 
 } // namespace Common::Nx2SyncFixes

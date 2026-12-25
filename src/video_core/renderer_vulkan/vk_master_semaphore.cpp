@@ -8,7 +8,6 @@
 
 #include <ranges>
 #include "common/settings.h"
-#include "video_core/renderer_vulkan/vk_gpu_breadcrumbs.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/renderer_vulkan/vk_gpu_ring.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
@@ -135,7 +134,6 @@ void MasterSemaphore::Wait(u64 tick) {
                             "Work recorded on stuck tick {} (D draw vs ps w h fmt, C dispatch "
                             "key 0 grid):{}",
                             stuck, GpuWorkRing::DumpTickIfEnabled(stuck));
-                Breadcrumbs::Report();
             }
         }
     } catch (const vk::Exception& exception) {
@@ -149,7 +147,6 @@ void MasterSemaphore::Wait(u64 tick) {
                      "Work recorded on stuck tick {} (D draw vs ps w h fmt, C dispatch "
                      "key 0 grid):{}",
                      stuck, GpuWorkRing::DumpTickIfEnabled(stuck));
-        Breadcrumbs::Report();
         throw;
     }
 

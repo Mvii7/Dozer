@@ -8,12 +8,18 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Dozer 0.3.2 (`v0.3.2`)
 
-- **Reactive flushing**: a query result written at a later fence arms a software read trap, so the
-  game's read of it waits for the result instead of reading the old value (Orbitals see-through scenes
-  and its load freeze). A read that finds the result still pending arms the page again, so the next
-  read flushes too (Orbitals' split-screen flicker at GPU accuracy Low).
-  With the split GPU thread, a payload release a fence carries skipped this and was written at once:
-  `EDEN_NX2_FENCE_REPORTS_JOIN=1` (Orbitals' game row) sends it through the query cache again.
+- **Orbitals** (base game and Deluxe Edition) runs. What only it is known to need is in its rows of the
+  game table, and other games keep the previous behaviour (`dist/nx2_switches.txt` explains each):
+  `EDEN_NX2_REPORT_WAIT`, `EDEN_NX2_QUERY_READ_WAIT`, `EDEN_NX2_COMPUTE_DRAW_BARRIER`,
+  `EDEN_NX2_UNDEF_ZERO`, `EDEN_NX2_WARP_SHARED_ORDER`, `EDEN_NX2_NATIVE_SSBO_SIZE`,
+  `EDEN_NX2_QMD_TIMESTAMP_QUERY` and `EDEN_NX2_GPU_SM_INFO`. For every game:
+  - About 40 more Switch 2 compute shader forms are lowered (from Lichii and Orchid): surface loads on
+    buffers and 3D surfaces, TXD and TXQ forms, SURED, REDUX, ATOMS, F2I and I2F modes, IADD3.X and others.
+  - 2D-engine copies between 3D surfaces copy the addressed slice.
+  - Compute launches over 2^24 workgroups are read again and skipped if still that large, instead of
+    hanging the GPU.
+  - Texel buffer views stay inside their buffer and on the device's alignment. Vertex and index buffers
+    are bound again when a submission lands before the draw. The query sum shader keeps its last batch.
 
 - **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while
   driving): the graphics service could hold a lock the GPU thread needs while it waited for the emulated
@@ -181,79 +187,6 @@ and `=0` brings back the 2.0.0 code path.
     is answered, driven from the sticks (stick click lifts that Joy-Con off the surface).
 - Fixed crash when stopping and starting a game in the same emulator session. Removed warning that a
   restart is required.
-
-- Shader registers read before any write are zero on every GPU, not only AMD: NVIDIA's compiler
-  may fold an undefined value into anything. Lichii and Orchid do this on every GPU. With the
-  previous entry, fixes Orbitals' black ship. `EDEN_NX2_UNDEF_ZERO=0` restores the old behaviour.
-
-- Shader float min, max and clamp return the non-NaN operand, as Maxwell's FMNMX and .SAT do;
-  they left NaN undefined (black or saturated pixels). With the next entry, fixes Orbitals' black
-  ship in the opening cutscene (from Lichii `d3697a8fb` via Orchid `cccdb97f13`).
-
-- Below GPU accuracy High, occlusion counts read by macros (NVN's render enable checks) wait for
-  the host's results, a submission pauses the samples counter instead of resetting it, a counter
-  left running is reset only after 1024 slots, and the query sum shader no longer drops its last
-  batch. Leftover momentary flicker and black flashes in Orbitals' split screen (from Lichii
-  `7ae3e74014`, `5b89a3daf4`, `a08bf8f02d`, `88783d558d`, and Orchid `d38d02519`'s query walk fix).
-
-- At GPU accuracy Low, a query report the game asked to be written after the GPU's work (a
-  fence-flagged report) waits for the host GPU, as at High: it was written at once and its query
-  freed, so the game reused buffers and read results for work that had not run. Orbitals' split
-  screen flickered (objects and characters vanishing, poses jumping) until GPU accuracy High
-  (from Lichii `673783fa6b`, which fixed Ocarina of Time's white flashes the same way).
-
-- `EDEN_NX2_SYNC_AUDIT=1` (diagnostic): finds guest CPU writes the buffer cache missed, which leave
-  draws reading older vertex, index, storage or uniform data.
-
-- Native shader lowering: an unpredicated R2UR writes the broadcast value directly. The old
-  keep-the-previous-value select could never be taken, but texture and global memory tracking could
-  trace a handle or address through it to the wrong constant buffer word (from Lichii `77ea16e2f2`;
-  Orbitals' shader at `0x1b0c53e200` lowered differently from Lichii only here).
-
-- `nx2:IGraphicsScaleController`: the graphics scale reply is three words, not one (the other two
-  were the message buffer's leftovers), and command 1050 (scale change notifications) is handled
-  (from Lichii).
-
-- A native compute program's storage pointer no longer takes the word after it as its size: there
-  that word is another parameter, and a small one cut the binding short, so the reads past it came
-  back zero and the writes were lost (as Lichii binds them; `EDEN_NX2_NATIVE_SSBO_SIZE=0` as before).
-
-- Native shader lowering, from Lichii, for the compute dispatches Orbitals makes in gameplay (about
-  40 distinct shaders were rejected and their dispatches skipped): surface loads on buffer and 3D
-  surfaces (`0xb97`), TXD with a uniform handle (`0xf6c`), SURED (`0x59f`/`0x3a0`), REDUX with MIN,
-  AND, OR, XOR and signed order (`0x3c4`), USHF under a uniform guard and the left funnel
-  (`0x899`), TXQ with up to four channels and the TXQ.B forms (`0xb6f`/`0x370`/`0xf6f`), the
-  F2I and I2F conversion modes (`0x305`, `0x306`), the local scalar spill (`0x387`), ATOMS with
-  the operations Orchid lowers, not INC or DEC (`0x38c`) and a constant-buffer LEA without a carry (`0xa11`). A lowered compute
-  program that uses any of these is logged with its address, so a log that ends in a lost device
-  shows the programs built last (`EDEN_NX2_REJECT=<address>` drops one).
-- Native QMD: a four-word release with bit 19 is a query again, as before #143's review fix;
-  with it taken as a max release, Orbitals' gameplay hung the GPU (on main too).
-
-- Orbitals' remaining rejected compute shaders: `ATOMS.POPC.INC` (`0xf8c`) with an immediate offset
-  and `IADD3.X` with a constant buffer source (`0xa10`) with a register first source now lower.
-  A shared load that a shared store can reach with no barrier on the way gets a subgroup memory
-  barrier before it, in place of the barrier after every shared store (Lichii `42f94b8`, #2082,
-  which fixed Orbitals' split-screen flashing there). Lock boost is on for Orbitals again, as for other Switch 2 titles.
-
-- Compute output is ordered before the next render pass on every GPU, not only AMD
-  (`EDEN_NX2_COMPUTE_DRAW_BARRIER`, `=0` for AMD only): Orbitals' draws read what its culling
-  dispatches write, and on NVIDIA objects popped in and out.
-
-- 2D-engine blits between 3D surfaces copy the addressed depth slice instead of asserting
-  `Source depth is not one` (Orchid `87af602bd1`, Lichii `e911b4b29`; Orbitals' opening cutscene).
-  When the texture cache holds no volumes for them, the slice's GOBs are copied in guest memory.
-- A native QMD whose grid exceeds 2^24 workgroups is read again with GPU writes flushed, and
-  skipped if it is still that large, instead of keeping the host GPU busy for good: Orbitals'
-  freeze was a copy shader launched with an 8717x3411x3412 grid.
-
-- The GPU SM mapping (`VSMS_MAPPING`) and engine support bits are reported to every Switch 2 title
-  but Orbitals, whose gameplay hangs the GPU with them (Yoshi and the Mysterious Book and the
-  Duskbloods network test need them). `EDEN_NX2_GPU_SM_INFO=1` reports them to Orbitals too, `=0`
-  to no title.
-
-- Texel buffer views are aligned as Vulkan 1.3 allows (one texel where the driver supports it)
-  instead of to the legacy 16-byte limit, which shifted Orbitals' R32_FLOAT views by two texels.
 
 ## Dozer 0.2.9 (`v0.2.9`)
 

@@ -17,9 +17,9 @@
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
-#include "common/nx2_sync_audit.h"
-#include "common/scope_exit.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_sync_fixes.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
@@ -289,17 +289,28 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     };
     u8* pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);
     u8* pointer_timestamp = impl->device_memory.template GetPointer<u8>(cpu_addr + 8);
-    std::function<void()> operation([this, streamer, query_base = query, query_location,
+    // Freed at once, its fence may run before the work it reports (EDEN_NX2_REPORT_WAIT).
+    const bool report_wait = Common::Nx2SyncFixes::ReportWait();
+    const bool is_synced =
+        is_fence && !report_wait &&
+        (Settings::IsGPUFenceBehaviorDefault() ? !Settings::IsGPULevelHigh()
+                                               : !Settings::IsGPUFenceBehaviorBalanced() &&
+                                                     !Settings::IsGPUFenceBehaviorAccurate());
+    std::function<void()> operation([this, is_synced, streamer, query_base = query, query_location,
                                      pointer, pointer_timestamp, cpu_addr, addr, is_fence,
                                      diag_source, diag_issued] {
         if (True(query_base->flags & QueryFlagBits::IsInvalidated)) {
-            impl->pending_unregister.push_back(query_location);
+            if (!is_synced) [[likely]] {
+                impl->pending_unregister.push_back(query_location);
+            }
             return;
         }
         if (False(query_base->flags & QueryFlagBits::IsFinalValueSynced)) [[unlikely]] {
             LOG_ERROR(HW_GPU,
                       "Query report value not synchronized. Consider increasing GPU accuracy.");
-            impl->pending_unregister.push_back(query_location);
+            if (!is_synced) [[likely]] {
+                impl->pending_unregister.push_back(query_location);
+            }
             return;
         }
         query_base->value += streamer->GetAmendValue();
@@ -311,7 +322,6 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             VideoCore::g_read_checks.load(std::memory_order_relaxed)) [[unlikely]] {
             impl->rasterizer.FinishGpuSideWrite(cpu_addr, write_size);
         }
-        Common::Nx2SyncAudit::NoteReport(cpu_addr, 2 * sizeof(u64));
         if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
             u64 timestamp = impl->gpu.GetTicks();
             std::memcpy(pointer_timestamp, &timestamp, sizeof(timestamp));
@@ -326,7 +336,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         }
         Tegra::Nx2SemaphoreWaiters::Get().OnWrite(cpu_addr, static_cast<u32>(query_base->value),
                                                   Tegra::Nx2LatchSource::QueryFence);
-        impl->pending_unregister.push_back(query_location);
+        if (!is_synced) [[likely]] {
+            impl->pending_unregister.push_back(query_location);
+        }
     });
     if (counter_type == QueryType::Payload && (is_fence || Settings::IsGPULevelHigh())) {
         // Written later, from the fence: remembered until then for GPU acquires (PendingRelease).
@@ -348,12 +360,11 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     const auto arm_read_trap = [&] { ArmReadTrap(cpu_addr, 2 * sizeof(u64)); };
     if (is_fence) {
         arm_read_trap();
-        VideoCore::g_signaling_query_report_fence = true;
+        VideoCore::g_signaling_query_report_fence = report_wait;
         impl->rasterizer.SignalFence(std::move(operation));
         VideoCore::g_signaling_query_report_fence = false;
     } else {
         if (!Settings::IsGPULevelHigh() && counter_type == QueryType::Payload) {
-            Common::Nx2SyncAudit::NoteReport(cpu_addr, 2 * sizeof(u64));
             const u64 timestamp = WritePayload(cpu_addr, has_timestamp, payload, false);
             if (has_timestamp && diag_issued != 0) [[unlikely]] {
                 Nx2ModeDiag::Timestamp(addr, timestamp, payload, false, diag_source, diag_issued);
@@ -363,6 +374,10 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         }
         arm_read_trap();
         impl->rasterizer.SyncQueryOperation(FenceOperation::Report, std::move(operation));
+    }
+    if (is_synced) {
+        streamer->Free(new_query_id);
+        return;
     }
     auto [cont_addr, base] = gen_caching_indexing(cpu_addr);
     {
@@ -674,7 +689,6 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
     if (True(query_base->flags & QueryFlagBits::IsFinalValueSynced) &&
         False(query_base->flags & QueryFlagBits::IsGuestSynced)) {
         auto* ptr = impl->device_memory.template GetPointer<u8>(query_base->guest_address);
-        Common::Nx2SyncAudit::NoteReport(query_base->guest_address, sizeof(u64));
         if (True(query_base->flags & QueryFlagBits::HasTimestamp)) {
             std::memcpy(ptr, &query_base->value, sizeof(query_base->value));
             return false;
@@ -694,7 +708,8 @@ void QueryCacheBase<Traits>::RequestGuestHostSync() {
 
 template <typename Traits>
 void QueryCacheBase<Traits>::ArmReadTrap(VAddr addr, std::size_t size) {
-    if (Common::Nx2Reactive::SoftwareReadTrapsEnabled(
+    if (Common::Nx2SyncFixes::ReportWait() &&
+        Common::Nx2Reactive::SoftwareReadTrapsEnabled(
             Settings::values.use_reactive_flushing.GetValue(),
             Settings::values.cpu_backend.GetValue() == Settings::CpuBackend::Nce)) {
         impl->device_memory.ArmSoftwareReadTraps(addr, size);

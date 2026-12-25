@@ -749,7 +749,9 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
             device.GetDriverVersion() < VK_MAKE_VERSION(512, 672, 0),
         .has_broken_spirv_subgroup_shuffle = driver_id == VK_DRIVER_ID_QUALCOMM_PROPRIETARY,
         .has_broken_spirv_fragment_shuffle = driver_id == VK_DRIVER_ID_AMD_PROPRIETARY,
-        .zero_undefined_registers = true,
+        .zero_undefined_registers = driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
+                                    driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE ||
+                                    driver_id == VK_DRIVER_ID_MESA_RADV,
         .max_subgroup_size = device.GetMaxSubgroupSize(),
         .has_broken_robust =
             device.IsNvidia() && device.GetNvidiaArch() <= NvidiaArchitecture::Arch_Pascal,
@@ -882,7 +884,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool texture_cache_lock
     return CurrentGraphicsPipelineSlowPath();
 }
 
-ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key, u64* program_address) {
+ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key) {
     const auto& qmd{kepler_compute->launch_description};
     const GPUVAddr shader_addr{kepler_compute->regs.code_loc.Address() + qmd.program_start};
     const size_t owner{gpu_memory->GetID()};
@@ -897,9 +899,6 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key, u64* pro
             if (native_key) {
                 *native_key = entry.native_key;
             }
-            if (program_address) {
-                *program_address = entry.program_address;
-            }
             return entry.pipeline;
         }
     }
@@ -909,10 +908,6 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key, u64* pro
         shader && shader->lowered_native ? shader->lowered_native->native_program_key : 0;
     if (native_key) {
         *native_key = resolved_native_key;
-    }
-    if (program_address) {
-        *program_address = shader && shader->lowered_native ? shader->lowered_native->program_address
-                                                            : 0;
     }
     if (!shader) {
         return nullptr;
@@ -946,7 +941,6 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key, u64* pro
             .workgroup_size = wg,
             .pipeline = pipeline.get(),
             .native_key = resolved_native_key,
-            .program_address = shader->lowered_native ? shader->lowered_native->program_address : 0,
         };
         compute_mru_next = (compute_mru_next + 1) & (compute_mru.size() - 1);
     }

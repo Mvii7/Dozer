@@ -12,7 +12,6 @@
 #include "common/alignment.h"
 #include "common/assert.h"
 #include "common/logging.h"
-#include "common/nx2_sync_audit.h"
 #include "common/nx2_switch.h"
 #include "common/nx2_sync_serial.h"
 #include "common/nx2_zero_check.h"
@@ -525,11 +524,6 @@ void MemoryManager::Write(GPUVAddr addr, T data) {
     FinishReadsBefore(addr, sizeof(T));
     // Semaphore and report words: no cache is told.
     MarkUntracked(addr, sizeof(T));
-    if (Common::Nx2SyncAudit::Enabled()) [[unlikely]] {
-        if (const auto device_addr = GpuToCpuAddress(addr)) {
-            Common::Nx2SyncAudit::Taint(*device_addr, sizeof(T));
-        }
-    }
     const BumpSyncSerialAfter bump_after{};
     if (auto page_pointer{GetPointer(addr)}; page_pointer) {
         // NOTE: Avoid adding any extra logic to this fast-path block
@@ -794,18 +788,6 @@ void MemoryManager::CheckSmallRead(GPUVAddr gpu_addr, const void* read, std::siz
     }
 }
 
-void MemoryManager::NoteSyncAuditWrite(GPUVAddr addr, std::size_t size) const {
-    if (!Common::Nx2SyncAudit::Enabled() || size == 0) {
-        return;
-    }
-    constexpr u64 audit_page = u64{1} << Common::Nx2SyncAudit::PageBits;
-    for (GPUVAddr page = Common::AlignDown(addr, audit_page); page < addr + size; page += audit_page) {
-        if (const auto device_addr = GpuToCpuAddress(page)) {
-            Common::Nx2SyncAudit::Taint(*device_addr, audit_page);
-        }
-    }
-}
-
 void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size, [[maybe_unused]] VideoCommon::CacheType which, bool unsafe) {
     WaitPendingWrites(gpu_dest_addr, size);
     FinishReadsBefore(gpu_dest_addr, size);
@@ -819,7 +801,6 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
         if (!unsafe) {
             rasterizer->InvalidateRegion(dev_addr_base, copy_amount, which);
         }
-        Common::Nx2SyncAudit::Taint(dev_addr_base, copy_amount);
         if (u8* physical = memory.GetPointer<u8>(dev_addr_base)) [[likely]] {
             std::memcpy(physical, src_buffer, copy_amount);
         }
@@ -830,7 +811,6 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
         if (!unsafe) {
             rasterizer->InvalidateRegion(dev_addr_base, copy_amount, which);
         }
-        Common::Nx2SyncAudit::Taint(dev_addr_base, copy_amount);
         if (!IsBigPageContinuous(page_index)) [[unlikely]] {
             memory.WriteBlockUnsafe(dev_addr_base, src_buffer, copy_amount);
         } else {

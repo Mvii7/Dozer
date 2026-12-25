@@ -16,6 +16,7 @@
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "common/bit_util.h"
 #include "common/common_types.h"
+#include "common/nx2_sync_fixes.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/nx2_stages.h"
@@ -218,7 +219,8 @@ public:
         // submission and render pass, and the query keeps every bank it touches alive. Past 4
         // banks (1,024 slots), drop the count as a reset would.
         static constexpr size_t MaxRunningQuerySlots = 4 * SamplesQueryBank::BANK_SIZE;
-        if (current_query && current_query->size_slots > MaxRunningQuerySlots) {
+        if (Common::Nx2SyncFixes::QueryReadWait() && current_query &&
+            current_query->size_slots > MaxRunningQuerySlots) {
             // It drops a real count. Logged on the 1st, 2nd, 4th, 8th... drop.
             ++bank_bound_resets;
             if ((bank_bound_resets & (bank_bound_resets - 1)) == 0) {
