@@ -531,13 +531,12 @@ bool DmaPusher::Step() {
                 // NVN's indexed indirect draw macro, continued by a record the GPU wrote: the
                 // host GPU reads the record itself (Maxwell3D::FrontTakeIndirectRecord).
                 if (macro_payload && words == 5 && dma_state.method_count == 5 &&
-                    header.size == 5 && VideoCommon::GpuSplit::Get().Active()) {
-                    auto* const maxwell3d = static_cast<Engines::Maxwell3D*>(engine_state);
-                    maxwell3d->NoteFrontRecord(address);
+                    header.size == 5 && VideoCommon::GpuSplit::Get().Active() &&
+                    IsGpuWrittenRange(address, bytes)) {
                     indirect_record =
-                        IsGpuWrittenRange(address, bytes) &&
-                        maxwell3d->FrontTakeIndirectRecord(system, VideoCommon::GpuSplit::Get(),
-                                                           dma_state.method, address);
+                        static_cast<Engines::Maxwell3D*>(engine_state)
+                            ->FrontTakeIndirectRecord(system, VideoCommon::GpuSplit::Get(),
+                                                      dma_state.method, address);
                 }
                 if (flush_parameters && words <= 64 && !indirect_record) {
                     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterBlocks, 1);

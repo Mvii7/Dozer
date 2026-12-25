@@ -1849,7 +1849,6 @@ struct Maxwell3D::FrontState {
         static constexpr u32 Needed = 16;
         u32 matches{};
         bool failed{};
-        std::optional<bool> probed; ///< ProbeIndirectDraw's answer, once asked
     };
     std::unordered_map<u32, IndirectCheck> indirect_checks;
     u64 indirect_generation{~0ULL};
@@ -2033,10 +2032,6 @@ bool IndirectTopologySafe(u32 topology) {
     return topology <= 6 || (topology >= 0xa && topology <= 0xe);
 }
 
-// More instances than this in a record are taken for other data. The macro would draw them all,
-// up to its step limit (about a million: the JIT counts one step per loop).
-constexpr u32 IndirectMaxInstances = 0x10000;
-
 // The writes NVN's indexed indirect draw macro makes for its parameters {topology, index count,
 // instance count 1, first index, base vertex, base instance}: index_buffer.first, vertex_id_base,
 // global_base_vertex_index and global_base_instance_index, the base vertex and instance into
@@ -2046,26 +2041,6 @@ constexpr u32 IndirectMaxInstances = 0x10000;
     return {{{0x5f7, p[3]}, {0x446, p[4]}, {0x50d, p[4]}, {0x50e, p[5]}, {0x8e3, 0x640},
              {0x8e4, p[4]}, {0x8e5, p[5]}, {0x586, p[0]}, {0x5f8, p[1]}, {0x585, 0},
              {0x446, 0}, {0x50d, 0}, {0x50e, 0}, {0x8e3, 0x640}, {0x8e4, 0}, {0x8e5, 0}}};
-}
-
-// Whether the macro at `start` is NVN's indexed indirect draw, by running it on made up
-// parameters with its writes kept here: a bad record can come before IndirectCheck has seen
-// enough good ones.
-[[maybe_unused]] bool ProbeIndirectDraw(std::span<const u32> code, u32 start,
-                                        const TuringMacroInterpreter::DataRam& data_ram) {
-    std::vector<u32> parameters{4, 6, 1, 12, 20, 28};
-    const auto expected = IndirectDrawWrites(parameters);
-    std::vector<std::pair<u32, u32>> writes;
-    auto ram = data_ram;
-    TuringMacroInterpreter interpreter;
-    interpreter.active_dram = &ram;
-    const auto result = interpreter.Execute(
-        code, start, parameters, [](u32) { return 0U; },
-        [&writes, &expected](u32 method, u32 value) {
-            writes.emplace_back(method, value);
-            return writes.size() <= expected.size();
-        });
-    return result.success && std::ranges::equal(writes, expected);
 }
 
 // Executable methods ProcessMethodCall handles itself; the rest go to the draw manager.
@@ -2620,7 +2595,6 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
     }
     const u32 method = fs.executing_macro;
     fs.executing_macro = 0;
-    const GPUVAddr parameter_record = std::exchange(front_record, GPUVAddr{0});
     auto& engine = GetNativeMacroEngine();
     const auto positions = GetNativeMacroPositions();
     const u32 start = positions[((method - MacroRegistersStart) >> 1) % positions.size()];
@@ -2776,16 +2750,6 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
             fs.decided_checks.fill({});
         }
         fs.indirect_generation = engine.native_code_generation;
-    }
-    if (fs.parameters.size() == 6 && fs.parameters[2] > IndirectMaxInstances) {
-        auto& entry = fs.indirect_checks[start];
-        if (!entry.failed && entry.matches < FrontState::IndirectCheck::Needed && !entry.probed) {
-            entry.probed = ProbeIndirectDraw(engine.native_code, start, native_data_ram);
-        }
-        if (!entry.failed && (entry.matches >= FrontState::IndirectCheck::Needed ||
-                              entry.probed.value_or(false))) {
-            FrontRereadRecord(split, fs, start, parameter_record);
-        }
     }
     FrontState::IndirectCheck* check = nullptr;
     if ((fs.macro_lean ? fs.hle_indirect : HleIndirectEnabled()) && fs.parameters.size() == 6 &&
@@ -2953,14 +2917,8 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
         }
         if (!result.success) {
             engine.native_execution_failed = true;
-            LOG_ERROR(HW_GPU,
-                      "Native MME (JIT, split front) failed: start={:#x}, consumed={}/{}, "
-                      "error={}, parameters {:x} from {:#x}",
-                      start, result.consumed, parameter_count, result.error,
-                      fmt::join(std::span{fs.parameters}.first(
-                                    (std::min)(fs.parameters.size(), size_t{8})),
-                                " "),
-                      parameter_record);
+            LOG_ERROR(HW_GPU, "Native MME (JIT, split front) failed: start={:#x}, consumed={}/{}, error={}",
+                      start, result.consumed, parameter_count, result.error);
         }
         if (check != nullptr) {
             const auto expected = IndirectDrawWrites(fs.parameters);
@@ -3149,44 +3107,6 @@ void Maxwell3D::FrontVerify(VideoCommon::GpuSplit& split, FrontState& fs) {
     if ((checks & 63) == 1) {
         LOG_INFO(HW_GPU, "Split front register checks: {} done, {} differences", checks, differences);
     }
-}
-
-void Maxwell3D::FrontRereadRecord(VideoCommon::GpuSplit& split, FrontState& fs, u32 start,
-                                  GPUVAddr record) {
-    // Donkey Kong Bananza, loading a level: records full of other data, each one a draw of up to
-    // about a million instances, until the host GPU timed out.
-    constexpr size_t RecordBytes = 5 * sizeof(u32);
-    std::array<u32, 5> before{};
-    std::copy_n(fs.parameters.begin() + 1, before.size(), before.begin());
-    std::array<u32, 5> after = before;
-    bool written = false;
-    bool newer = false;
-    if (record != 0) {
-        const auto device = memory_manager.GpuToCpuAddress(record);
-        written = device && Tegra::Nx2IsGpuWritten(*device);
-        // As FrontDmaRead: the dispatch that fills the record in may still be queued.
-        VideoCommon::Nx2FrontDiag::CountDrain(split,
-                                              VideoCommon::Nx2Profile::DrainSite::FrontDmaRead);
-        newer = memory_manager.IsMemoryDirty(record, RecordBytes,
-                                             VideoCommon::CacheType::BufferCache);
-        if (newer) {
-            memory_manager.FlushRegion(record, RecordBytes, VideoCommon::CacheType::BufferCache);
-        }
-        memory_manager.ReadBlockUnsafe(record, after.data(), RecordBytes);
-    }
-    const bool valid = after[1] <= IndirectMaxInstances;
-    static std::atomic<u32> logs{};
-    if (logs.fetch_add(1, std::memory_order_relaxed) < 32) {
-        LOG_WARNING(HW_GPU,
-                    "Indirect draw macro {:#x}: record {:#x} read as {:x}, then as {:x} (page "
-                    "GPU-written before: {}, newer in the buffer cache: {}): {}",
-                    start, record, fmt::join(before, " "), fmt::join(after, " "), written, newer,
-                    valid ? "drawn as read again" : "not drawn");
-    }
-    if (!valid) {
-        after = {0, 1, 0, 0, 0};
-    }
-    std::copy(after.begin(), after.end(), fs.parameters.begin() + 1);
 }
 
 bool Maxwell3D::FrontTakeIndirectRecord(Core::System& system, VideoCommon::GpuSplit& split,
