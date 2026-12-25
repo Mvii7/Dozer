@@ -27,6 +27,7 @@
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_switch.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/page_table.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -1124,7 +1125,7 @@ struct Memory::Impl {
             told = true;
         }); ptr) [[likely]] {
             std::memcpy(ptr, &data, sizeof(T));
-            if (told) {
+            if (told || Common::Nx2SyncFixes::StoreAfter()) {
                 HandleCachedAgain(addr, sizeof(T));
             }
         }
@@ -1146,7 +1147,7 @@ struct Memory::Impl {
         if (ptr) {
             const bool stored =
                 Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
-            if (told && stored) {
+            if (stored && (told || Common::Nx2SyncFixes::StoreAfter())) {
                 HandleCachedAgain(GetInteger(vaddr), sizeof(T));
             }
             return stored;
@@ -1169,7 +1170,7 @@ struct Memory::Impl {
         if (ptr) {
             const bool stored =
                 Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
-            if (told && stored) {
+            if (stored && (told || Common::Nx2SyncFixes::StoreAfter())) {
                 HandleCachedAgain(GetInteger(vaddr), sizeof(u128));
             }
             return stored;
@@ -1314,7 +1315,8 @@ struct Memory::Impl {
 
     /// A single write that told the GPU has stored its bytes: the same window as a block write's
     /// (BlockWriteAfter). Told again only if the page is tracked: one with newer GPU data, or one
-    /// the GPU thread tracked again meanwhile.
+    /// the GPU thread tracked again meanwhile. Also after a write to a page that was not tracked
+    /// when it started (EDEN_NX2_STORE_AFTER=0: not then).
     void HandleCachedAgain(u64 vaddr, size_t size) {
         vaddr &= 0xffffffffffffULL;
         std::atomic_thread_fence(std::memory_order_seq_cst);

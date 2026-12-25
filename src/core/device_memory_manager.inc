@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <atomic>
+#include <bit>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -18,6 +19,7 @@
 #include "common/address_space.inc"
 #include "common/alignment.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/nx2_sync_serial.h"
 #include "common/assert.h"
 #include "common/div_ceil.h"
@@ -659,12 +661,43 @@ void DeviceMemoryManager<Traits>::UnregisterProcess(Asid asid) {
 }
 
 template <typename Traits>
+bool DeviceMemoryManager<Traits>::WatchedByOtherMapping(size_t page) {
+    const PAddr physical = GetPhysicalRawAddressFromDAddr(DAddr(page) << page_bits);
+    if (physical == 0) {
+        return false;
+    }
+    static thread_local Common::ScratchBuffer<u32> scratch;
+    const VAddr backing = tracked_entries[page].cpu_backing_address;
+    bool watched = false;
+    ApplyOpOnPAddr(physical, scratch, [&](DAddr address) {
+        const size_t other = address >> page_bits;
+        watched |= other != page && WatchCount(address) != 0 &&
+                   tracked_entries[other].cpu_backing_address == backing;
+    });
+    if (watched) {
+        static std::atomic<u64> kept{};
+        if (const u64 number = ++kept; std::has_single_bit(number)) {
+            LOG_INFO(HW_Memory,
+                     "Guest page {:#x} stays watched: another device mapping needs it ({} so far)",
+                     backing & guest_mask, number);
+        }
+    }
+    return watched;
+}
+
+template <typename Traits>
 void DeviceMemoryManager<Traits>::UpdatePagesCachedCountNoLock(DAddr addr, size_t size, s32 delta) {
     u64 uncache_begin = 0;
     u64 cache_begin = 0;
     u64 uncache_bytes = 0;
     u64 cache_bytes = 0;
     const auto MarkRegionCaching = &DeviceMemoryManager<Traits>::DeviceMethods::MarkRegionCaching;
+
+    const bool multi_watch = Common::Nx2SyncFixes::MultiWatch();
+    std::unique_lock multi_watch_lock{multi_watch_guard, std::defer_lock};
+    if (multi_watch) {
+        multi_watch_lock.lock();
+    }
 
     std::atomic_thread_fence(std::memory_order_acquire);
     const size_t page_end = Common::DivCeil(addr + size, Memory::YUZU_PAGESIZE);
@@ -713,7 +746,8 @@ void DeviceMemoryManager<Traits>::UpdatePagesCachedCountNoLock(DAddr addr, size_
         count.fetch_add(static_cast<CounterType>(delta), std::memory_order_release);
 
         // Assume delta is either -1 or 1
-        if (count.load(std::memory_order::relaxed) == 0) {
+        if (count.load(std::memory_order::relaxed) == 0 &&
+            !(multi_watch && WatchedByOtherMapping(page))) {
             if (uncache_bytes == 0) {
                 uncache_begin = vpage;
             }

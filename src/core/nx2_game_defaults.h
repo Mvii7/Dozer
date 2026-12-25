@@ -13,7 +13,20 @@
 // services and the GPU read their switches, for every game started in a session.
 //
 // The user's environment or nx2_switches.txt wins over a row, and a row wins over the Tuning tab
-// (yuzu/nx2perf_session.cpp) and Dozer's launchers (dist/dozer). The log's "Game switches" lines name what is used.
+// (yuzu/nx2perf_session.cpp) and Dozer's launchers (dist/dozer). The log's "Game switches" lines
+// name what is used.
+//
+// ANOTHER GAME FLICKERS, DRAWS WRONG OBJECTS OR STRETCHED TRIANGLES? Try Yoshi's rows on it, from
+// nx2_switches.txt, and add a row for each one it needs:
+//   EDEN_NX2_COMPUTE_ARGS=1            garbage compute sizes: stray lines, wrong effects. A general
+//                                      problem, but off elsewhere: in Mario Kart World the front
+//                                      thread waits about 6 more times a frame with it
+//   EDEN_NX2_READ_TRAPS=0              objects flash
+//   EDEN_NX2_ASYNC_READBACK=0          wrong or stretched objects
+//   EDEN_NX2_ASYNC_SKIP=0 and
+//   EDEN_NX2_ASYNC_TRANSLATION=0       objects missing or wrong while shaders build (more hitches)
+// Yoshi also needs EDEN_NX2_MULTI_WATCH, STORE_AFTER, SHARED_PAGE_TRACK and COPYBACK_GUARD. They
+// are on for every game (common/nx2_sync_fixes.h).
 //
 // To add one, add a row. The code that reads the switch must use Common::Nx2Switch::GetEnv, which
 // falls back to the running game's row, and must not keep the value in a plain static, or the next
@@ -79,6 +92,12 @@ inline constexpr auto Table = std::to_array<Row>({
     {Yoshi, "EDEN_NX2_SYNC_MOVIE_SUBMITS", "1", "the first movie pass reads invalid textures"},
     {Yoshi, "EDEN_NX2_TENSOR_STANDIN", "1",
      "its upscaler network smears, and one of its pipelines never finished building"},
+    {Yoshi, "EDEN_NX2_COMPUTE_ARGS", "1",
+     "dispatches run with garbage sizes: stray lines in the book"},
+    {Yoshi, "EDEN_NX2_READ_TRAPS", "0", "objects flash, then draws break"},
+    {Yoshi, "EDEN_NX2_ASYNC_READBACK", "0", "draws break"},
+    {Yoshi, "EDEN_NX2_ASYNC_SKIP", "0", "a skipped draw leaves what later ones read unmade"},
+    {Yoshi, "EDEN_NX2_ASYNC_TRANSLATION", "0", "draws are still skipped with ASYNC_SKIP=0 alone"},
 });
 
 /// Whether two ids are the same game: the platform byte and the program index don't count.

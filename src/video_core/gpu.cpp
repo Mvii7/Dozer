@@ -20,6 +20,7 @@
 #include "common/assert.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/scope_exit.h"
 #include "common/nx2_switch.h"
 #include "common/settings.h"
@@ -159,15 +160,17 @@ struct GPU::Impl {
                                  &Core::GPUDirtyMemoryManager::MayHavePending)) {
             return;
         }
-        if (!VideoCommon::Nx2AsyncReadback::ReaderLanding()) {
+        if (!VideoCommon::Nx2AsyncReadback::ReaderLanding() &&
+            !Common::Nx2SyncFixes::CopybackGuard()) {
             std::function<void(PAddr, size_t)> callback_writes([this](PAddr address, size_t size) {
                 renderer->ReadRasterizer()->OnCachedWrite(address, size);
             });
             system.GatherGPUDirtyMemory(callback_writes);
             return;
         }
-        // EDEN_NX2_READER_LANDING: gathered writes stay visible (PendingCpuWrites) until they
-        // are applied, so a download landing meanwhile on another thread keeps their bytes.
+        // EDEN_NX2_READER_LANDING, EDEN_NX2_COPYBACK_GUARD: gathered writes stay visible
+        // (PendingCpuWrites) until they are applied, so a download landing meanwhile on another
+        // thread keeps their bytes.
         std::vector<std::pair<DAddr, u64>> writes;
         {
             std::scoped_lock lock{applying_writes_mutex};

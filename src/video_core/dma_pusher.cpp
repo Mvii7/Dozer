@@ -15,6 +15,7 @@
 
 #include "common/nx2_reactive.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/memory.h"
@@ -481,7 +482,15 @@ bool DmaPusher::Step() {
             const auto engine = subchannel_type[dma_state.subchannel];
             const bool kepler_payload = engine == Engines::EngineTypes::KeplerCompute && dma_state.method == ComputeInline && dma_state.non_incrementing;
             const bool macro_payload = engine == Engines::EngineTypes::Maxwell3D && dma_state.method >= MacroRegistersStart;
-            if (kepler_payload || macro_payload) {
+            // A block of its own that continues any other compute method, e.g. a macro's
+            // parameters: an indirect dispatch's grid. Without the wait here it ran from the words
+            // as submitted, before the GPU wrote them, until its page was known as GPU-written.
+            // Only with EDEN_NX2_COMPUTE_ARGS=1.
+            const bool wait_arguments = Common::Nx2SyncFixes::ComputeArgs();
+            const bool compute_arguments =
+                wait_arguments && engine == Engines::EngineTypes::KeplerCompute &&
+                !kepler_payload && header.size <= 64 && header.addr != split_method_end;
+            if (kepler_payload || macro_payload || compute_arguments) {
                 const size_t words = std::min<size_t>(dma_state.method_count, header.size);
                 auto* const engine_state = subchannels[dma_state.subchannel];
                 // Parameters continued in an entry of their own can be arguments the GPU wrote
@@ -509,6 +518,15 @@ bool DmaPusher::Step() {
                     FrontQmd::Get().NeedsFirstReadDrain(split, memory_manager, address, bytes)) {
                     CheckGpuRead(address, bytes, header.size, ReadSite::FirstParameter, true,
                                  read_entry_id);
+                } else if (wait_arguments && split.Active() && words <= 64 &&
+                           address != split_method_end &&
+                           !IsGpuWrittenRange(address, bytes) &&
+                           FrontQmd::Get().NeedsArgumentDrain(split, memory_manager, address,
+                                                              bytes)) {
+                    // What writes these arguments may still be queued: the page is only known as
+                    // GPU-written once the back ran it.
+                    VideoCommon::Nx2FrontDiag::CountDrain(
+                        split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
                 }
                 // NVN's indexed indirect draw macro, continued by a record the GPU wrote: the
                 // host GPU reads the record itself (Maxwell3D::FrontTakeIndirectRecord).
@@ -540,8 +558,8 @@ bool DmaPusher::Step() {
                         }
                     }
                 }
-                if (indirect_record) {
-                    // Only macros running on the back read current_dirty.
+                if (indirect_record || compute_arguments) {
+                    // Only macros running on the back and compute uploads read current_dirty.
                 } else if (flushed_parameters) {
                     engine_state->current_dirty = false;
                 } else if (back_idle) {

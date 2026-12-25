@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <cstring>
 #include <limits>
 #include <new>
@@ -147,8 +148,8 @@ Buffer::~Buffer() {
     if (owner != nullptr && owner->Staged() && buffer) [[unlikely]] {
         std::vector<vk::BufferView> handles;
         handles.reserve(views.size());
-        for (BufferView& view : views) {
-            handles.push_back(std::move(view.handle));
+        for (auto& [key, view] : views) {
+            handles.push_back(std::move(view));
         }
         owner->BuryBuffer(std::move(buffer), std::move(handles));
     }
@@ -172,27 +173,26 @@ VkBufferView Buffer::View(u32 offset, u32 size, VideoCore::Surface::PixelFormat 
         offset = 0;
         size = 0;
     }
-    const auto it{std::ranges::find_if(views, [offset, size, format](const BufferView& view) {
-        return offset == view.offset && size == view.size && format == view.format;
-    })};
-    if (it != views.end()) {
-        return *it->handle;
+    const ViewKey key{.offset = offset, .size = size, .format = format};
+    if (const auto it = views.find(key); it != views.end()) {
+        return *it->second;
     }
-    views.push_back({
+    vk::BufferView view = device->GetLogical().CreateBufferView({
+        .sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .buffer = *buffer,
+        .format = MaxwellToVK::SurfaceFormat(*device, FormatType::Buffer, false, format).format,
         .offset = offset,
-        .size = size,
-        .format = format,
-        .handle = device->GetLogical().CreateBufferView({
-            .sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
-            .pNext = nullptr,
-            .flags = 0,
-            .buffer = *buffer,
-            .format = MaxwellToVK::SurfaceFormat(*device, FormatType::Buffer, false, format).format,
-            .offset = offset,
-            .range = size,
-        }),
+        .range = size,
     });
-    return *views.back().handle;
+    const VkBufferView handle = *view;
+    views.emplace(key, std::move(view));
+    if (views.size() >= 1024 && std::has_single_bit(views.size())) {
+        LOG_INFO(Render_Vulkan, "Buffer {:#x} ({} KiB) has {} texture buffer views", CpuAddr(),
+                 SizeBytes() >> 10, views.size());
+    }
+    return handle;
 }
 
 class QuadIndexBuffer {
