@@ -79,6 +79,9 @@ inline constexpr auto Table = std::to_array<Row>({
     {Duskbloods, "EDEN_NX2_SSBO_CBUF0_SIZE", "1",
      "a storage buffer's next word outside constant buffer 0, 0x3f810000, was taken as a 1 GiB "
      "size: a new buffer every few draws"},
+    {Duskbloods, "EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE", "1",
+     "a texture drawn once while its pipeline compiles stays unmade: the start menu misses letters "
+     "on a fresh shader cache"},
     {Duskbloods, "EDEN_NX2_QUERY_FENCE_HOLD", "1",
      "a fence-flagged query report landed before the work it follows: black flashes"},
     {Duskbloods, "EDEN_NX2_SSBO_NATIVE_BARE", "1",
