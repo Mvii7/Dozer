@@ -63,6 +63,9 @@ u64 judged_frame{};
 u32 reports{};
 std::atomic<u64> meshes_checked{};
 std::atomic<u64> meshes_damaged{};
+std::atomic<u64> bones_checked{};
+std::atomic<u64> bones_broken{};
+std::atomic<u64> bones_stale{};
 
 const char* Value() {
     static const char* const value = std::getenv("EDEN_NX2_BUG_PROBE");
@@ -251,6 +254,131 @@ void Judge() {
     }
 }
 
+struct Program {
+    bool skins{};
+    bool two_poses{};
+};
+
+std::mutex program_mutex;
+std::unordered_map<GPUVAddr, Program> programs;
+
+GPUVAddr VertexProgram(const Tegra::Engines::Maxwell3D& maxwell3d) {
+    const auto& vs = maxwell3d.regs.pipelines[1].reserved;
+    return (u64{vs[0] & 0xff} << 32) | vs[1];
+}
+
+using Vector = std::array<f32, 3>;
+using Matrix = std::array<f32, 12>;
+
+template <typename T>
+T Load(std::span<const u8> bytes, size_t index) {
+    T value{};
+    if ((index + 1) * sizeof(T) <= bytes.size()) {
+        std::memcpy(&value, bytes.data() + index * sizeof(T), sizeof(T));
+    }
+    return value;
+}
+
+struct SkinResult {
+    size_t vertices{};
+    std::vector<u32> bad; ///< Vertices, from the first of the ranges
+    std::vector<Vector> skinned;
+    Vector middle{};
+    f32 reach{};
+};
+
+/// Skins a mesh and finds the vertices far from the others
+SkinResult Skin(const BoneCheck& check, std::span<const std::span<const u8>> data, size_t pose) {
+    SkinResult result;
+    std::vector<u32> vertices;
+    vertices.reserve(check.index_count);
+    for (u32 i = 0; i < check.index_count; ++i) {
+        const u16 index = Load<u16>(data[0], i);
+        if (index != 0xffff) {
+            vertices.push_back(static_cast<u32>(s64{index} + check.base_vertex -
+                                                s64{check.first_vertex}));
+        }
+    }
+    std::ranges::sort(vertices);
+    vertices.erase(std::ranges::unique(vertices).begin(), vertices.end());
+    Vector low{1e30f, 1e30f, 1e30f};
+    Vector high{-1e30f, -1e30f, -1e30f};
+    std::vector<u32> kept;
+    for (const u32 vertex : vertices) {
+        if ((size_t{vertex} + 1) * sizeof(Vector) > data[1].size()) {
+            result.bad.push_back(vertex); // an index past every vertex the game's indices use
+            continue;
+        }
+        const auto position = Load<Vector>(data[1], vertex);
+        const auto bones = Load<std::array<u8, 4>>(data[2], vertex);
+        const auto weights = Load<std::array<u8, 4>>(data[3], vertex);
+        if (u32{weights[0]} + weights[1] + weights[2] + weights[3] == 4 * 255) {
+            continue;
+        }
+        Vector point{};
+        for (size_t i = 0; i < 4; ++i) {
+            if (weights[i] == 0) {
+                continue;
+            }
+            const auto matrix = Load<Matrix>(data[pose], bones[i]);
+            for (size_t axis = 0; axis < 3; ++axis) {
+                const f32* const row = matrix.data() + axis * 4;
+                point[axis] += static_cast<f32>(weights[i]) / 255.0f *
+                               (row[0] * position[0] + row[1] * position[1] +
+                                row[2] * position[2] + row[3]);
+            }
+        }
+        for (size_t axis = 0; axis < 3; ++axis) {
+            if (std::isfinite(position[axis])) {
+                low[axis] = (std::min)(low[axis], position[axis]);
+                high[axis] = (std::max)(high[axis], position[axis]);
+            }
+        }
+        kept.push_back(vertex);
+        result.skinned.push_back(point);
+    }
+    result.vertices = vertices.size();
+    if (kept.empty()) {
+        return result;
+    }
+    f32 size = 0.0f;
+    std::vector<f32> sorted;
+    for (size_t axis = 0; axis < 3; ++axis) {
+        size += (high[axis] - low[axis]) * (high[axis] - low[axis]);
+        sorted.clear();
+        for (const Vector& point : result.skinned) {
+            if (std::isfinite(point[axis])) {
+                sorted.push_back(point[axis]);
+            }
+        }
+        if (!sorted.empty()) {
+            std::ranges::nth_element(sorted, sorted.begin() + sorted.size() / 2);
+            result.middle[axis] = sorted[sorted.size() / 2];
+        }
+    }
+    result.reach = std::sqrt(size) * 2.0f + 0.5f;
+    std::vector<Vector> of_bad;
+    for (size_t i = 0; i < kept.size(); ++i) {
+        const Vector& point = result.skinned[i];
+        const f32 distance = std::hypot(point[0] - result.middle[0], point[1] - result.middle[1],
+                                        point[2] - result.middle[2]);
+        if (!(distance <= result.reach)) {
+            result.bad.push_back(kept[i]);
+            of_bad.push_back(point);
+        }
+    }
+    result.skinned = std::move(of_bad);
+    return result;
+}
+
+size_t Differing(std::span<const u8> lhs, std::span<const u8> rhs) {
+    size_t count = 0;
+    for (size_t i = 0; i < (std::min)(lhs.size(), rhs.size()); ++i) {
+        count += lhs[i] != rhs[i] ? 1 : 0;
+    }
+    return count;
+}
+
 struct Mesh {
     u64 checked_frame{};
     bool reported{};
@@ -328,9 +456,11 @@ u64 EndFrame() {
     if (number % 1024 == 1023) {
         LOG_INFO(HW_GPU,
                  "Bug probe: frame {}, {} fog dispatches in it, brightness of frame {} {:.4g}, {} "
-                 "fog reports; {} meshes checked, {} damaged",
+                 "fog reports; {} meshes checked, {} damaged; {} skinned draws read back, {} broken, {} "
+                 "unlike game memory",
                  number, frame.dispatches.size(), frames.front().number,
-                 frames.front().brightness, reports, meshes_checked.load(), meshes_damaged.load());
+                 frames.front().brightness, reports, meshes_checked.load(), meshes_damaged.load(),
+                 bones_checked.load(), bones_broken.load(), bones_stale.load());
     }
     frames.push_back(Frame{.number = number + 1});
     if (frames.size() > FramesKept) {
@@ -367,6 +497,234 @@ float MeanBrightness(std::span<const u32> texels) {
         sum += value / (1.0f + value);
     }
     return texels.empty() ? 0.0f : static_cast<float>(sum / static_cast<f64>(texels.size()));
+}
+
+void NoteVertexProgram(GPUVAddr program, bool skins, bool two_poses) {
+    std::scoped_lock lock{program_mutex};
+    programs.insert_or_assign(program, Program{skins, two_poses});
+}
+
+std::optional<BoneCheck> PlanBones(const Tegra::Engines::Maxwell3D& maxwell3d,
+                                   Tegra::MemoryManager& memory) {
+    const auto& state = maxwell3d.draw_manager.draw_state;
+    const auto& index = state.index_buffer;
+    const auto& streams = maxwell3d.regs.vertex_streams;
+    if (index.count < 3 || index.count > (1U << 18) ||
+        index.format != Tegra::Engines::Maxwell3D::Regs::IndexFormat::UnsignedShort ||
+        !streams[0].IsEnabled() || !streams[3].IsEnabled() || !streams[4].IsEnabled() ||
+        streams[0].stride != 12 || streams[3].stride != 4 || streams[4].stride != 4) {
+        return std::nullopt;
+    }
+    Program program;
+    {
+        std::scoped_lock lock{program_mutex};
+        const auto it = programs.find(VertexProgram(maxwell3d));
+        if (it == programs.end() || !it->second.skins) {
+            return std::nullopt;
+        }
+        program = it->second;
+    }
+    u64 now;
+    {
+        std::scoped_lock lock{mutex};
+        now = frames.back().number;
+    }
+    // Each mesh now and then, so the reads stay few
+    static std::unordered_map<u64, u64> checked;
+    static u64 frame{};
+    static u32 in_frame{};
+    if (now != frame) {
+        frame = now;
+        in_frame = 0;
+    }
+    const GPUVAddr start = index.StartAddress() + u64{index.first} * sizeof(u16);
+    u64& next = checked[start ^ (u64{index.count} << 44) ^ (u64{program.two_poses} << 43)];
+    if (in_frame >= 3 || now < next) {
+        return std::nullopt;
+    }
+    ++in_frame;
+    next = now + 20;
+
+    const auto& cbufs = maxwell3d.state.shader_stages[0].const_buffers;
+    const auto read = [&](GPUVAddr address, auto& value) {
+        if (address == 0 || !memory.IsFullyMappedRange(address, sizeof(value))) {
+            return false;
+        }
+        memory.ReadBlockUnsafe(address, &value, sizeof(value));
+        return true;
+    };
+    u32 base_instance{};
+    u32 instance{};
+    u32 record{};
+    u32 first_bone{};
+    GPUVAddr records{};
+    GPUVAddr instances{};
+    GPUVAddr table{};
+    GPUVAddr table_data{};
+    std::array<GPUVAddr, 2> poses{};
+    if (!cbufs[0].enabled || !cbufs[4].enabled || !cbufs[5].enabled ||
+        !read(cbufs[0].address + 0x644, base_instance) || !read(cbufs[4].address, records) ||
+        !read(cbufs[4].address + 0x8, poses[0]) || !read(cbufs[4].address + 0x30, instances) ||
+        (program.two_poses && !read(cbufs[4].address + 0x40, poses[1])) ||
+        !read(cbufs[5].address, table) || !read(instances, instance) || !read(table, table_data) ||
+        !read(table_data + (u64{instance} + base_instance) * sizeof(u32), record) ||
+        !read(records + u64{record} * 208 + 64, first_bone)) {
+        return std::nullopt;
+    }
+    BoneCheck check{
+        .frame = now,
+        .program = VertexProgram(maxwell3d),
+        .index_count = index.count,
+        .base_vertex = static_cast<s32>(state.base_index),
+        .first_vertex = 0,
+        .first_bone = first_bone,
+        .ranges = {},
+    };
+    const auto add = [&](const char* name, GPUVAddr address, size_t size) {
+        if (size == 0 || size > (4U << 20) || !memory.IsFullyMappedRange(address, size)) {
+            return false;
+        }
+        BoneRange& range = check.ranges.emplace_back();
+        range.name = name;
+        range.address = address;
+        range.size = size;
+        range.before.resize(size);
+        memory.ReadBlockUnsafe(address, range.before.data(), size);
+        return true;
+    };
+    if (!add("indices", start, index.count * sizeof(u16))) {
+        return std::nullopt;
+    }
+    u32 low = 0xffff;
+    u32 high = 0;
+    for (u32 i = 0; i < index.count; ++i) {
+        const u16 value = Load<u16>(check.ranges[0].before, i);
+        if (value != 0xffff) {
+            low = (std::min)(low, u32{value});
+            high = (std::max)(high, u32{value});
+        }
+    }
+    const s64 first = s64{low} + check.base_vertex;
+    if (low > high || first < 0) {
+        return std::nullopt;
+    }
+    check.first_vertex = static_cast<u32>(first);
+    const size_t count = high - low + 1;
+    if (!add("positions", streams[0].Address() + static_cast<u64>(first) * 12, count * 12) ||
+        !add("bone indices", streams[3].Address() + static_cast<u64>(first) * 4, count * 4) ||
+        !add("weights", streams[4].Address() + static_cast<u64>(first) * 4, count * 4)) {
+        return std::nullopt;
+    }
+    // Every bone an index can name: a damaged index must not read past the copy
+    for (size_t pose = 0; pose < (program.two_poses ? 2 : 1); ++pose) {
+        if (!add(pose == 0 ? "matrices c4+0x8" : "matrices c4+0x40",
+                 poses[pose] + u64{first_bone} * sizeof(Matrix), 256 * sizeof(Matrix))) {
+            return std::nullopt;
+        }
+    }
+    return check;
+}
+
+void CheckBones(const BoneCheck& check, std::span<const u8> gpu, Tegra::MemoryManager& memory) {
+    ++bones_checked;
+    std::vector<std::span<const u8>> drawn;
+    std::vector<std::span<const u8>> before;
+    std::vector<std::vector<u8>> now(check.ranges.size());
+    size_t offset = 0;
+    std::string ranges;
+    for (size_t i = 0; i < check.ranges.size(); ++i) {
+        const BoneRange& range = check.ranges[i];
+        drawn.push_back(gpu.subspan(offset, range.size));
+        before.push_back(range.before);
+        offset += range.size;
+        now[i].resize(range.size);
+        if (memory.IsFullyMappedRange(range.address, range.size)) {
+            memory.ReadBlockUnsafe(range.address, now[i].data(), range.size);
+        }
+        ranges += fmt::format(" [{} {:#x}+{:#x}: GPU differs in {} bytes, game changed {} since; {}]",
+                              range.name, range.address, range.size,
+                              Differing(drawn[i], before[i]), Differing(now[i], before[i]),
+                              range.state);
+    }
+    // The matrices past the mesh's own bones can be anyone's: only the mesh itself must match
+    const bool stale = std::ranges::any_of(std::array<size_t, 4>{0, 1, 2, 3}, [&](size_t i) {
+        return Differing(drawn[i], before[i]) != 0;
+    });
+    bones_stale += stale ? 1 : 0;
+    static u32 stale_logged{};
+    static u32 broken_logged{};
+    if (stale && stale_logged < 12) {
+        ++stale_logged;
+        LOG_WARNING(HW_GPU, "Bone probe: frame {}, vs {:#x}: the GPU drew a mesh unlike the game's:{}",
+                    check.frame, check.program, ranges);
+    }
+    for (size_t pose = 4; pose < check.ranges.size(); ++pose) {
+        const SkinResult result = Skin(check, drawn, pose);
+        // Everywhere: this program does not skin as expected here
+        if (result.bad.empty() || result.bad.size() * 2 > result.vertices) {
+            continue;
+        }
+        ++bones_broken;
+        // Few of each mesh: parts a game hides on purpose land far off too
+        static std::unordered_map<GPUVAddr, u32> logged_of;
+        if (broken_logged >= 64 || ++logged_of[check.ranges[0].address] > 2) {
+            continue;
+        }
+        ++broken_logged;
+        const SkinResult in_memory = Skin(check, before, pose);
+        LOG_WARNING(HW_GPU,
+                    "Bone probe: frame {}, vs {:#x}, {}: {} of {} vertices far off as the GPU drew "
+                    "them, {} from game memory; middle {:.3f}, reach {:.3f}, first bone {}, {} "
+                    "indices:{}",
+                    check.frame, check.program, check.ranges[pose].name, result.bad.size(),
+                    result.vertices, in_memory.bad.size(), fmt::join(result.middle, " "),
+                    result.reach, check.first_bone, check.index_count, ranges);
+        std::array<bool, 256> shown{};
+        u32 lines = 0;
+        for (size_t i = 0; i < result.bad.size() && lines < 6; ++i) {
+            const u32 vertex = result.bad[i];
+            const auto bones = Load<std::array<u8, 4>>(drawn[2], vertex);
+            const auto weights = Load<std::array<u8, 4>>(drawn[3], vertex);
+            if (i < 3 && i < result.skinned.size()) {
+                LOG_WARNING(HW_GPU, "Bone probe:   vertex {} at {} goes to {}: bones {} weights {}",
+                            vertex + check.first_vertex,
+                            fmt::join(Load<Vector>(drawn[1], vertex), " "),
+                            fmt::join(result.skinned[i], " "), fmt::join(bones, " "),
+                            fmt::join(weights, " "));
+            }
+            for (size_t bone = 0; bone < 4 && lines < 6; ++bone) {
+                if (weights[bone] == 0 || shown[bones[bone]]) {
+                    continue;
+                }
+                shown[bones[bone]] = true;
+                ++lines;
+                LOG_WARNING(HW_GPU,
+                            "Bone probe:   bone {} at {:#x}: GPU {} | game before {} | game now {}",
+                            bones[bone],
+                            check.ranges[pose].address + u64{bones[bone]} * sizeof(Matrix),
+                            fmt::join(Load<Matrix>(drawn[pose], bones[bone]), " "),
+                            fmt::join(Load<Matrix>(before[pose], bones[bone]), " "),
+                            fmt::join(Load<Matrix>(now[pose], bones[bone]), " "));
+            }
+        }
+        const std::string directory{Value()};
+        if (directory != "1" && broken_logged <= 24) {
+            std::error_code error;
+            std::filesystem::create_directories(directory, error);
+            std::ofstream file{std::filesystem::path{directory} /
+                                   fmt::format("bones_{}.bin", broken_logged),
+                               std::ios::binary};
+            for (size_t i = 0; i < check.ranges.size(); ++i) {
+                const std::array<u64, 2> header{check.ranges[i].address, check.ranges[i].size};
+                file.write(reinterpret_cast<const char*>(header.data()), sizeof(header));
+                for (const std::span<const u8> bytes :
+                     {drawn[i], before[i], std::span<const u8>{now[i]}}) {
+                    file.write(reinterpret_cast<const char*>(bytes.data()),
+                               static_cast<std::streamsize>(bytes.size()));
+                }
+            }
+        }
+    }
 }
 
 void NoteDraw(const Tegra::Engines::Maxwell3D& maxwell3d, Tegra::MemoryManager& memory) {
@@ -442,7 +800,7 @@ void NoteDraw(const Tegra::Engines::Maxwell3D& maxwell3d, Tegra::MemoryManager& 
         const u32 sum = u32{weight[0]} + weight[1] + weight[2] + weight[3];
         const bool finite = std::ranges::all_of(
             position, [](f32 axis) { return std::isfinite(axis) && std::abs(axis) < 10000.0f; });
-        if (finite && sum >= 248 && sum <= 260) {
+        if (finite && ((sum >= 248 && sum <= 260) || sum == 4 * 255)) { // all 255: a rigid part
             continue;
         }
         if (bad++ == 0) {

@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <deque>
 #include <array>
 #include <atomic>
 #include <memory>
@@ -18,6 +19,7 @@
 #include <boost/container/static_vector.hpp>
 
 #include "common/common_types.h"
+#include "video_core/nx2_bug_probe.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
@@ -208,6 +210,15 @@ public:
 private:
     /// Logs the draw for the frame trace after an upscale (EDEN_NX2_TRACE_DRAWS).
     void TraceDraw(bool indirect, bool is_indexed, u32 instance_count);
+    /// EDEN_NX2_BUG_PROBE: skinned draws' data on its way back from the GPU
+    struct BoneRead {
+        VideoCommon::Nx2BugProbe::BoneCheck check;
+        StagingBufferRef staging;
+        u64 tick;
+    };
+    void ReadBackBones(VideoCommon::Nx2BugProbe::BoneCheck&& check);
+    std::deque<BoneRead> bone_reads;
+
     /// EDEN_NX2_TRACE_PROBE: logs the probed pixels the previous draw to a target changed
     void TraceProbe(const std::string& draw);
 

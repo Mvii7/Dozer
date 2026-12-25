@@ -29,6 +29,7 @@
 #include "video_core/nx2_high_parts.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
+#include <boost/container/static_vector.hpp>
 #include "common/nx2_sync_fixes.h"
 #include "common/assert.h"
 #include "common/cityhash.h"
@@ -485,6 +486,23 @@ RasterizerVulkan::~RasterizerVulkan() {
     }
 }
 
+namespace {
+/// EDEN_NX2_BUG_PROBE: whether the vertex program skins with matrices in storage buffers
+void NoteSkinning(const GraphicsPipeline& pipeline, const Tegra::Engines::Maxwell3D& engine) {
+    const auto& buffers = pipeline.StageInfo(0).storage_buffers_descriptors;
+    const auto reads = [&](u32 index, u32 offset, bool table = false) {
+        return std::ranges::any_of(buffers, [&](const auto& desc) {
+            return desc.cbuf_index == index && desc.cbuf_offset == offset &&
+                   (desc.indirect_offset == 0) == table;
+        });
+    };
+    const auto& vs = engine.regs.pipelines[1].reserved;
+    VideoCommon::Nx2BugProbe::NoteVertexProgram(
+        (u64{vs[0] & 0xff} << 32) | vs[1],
+        reads(4, 0) && reads(4, 0x8) && reads(4, 0x30) && reads(5, 0, true), reads(4, 0x40));
+}
+} // Anonymous namespace
+
 template <typename Func>
 void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_func) {
 
@@ -576,6 +594,9 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
     if (!pipeline) {
         report_failure("no pipeline");
         return;
+    }
+    if (VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
+        NoteSkinning(*pipeline, *maxwell3d);
     }
     if (Nx2VertexCheck::Enabled()) [[unlikely]] {
         const auto& regs = maxwell3d->regs;
@@ -6565,7 +6586,86 @@ void RasterizerVulkan::DrawB(bool is_indexed, u32 instance_count) {
     params.num_vertices = draw_params.num_vertices;
     params.first_index = draw_params.first_index;
     params.is_indexed = draw_params.is_indexed;
+    std::optional<VideoCommon::Nx2BugProbe::BoneCheck> bone_check;
+    if (is_indexed && VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
+        bone_check = VideoCommon::Nx2BugProbe::PlanBones(mb, *gpu_memory);
+    }
     PrepareDrawB(is_indexed, false, shape_ok, instance_count, params);
+    if (bone_check) [[unlikely]] {
+        // C parked, after the draw: the copies read what it read
+        JoinB([&] { ReadBackBones(std::move(*bone_check)); });
+    }
+}
+
+// EDEN_NX2_BUG_PROBE: reads back what the buffers of a skinned draw just recorded hold, without
+// waiting for it or uploading anything newer.
+void RasterizerVulkan::ReadBackBones(VideoCommon::Nx2BugProbe::BoneCheck&& check) {
+    while (!bone_reads.empty() && scheduler.IsFree(bone_reads.front().tick)) {
+        BoneRead& read = bone_reads.front();
+        VideoCommon::Nx2BugProbe::CheckBones(read.check, read.staging.mapped_span, *gpu_memory);
+        staging_pool.FreeDeferred(read.staging);
+        bone_reads.pop_front();
+    }
+    if (bone_reads.size() >= 16) {
+        return;
+    }
+    struct Copy {
+        VkBuffer buffer;
+        VkBufferCopy region;
+    };
+    size_t size = 0;
+    for (const auto& range : check.ranges) {
+        size += range.size;
+    }
+    const auto staging = staging_pool.Request(Common::AlignUp(size, 4), MemoryUsage::Download, true);
+    boost::container::static_vector<Copy, 6> copies;
+    VkDeviceSize offset = staging.offset;
+    {
+        std::scoped_lock lock{buffer_cache.mutex};
+        for (auto& range : check.ranges) {
+            const auto address = gpu_memory->GpuToCpuAddress(range.address);
+            if (!address || gpu_memory->MaxContinuousRange(range.address, range.size) != range.size ||
+                !buffer_cache.IsRegionRegistered(*address, range.size)) {
+                auto unused = staging;
+                staging_pool.FreeDeferred(unused);
+                return;
+            }
+            range.state = fmt::format(
+                "device {:#x}, {}{}", *address,
+                buffer_cache.IsRegionGpuModified(*address, range.size) ? "GPU-written " : "",
+                buffer_cache.IsRegionCpuModified(*address, range.size) ? "upload due" : "in sync");
+            const auto [buffer, buffer_offset] = buffer_cache.ObtainCPUBuffer(
+                *address, static_cast<u32>(range.size),
+                VideoCommon::ObtainBufferSynchronize::NoSynchronize,
+                VideoCommon::ObtainBufferOperation::DoNothing);
+            copies.push_back({buffer->Handle(), {buffer_offset, offset, range.size}});
+            offset += range.size;
+        }
+    }
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.Record([copies, target = staging.buffer](vk::CommandBuffer cmdbuf) {
+        constexpr VkMemoryBarrier written{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        };
+        constexpr VkMemoryBarrier copied{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               0, written);
+        for (const Copy& copy : copies) {
+            cmdbuf.CopyBuffer(copy.buffer, target, copy.region);
+        }
+        // Later uploads must not overtake the reads
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                               0, copied);
+    });
+    bone_reads.push_back({std::move(check), staging, scheduler.CurrentTick()});
 }
 
 void RasterizerVulkan::DrawIndirectB() {
@@ -6964,6 +7064,9 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
     }
     // Update the engine: B's replica (the channel may be different).
     pipeline->SetEngine(&mb, gpu_memory);
+    if (VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
+        NoteSkinning(*pipeline, mb);
+    }
     if (params.reserved != 0 && pipeline->IsEmulatedMesh() && indirect) {
         static bool logged = false;
         if (!logged) {

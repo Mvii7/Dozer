@@ -4,7 +4,10 @@
 #pragma once
 
 #include <array>
+#include <optional>
 #include <span>
+#include <string>
+#include <vector>
 
 #include "common/common_types.h"
 
@@ -25,6 +28,11 @@ class Maxwell3D;
 //
 // Meshes: a skinned draw's vertices must have bone weights that sum to ~1 and finite positions.
 // The first bad vertices of a mesh are logged with their addresses ("Mesh probe: ...").
+//
+// Bones: for some skinned draws, what the GPU's buffers held for them (indices, vertices, bone
+// matrices) is read back later and skinned again here. A vertex far from the rest of its mesh is
+// logged with its bones, as the GPU had them and as game memory had them before the draw and at the
+// check ("Bone probe: ..."), and written to <directory>/bones_<n>.bin.
 namespace VideoCommon::Nx2BugProbe {
 
 [[nodiscard]] bool Enabled();
@@ -48,6 +56,37 @@ void NoteBrightness(u64 frame, float brightness);
 
 /// Mean brightness of B10G11R11 texels
 [[nodiscard]] float MeanBrightness(std::span<const u32> texels);
+
+/// Whether a vertex program skins as The Duskbloods' do: matrices behind c4[8] (and c4[0x40]),
+/// records behind c4[0], instances through the table behind c5[0]
+void NoteVertexProgram(GPUVAddr program, bool skins, bool two_poses);
+
+/// Memory a skinned draw reads
+struct BoneRange {
+    const char* name;
+    GPUVAddr address;
+    size_t size;
+    std::vector<u8> before; ///< Game memory when the draw came
+    std::string state;      ///< The buffer cache's view of it after the draw
+};
+
+struct BoneCheck {
+    u64 frame;
+    GPUVAddr program;
+    u32 index_count;
+    s32 base_vertex;
+    u32 first_vertex; ///< Of the vertex ranges
+    u32 first_bone;
+    /// Indices, positions, bone indices, weights, then one or two sets of matrices
+    std::vector<BoneRange> ranges;
+};
+
+/// What to read back for a direct indexed draw about to be made; none for most draws
+[[nodiscard]] std::optional<BoneCheck> PlanBones(const Tegra::Engines::Maxwell3D& maxwell3d,
+                                                 Tegra::MemoryManager& memory);
+
+/// The ranges as the GPU had them, one after another
+void CheckBones(const BoneCheck& check, std::span<const u8> gpu, Tegra::MemoryManager& memory);
 
 /// An indexed draw about to be set up
 void NoteDraw(const Tegra::Engines::Maxwell3D& maxwell3d, Tegra::MemoryManager& memory);

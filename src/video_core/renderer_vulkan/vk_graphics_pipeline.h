@@ -173,6 +173,10 @@ public:
 
     /// Whether a shader computes texture handles per draw from storage buffer words, which no
     /// constant buffer word tracks (light draws may not follow).
+    const Shader::Info& StageInfo(size_t stage) const noexcept {
+        return stage_infos[stage];
+    }
+
     bool HasHandlePrograms() const noexcept {
         return has_handle_programs;
     }
