@@ -19,7 +19,6 @@
 #include "common/logging.h"
 #include "common/nx2_cpu_load.h"
 #include "common/nx2_slow_frame.h"
-#include "common/nx2_wait_spin.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "core/core.h"
@@ -47,15 +46,6 @@ void Pause() {
 #else
     std::this_thread::yield();
 #endif
-}
-
-void SetBackSpin() {
-    if (const auto longer = Common::Nx2WaitSpin::Set("EDEN_NX2_BACK_SPIN_US");
-        longer.count() != 0) {
-        LOG_INFO(HW_GPU, "GPU thread split: the back watches for work {} us longer before it "
-                         "sleeps (EDEN_NX2_BACK_SPIN_US)",
-                 longer.count());
-    }
 }
 
 [[maybe_unused]] std::atomic<u32> g_back_thread_id{};
@@ -149,11 +139,7 @@ void GpuSplit::MaybeStart(Core::System& system_) {
         LOG_INFO(HW_GPU, "GPU thread split: stopped, the accuracy settings need the caches on the front");
         return;
     }
-    if (Active()) {
-        Nx2BackCpu::MoveFront();
-        return;
-    }
-    if (!allowed) {
+    if (Active() || !allowed) {
         return;
     }
     system = &system_;
@@ -165,14 +151,6 @@ void GpuSplit::MaybeStart(Core::System& system_) {
     // (Execute); otherwise through its CallMethodBatch, the same loop with its own calls.
     const char* batch_direct_env = std::getenv("EDEN_NX2_BATCH_DIRECT");
     batch_direct = batch_direct_env == nullptr || batch_direct_env[0] != '0';
-    // EDEN_NX2_PUBLISH_WORDS=<n>: the back sees the front's entries every n words rather than 256.
-    // Fewer cost less cache traffic between the two cores, more let the back start earlier.
-    const char* publish_env = std::getenv("EDEN_NX2_PUBLISH_WORDS");
-    publish_limit = publish_env == nullptr
-                        ? PublishEvery
-                        : std::clamp<size_t>(std::strtoull(publish_env, nullptr, 10),
-                                             PublishAfterWait, MaxPublishEvery);
-    publish_every = publish_limit;
     pending_count = 0;
     ring = std::make_unique<u64[]>(RingWords);
     // EDEN_NX2_BACK_STAGES: the stages below the back start first (nothing runs behind the
@@ -275,7 +253,7 @@ void GpuSplit::PublishRing() {
         return;
     }
     published_local = write_position;
-    publish_every = std::min<size_t>(publish_every * 2, publish_limit);
+    publish_every = std::min<size_t>(publish_every * 2, PublishEvery);
     published.store(write_position, std::memory_order_seq_cst);
     if (back_waiting.load(std::memory_order_seq_cst)) {
         wake.fetch_add(1, std::memory_order_seq_cst);
@@ -644,7 +622,6 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
             g_back_busy.store(busy, busy ? std::memory_order_relaxed : std::memory_order_release);
         }
     };
-    SetBackSpin();
     const Nx2ThreadSampler::ThreadSampler sampler{"back"};
     Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Back);
     u64 read_position = 0;
@@ -660,11 +637,6 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
             back_idle_at.store(read_position, std::memory_order_relaxed);
             // The front usually sends more within microseconds: spin briefly before sleeping.
             for (u32 spins = 0; spins < 8192 && available == read_position; ++spins) {
-                Pause();
-                available = published.load(std::memory_order_acquire);
-            }
-            for (Common::Nx2WaitSpin::Longer longer;
-                 available == read_position && longer.Go();) {
                 Pause();
                 available = published.load(std::memory_order_acquire);
             }
@@ -708,9 +680,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
 
 void GpuSplit::StageConsumed(u64 position, bool caught_up) {
     consumed.store(position, std::memory_order_release);
-    if (!Nx2Stages::Get().fused) {
-        Nx2BackCpu::NoteBack(); // Fused, this is C: AB notes itself (RunStagedBack)
-    }
+    Nx2BackCpu::NoteBack();
     if (caught_up && Nx2BusyClock::Tracked()) {
         // EDEN_NX2_GPU_BUSY_CLOCK: caught up while the front waits for a command?
         Nx2BusyClock::BackStored();
@@ -887,7 +857,6 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
                                    : "in joins (needs EDEN_NX2_BACK_STAGES=1 and cut a alone)");
         }
     }
-    SetBackSpin();
     const Nx2ThreadSampler::ThreadSampler sampler{"back"};
     Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Back);
     u64 read_position = 0;
@@ -905,11 +874,6 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
             back_idle_at.store(read_position, std::memory_order_relaxed);
             // The front usually sends more within microseconds: spin briefly before sleeping.
             for (u32 spins = 0; spins < 8192 && available == read_position; ++spins) {
-                Pause();
-                available = published.load(std::memory_order_acquire);
-            }
-            for (Common::Nx2WaitSpin::Longer longer;
-                 !service_c && available == read_position && longer.Go();) {
                 Pause();
                 available = published.load(std::memory_order_acquire);
             }
@@ -938,9 +902,6 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
         }
         if (unified) {
             Nx2Stages::Detail::SetUnifiedBusy(true);
-        }
-        if (fused) {
-            Nx2BackCpu::NoteBack();
         }
         u64 last_mark = read_position;
         while (read_position != available) {
@@ -1018,9 +979,6 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
             if (read_position - last_mark >= 4096 && read_position != available) {
                 Nx2Stages::PostMark(Nx2Stages::Ring::ToB, read_position);
                 last_mark = read_position;
-                if (fused) {
-                    Nx2BackCpu::NoteBack();
-                }
             }
         }
         Nx2Stages::Detail::PostBatchEnd(read_position);

@@ -419,6 +419,63 @@ struct Memory::Impl {
         });
     }
 
+    /// The host bytes of a guest range the host can access in one go: every page is ordinary
+    /// memory and they are contiguous in the host. For reading, a page the GPU caches will do too
+    /// unless the GPU may hold newer bytes of it. Otherwise nullptr.
+    u8* DirectSpan(u64 addr, std::size_t size, bool reading) {
+        if (size == 0 || !AddressSpaceContains(*current_page_table, addr, size)) {
+            return nullptr;
+        }
+        auto& entries = current_page_table->entries;
+        const u64 first = addr >> YUZU_PAGEBITS;
+        const u64 last = (addr + size - 1) >> YUZU_PAGEBITS;
+        entries.CommitRegion(first, last + 1);
+        const uintptr_t base = entries.GetUnchecked(first).Pointer(true);
+        for (u64 page = first; page <= last; ++page) {
+            const auto [pointer, type, _] = entries.GetUnchecked(page).PointerTypeBlock(true);
+            const bool readable = reading && type == Common::PageType::RasterizerCachedMemory &&
+                                  SoftwareReadTrapsEnabled() &&
+                                  !SoftwareReadTrapArmed(page << YUZU_PAGEBITS, YUZU_PAGESIZE);
+            if (pointer != base || (type != Common::PageType::Memory && !readable)) {
+                return nullptr;
+            }
+        }
+        return reinterpret_cast<u8*>(base + addr);
+    }
+
+    /// After a write through DirectSpan: as WriteBlockImpl does after each page.
+    void NoteDirectWrite(u64 addr, std::size_t size) {
+        if (!BlockWriteAfter()) {
+            return;
+        }
+        for (const u64 end = addr + size; addr < end;) {
+            const u64 next = (std::min)(end, (addr | YUZU_PAGEMASK) + 1);
+            HandleCachedDuringWrite(addr, next - addr);
+            addr = next;
+        }
+    }
+
+    bool MoveDirect(u64 dest, u64 src, std::size_t size) {
+        u8* const to = DirectSpan(dest, size, false);
+        const u8* const from = to != nullptr ? DirectSpan(src, size, true) : nullptr;
+        if (from == nullptr) {
+            return false;
+        }
+        std::memmove(to, from, size);
+        NoteDirectWrite(dest, size);
+        return true;
+    }
+
+    bool FillDirect(u64 dest, u8 value, std::size_t size) {
+        u8* const to = DirectSpan(dest, size, false);
+        if (to == nullptr) {
+            return false;
+        }
+        std::memset(to, value, size);
+        NoteDirectWrite(dest, size);
+        return true;
+    }
+
     bool CopyBlock(Common::ProcessAddress dest_addr, Common::ProcessAddress src_addr, const std::size_t size) {
         return WalkBlock(dest_addr, size,
         [&](const std::size_t offset, const std::size_t copy_amount, const Common::ProcessAddress current_vaddr) {
@@ -575,64 +632,7 @@ struct Memory::Impl {
         if (!cached) {
             DisarmSoftwareReadTraps(vaddr, size);
         }
-        MarkCachedPageTypes(vaddr, size, cached);
-    }
 
-    void RasterizerMarkRegionsCached(std::span<const std::pair<u64, u64>> runs) {
-        // With reactive flushing a cached page has no access at all and no read trap: protecting
-        // one again changes nothing.
-        if (runs.size() < 2 || !current_page_table->fastmem_arena ||
-            !Settings::values.use_reactive_flushing.GetValue()) {
-            for (const auto& [vaddr, size] : runs) {
-                RasterizerMarkRegionCached(vaddr, size, true);
-            }
-            return;
-        }
-        // Page types change under this lock, so the pages between two runs stay cached.
-        std::scoped_lock lk{read_trap_mutex};
-        const auto usable = [this](const std::pair<u64, u64>& run) {
-            return run.first != 0 && AddressSpaceContains(*current_page_table, run.first, run.second);
-        };
-        const auto all_cached = [this](u64 begin, u64 end) {
-            for (u64 page = begin >> YUZU_PAGEBITS; page != end >> YUZU_PAGEBITS; ++page) {
-                if (std::as_const(current_page_table->entries)[page].Type() !=
-                    Common::PageType::RasterizerCachedMemory) {
-                    return false;
-                }
-            }
-            return true;
-        };
-        constexpr u64 MaxGap = 16 * YUZU_PAGESIZE;
-        u64 begin = 0;
-        u64 end = 0;
-        const auto protect = [&] {
-            if (begin != end) {
-                host_buffer->Protect(begin, end - begin, Common::MemoryPermission{});
-            }
-        };
-        for (const auto& run : runs) {
-            if (!usable(run)) {
-                continue;
-            }
-            if (begin != end && run.first >= end && run.first - end <= MaxGap &&
-                all_cached(end, run.first)) {
-                end = run.first + run.second;
-                continue;
-            }
-            protect();
-            begin = run.first;
-            end = run.first + run.second;
-        }
-        protect();
-        for (const auto& run : runs) {
-            if (usable(run)) {
-                MarkCachedPageTypes(run.first, run.second, true);
-            }
-        }
-    }
-
-    /// The page table's part of RasterizerMarkRegionCached.
-    void MarkCachedPageTypes(u64 vaddr, u64 size, bool cached) {
         // Iterate over a contiguous CPU address space, which corresponds to the specified GPU
         // address space, marking the region as un/cached. The region is marked un/cached at a
         // granularity of CPU pages, hence why we iterate on a CPU page basis (note: GPU page size
@@ -1623,6 +1623,14 @@ bool Memory::CopyBlock(Common::ProcessAddress dest_addr, Common::ProcessAddress 
     return impl->CopyBlock(dest_addr, src_addr, size);
 }
 
+bool Memory::MoveDirect(u64 dest_addr, u64 src_addr, std::size_t size) {
+    return impl->MoveDirect(dest_addr, src_addr, size);
+}
+
+bool Memory::FillDirect(u64 dest_addr, u8 value, std::size_t size) {
+    return impl->FillDirect(dest_addr, value, size);
+}
+
 bool Memory::ZeroBlock(Common::ProcessAddress dest_addr, const std::size_t size) {
     return impl->ZeroBlock(dest_addr, size);
 }
@@ -1645,10 +1653,6 @@ Result Memory::FlushDataCache(Common::ProcessAddress dest_addr, const std::size_
 
 void Memory::RasterizerMarkRegionCached(Common::ProcessAddress vaddr, u64 size, bool cached) {
     impl->RasterizerMarkRegionCached(GetInteger(vaddr), size, cached);
-}
-
-void Memory::RasterizerMarkRegionsCached(std::span<const std::pair<u64, u64>> runs) {
-    impl->RasterizerMarkRegionsCached(runs);
 }
 
 void Memory::RasterizerArmReadTraps(Common::ProcessAddress vaddr, u64 size) {

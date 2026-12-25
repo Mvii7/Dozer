@@ -11,7 +11,6 @@
 #include "common/assert.h"
 #include "common/nx2_cpu_load.h"
 #include "common/nx2_slow_frame.h"
-#include "common/nx2_wait_spin.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/thread.h"
@@ -26,7 +25,6 @@
 #include "video_core/nx2_busy_clock.h"
 #include "video_core/nx2_front_diag_hooks.h"
 #include "video_core/nx2_profile.h"
-#include "video_core/nx2_stage_ring.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/nx2_sync_diag.h"
 #include "video_core/host1x/host1x.h"
@@ -50,7 +48,6 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
 
         const Nx2ThreadSampler::ThreadSampler sampler{"front"};
         Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Front);
-        Common::Nx2WaitSpin::Set("EDEN_NX2_FRONT_SPIN_US");
         auto current_context = context.Acquire();
         CommandDataContainer next;
         // When a pending channel last moved or a command arrived (see the waits below).
@@ -83,16 +80,6 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                 VideoCommon::Nx2FrontDiag::CountDrain(
                     split, VideoCommon::Nx2Profile::DrainSite::MappingChange);
             }
-        };
-        const auto pop_wait = [&] {
-            for (Common::Nx2WaitSpin::Longer longer;
-                 longer.Go() && !stop_token.stop_requested();) {
-                if (state.queue.TryPop(next)) {
-                    return;
-                }
-                Nx2Stages::RingPause();
-            }
-            state.queue.PopWait(next, stop_token);
         };
         while (!stop_token.stop_requested()) {
             Profile::Report();
@@ -188,10 +175,10 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
                 if (busy_clock) {
                     // EDEN_NX2_GPU_BUSY_CLOCK: idle from here if the back caught up too.
                     VideoCommon::Nx2BusyClock::FrontWaits(true);
-                    pop_wait();
+                    state.queue.PopWait(next, stop_token);
                     VideoCommon::Nx2BusyClock::FrontWaits(false);
                 } else {
-                    pop_wait();
+                    state.queue.PopWait(next, stop_token);
                 }
             }
             if (stop_token.stop_requested()) {

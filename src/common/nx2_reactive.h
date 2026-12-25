@@ -51,26 +51,6 @@ namespace Common::Nx2Reactive {
     return enabled;
 }
 
-/// Pages, at most 16; 0 (off) when unset.
-[[nodiscard]] inline u32 ParseGap(const char* name) noexcept {
-    const u64 pages = ParseFrames(GetEnv(name));
-    return static_cast<u32>(pages > 16 ? 16 : pages);
-}
-
-/// EDEN_NX2_RUN_GAPS=<n>: buffer uploads that take the rest of a run of rewritten pages along go
-/// on over up to n unwritten pages, and those pages are protected in one call.
-[[nodiscard]] inline u32 RunGaps() noexcept {
-    static Common::Nx2Switch::Cache<u32> cache;
-    return cache.Get([] { return ParseGap("EDEN_NX2_RUN_GAPS"); });
-}
-
-/// EDEN_NX2_OPEN_GAPS=<n>: a guest write that opens the pages rewritten together with its own
-/// opens such pages up to n others away too, which saves the faults of the writes to them.
-[[nodiscard]] inline u32 OpenGaps() noexcept {
-    static Common::Nx2Switch::Cache<u32> cache;
-    return cache.Get([] { return ParseGap("EDEN_NX2_OPEN_GAPS"); });
-}
-
 /// Shared generation-checked reader for EDEN_NX2_READ_TRAPS=0 across memory.cpp, BufferCache,
 /// TextureCache, and Nx2AsyncReadback.
 [[nodiscard]] inline bool ReadTrapsDisabled() noexcept {

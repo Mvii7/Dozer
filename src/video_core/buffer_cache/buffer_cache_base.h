@@ -530,6 +530,9 @@ public:
 
     void BindHostGeometryBuffers(bool is_indexed);
 
+    /// Binds them again when a submission since `bound_tick` dropped them.
+    void RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 bound_tick);
+
     void BindHostStageBuffers(size_t stage);
 
     void BindHostComputeBuffers();
@@ -946,7 +949,6 @@ private:
     /// EDEN_NX2_WRITE_RUNS: what SynchronizeBuffer uploads for the range, with the rest of the
     /// run of pages the game rewrote when that costs no render pass.
     std::pair<DAddr, u64> UploadRun(Buffer& buffer, DAddr device_addr, u64 size);
-    std::pair<DAddr, u64> UploadRun(Buffer& buffer, DAddr device_addr, u64 size, size_t max_gap);
 
     void UploadMemory(Buffer& buffer, u64 total_size_bytes, u64 largest_copy,
                       std::span<BufferCopy> copies);

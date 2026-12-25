@@ -3,7 +3,6 @@
 
 #pragma once
 
-#include <array>
 #include <atomic>
 
 #include "common/common_types.h"
@@ -36,16 +35,6 @@ struct Frame {
 
 /// The time since the last call. All zero on hosts that cannot tell.
 [[nodiscard]] Frame Take();
-
-/// Running totals, in time stamp counter cycles.
-struct CoreTimes {
-    std::array<u64, 64> idle; ///< By logical processor of the caller's group
-    u64 thread;               ///< The calling thread on a core
-    u64 stamp;
-};
-
-/// False on hosts that cannot tell.
-[[nodiscard]] bool ReadCoreTimes(CoreTimes& times);
 
 inline std::atomic<bool> g_probe_due{};
 void Probe();

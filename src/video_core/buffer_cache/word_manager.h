@@ -324,35 +324,12 @@ struct WordManager {
         return write_runs.Open(page, frame, can_open);
     }
 
-    /// WriteRuns::OpenOverGaps for a write to page `page` of this region; nothing if it is open.
-    template <typename Func>
-    void OpenRuns(size_t page, u64 frame, size_t max_gap, Func&& func) {
-        const auto can_open = [this](size_t other) {
-            const u64 bit = u64{1} << (other % PAGES_PER_WORD);
-            const size_t word = other / PAGES_PER_WORD;
-            return ((Span(Type::Untracked)[word] | Span(Type::GPU)[word]) & bit) == 0;
-        };
-        if (can_open(page)) {
-            write_runs.OpenOverGaps(page, frame, max_gap, can_open, func);
-        }
-    }
-
-    /// WriteRuns::Upload for pages [first, end) of this region; UploadOverGaps with `max_gap`.
-    [[nodiscard]] std::pair<size_t, size_t> UploadRun(size_t first, size_t end,
-                                                      size_t max_gap) const noexcept {
-        const auto is_written = [this](size_t page) {
+    /// WriteRuns::Upload for pages [first, end) of this region.
+    [[nodiscard]] std::pair<size_t, size_t> UploadRun(size_t first, size_t end) const noexcept {
+        return write_runs.Upload(first, end, [this](size_t page) {
             const u64 bit = u64{1} << (page % PAGES_PER_WORD);
             const size_t word = page / PAGES_PER_WORD;
             return (Span(Type::Untracked)[word] & Span(Type::CPU)[word] & bit) != 0;
-        };
-        if (max_gap == 0) {
-            return write_runs.Upload(first, end, is_written);
-        }
-        return write_runs.UploadOverGaps(first, end, max_gap, is_written, [this](size_t page) {
-            const u64 bit = u64{1} << (page % PAGES_PER_WORD);
-            const size_t word = page / PAGES_PER_WORD;
-            return ((Span(Type::Untracked)[word] | Span(Type::CPU)[word] | Span(Type::GPU)[word]) &
-                    bit) == 0;
         });
     }
 

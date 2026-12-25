@@ -289,8 +289,7 @@ private:
     static constexpr size_t RingWords = size_t{1} << 20; // 8 MiB
     static constexpr size_t RingMask = RingWords - 1;
     static constexpr u32 MaxMultiWords = 8192;
-    static constexpr size_t PublishEvery = 256; ///< Unless EDEN_NX2_PUBLISH_WORDS
-    static constexpr size_t MaxPublishEvery = 4096;
+    static constexpr size_t PublishEvery = 256;
     /// Words a back waiting for work gets without waiting for publish_every (Commit).
     static constexpr size_t PublishAfterWait = 8;
     static constexpr u32 MaxPending = 64; ///< Macro writes in one Batch entry at most
@@ -405,7 +404,6 @@ private:
     u64 session{};
     /// Words between publishes: small right after a drain, while the back has nothing to do.
     size_t publish_every{PublishEvery};
-    size_t publish_limit{PublishEvery}; ///< What publish_every grows back to
     Tegra::Engines::EngineInterface* front_engine{};
     /// EDEN_NX2_WRITE_BATCH: macro writes to front_engine not in the ring yet (WritePending).
     std::array<u64, MaxPending> pending{};

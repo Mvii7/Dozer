@@ -200,17 +200,8 @@ private:
         return t_cache;
     }
 
-    /// Pages of one process to mark cached together, as (address, size) runs.
-    struct CachedRuns {
-        Memory::Memory* memory{};
-        std::vector<std::pair<u64, u64>> runs;
-    };
-    static void MarkRunsCached(CachedRuns& cached);
-
     // Internal helper that performs the update assuming the caller already holds the necessary lock.
-    // With `collect`, pages to mark cached are left there for the caller's MarkRunsCached.
-    void UpdatePagesCachedCountNoLock(DAddr addr, size_t size, s32 delta,
-                                      CachedRuns* collect = nullptr);
+    void UpdatePagesCachedCountNoLock(DAddr addr, size_t size, s32 delta);
 
     /// Whether another device page mapping the same guest page is still watched
     /// (multi_watch_guard held).

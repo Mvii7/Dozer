@@ -21,8 +21,8 @@
 
 // EDEN_NX2_MACRO_DUMP=<n> (Maxwell3D's split front, FrontRunMacro): for the macros called most
 // and those with more than 64 parameters, log their code once and <n> of their calls (default 16,
-// spread over the run), each run again on a copy of the data RAM: parameters, data RAM reads and writes, register reads and the writes
-// it makes, marked where the value differs from the front's register. Every 64th call of those
+// spread over the run), each run again on a copy of the data RAM: parameters, data RAM reads and
+// writes, register reads and the writes it makes, marked where the value differs from the front's register. Every 64th call of those
 // macros is also counted that way, and a summary of how many writes change a register is logged
 // per macro. Logging only: the real call runs as without it. For writing hand-made versions of
 // these macros (EDEN_NX2_HLE_DIRECT).

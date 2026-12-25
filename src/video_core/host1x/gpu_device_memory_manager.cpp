@@ -1,9 +1,6 @@
 // SPDX-FileCopyrightText: 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
-#include <span>
-#include <utility>
-
 #include "core/device_memory_manager.inc"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/rasterizer_interface.h"
@@ -14,11 +11,6 @@ struct MaxwellDeviceMethods {
     static inline void MarkRegionCaching(Core::Memory::Memory* interface, VAddr address,
                                          size_t size, bool caching) {
         interface->RasterizerMarkRegionCached(address, size, caching);
-    }
-
-    static inline void MarkRegionsCached(Core::Memory::Memory* interface,
-                                         std::span<const std::pair<u64, u64>> runs) {
-        interface->RasterizerMarkRegionsCached(runs);
     }
 
     static inline void MarkRegionReadTrap(Core::Memory::Memory* interface, VAddr address,

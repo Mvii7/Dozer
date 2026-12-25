@@ -11,7 +11,6 @@
 #include <optional>
 #include <span>
 #include <string>
-#include <utility>
 #include <vector>
 
 #include "common/scratch_buffer.h"
@@ -447,6 +446,11 @@ public:
      */
     bool ZeroBlock(Common::ProcessAddress dest_addr, std::size_t size);
 
+    /// memmove and memset on guest memory in one host call, without a buffer. Return false, with
+    /// nothing written, unless all the pages are ordinary memory in one piece in the host.
+    bool MoveDirect(u64 dest_addr, u64 src_addr, std::size_t size);
+    bool FillDirect(u64 dest_addr, u8 value, std::size_t size);
+
     /**
      * Invalidates a range of bytes within the current process' address space at the specified
      * virtual address.
@@ -486,11 +490,6 @@ public:
      *               marked as cached or uncached.
      */
     void RasterizerMarkRegionCached(Common::ProcessAddress vaddr, u64 size, bool cached);
-
-    /// RasterizerMarkRegionCached(true) for each (address, size) of `runs`, with one protection
-    /// change for neighbours when the few pages between them are cached already
-    /// (EDEN_NX2_RUN_GAPS).
-    void RasterizerMarkRegionsCached(std::span<const std::pair<u64, u64>> runs);
 
     /// Traps the next guest CPU read of the cached pages in this range (GPU-written buffer data
     /// that is not copied back at fences): the read takes the slow path and flushes them.

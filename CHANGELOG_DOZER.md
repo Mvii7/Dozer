@@ -6,7 +6,30 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Unreleased
+
+- **Donkey Kong Bananza's dynamic frame rate now goes below 40 fps**: the game dropped to 30 whenever it could
+  not hold 40; it now runs at what it can reach, down to 25 (`EDEN_NX2_DK_DYN_MIN_FPS`; `=40`: as before).
+  Setting that switch lower had no such effect before, because the game checks for 40 fps in a second place.
+
+- **Less CPU time for memory copies and scalar float code**, on by default: the SDK's memcpy, memmove and
+  memset work on the host memory in one call (`EDEN_NX2_SDK_HLE_DIRECT=0`: off), and scalar floats stay in
+  vector registers more often (`EDEN_NX2_JIT_XMM_SCALARS=0`: off).
+
+- New opt-in switches: `EDEN_NX2_JIT_CHECK_FLAGS=1` shortens the host code of CBZ/TBZ (no clear gain measured),
+  and `EDEN_NX2_SDK_HLE_TIMER=1` logs how much time the SDK functions take on each guest thread.
+
 ## Dozer 0.3.2 (`v0.3.2`)
+
+- **Orbitals** (base game and Deluxe Edition) runs. Its rows of the game table turn on
+  `EDEN_NX2_REPORT_WAIT`: query reports are written in order, after the GPU data before them, and the
+  game's reads of pending counters wait (see-through scenes, a freeze on load, split-screen flicker). For every game:
+  - More Switch 2 shader forms are lowered (from Lichii and Orchid): TXD with a uniform handle, SURED with
+    a register handle, IMAD with a negated addend and IADD3.X with a second carry. Texture operands
+    that would overlap the registers the lowering reserves are rejected.
+  - 2D-engine copies between 3D surfaces copy the addressed slice.
+  - Vertex and index buffers are bound again when a submission lands before the draw, and the query sum
+    shader keeps its last batch.
 
 - **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while
   driving): the graphics service could hold a lock the GPU thread needs while it waited for the emulated
@@ -49,29 +72,11 @@ and `=0` brings back the 2.0.0 code path.
   around than before: other programs use the second core more, which slowed it down
   (`EDEN_NX2_BACK_CORE`, `EDEN_NX2_FRONT_CORE`).
 
-- `EDEN_NX2_QUIET_CORE=1` (off by default, Windows): the two busiest GPU threads move to another core
-  while other programs use the one they run on.
-
-- `EDEN_NX2_EARLY_FRAME_WAIT=1` (test switch, off): the game finishes its next frame while the GPU threads
-  are still on the last one.
-
 - `EDEN_NX2_EVEN_PRESENT=<ms>` (off by default): an image that comes early after a late one is held up to
   that long, so images reach the screen evenly.
 
 - `EDEN_NX2_FRAME_TIMELINE=1` (with `EDEN_NX2_SLOW_FRAME_MS`) logs when the game and the GPU threads waited
   in each slow frame.
-
-- `EDEN_NX2_BACK_SPIN_US=<n>` (0 by default): the split GPU back watches for new work that many
-  microseconds longer before it sleeps.
-
-- More switches to try, both off by default: `EDEN_NX2_OPEN_GAPS=<n>` (fewer faults when the game rewrites
-  protected pages) and `EDEN_NX2_RENDER_PRIORITY=1` (the render thread at the priority of the other two).
-
-- `EDEN_NX2_PROCESS_PRIORITY=<1|2>` (Windows: Dozer runs above other programs), `EDEN_NX2_FRONT_SPIN_US=<n>`
-  (as the spin switch, for the GPU thread) and `EDEN_NX2_PUBLISH_WORDS=<n>` (how often the front shows
-  the back its commands). None changes anything unless set.
-
-- `EDEN_NX2_RUN_GAPS=<n>` (off by default) saves the busiest GPU thread page protection calls.
 
 ## Dozer 0.3.1 (`v0.3.1`)
 

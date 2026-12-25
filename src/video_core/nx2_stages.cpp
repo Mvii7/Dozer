@@ -166,10 +166,7 @@ struct GpuHandler {
             Nx2BackCpu::StartBack();
         } else {
             Common::SetCurrentThreadName("GPURec");
-            // EDEN_NX2_RENDER_PRIORITY=1 (off): as high as the front, the back and the guest cores.
-            const bool critical = Common::Nx2SwitchMode("EDEN_NX2_RENDER_PRIORITY", 0) != 0;
-            Common::SetCurrentThreadPriority(critical ? Common::ThreadPriority::Critical
-                                                      : Common::ThreadPriority::VeryHigh);
+            Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
             Common::SetCurrentThreadToPerformanceCores();
         }
         g_system->RegisterHostThread();

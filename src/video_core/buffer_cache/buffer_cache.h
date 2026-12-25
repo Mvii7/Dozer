@@ -375,20 +375,6 @@ bool BufferCache<P>::OnCPUWrite(DAddr device_addr, u64 size) {
     }
     if (Nx2WriteRunsMode() != 0) {
         ++write_run_stats.writes;
-        if (const size_t max_gap = Common::Nx2Reactive::OpenGaps(); max_gap != 0) {
-            u64 opened = 0;
-            memory_tracker.OpenRuns(device_addr, size, frame_tick, max_gap,
-                                    [&](DAddr begin, u64 bytes) {
-                                        // As below.
-                                        if (!IsRegionGpuModified(begin, bytes)) {
-                                            opened += bytes / DEVICE_PAGESIZE;
-                                            WriteMemory(begin, bytes);
-                                        }
-                                    });
-            write_run_stats.opened += opened > 1 ? opened - 1 : 0;
-            WriteMemory(device_addr, size);
-            return false;
-        }
         const auto [begin, bytes] = memory_tracker.OpenRun(device_addr, size, frame_tick);
         // The GPU's data in the rest of the run may not be back in guest memory yet.
         if (bytes > size && !IsRegionGpuModified(begin, bytes)) {
@@ -1520,6 +1506,20 @@ void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
     BindHostTransformFeedbackBuffers();
     if (current_draw_indirect) {
         BindHostDrawIndirectBuffers();
+    }
+}
+
+template <class P>
+void BufferCache<P>::RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 bound_tick) {
+    if constexpr (!IS_OPENGL) {
+        if (runtime.CurrentTick() == bound_tick) {
+            return;
+        }
+        BindHostGeometryBuffers(is_indexed);
+        if (any_buffer_uploaded) {
+            runtime.PostCopyBarrier();
+            any_buffer_uploaded = false;
+        }
     }
 }
 
@@ -4103,20 +4103,7 @@ void BufferCache<P>::TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
 
 template <class P>
 std::pair<DAddr, u64> BufferCache<P>::UploadRun(Buffer& buffer, DAddr device_addr, u64 size) {
-    if (const size_t max_gap = Common::Nx2Reactive::RunGaps(); max_gap != 0) {
-        // The GPU may use the pages of a gap: then the run without gaps can still do.
-        const auto run = UploadRun(buffer, device_addr, size, max_gap);
-        if (run.second != size) {
-            return run;
-        }
-    }
-    return UploadRun(buffer, device_addr, size, 0);
-}
-
-template <class P>
-std::pair<DAddr, u64> BufferCache<P>::UploadRun(Buffer& buffer, DAddr device_addr, u64 size,
-                                                size_t max_gap) {
-    const auto [run_addr, run_size] = memory_tracker.UploadRun(device_addr, size, max_gap);
+    const auto [run_addr, run_size] = memory_tracker.UploadRun(device_addr, size);
     if (run_size <= size) {
         return {device_addr, size};
     }

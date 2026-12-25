@@ -20,7 +20,6 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include "common/nx2_slow_frame.h"
-#include "common/nx2_wait_spin.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/usage_tracker.h"
@@ -30,7 +29,6 @@
 #include "video_core/gpu_command_completion.h"
 #include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile_counters.h"
-#include "video_core/nx2_quiet_core.h"
 #include "video_core/page_filter.h"
 #include "video_core/nx2_list_read.h"
 #include "video_core/nx2_resident_grid.h"
@@ -3569,23 +3567,6 @@ TEST_CASE("WriteRuns opens and uploads the pages a game rewrites together", "[vi
     REQUIRE(runs.Upload(10, 11, is_written) == Pages{10, 12});
     REQUIRE(runs.Upload(12, 13, is_written) == Pages{12, 13});
 
-    open[12] = true;
-
-    // Over clean pages, but not over open ones of another frame or more than the gap allows.
-    write(17, 1);
-    write(20, 1);
-    const auto over_gaps = [&](size_t first, size_t end, size_t gap) {
-        return runs.UploadOverGaps(first, end, gap, is_written, can_open);
-    };
-    REQUIRE(over_gaps(11, 12, 2) == Pages{10, 14});
-    REQUIRE(over_gaps(17, 18, 1) == Pages{17, 18});
-    REQUIRE(over_gaps(17, 18, 2) == Pages{17, 21});
-    REQUIRE(over_gaps(20, 21, 2) == Pages{17, 21});
-    open[14] = open[15] = false;
-    REQUIRE(over_gaps(11, 12, 2) == Pages{10, 14});
-    REQUIRE(over_gaps(11, 12, 3) == Pages{10, 21});
-    REQUIRE(over_gaps(20, 21, 3) == Pages{10, 21});
-
     open.fill(false);
     REQUIRE(write(11, 4) == Pages{10, 14});
     REQUIRE(write(14, 4) == Pages{14, 16});
@@ -3609,41 +3590,6 @@ TEST_CASE("WriteRuns opens and uploads the pages a game rewrites together", "[vi
     }
     REQUIRE(opened_unwritten != 0);
     REQUIRE(opened_unwritten < 24);
-}
-
-TEST_CASE("WriteRuns opens runs over gaps", "[video_core][nx2]") {
-    using Pages = std::pair<size_t, size_t>;
-    VideoCommon::WriteRuns<256> runs;
-    std::array<bool, 256> open{};
-    const auto can_open = [&](size_t page) { return !open[page]; };
-    const auto write = [&](size_t page, u64 frame, size_t gap) {
-        std::vector<Pages> opened;
-        runs.OpenOverGaps(page, frame, gap, can_open, [&](size_t first, size_t end) {
-            std::fill(open.begin() + first, open.begin() + end, true);
-            opened.emplace_back(first, end);
-        });
-        return opened;
-    };
-
-    // Two pages, a gap of two, one page, a gap of three, one page; one of the next frame between.
-    for (const size_t page : {10, 11, 14, 18}) {
-        REQUIRE(write(page, 1, 8) == std::vector<Pages>{{page, page + 1}});
-    }
-    write(12, 2, 0);
-
-    open.fill(false);
-    REQUIRE(write(14, 3, 2) == std::vector<Pages>{{14, 15}, {10, 12}});
-    REQUIRE(!open[12]);
-    REQUIRE(write(18, 3, 2) == std::vector<Pages>{{18, 19}});
-    open.fill(false);
-    REQUIRE(write(10, 4, 3) == std::vector<Pages>{{10, 12}, {14, 15}, {18, 19}});
-    // Again in the same frame: only that page.
-    open.fill(false);
-    REQUIRE(write(10, 4, 3) == std::vector<Pages>{{10, 11}});
-    // A page the GPU has newer data for stays closed.
-    open.fill(false);
-    open[14] = true;
-    REQUIRE(write(10, 5, 3) == std::vector<Pages>{{10, 12}});
 }
 
 TEST_CASE("UsageWindows answers as trackers made anew for each frame", "[video_core][nx2]") {
@@ -3751,46 +3697,4 @@ TEST_CASE("Nx2TargetRanges: walks a set again only when its pages may have moved
     REQUIRE(cache->Get({{{0x2f123, 0x21000}}}, 2, 8, translate, walked).ranges ==
             Ranges{{0xa2f000, 0x22000}});
     REQUIRE(calls == 4);
-}
-
-TEST_CASE("QuietCorePicker: only a crowded core is left, for one expected to be quieter",
-          "[video_core]") {
-    using Picker = VideoCommon::Nx2BackCpu::QuietCorePicker;
-    using Candidates = std::vector<Picker::Candidate>;
-    Picker picker;
-    const Candidates cores{{4, 0.9}, {6, 1.4}, {8, 1.1}};
-    u64 now = 20'000'000;
-
-    REQUIRE(!picker.Pick(0.2, cores, now));
-    REQUIRE(!picker.Pick(0.6, Candidates{}, now));
-    // Nothing known of any: the most idle one.
-    REQUIRE(picker.Pick(0.6, cores, now) == 6);
-
-    // One seen crowded comes after the others until that is long ago.
-    picker.Note(6, 0.8, now);
-    REQUIRE(picker.Pick(0.6, cores, now) == 8);
-    picker.Note(8, 0.3, now);
-    REQUIRE(picker.Pick(0.6, cores, now) == 4);
-    picker.Note(4, 0.55, now);
-    REQUIRE(picker.Pick(0.6, cores, now) == 8);
-    // All as crowded as its own: it stays.
-    REQUIRE(!picker.Pick(0.35, cores, now));
-    now += Picker::ForgetUs;
-    REQUIRE(picker.Pick(0.35, cores, now) == 6);
-}
-
-TEST_CASE("Nx2WaitSpin: a longer wait ends at its time or with the value", "[video_core]") {
-    using namespace std::chrono_literals;
-    namespace WaitSpin = Common::Nx2WaitSpin;
-    REQUIRE(!WaitSpin::Longer{}.Go());
-
-    WaitSpin::t_longer = 2ms;
-    WaitSpin::Longer longer;
-    const auto start = std::chrono::steady_clock::now();
-    REQUIRE(longer.Go());
-    while (longer.Go()) {
-    }
-    REQUIRE(std::chrono::steady_clock::now() - start >= 2ms);
-    REQUIRE(!longer.Go());
-    WaitSpin::t_longer = 0us;
 }

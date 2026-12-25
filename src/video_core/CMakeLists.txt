@@ -154,7 +154,6 @@ add_library(video_core STATIC
     query_cache/fence_operations.h
     nx2_stages.cpp
     nx2_stages.h
-    nx2_quiet_core.h
     nx2_target_ranges.h
     nx2_uniform_census.h
     present.h

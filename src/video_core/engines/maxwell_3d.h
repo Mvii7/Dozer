@@ -3257,6 +3257,13 @@ public:
     /// with `method`, the count at `count` and then `words` words of records at `records`.
     [[nodiscard]] bool FrontTakeMultiDraw(Core::System& system, VideoCommon::GpuSplit& split,
                                           u32 method, GPUVAddr count, GPUVAddr records, u32 words);
+    /// Whether the macro being called with `method` is NVN's indexed indirect draw, one parameter
+    /// in. Known from its first call, by running it on made-up parameters.
+    [[nodiscard]] bool FrontIsIndirectDraw(Core::System& system, VideoCommon::GpuSplit& split,
+                                           u32 method);
+    /// EDEN_NX2_RECORD_DIAG=1 (log only): `record` went to the GPU though its page is not known as
+    /// GPU-written. Logs the words as submitted, used before, if they are garbage.
+    void FrontNoteStaleRecord(GPUVAddr record, const u32* submitted);
 
     bool ShouldExecute() const {
         return execute_on;
