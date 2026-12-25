@@ -32,6 +32,9 @@ and `=0` brings back the 2.0.0 code path.
   (`nvgpucomp64.dll`): for a storage buffer whose address may come from a table in memory, unrelated data
   from another branch of the shader could be taken for the address, and used where it was never set.
 
+- **Fewer fps drops in Mario Kart World**: when the game's GPU culling decides what to draw, the GPU thread
+  no longer waits for the result; the graphics card reads it itself (`EDEN_NX2_HLE_MULTI_DRAW=0`: as before).
+
 - **Fixed Kirby and the Forgotten Land (Switch 2 Edition)** (`#307`): the picture was shown upside down
   (the game's present flag for a flip was ignored), and the video went black after the menu because a
   vertex shader and some compute shaders were rejected, so their draws were skipped.
@@ -55,6 +58,12 @@ and `=0` brings back the 2.0.0 code path.
 - The busiest GPU thread runs on the third CPU core and the next busiest on the second, the other way
   around than before: other programs use the second core more, which slowed it down
   (`EDEN_NX2_BACK_CORE`, `EDEN_NX2_FRONT_CORE`).
+
+- `EDEN_NX2_EVEN_PRESENT=<ms>` (off by default): an image that comes early after a late one is held up to
+  that long, so images reach the screen evenly.
+
+- `EDEN_NX2_FRAME_TIMELINE=1` (with `EDEN_NX2_SLOW_FRAME_MS`) logs when the game and the GPU threads waited
+  in each slow frame.
 
 ## Dozer 0.3.1 (`v0.3.1`)
 

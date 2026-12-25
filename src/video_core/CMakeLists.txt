@@ -126,6 +126,7 @@ add_library(video_core STATIC
     nx2_gpu_pages.h
     nx2_mode_diag.h
     nx2_mode_gov.h
+    nx2_even_present.h
     nx2_mode_pace.h
     nx2_mode_pace_logic.h
     nx2_mode_pace21_logic.h
@@ -134,6 +135,7 @@ add_library(video_core STATIC
     nx2_sync_diag.h
     nx2_hle_render_enable.h
     nx2_hle_direct.h
+    nx2_hle_multi_draw.h
     nx2_list_read.h
     nx2_macro_dump.h
     nx2_draw_options.h

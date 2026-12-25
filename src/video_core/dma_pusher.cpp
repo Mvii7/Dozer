@@ -20,6 +20,7 @@
 #include "core/core.h"
 #include "core/memory.h"
 #include "video_core/nx2_list_read.h"
+#include "video_core/nx2_macro_dump.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_resident_grid.h"
@@ -243,6 +244,15 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
         kind = triple ? Read::ComputeTriple : Read::ComputeMacro;
     } else if (!lists) {
         return false;
+    }
+
+    if (VideoCommon::Nx2MacroDump::On() &&
+        (kind == Read::PartialMaxwell || kind == Read::OwnerMaxwell)) {
+        static std::atomic<u32> reported{};
+        if (reported.fetch_add(1, std::memory_order_relaxed) < 64) {
+            LOG_INFO(HW_GPU, "Macro dump: method {:#x} waits for {} of {} words at {:#x}",
+                     dma_state.method, size / sizeof(u32), dma_state.method_count, address);
+        }
     }
 
     auto read = std::make_shared<PendingList>();
@@ -561,6 +571,26 @@ bool DmaPusher::Step() {
                                     address, &command_list.submitted_words[offset].argument);
                             }
                         }
+                    }
+                }
+                // NVN's multi-draw with a count: the count's entry, then the records' (the same
+                // way, Maxwell3D::FrontTakeMultiDraw).
+                if (macro_payload && multi_draw_records != 0) {
+                    indirect_record = std::exchange(multi_draw_records, GPUVAddr{0}) == address;
+                } else if (macro_payload && header.size == 1 && dma_state.method_count > 5 &&
+                           dma_pushbuffer_subindex + 1 < command_list_size &&
+                           VideoCommon::GpuSplit::Get().Active() &&
+                           IsGpuWrittenRange(address, bytes)) {
+                    const CommandListHeader& next =
+                        command_list.command_lists[dma_pushbuffer_subindex + 1];
+                    const GPUVAddr records = next.addr;
+                    const u32 record_words = dma_state.method_count - 1;
+                    if (next.size == record_words) {
+                        indirect_record = static_cast<Engines::Maxwell3D*>(engine_state)
+                                              ->FrontTakeMultiDraw(
+                                                  system, VideoCommon::GpuSplit::Get(),
+                                                  dma_state.method, address, records, record_words);
+                        multi_draw_records = indirect_record ? records : 0;
                     }
                 }
                 if (flush_parameters && words <= 64 && !indirect_record) {

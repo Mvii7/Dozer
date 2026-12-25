@@ -3146,6 +3146,7 @@ public:
     enum class EngineHint : u32 {
         None = 0x0,
         OnHLEMacro = 0x1,
+        OnHLEMultiDraw = 0x2, ///< As OnHLEMacro, c[0][0x648] replaced by the draw's index too
     };
 
     EngineHint engine_state{EngineHint::None};
@@ -3252,6 +3253,10 @@ public:
     /// the GPU reads the record itself (BackDrawIndexedIndirect) and nothing waits for it.
     [[nodiscard]] bool FrontTakeIndirectRecord(Core::System& system, VideoCommon::GpuSplit& split,
                                                u32 method, GPUVAddr record);
+    /// The same for NVN's multi-draw with a count (nx2_hle_multi_draw.h): the macro continues
+    /// with `method`, the count at `count` and then `words` words of records at `records`.
+    [[nodiscard]] bool FrontTakeMultiDraw(Core::System& system, VideoCommon::GpuSplit& split,
+                                          u32 method, GPUVAddr count, GPUVAddr records, u32 words);
     /// Whether the macro being called with `method` is NVN's indexed indirect draw, one parameter
     /// in. Known from its first call, by running it on made-up parameters.
     [[nodiscard]] bool FrontIsIndirectDraw(Core::System& system, VideoCommon::GpuSplit& split,
@@ -3643,9 +3648,12 @@ private:
     void BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr address, u32 expected);
     void FrontIndirectDraw(Core::System& system, VideoCommon::GpuSplit& split, FrontState& state,
                            GPUVAddr record);
-    /// `count` records `stride` bytes apart from `record` (FrontIndirectDraw merges calls).
+    /// `count` records `stride` bytes apart from `record` (FrontIndirectDraw merges calls), or
+    /// as many of them as the word at `count_address` says (FrontMultiDraw).
     void BackDrawIndexedIndirect(Core::System& system, u32 topology, GPUVAddr record, u32 count,
-                                 u32 stride);
+                                 u32 stride, GPUVAddr count_address = 0);
+    void FrontMultiDraw(Core::System& system, VideoCommon::GpuSplit& split, FrontState& state,
+                        GPUVAddr count, GPUVAddr records);
     struct IndirectDrawCall;
     std::unique_ptr<FrontState> front;
     bool front_macros{};

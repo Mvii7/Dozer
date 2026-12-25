@@ -242,6 +242,41 @@ struct OverlapRangeSet<AddressType>::OverlapRangeSetImpl {
         m_split_ranges_set += std::make_pair(interval, 1);
     }
 
+    template <typename Get>
+    void AddMany(size_t count, Get&& get) {
+        // The segment the last range ended with; end(): none.
+        auto last = m_split_ranges_set.end();
+        for (size_t i = 0; i < count; ++i) {
+            const std::pair<AddressType, size_t> range = get(i);
+            if (!RangeSetsDetail::IsValidRange(range.first, range.second)) {
+                continue;
+            }
+            const AddressType begin = range.first;
+            const AddressType end = begin + static_cast<AddressType>(range.second);
+            const IntervalType interval{begin, end};
+            if (last != m_split_ranges_set.end() && last->first.upper() <= begin) {
+                auto next = std::next(last);
+                for (u32 step = 0; step < 4 && next != m_split_ranges_set.end() &&
+                                   next->first.upper() <= begin;
+                     ++step) {
+                    ++next;
+                }
+                if (next == m_split_ranges_set.end() || end <= next->first.lower()) {
+                    // Between two segments: only the new one is needed.
+                    last = m_split_ranges_set.add(next, std::make_pair(interval, 1));
+                    continue;
+                }
+                if (next->first.lower() == begin && next->first.upper() == end) {
+                    ++next->second;
+                    last = next;
+                    continue;
+                }
+            }
+            m_split_ranges_set += std::make_pair(interval, 1);
+            last = std::prev(m_split_ranges_set.upper_bound(interval));
+        }
+    }
+
     template <bool has_on_delete, typename Func>
     void Subtract(AddressType base_address, size_t size, s32 amount,
                   [[maybe_unused]] Func&& on_delete) {
@@ -454,6 +489,12 @@ OverlapRangeSet<AddressType>& OverlapRangeSet<AddressType>::operator=(OverlapRan
 template <typename AddressType>
 void OverlapRangeSet<AddressType>::Add(AddressType base_address, size_t size) {
     m_impl->Add(base_address, size);
+}
+
+template <typename AddressType>
+template <typename Get>
+void OverlapRangeSet<AddressType>::AddMany(size_t count, Get&& get) {
+    m_impl->AddMany(count, std::forward<Get>(get));
 }
 
 template <typename AddressType>

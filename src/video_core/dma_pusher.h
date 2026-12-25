@@ -176,6 +176,8 @@ private:
     struct PendingList;
     std::shared_ptr<PendingList> pending_list;
     bool handed_off_grid{};
+    /// Records the GPU reads itself, in the entry after their count (FrontTakeMultiDraw).
+    GPUVAddr multi_draw_records{};
     enum class ListSource { Commands, Parameters, FirstRead };
     bool QueueList(GPUVAddr address, size_t size, ListSource source);
     enum class ReadSite { FirstParameter, Parameters, CommandList };
