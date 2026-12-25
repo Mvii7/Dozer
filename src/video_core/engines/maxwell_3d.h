@@ -3252,9 +3252,9 @@ public:
     /// the GPU reads the record itself (BackDrawIndexedIndirect) and nothing waits for it.
     [[nodiscard]] bool FrontTakeIndirectRecord(Core::System& system, VideoCommon::GpuSplit& split,
                                                u32 method, GPUVAddr record);
-    /// EDEN_NX2_RECORD_DIAG=1 (log only): `record` was left to the GPU because a dispatch is
-    /// queued; logs what the front would have read there if that is garbage.
-    void FrontNoteQueuedRecord(GPUVAddr record);
+    /// EDEN_NX2_RECORD_DIAG=1 (log only): `record` went to the GPU though its page is not known as
+    /// GPU-written. Logs the words as submitted, used before, if they are garbage.
+    void FrontNoteStaleRecord(GPUVAddr record, const u32* submitted);
 
     bool ShouldExecute() const {
         return execute_on;

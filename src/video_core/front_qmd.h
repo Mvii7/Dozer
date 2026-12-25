@@ -151,13 +151,6 @@ public:
         return unseen;
     }
 
-    /// Whether a dispatch signalled so far may still be queued on the back: the pages it writes
-    /// are only known as GPU-written once the back ran it.
-    bool HasQueuedDispatch(VideoCommon::GpuSplit& split) {
-        SyncSession(split);
-        return last_signal_position > split.DiagConsumed();
-    }
-
     /// Arguments read from outside the command list (an indirect dispatch's grid, a draw record):
     /// true once per page while the back has work queued. NeedsFirstReadDrain misses a page it
     /// saw as a plain command list before the guest reused it, and arguments written by anything
@@ -200,7 +193,6 @@ public:
     void Signal(VideoCommon::GpuSplit& split, MemoryManager& memory_manager, GPUVAddr qmd_address,
                 u32 argument) {
         SyncSession(split);
-        last_signal_position = split.PendingPosition();
         if (has_staged_uploads) {
             FlushStagedUploads(split);
         }
@@ -808,7 +800,6 @@ private:
         first_read_pages.Reset();
         seen_argument_bits.clear();
         last_launch_position = 0;
-        last_signal_position = 0;
     }
 
     void MaybeLog() {
@@ -864,7 +855,6 @@ private:
     std::size_t upload_slab_limit{MaxUploadSlabBytes};
     std::deque<LargeUpload> large_uploads;
     u64 last_launch_position{};
-    u64 last_signal_position{}; ///< Any QMD signal, also one whose launch was not understood
     ListRead::FirstReadPages first_read_pages;
     std::vector<u64> seen_argument_bits;
     u32 seen_argument_set{};

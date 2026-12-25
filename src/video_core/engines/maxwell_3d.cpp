@@ -3109,7 +3109,7 @@ void Maxwell3D::FrontVerify(VideoCommon::GpuSplit& split, FrontState& fs) {
     }
 }
 
-void Maxwell3D::FrontNoteQueuedRecord(GPUVAddr record) {
+void Maxwell3D::FrontNoteStaleRecord(GPUVAddr record, const u32* submitted) {
     static const bool enabled = [] {
         const char* const value = std::getenv("EDEN_NX2_RECORD_DIAG");
         return value != nullptr && value[0] == '1';
@@ -3119,20 +3119,18 @@ void Maxwell3D::FrontNoteQueuedRecord(GPUVAddr record) {
     }
     static u64 records{};
     static u64 garbage{};
-    std::array<u32, 5> words{};
-    memory_manager.ReadBlockUnsafe(record, words.data(), sizeof(words));
     ++records;
     // No draw has this many instances: the words are other data.
-    if (words[1] > 0x10000 && ++garbage <= 32) {
+    if (submitted[1] > 0x10000 && ++garbage <= 32) {
         LOG_WARNING(HW_GPU,
-                    "Indirect draw record {:#x} left to the GPU, a dispatch is queued: the front "
-                    "would have read {:08x} {:08x} {:08x} {:08x} {:08x}",
-                    record, words[0], words[1], words[2], words[3], words[4]);
+                    "Indirect draw record {:#x} left to the GPU: submitted as {:08x} {:08x} {:08x} "
+                    "{:08x} {:08x}",
+                    record, submitted[0], submitted[1], submitted[2], submitted[3], submitted[4]);
     }
     if ((records & (records - 1)) == 0) {
         LOG_INFO(HW_GPU,
-                 "Indirect draw records left to the GPU for a queued dispatch: {}, garbage on the "
-                 "front: {}",
+                 "Indirect draw records left to the GPU on pages not known as GPU-written: {}, "
+                 "garbage as submitted: {}",
                  records, garbage);
     }
 }

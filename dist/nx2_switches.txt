@@ -332,8 +332,9 @@
 # queued work that may still write them. On for Yoshi and the Mysterious Book only, as it costs
 # extra waits. Try it when another game flickers, draws stray lines or wrong effects.
 #EDEN_NX2_COMPUTE_ARGS=1
-# RECORD_ORDER=0: an indirect draw record a queued dispatch may still write is read at once, as
-# before (Donkey Kong Bananza can hang the GPU loading a level). RECORD_DIAG=1 logs such records.
+# RECORD_ORDER=0: indirect draw records are read as the game submitted them unless the GPU is known
+# to have written their page, as before (Donkey Kong Bananza can hang the GPU loading a level).
+# RECORD_DIAG=1 logs the ones that would have been garbage.
 #EDEN_NX2_RECORD_ORDER=0
 #EDEN_NX2_RECORD_DIAG=1
 # PBFLUSH_WINDOW_KIB=<n>: a GPU-written pushbuffer record is flushed with the n KiB window

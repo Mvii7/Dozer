@@ -478,6 +478,7 @@ bool DmaPusher::Step() {
     } else if (header.size > 0) {
         u64 read_entry_id = 0;
         bool indirect_record = false; ///< The GPU reads this entry itself (see below)
+        bool record_entry = false;    ///< A macro's last five words, from memory of their own
         if (subchannels[dma_state.subchannel] && dma_state.method_count) {
             const auto engine = subchannel_type[dma_state.subchannel];
             const bool kepler_payload = engine == Engines::EngineTypes::KeplerCompute && dma_state.method == ComputeInline && dma_state.non_incrementing;
@@ -530,31 +531,31 @@ bool DmaPusher::Step() {
                 }
                 // NVN's indexed indirect draw macro, continued by a record the GPU wrote: the
                 // host GPU reads the record itself (Maxwell3D::FrontTakeIndirectRecord).
-                // So it does while the dispatch that writes the record may still be queued. Its
-                // page is not known as GPU-written yet, and the front would draw with whatever
-                // was there before (Donkey Kong Bananza, loading a level with shaders to build:
-                // draws of up to a million instances, until the host GPU timed out).
-                if (auto& split = VideoCommon::GpuSplit::Get();
-                    macro_payload && words == 5 && dma_state.method_count == 5 &&
-                    header.size == 5 && split.Active()) {
-                    auto* const maxwell3d = static_cast<Engines::Maxwell3D*>(engine_state);
-                    const bool written = IsGpuWrittenRange(address, bytes);
+                // A record in memory of its own goes to it even if its page is not known as
+                // GPU-written: the back may not have run the write yet, and the draw that clears
+                // Donkey Kong Bananza's records is done on the CPU (StageResetStores), which marks
+                // no page. The words as submitted are from before that clear: old vertex data,
+                // drawn with up to a million instances until the host GPU hung.
+                if (macro_payload && words == 5 && dma_state.method_count == 5 &&
+                    header.size == 5 && VideoCommon::GpuSplit::Get().Active()) {
                     static Common::Nx2Switch::Cache<bool> record_order_cache;
-                    const bool queued =
-                        !written &&
-                        Common::Nx2Switch::DefaultOnCached(record_order_cache,
-                                                           "EDEN_NX2_RECORD_ORDER") &&
-                        FrontQmd::Get().HasQueuedDispatch(split);
-                    if (written || queued) {
+                    record_entry = g_nx2_ampere && address != split_method_end &&
+                                   Common::Nx2Switch::DefaultOnCached(record_order_cache,
+                                                                      "EDEN_NX2_RECORD_ORDER");
+                    const bool written = IsGpuWrittenRange(address, bytes);
+                    if (written || record_entry) {
+                        auto* const maxwell3d = static_cast<Engines::Maxwell3D*>(engine_state);
                         indirect_record = maxwell3d->FrontTakeIndirectRecord(
-                            system, split, dma_state.method, address);
-                    }
-                    if (queued && indirect_record) {
-                        maxwell3d->FrontNoteQueuedRecord(address);
-                    } else if (queued) {
-                        // A macro not known as that draw reads the words here, in order.
-                        VideoCommon::Nx2FrontDiag::CountDrain(
-                            split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
+                            system, VideoCommon::GpuSplit::Get(), dma_state.method, address);
+                        if (indirect_record && !written &&
+                            dma_pushbuffer_subindex < command_list.submitted_offsets.size()) {
+                            const u32 offset =
+                                command_list.submitted_offsets[dma_pushbuffer_subindex];
+                            if (offset != CommandList::UnsnapshottedOffset) {
+                                maxwell3d->FrontNoteStaleRecord(
+                                    address, &command_list.submitted_words[offset].argument);
+                            }
+                        }
                     }
                 }
                 if (flush_parameters && words <= 64 && !indirect_record) {
@@ -667,10 +668,10 @@ bool DmaPusher::Step() {
         const bool use_safe = !VideoCommon::GpuSplit::Get().Active() &&
                               (Settings::IsDMALevelDefault() ? Settings::IsGPULevelHigh() : Settings::IsDMALevelSafe());
         // The words as submitted, unless this is a resumed entry, the GPU wrote the entry's pages
-        // (culling fills in dispatch grids after the submit), or the GPU has newer ones the
-        // safe read below would flush (with the split, the front can't tell: it reads memory
-        // unflushed anyway).
-        const bool submitted = command_resume_offset == 0 &&
+        // (culling fills in dispatch grids after the submit), it is an indirect draw's record
+        // (above), or the GPU has newer ones the safe read below would flush (with the split, the
+        // front can't tell: it reads memory unflushed anyway).
+        const bool submitted = command_resume_offset == 0 && !record_entry &&
                                dma_pushbuffer_subindex < command_list.submitted_offsets.size() &&
                                command_list.submitted_offsets[dma_pushbuffer_subindex] !=
                                    CommandList::UnsnapshottedOffset &&
