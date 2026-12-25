@@ -2087,19 +2087,16 @@ private:
     // next vblank instead (title 4 ran at up to 160 fps, its timing and audio with it).
     std::chrono::steady_clock::time_point m_next_vblank{};
 
-    // EDEN_NX2_PACE_GUEST_SLEEP: the pacing's sleeps in the guest kernel. This session is served by
-    // AM's server thread (ISelfController 2000 -> gsv -> 305 register it with AM's ServerManager),
-    // a guest thread on emulated core 3 (RunOnGuestCoreProcess): a host sleep keeps that core
-    // running it, so the game's threads there wait out every pacing sleep.
+    // EDEN_NX2_PACE_GUEST_SLEEP: the pacing's sleeps in the guest kernel. With
+    // EDEN_NX2_PRESENT_THREAD=0 this session is served by AM's server thread (ISelfController 2000
+    // -> gsv -> 305 register it with AM's ServerManager), a guest thread on emulated core 3
+    // (RunOnGuestCoreProcess): a host sleep keeps that core running it, so the game's threads
+    // there wait out every pacing sleep.
     static void SleepOnGuestCore(void* context, std::chrono::nanoseconds duration) {
         auto& kernel = static_cast<Core::System*>(context)->Kernel();
         Kernel::KThread* thread = Kernel::GetCurrentThreadPointer(kernel);
         if (thread == nullptr || thread->IsDummyThread()) {
-            static std::once_flag once;
-            std::call_once(once, [] {
-                LOG_WARNING(Service, "EDEN_NX2_PACE_GUEST_SLEEP: the vi2 session is not served on "
-                                     "a guest core, the pacing sleeps on the host");
-            });
+            // EDEN_NX2_PRESENT_THREAD: a host thread, which holds no emulated core.
             std::this_thread::sleep_for(duration);
             return;
         }
@@ -5527,11 +5524,11 @@ private:
         LOG_WARNING(Service, "(STUBBED) nx2:gsv TIPC 305 arg={:#x}, returning a nx2:vi2 session",
                     u64{cmd_buf[data]} | (u64{cmd_buf[data + 1]} << 32));
         auto vi2 = std::make_shared<INx2Vi2Session>(system, m_objects);
-        // EDEN_NX2_PRESENT_THREAD=1 (off by default): serve this session on a thread of its own.
+        // Serve this session on a thread of its own (EDEN_NX2_PRESENT_THREAD=0: on AM's).
         // PresentClientBuffer waits for the vblank, and every other session of the graphics
         // service (nvsrv, syncpt, gpu, video) shares AM's one server thread: a request made
         // meanwhile waited for the present to return, a few ms of each Mario Kart World frame.
-        if (Common::Nx2SwitchMode("EDEN_NX2_PRESENT_THREAD", 0) == 0) {
+        if (Common::Nx2SwitchMode("EDEN_NX2_PRESENT_THREAD", 1) == 0) {
             ReturnRawSession(system, ctx, std::move(vi2));
             return;
         }

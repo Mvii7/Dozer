@@ -187,10 +187,11 @@
 #EDEN_NX2_PACE_GUEST_SLEEP=0
 #EDEN_NX2_PACE_GUEST_TAIL_US=1000
 
+# PRESENT_THREAD=0: the game's presents, which wait for the vblank, are served on the thread that also
+# answers the other graphics service calls, and those wait with them. Default: a thread of their own.
+#EDEN_NX2_PRESENT_THREAD=0
+
 # --- experiments (off by default; NX2_NOTES.md; added by Dozer) ---
-# PRESENT_THREAD=1: the game's presents are served on a thread of their own. They wait for the
-# vblank on the thread that also answers the other graphics service calls, which waited with them.
-#EDEN_NX2_PRESENT_THREAD=1
 # vi2 104 = GetHdrStatus, SDR reply (one line "104: 1 0 0" in a file works too)
 #EDEN_NX2_VI2_REPLY=104:1,0,0
 # pace by the swap interval word's refresh rate too (needs EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4)
@@ -254,9 +255,9 @@
 # STAGE_A_READ=2 with it checks every read against the old way and logs those that differ.
 # "nx2 cond ahead" in the log counts the reads and why the others waited.
 #EDEN_NX2_COND_AHEAD=0
-# COND_KNOWN=1 (off, not tested yet): nor for a semaphore release still queued there: the back thread
-# sent it and takes the value from there. STAGE_A_READ=2 checks these too.
-#EDEN_NX2_COND_KNOWN=1
+# COND_KNOWN=0: it waits for a semaphore release still queued there too (default: the back thread sent
+# that release and knows its value). STAGE_A_READ=2 checks these too.
+#EDEN_NX2_COND_KNOWN=0
 # WRITE_RUNS=0: buffer pages are opened and uploaded one by one. Default: the game's first write to a
 # protected page opens the pages it rewrote together with that one last time, and an upload takes the
 # rest of such a run along. Each saves a fault or a page protection change, which stop every core for

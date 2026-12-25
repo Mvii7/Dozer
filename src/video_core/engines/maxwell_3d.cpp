@@ -3495,8 +3495,9 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
                                   Stages::GpuPages().Holds(*device, bytes) &&
                                   !(ahead && rasterizer->RecordsSpareMemory(*device, bytes));
                 const bool retired = held && Stages::FusedRetired();
-                // EDEN_NX2_COND_KNOWN=1: nor for a semaphore release AB sent, whose payload it knows.
-                static const bool known = Common::Nx2SwitchMode("EDEN_NX2_COND_KNOWN", 0) != 0;
+                // Nor for a semaphore release AB sent, whose payload it knows (EDEN_NX2_COND_KNOWN=0: for
+                // those too).
+                static const bool known = Common::Nx2SwitchMode("EDEN_NX2_COND_KNOWN", 1) != 0;
                 const bool forwarded = known && ahead && held && !retired &&
                                        rasterizer->QueuedReleaseWords(*device, queued);
                 clean = mapped && (!held || retired || forwarded) &&
