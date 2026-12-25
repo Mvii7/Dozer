@@ -2545,6 +2545,7 @@ bool RasterizerVulkan::DispatchComputeB() {
     if (!pipeline || pipeline->SplitJoins() || native_key == COLLISION_MAP_PROGRAM) {
         return false;
     }
+    kepler_compute->NoteNativeProgram(native_key);
     NoteLightWork();
     Profile::Add(Profile::Counter::ComputeDispatches, 1);
     Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Dispatches, 1);
@@ -4239,6 +4240,14 @@ bool RasterizerVulkan::AccelerateTemporalUpscale(
     std::array<f32, 2> motion_scale, bool use_history,
     std::optional<std::array<u32, 2>> render_region,
     std::optional<std::array<u32, 2>> output_region) {
+    if (SplitOnB()) [[unlikely]] {
+        bool done = false;
+        JoinB([&] {
+            done = AccelerateTemporalUpscale(src, dst, motion_vectors, jitter, motion_scale,
+                                             use_history, render_region, output_region);
+        });
+        return done;
+    }
     NoteLightWork();
     std::scoped_lock lock{texture_cache.mutex};
     return texture_cache.TemporalUpscale(dst, src, motion_vectors, jitter, motion_scale,
