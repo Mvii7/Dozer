@@ -539,6 +539,8 @@
 # DK_DYN_MIN_FPS=<1-60>: with DK_DYN, move the game's 40 fps floor (unset: 40; 30 measured
 # worse on our machine).
 #EDEN_NX2_DK_DYN_MIN_FPS=40
+# DK_DYN_DUMP=1: with DK_DYN, log the game's code around the patched places at start (logging only).
+#EDEN_NX2_DK_DYN_DUMP=1
 # DK_DYN_NOWAIT=0: with DK_DYN, keep the vsync function's wait until 0.99 * interval / 60 s after
 # the frame start. By default it is skipped, as Mario Kart World's patch does (it kept that game
 # at 30 fps); play was smoother with it skipped, frame statistics did not differ.
