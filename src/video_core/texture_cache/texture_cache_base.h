@@ -7,7 +7,6 @@
 #pragma once
 
 #include <atomic>
-#include <cstdlib>
 #include <deque>
 #include <limits>
 #include <map>
@@ -28,7 +27,6 @@
 
 #include "common/alignment.h"
 #include "common/common_types.h"
-#include "common/settings.h"
 #include "common/spin_recursive_mutex.h"
 #include "common/hash.h"
 #include "common/literals.h"
@@ -64,14 +62,6 @@ struct ChannelState;
 } // namespace Tegra
 
 namespace VideoCommon {
-
-// SynchronizeAliases walks an image's aliases only when one of them may have a newer tick
-// (ImageBase::alias_check). EDEN_NX2_ALIAS_LAZY=0 walks them on every use (for comparisons),
-// EDEN_NX2_ALIAS_LAZY=2 also checks every skip against the full walk.
-inline bool Nx2AliasLazy() {
-    const char* value = std::getenv("EDEN_NX2_ALIAS_LAZY");
-    return value == nullptr || value[0] != '0';
-}
 
 using Tegra::Texture::TICEntry;
 using Tegra::Texture::TSCEntry;
@@ -110,6 +100,8 @@ struct SampledTextureMemo {
     const void* memory{};
     const void* image_table{};
     u64 mapping_epoch{};
+    u64 device_generation{};
+    GPUVAddr syncpoint_shim{};
     u64 sparse_epoch{};
     u64 image_changes{};
     u64 sampler_changes{};
@@ -356,6 +348,10 @@ public:
     /// Refresh the state for graphics/compute image view and sampler descriptors
     void SynchronizeDescriptors(bool compute);
 
+    /// The compute half of it, with the pools given.
+    void SynchronizeComputeDescriptors(GPUVAddr tic_address, u32 tic_limit, GPUVAddr tsc_address,
+                                       u32 tsc_limit);
+
     /// Updates the Render Targets if they can be rescaled
     /// @retval True if the Render Targets have been rescaled.
     bool RescaleRenderTargets();
@@ -459,6 +455,10 @@ public:
     /// Return true when a CPU region is modified from the GPU
     [[nodiscard]] bool IsRegionGpuModified(DAddr addr, size_t size);
 
+    /// Whether a copy into (is_write) or out of this range takes the Switch 1 GOB order, as the
+    /// image there is read (ImageInfo::maxwell_gobs)
+    [[nodiscard]] bool UsesMaxwellGobsAt(GPUVAddr gpu_addr, size_t size, bool is_write);
+
     /// EDEN_NX2_LIGHT_DRAW: whether another draw to the current render targets would do more to
     /// them than mark them modified (PrepareImage): a feedback loop barrier, an upload of
     /// CPU-modified contents, sparse binding, or a copy from an alias written after one of them.
@@ -512,6 +512,14 @@ public:
     /// The pages an image was ever registered or tracked on: elsewhere the cache holds nothing,
     /// and guest accesses skip its lock (RasterizerVulkan::MayHoldImages).
     VideoCommon::PageFilter page_filter;
+    /// Subset of page_filter: pages an image marked ImageFlagBits::GpuModified has ever covered.
+    /// Flush/read-area paths that only inspect GPU-modified images skip texture_cache.mutex
+    /// elsewhere (RasterizerVulkan::MayHoldGpuModifiedImages).
+    VideoCommon::PageFilter gpu_modified_page_filter;
+
+    [[nodiscard]] bool HasReadLatchAge() const noexcept {
+        return read_latch_age != 0;
+    }
 
 private:
     /// Iterate over all page indices in a range
@@ -822,6 +830,19 @@ private:
         device_memory.ArmSoftwareReadTraps(begin, end - begin);
     }
 
+    void MarkImageGpuModifiedPages(ImageBase& image) {
+        if (False(image.flags & ImageFlagBits::Sparse)) {
+            if (image.cpu_addr < ~(1ULL << 40)) {
+                gpu_modified_page_filter.Mark(image.cpu_addr, image.guest_size_bytes);
+            }
+            return;
+        }
+        ForEachSparseSegment(image, [this]([[maybe_unused]] GPUVAddr gpu_addr, DAddr cpu_addr,
+                                           size_t size) {
+            gpu_modified_page_filter.Mark(cpu_addr, size);
+        });
+    }
+
     void ArmImageReadTraps(ImageBase& image) {
         if (!SoftwareReadTrapsActive() || False(image.flags & ImageFlagBits::Tracked)) {
             return;
@@ -838,8 +859,6 @@ private:
     u64 frame_tick = 0;
     /// EDEN_NX2_READ_LATCH_AGE (0: off; nx2_reactive_flush.h)
     const u64 read_latch_age = Nx2Reactive::ReadLatchAge();
-    /// Nx2AliasLazy, read when the cache is made (the title is known by then)
-    const bool nx2_alias_lazy = Nx2AliasLazy();
     /// EDEN_NX2_RX_NO_RT_LATCH (diagnostic: CPU reads latch no image)
     const bool no_rt_latch = Nx2Reactive::NoRtLatch();
     /// EDEN_NX2_RX_MASKED_TARGETS: a draw marks only the render targets it can write
@@ -881,6 +900,8 @@ private:
     Common::ThreadWorker texture_decode_worker{1, "TextureDecoder", {},
                                                Common::ThreadPlacement::Efficiency};
     std::vector<std::unique_ptr<AsyncDecodeContext>> async_decodes;
+    /// Guest memory images were uploaded from since the last cold hint (device address, size).
+    std::vector<std::pair<DAddr, u64>> uploaded_ranges;
 
     std::deque<PendingUnswizzle> unswizzle_queue;
     u8 current_unswizzle_frame{};

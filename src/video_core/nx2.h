@@ -16,6 +16,7 @@
 
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_sync_serial.h"
 #include "common/thread.h"
 
@@ -38,21 +39,15 @@ inline bool Nx2MembarEnabled() {
     return enabled;
 }
 
-// The running title, for the few places that must behave differently per game.
-inline std::atomic<u64> g_nx2_program_id{0};
-
-// Titles whose guest side reads GPU-written buffer data through a path the buffer cache does not
-// see, so their buffers must be copied back to guest memory at every fence
-// (BufferCache::AsyncBufferDownloads, EDEN_NX2_BUFFER_DOWNLOADS). 0400A3A01EE4C000 is Pokemon
-// Pokopia: with the copy-back off its sky is black or flickers. Open work: find what reads it,
-// then the list goes.
-inline bool Nx2NeedsBufferDownloads() {
-    switch (g_nx2_program_id.load(std::memory_order_relaxed)) {
-    case 0x0400A3A01EE4C000ULL:
-        return true;
-    default:
-        return false;
-    }
+// Whether a texture header's load_store_hint is taken as "this texture is in the Switch 1 GOB order".
+// The Zelda Switch 2 Editions upload their Switch 1 textures that way (EDEN_NX2_GOB_HINT=1, off by
+// default; core/nx2_game_defaults.h).
+inline bool Nx2HonorsGobHint() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_GOB_HINT");
+        return text != nullptr && text[0] != '\0' && text[0] != '0';
+    });
 }
 
 // Device pages the GPU has written through the buffer cache (shader stores, copies), ever. Title 1
@@ -88,17 +83,15 @@ inline std::atomic<u32> g_nx2_aged_frame{};
 inline std::atomic<u64> g_nx2_aged_skip_pages{};
 inline std::atomic<u64> g_nx2_aged_rewrites{};
 
-/// EDEN_NX2_WRITTEN_AGE, read at the first call (after nx2_switches.txt is loaded).
+/// EDEN_NX2_WRITTEN_AGE, refreshed on generation change.
 inline u32 Nx2WrittenAge() {
-    static std::atomic<s64> age{-1};
-    s64 value = age.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
+    static Common::Nx2Switch::Cache<u32> cache;
+    return cache.Get([] {
         const char* env = std::getenv("EDEN_NX2_WRITTEN_AGE");
-        value = env == nullptr || env[0] == '\0' ? 600 : std::strtoll(env, nullptr, 10);
+        s64 value = env == nullptr || env[0] == '\0' ? 600 : std::strtoll(env, nullptr, 10);
         value = std::clamp<s64>(value, 0, 1 << 20);
-        age.store(value, std::memory_order_relaxed);
-    }
-    return static_cast<u32>(value);
+        return static_cast<u32>(value);
+    });
 }
 
 /// EDEN_NX2_MARK_WORDS=2 (Nx2MarkGpuWritten): `mask` is the bits word `index` gets 64 pages at a
@@ -116,18 +109,9 @@ inline void Nx2MarkGpuWritten(u64 device_address, u64 size) {
     // window of up to 8 MiB, 2,048 pages): a word of 64 pages at a time sets the same bits, each
     // word written only if one of them is still clear, as each page was. =2: each word's bits are
     // also worked out page by page as =0 sets them, those are set, and the two are compared
-    // (Nx2CheckMarkWord: the log names the first words that differ; none should). The switch is
-    // read at the first call, without a guarded static's check on every call.
-    static std::atomic<s8> mark_mode{-1};
-    s8 mode = mark_mode.load(std::memory_order_relaxed);
-    if (mode < 0) [[unlikely]] {
-        const char* value = std::getenv("EDEN_NX2_MARK_WORDS");
-        mode = static_cast<s8>(value == nullptr  ? 1
-                               : value[0] == '0' ? 0
-                               : value[0] == '2' ? 2
-                                                 : 1);
-        mark_mode.store(mode, std::memory_order_relaxed);
-    }
+    // (Nx2CheckMarkWord: the log names the first words that differ; none should).
+    static Common::Nx2Switch::Cache<s8> mark_mode_cache;
+    const s8 mode = Common::Nx2Switch::Mode012Cached(mark_mode_cache, "EDEN_NX2_MARK_WORDS");
     const u64 first = device_address >> Nx2WrittenPageBits;
     const u64 last = std::min<u64>((device_address + size - 1) >> Nx2WrittenPageBits,
                                    g_nx2_gpu_written_pages.size() * 64 - 1);
@@ -178,11 +162,21 @@ inline void Nx2MarkUntrackedWritePages(u64 device_address, u64 size) {
     if (size == 0) {
         return;
     }
-    const u64 last = (std::min)((device_address + size - 1) >> Nx2WrittenPageBits,
-                                u64{g_nx2_untracked_pages.size() * 64 - 1});
-    for (u64 page = device_address >> Nx2WrittenPageBits; page <= last; ++page) {
-        auto& word = g_nx2_untracked_pages[page / 64];
-        const u64 bit = u64{1} << (page % 64);
+    const u64 first = device_address >> Nx2WrittenPageBits;
+    const u64 last_raw = (device_address + size - 1) >> Nx2WrittenPageBits;
+    const u64 max_page = u64{g_nx2_untracked_pages.size() * 64 - 1};
+    if (first == last_raw && first <= max_page) {
+        auto& word = g_nx2_untracked_pages[first >> 6];
+        const u64 bit = u64{1} << (first & 63);
+        if ((word.load(std::memory_order_relaxed) & bit) == 0) {
+            word.fetch_or(bit, std::memory_order_relaxed);
+        }
+        return;
+    }
+    const u64 last = (std::min)(last_raw, max_page);
+    for (u64 page = first; page <= last; ++page) {
+        auto& word = g_nx2_untracked_pages[page >> 6];
+        const u64 bit = u64{1} << (page & 63);
         if ((word.load(std::memory_order_relaxed) & bit) == 0) {
             word.fetch_or(bit, std::memory_order_relaxed);
         }
@@ -238,6 +232,23 @@ inline void Nx2ClearGpuWrittenPages() {
         return false;
     }
     return (g_nx2_gpu_written_pages[page / 64].load(std::memory_order_relaxed) >> (page % 64)) & 1;
+}
+
+[[nodiscard]] inline bool Nx2MayBeGpuWritten(u64 device_address, u64 size) noexcept {
+    if (size == 0) {
+        return false;
+    }
+    const u64 first = device_address >> Nx2WrittenPageBits;
+    const u64 last = (device_address + size - 1) >> Nx2WrittenPageBits;
+    for (u64 page = first; page <= last; ++page) {
+        if (page >= g_nx2_gpu_written_pages.size() * 64) {
+            return true;
+        }
+        if ((g_nx2_gpu_written_pages[page / 64].load(std::memory_order_relaxed) >> (page % 64)) & 1) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// Whether the GPU wrote the page within the last EDEN_NX2_WRITTEN_AGE to twice that many frames
@@ -356,6 +367,8 @@ inline void Nx2ClearSemaphoreRegions() {
 using Nx2SparseBackingHandler = std::function<void(u64 gpu_address, u64 size)>;
 inline std::recursive_mutex g_nx2_sparse_backing_mutex;
 inline Nx2SparseBackingHandler g_nx2_sparse_backing;
+/// The handler is running, for the warning about a GPU thread that is stuck.
+inline std::atomic<bool> g_nx2_sparse_backing_busy{};
 inline std::atomic<u64> g_nx2_sparse_low{~u64{0}};
 inline std::atomic<u64> g_nx2_sparse_high{0};
 /// Bumped each time a sparse block gets backing memory (or the backing handler is replaced).
@@ -385,6 +398,7 @@ struct Nx2SparseRegionState {
     u64 size;
     u64 block_size;
     std::vector<bool> written;
+    bool gpu_only{};
 };
 inline std::mutex g_nx2_sparse_state_mutex;
 inline std::map<u64, Nx2SparseRegionState> g_nx2_sparse_state;
@@ -472,10 +486,12 @@ inline void Nx2PublishSparseRegions() {
     }
 }
 
-inline void Nx2SparseRegionCreated(u64 gpu_address, u64 size, u64 block_size) {
+inline void Nx2SparseRegionCreated(u64 gpu_address, u64 size, u64 block_size,
+                                   bool gpu_only = false) {
     std::scoped_lock lk{g_nx2_sparse_state_mutex};
     g_nx2_sparse_state[gpu_address] = {size, block_size,
-                                       std::vector<bool>((size + block_size - 1) / block_size)};
+                                       std::vector<bool>((size + block_size - 1) / block_size),
+                                       gpu_only};
     Nx2PublishSparseRegions();
 }
 
@@ -487,6 +503,13 @@ inline void Nx2SparseRegionDestroyed(u64 gpu_address) {
 
 /// A new emulation session: the previous game's regions are gone (nvdrv's Module clears them).
 inline void Nx2ClearSparseRegions() {
+    {
+        std::scoped_lock lk{g_nx2_sparse_backing_mutex};
+        g_nx2_sparse_backing = {};
+        g_nx2_sparse_low.store(~u64{0}, std::memory_order_relaxed);
+        g_nx2_sparse_high.store(0, std::memory_order_relaxed);
+        g_nx2_sparse_backing_epoch.fetch_add(1, std::memory_order_release);
+    }
     std::scoped_lock lk{g_nx2_sparse_state_mutex};
     g_nx2_sparse_state.clear();
     // Called between sessions (nvdrv's Module), with no GPU thread reading a table.
@@ -568,7 +591,9 @@ inline void Nx2BackSparseWrite(u64 gpu_address, u64 size) {
     }
     std::scoped_lock lk{g_nx2_sparse_backing_mutex};
     if (g_nx2_sparse_backing) {
+        g_nx2_sparse_backing_busy.store(true, std::memory_order_relaxed);
         g_nx2_sparse_backing(gpu_address, size);
+        g_nx2_sparse_backing_busy.store(false, std::memory_order_relaxed);
     }
 }
 
@@ -592,7 +617,7 @@ inline bool Nx2InSparseRegion(u64 gpu_address, u64 size) {
         return false;
     }
     --it;
-    return gpu_address + size <= it->first + it->second.size;
+    return !it->second.gpu_only && gpu_address + size <= it->first + it->second.size;
 }
 
 /// The GPU renders into [gpu_address, +size): count its blocks as written, so images made there
@@ -629,7 +654,7 @@ inline bool Nx2SparseUnwritten(u64 gpu_address, u64 size) {
     }
     --it;
     const auto& [start, region] = *it;
-    if (gpu_address + size > start + region.size) {
+    if (region.gpu_only || gpu_address + size > start + region.size) {
         return false;
     }
     const u64 last = (gpu_address + size - 1 - start) / region.block_size;
@@ -732,6 +757,13 @@ public:
         std::scoped_lock lk{mutex};
         EraseOwner(owner);
         count.store(waiters.size(), std::memory_order_release);
+    }
+
+    void Clear() {
+        std::scoped_lock lk{mutex};
+        waiters.clear();
+        count.store(0, std::memory_order_release);
+        latched_count.store(0, std::memory_order_release);
     }
 
     /// The source of owner's latch (Other when it has none).

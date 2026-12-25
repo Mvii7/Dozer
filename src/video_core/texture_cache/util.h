@@ -82,6 +82,9 @@ struct OverlapResult {
     Tegra::MemoryManager& gpu_memory, GPUVAddr gpu_addr, const ImageInfo& info,
     std::span<const std::pair<u64, u64>> dirty_ranges, std::vector<u8>& output);
 
+/// Whether the image's guest data is in the Switch 2 GOB order.
+[[nodiscard]] bool UsesNativeGobs(const Tegra::MemoryManager& gpu_memory, const ImageInfo& info);
+
 /// Rewrites `copies` (from UnswizzleImage) to the layout ConvertImage produces, without converting.
 void ConvertedLayout(const ImageInfo& info, std::span<BufferImageCopy> copies);
 

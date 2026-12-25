@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <atomic>
+#include <bit>
 #include <limits>
 #include <memory>
 #include <thread>
@@ -18,9 +19,11 @@
 #include "common/address_space.inc"
 #include "common/alignment.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/nx2_sync_serial.h"
 #include "common/assert.h"
 #include "common/div_ceil.h"
+#include "common/memory_detect.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/device_memory.h"
@@ -177,6 +180,7 @@ struct DeviceMemoryManagerAllocator {
 template <typename Traits>
 DeviceMemoryManager<Traits>::DeviceMemoryManager(const DeviceMemory& device_memory_)
     : physical_base{uintptr_t(device_memory_.buffer.BackingBasePointer())}
+    , device_memory_ptr{&device_memory_}
     , device_inter{nullptr}
     , compressed_device_addr(1ULL << ((Settings::values.memory_layout_mode.GetValue() == Settings::MemoryLayout::Memory_4Gb ? physical_min_bits : physical_max_bits) - Memory::YUZU_PAGEBITS))
     , tracked_entries(device_as_size >> Memory::YUZU_PAGEBITS)
@@ -187,6 +191,60 @@ DeviceMemoryManager<Traits>::DeviceMemoryManager(const DeviceMemory& device_memo
 
 template <typename Traits>
 DeviceMemoryManager<Traits>::~DeviceMemoryManager() = default;
+
+template <typename Traits>
+void DeviceMemoryManager<Traits>::HintCold(DAddr address, size_t size) {
+    // VirtualUnlock takes pages out of the working set right away, so only hint when RAM is short.
+    if (!Common::IsHostLowOnMemory()) {
+        return;
+    }
+    struct Run {
+        u64 physical_offset;
+        VAddr virtual_address; ///< 0: no CPU mapping known
+        u64 size;
+    };
+    // Images at GPU addresses without memory get placeholder addresses past the device address
+    // space, which has no pages to look up.
+    constexpr DAddr address_space_end = DAddr{1} << AS_BITS;
+    if (address >= address_space_end) {
+        return;
+    }
+    size = static_cast<size_t>((std::min)(DAddr{size}, address_space_end - address));
+    std::vector<Run> runs;
+    const size_t page_end = Common::DivCeil(address + size, Memory::YUZU_PAGESIZE);
+    for (size_t page = address >> Memory::YUZU_PAGEBITS; page < page_end; ++page) {
+        const u32 compressed = tracked_entries[page].compressed_physical_ptr;
+        if (compressed == 0) {
+            continue;
+        }
+        const u64 physical = u64{compressed - 1} << Memory::YUZU_PAGEBITS;
+        const VAddr vaddr = ExtractCPUBacking(page).second;
+        if (!runs.empty()) {
+            Run& last = runs.back();
+            const bool contiguous_view =
+                last.virtual_address == 0 ? vaddr == 0 : last.virtual_address + last.size == vaddr;
+            if (last.physical_offset + last.size == physical && contiguous_view) {
+                last.size += Memory::YUZU_PAGESIZE;
+                continue;
+            }
+        }
+        runs.push_back({physical, vaddr, Memory::YUZU_PAGESIZE});
+    }
+    if (runs.empty()) {
+        return;
+    }
+    if (!cold_hint_worker) {
+        cold_hint_worker = std::make_unique<Common::ThreadWorker>(1, "DeviceMemory:ColdHint");
+    }
+    cold_hint_worker->QueueWork([this, runs = std::move(runs)] {
+        for (const Run& run : runs) {
+            device_memory_ptr->buffer.HintCold(
+                run.physical_offset, run.size,
+                run.virtual_address != 0 ? std::optional<size_t>{run.virtual_address}
+                                         : std::nullopt);
+        }
+    });
+}
 
 template <typename Traits>
 void DeviceMemoryManager<Traits>::BindInterface(DeviceInterface* device_inter_) {
@@ -606,12 +664,43 @@ void DeviceMemoryManager<Traits>::UnregisterProcess(Asid asid) {
 }
 
 template <typename Traits>
+bool DeviceMemoryManager<Traits>::WatchedByOtherMapping(size_t page) {
+    const PAddr physical = GetPhysicalRawAddressFromDAddr(DAddr(page) << page_bits);
+    if (physical == 0) {
+        return false;
+    }
+    static thread_local Common::ScratchBuffer<u32> scratch;
+    const VAddr backing = tracked_entries[page].cpu_backing_address;
+    bool watched = false;
+    ApplyOpOnPAddr(physical, scratch, [&](DAddr address) {
+        const size_t other = address >> page_bits;
+        watched |= other != page && WatchCount(address) != 0 &&
+                   tracked_entries[other].cpu_backing_address == backing;
+    });
+    if (watched) {
+        static std::atomic<u64> kept{};
+        if (const u64 number = ++kept; std::has_single_bit(number)) {
+            LOG_INFO(HW_Memory,
+                     "Guest page {:#x} stays watched: another device mapping needs it ({} so far)",
+                     backing & guest_mask, number);
+        }
+    }
+    return watched;
+}
+
+template <typename Traits>
 void DeviceMemoryManager<Traits>::UpdatePagesCachedCountNoLock(DAddr addr, size_t size, s32 delta) {
     u64 uncache_begin = 0;
     u64 cache_begin = 0;
     u64 uncache_bytes = 0;
     u64 cache_bytes = 0;
     const auto MarkRegionCaching = &DeviceMemoryManager<Traits>::DeviceMethods::MarkRegionCaching;
+
+    const bool multi_watch = Common::Nx2SyncFixes::MultiWatch();
+    std::unique_lock multi_watch_lock{multi_watch_guard, std::defer_lock};
+    if (multi_watch) {
+        multi_watch_lock.lock();
+    }
 
     std::atomic_thread_fence(std::memory_order_acquire);
     const size_t page_end = Common::DivCeil(addr + size, Memory::YUZU_PAGESIZE);
@@ -660,7 +749,8 @@ void DeviceMemoryManager<Traits>::UpdatePagesCachedCountNoLock(DAddr addr, size_
         count.fetch_add(static_cast<CounterType>(delta), std::memory_order_release);
 
         // Assume delta is either -1 or 1
-        if (count.load(std::memory_order::relaxed) == 0) {
+        if (count.load(std::memory_order::relaxed) == 0 &&
+            !(multi_watch && WatchedByOtherMapping(page))) {
             if (uncache_bytes == 0) {
                 uncache_begin = vpage;
             }

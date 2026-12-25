@@ -243,25 +243,32 @@ void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
         const size_t far_begin = far_code_begin - top_;
         const size_t far_need = (in_far_code ? size_ : size_t(far_code_ptr - top_)) + codesize;
         if (far_committed_end < far_need) {
-            far_committed_end = (std::min<size_t>)(maxSize_, (std::max)(far_committed_end, far_begin) + codesize);
-            far_committed_end = (std::max)(far_committed_end, far_need);
+            const size_t prev_end = (std::max)(far_committed_end, far_begin);
+            const size_t raw_end = (std::max)(prev_end + codesize, far_need);
+            const size_t new_end = (std::min<size_t>)(maxSize_, (raw_end + 4095) & ~size_t(4095));
+            const size_t delta = new_end - prev_end;
 #    ifdef DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT
-            VirtualAlloc(top_ + far_begin, far_committed_end - far_begin, MEM_COMMIT, PAGE_READWRITE);
+            VirtualAlloc(top_ + prev_end, delta, MEM_COMMIT, PAGE_READWRITE);
 #    else
-            VirtualAlloc(top_ + far_begin, far_committed_end - far_begin, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+            VirtualAlloc(top_ + prev_end, delta, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
 #    endif
+            far_committed_end = new_end;
         }
         if (in_far_code) {
             return;
         }
     }
     if (committed_size < size_ + codesize) {
-        committed_size = std::min<size_t>(maxSize_, committed_size + codesize);
+        const size_t prev_size = committed_size;
+        const size_t raw_size = (std::max)(prev_size + codesize, size_ + codesize);
+        const size_t new_size = (std::min<size_t>)(maxSize_, (raw_size + 4095) & ~size_t(4095));
+        const size_t delta = new_size - prev_size;
 #    ifdef DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT
-        VirtualAlloc(top_, committed_size, MEM_COMMIT, PAGE_READWRITE);
+        VirtualAlloc(top_ + prev_size, delta, MEM_COMMIT, PAGE_READWRITE);
 #    else
-        VirtualAlloc(top_, committed_size, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+        VirtualAlloc(top_ + prev_size, delta, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
 #    endif
+        committed_size = new_size;
     }
 #endif
 }

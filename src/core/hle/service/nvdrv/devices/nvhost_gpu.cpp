@@ -456,28 +456,32 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
             return value == nullptr || value[0] != '0';
         }();
         if (snapshot && channel_state->memory_manager) {
+            auto& mem = *channel_state->memory_manager;
+            std::scoped_lock map_lock{mem.MapMutex()};
+            entries.submitted_offsets.reserve(entries.command_lists.size());
             size_t words = 0;
             for (const auto& entry : entries.command_lists) {
-                words += entry.size;
-            }
-            entries.submitted_words.resize(words);
-            entries.submitted_offsets.reserve(entries.command_lists.size());
-            size_t offset = 0;
-            for (u32 i = 0; i < entries.command_lists.size(); ++i) {
-                const auto& entry = entries.command_lists[i];
-                entries.submitted_offsets.push_back(static_cast<u32>(offset));
-                // GMMU maps run on the GPU thread (GPU::MapInOrder): an entry on addresses a queued
-                // map changes would copy as zeros, and The Duskbloods' first lists are submitted
-                // right after their memory is mapped. Such an entry is read when it runs (from
-                // Lichii).
-                if (system.GPU().IsMapPending(entry.addr, u64{entry.size} * sizeof(u32))) {
-                    entries.deferred_entries.push_back(i);
+                const size_t bytes = entry.size * sizeof(u32);
+                if (entry.size == 0 ||
+                    (!mem.OverlapsPendingMapLocked(entry.addr, bytes) &&
+                     mem.IsFullyMappedRange(entry.addr, bytes))) {
+                    entries.submitted_offsets.push_back(static_cast<u32>(words));
+                    words += entry.size;
                 } else {
-                    channel_state->memory_manager->ReadBlockUnsafe(
-                        entry.addr, entries.submitted_words.data() + offset,
-                        entry.size * sizeof(u32));
+                    entries.submitted_offsets.push_back(Tegra::CommandList::UnsnapshottedOffset);
                 }
-                offset += entry.size;
+            }
+            if (words > 0) {
+                entries.submitted_words.resize(words);
+                for (size_t i = 0; i < entries.command_lists.size(); ++i) {
+                    const u32 offset = entries.submitted_offsets[i];
+                    const auto& entry = entries.command_lists[i];
+                    if (offset == Tegra::CommandList::UnsnapshottedOffset || entry.size == 0) {
+                        continue;
+                    }
+                    mem.ReadBlockUnsafe(entry.addr, entries.submitted_words.data() + offset,
+                                        entry.size * sizeof(u32));
+                }
             }
         }
     }

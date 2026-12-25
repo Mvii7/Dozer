@@ -224,8 +224,11 @@ public:
     void RecordNx2VideoFrame();
     [[nodiscard]] bool IsNx2VideoPlaying() const;
 
+    /// `on_composited` runs right after the renderer composited these layers. It may run under the
+    /// SyncpointManager's lock.
     void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers,
-                          std::vector<Service::Nvidia::NvFence>&& fences);
+                          std::vector<Service::Nvidia::NvFence>&& fences,
+                          std::function<void()> on_composited = {});
 
     void WaitForComposite();
 
@@ -268,13 +271,6 @@ public:
     /// Runs func on the GPU thread after the command lists submitted so far. front_waits: with the
     /// GPU thread split, the command lists submitted after it are parsed only once func ran.
     void RunInOrder(std::function<void()>&& func, bool front_waits = false);
-
-    /// RunInOrder for a GMMU map of [gpu_addr, +size): until the GPU thread ran it,
-    /// IsMapPending reports the range.
-    void MapInOrder(GPUVAddr gpu_addr, u64 size, std::function<void()>&& func);
-
-    /// A map MapInOrder queued over part of [gpu_addr, +size) has not run yet.
-    [[nodiscard]] bool IsMapPending(GPUVAddr gpu_addr, u64 size) const;
 
     /// Notify rasterizer that any caches of the specified region should be invalidated
     void InvalidateRegion(DAddr addr, u64 size, bool preserve_gpu_writes = false);

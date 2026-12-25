@@ -18,6 +18,7 @@
 
 #include "common/assert.h"
 #include "common/cityhash.h"
+#include "common/nx2_switch.h"
 #include "shader_recompiler/frontend/maxwell/control_flow.h"
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/object_pool.h"
@@ -38,10 +39,9 @@ void ShaderCache::InvalidateRegion(VAddr addr, size_t size) {
     // pending, finds nothing to invalidate or remove under the lock: return before taking it
     // (this runs for every pre-draw invalidation range, mostly constant buffer updates).
     // EDEN_NX2_SHADER_BOUNDS=0 always takes the lock and looks.
-    static const bool skip_outside = [] {
-        const char* value = std::getenv("EDEN_NX2_SHADER_BOUNDS");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> skip_outside_cache;
+    const bool skip_outside =
+        Common::Nx2Switch::DefaultOnCached(skip_outside_cache, "EDEN_NX2_SHADER_BOUNDS");
     if (skip_outside) {
         const VAddr addr_end = addr + size;
         const bool outside_registered =
@@ -61,14 +61,9 @@ void ShaderCache::InvalidateRegion(VAddr addr, size_t size) {
 }
 
 void ShaderCache::InvalidateRegions(std::span<const std::pair<DAddr, size_t>> sequences) {
-    if (sequences.empty()) {
-        return;
-    }
-    std::scoped_lock lock{invalidation_mutex};
     for (const auto& [addr, size] : sequences) {
-        InvalidatePagesInRegion(addr, size);
+        InvalidateRegion(addr, size);
     }
-    RemovePendingShaders();
 }
 
 void ShaderCache::OnCacheInvalidation(VAddr addr, size_t size) {

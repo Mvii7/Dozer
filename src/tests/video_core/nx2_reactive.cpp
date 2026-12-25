@@ -243,21 +243,25 @@ TEST_CASE("Reactive first read area", "[video_core][nx2_reactive]") {
         const VideoCore::RasterizerDownloadArea texture{0x8000, 0x40000, true};
         REQUIRE(Same(Flush::CombineFlushArea(texture, 0x10000, 0x12000, false), texture));
         const auto area = Flush::CombineFlushArea(texture, 0x10000, 0x12000, true);
-        REQUIRE(area.start_address == 0x8000);
-        REQUIRE(area.end_address == 0x40000);
+        REQUIRE(area.start_address == 0x10000);
+        REQUIRE(area.end_address == 0x12000);
         REQUIRE(!area.preemtive);
+        REQUIRE(area.skip_texture);
     }
     {
-        // A texture area next to the pages: the flush covers both
+        // A preemptive texture area next to the pages stays excluded from buffer flush
         const VideoCore::RasterizerDownloadArea texture{0x20000, 0x30000, true};
         const auto area = Flush::CombineFlushArea(texture, 0x10000, 0x12000, true);
         REQUIRE(area.start_address == 0x10000);
-        REQUIRE(area.end_address == 0x30000);
+        REQUIRE(area.end_address == 0x12000);
         REQUIRE(!area.preemtive);
-        const VideoCore::RasterizerDownloadArea low{0x1000, 0x2000, true};
+        REQUIRE(area.skip_texture);
+        const VideoCore::RasterizerDownloadArea low{0x1000, 0x2000, false};
         const auto high = Flush::CombineFlushArea(low, 0x10000, 0x12000, true);
         REQUIRE(high.start_address == 0x1000);
         REQUIRE(high.end_address == 0x12000);
+        REQUIRE(!high.preemtive);
+        REQUIRE(!high.skip_texture);
     }
     {
         // A texture area flushing anyway stays as it is
@@ -267,9 +271,10 @@ TEST_CASE("Reactive first read area", "[video_core][nx2_reactive]") {
         REQUIRE(area.start_address == 0x10000);
         REQUIRE(area.end_address == 0x12000);
         REQUIRE(!area.preemtive);
+        REQUIRE(!area.skip_texture);
     }
-    // Off (no buffer flush): the old answer for any read; on: never preemptive, covers the read
-    // and the texture area.
+    // Off (no buffer flush): the old answer for any read; on: never preemptive, skips already
+    // preemptive texture areas and merges non-preemptive ones.
     std::mt19937_64 rng{11};
     for (int i = 0; i < 200000; ++i) {
         const DAddr addr = rng() % (1ULL << 36);
@@ -282,18 +287,21 @@ TEST_CASE("Reactive first read area", "[video_core][nx2_reactive]") {
             texture = VideoCore::RasterizerDownloadArea{start, start + 1 + rng() % (128 * PAGE),
                                                         rng() % 2 == 0};
         }
-        REQUIRE(Same(Flush::CombineFlushArea(texture, page_start, page_end, false),
-                     OldFlushArea(texture, addr, size)));
+        const auto off = Flush::CombineFlushArea(texture, page_start, page_end, false);
+        REQUIRE(Same(off, OldFlushArea(texture, addr, size)));
+        REQUIRE(!off.skip_texture);
         const auto flushed = Flush::CombineFlushArea(texture, page_start, page_end, true);
         REQUIRE(!flushed.preemtive);
         REQUIRE(flushed.start_address <= addr);
         REQUIRE(flushed.end_address >= addr + size);
         REQUIRE(flushed.start_address <= page_start);
         REQUIRE(flushed.end_address >= page_end);
-        if (texture) {
+        if (texture && !texture->preemtive) {
+            REQUIRE(!flushed.skip_texture);
             REQUIRE(flushed.start_address == (std::min)(texture->start_address, page_start));
             REQUIRE(flushed.end_address == (std::max)(texture->end_address, page_end));
         } else {
+            REQUIRE(flushed.skip_texture);
             REQUIRE(flushed.start_address == page_start);
             REQUIRE(flushed.end_address == page_end);
         }
@@ -345,6 +353,15 @@ TEST_CASE("Reactive read page ages", "[video_core][nx2_reactive]") {
     REQUIRE(ages.Expire(24, 3, drop) == 1);
     REQUIRE(dropped == std::vector<u64>{0x20000});
     REQUIRE(ages.Size() == 0);
+
+    // A page read without Note stays while it is reported as touched.
+    ages.Note(0x10000, 0x2000, 30);
+    ages.Refresh(33, [](u64 page) { return page == 0x11000; });
+    REQUIRE(ages.CountWithin(34, 3) == 1);
+    REQUIRE(ages.CountWithin(34, 4) == 2);
+    dropped.clear();
+    REQUIRE(ages.Expire(34, 3, drop) == 1);
+    REQUIRE(dropped == std::vector<u64>{0x10000});
 }
 
 TEST_CASE("Reactive read latch list", "[video_core][nx2_reactive]") {
@@ -554,6 +571,12 @@ TEST_CASE("Reactive fence line", "[video_core][nx2_reactive]") {
     set(Reactive::Counter::FencesSkipped, 2);
     set(Reactive::Counter::FencesReal, 3);
     set(Reactive::Counter::FencesBufferCommit, 4);
+    set(Reactive::Counter::CommitPendingQuery, 3);
+    set(Reactive::Counter::CommitOperation, 1);
+    set(Reactive::Counter::CommitAfterDeferral, 2);
+    set(Reactive::Counter::QueryReset, 8);
+    set(Reactive::Counter::QueryStateDeferred, 6);
+    set(Reactive::Counter::QueryStateRestored, 1);
     set(Reactive::Counter::FencesTextureCommit, 5);
     set(Reactive::Counter::FencesBufferDeferred, 6);
     set(Reactive::Counter::FenceExtraFlushes, 7);
@@ -581,8 +604,11 @@ TEST_CASE("Reactive fence line", "[video_core][nx2_reactive]") {
                            "feedback 14, target cpu modified 15 sparse 16 alias 17, image cpu "
                            "modified 18 alias 19; masked targets color 20 depth 21; draws 22; "
                            "rt fit in pass barriers 23 (light 24)"));
-    // The line ends with them (appended last: older parsers read the rest as before).
-    REQUIRE(line.ends_with("; draws 22; rt fit in pass barriers 23 (light 24)"));
+    REQUIRE(Contains(line, "; operation batches: reset 8, amend 0, report 0, replica 0, "
+                           "cleanup 0, other 0, state deferred 6, restored 1"));
+    REQUIRE(line.ends_with("; buffer commit reasons: uncoalesced 0, delayed 0, texture 0, "
+                           "query flush 0, skip limit 0, pending query 3, operation 1, "
+                           "frame 0, limit 0 (2 after deferral)"));
     // Appended: the older part ends as before.
     REQUIRE(Contains(line, "latched images 0; fences 101"));
     // The first MAX_IMAGE_LOGS images keeping draws off the light way get a line, no more.
@@ -807,31 +833,26 @@ TEST_CASE("Reactive render target fit lookups", "[video_core][nx2_reactive]") {
     }
 }
 
-TEST_CASE("Reactive loose fence coalescing", "[video_core][nx2_reactive]") {
+TEST_CASE("Reactive fence coalescing", "[video_core][nx2_reactive]") {
     namespace Flush = VideoCommon::Nx2Reactive;
-    // Made anyway: a fence real without the copy back always, a stubbed one unless loose.
-    for (int bits = 0; bits < 8; ++bits) {
-        const bool loose = (bits & 1) != 0;
-        const bool real = (bits & 2) != 0;
-        const bool stub = (bits & 4) != 0;
-        REQUIRE(Flush::CoalesceMadeAnyway(loose, real, [&] { return stub; }) ==
-                (real || (!loose && stub)));
+    // Made anyway: a fence real without the copy back, or a stubbed one.
+    for (int bits = 0; bits < 4; ++bits) {
+        const bool real = (bits & 1) != 0;
+        const bool stub = (bits & 2) != 0;
+        REQUIRE(Flush::CoalesceMadeAnyway(real, [&] { return stub; }) == (real || stub));
     }
-    static_assert(Flush::CoalesceMadeAnyway(true, true, [] { return false; }));
-    static_assert(!Flush::CoalesceMadeAnyway(true, false, [] { return true; }));
-    static_assert(Flush::CoalesceMadeAnyway(false, false, [] { return true; }));
-    static_assert(!Flush::CoalesceMadeAnyway(false, false, [] { return false; }));
-    // FenceManager::CommitBufferNow before and after (it calls CoalesceMadeAnyway with
-    // MadeStubbedAnyway, which takes a lock): the stubbed reasons are asked only when no real one
-    // and not loose; not loose, the answer is the old expression's for every input.
-    for (int bits = 0; bits < 128; ++bits) {
+    static_assert(Flush::CoalesceMadeAnyway(true, [] { return false; }));
+    static_assert(Flush::CoalesceMadeAnyway(false, [] { return true; }));
+    static_assert(!Flush::CoalesceMadeAnyway(false, [] { return false; }));
+    // FenceManager::CommitBufferNow calls CoalesceMadeAnyway with MadeStubbedAnyway (which takes
+    // a lock): the stubbed reasons are asked only when no real one applies.
+    for (int bits = 0; bits < 64; ++bits) {
         const bool should_flush = (bits & 1) != 0;
         const bool committed = (bits & 2) != 0;
         const bool query_flushes = (bits & 4) != 0;
         const bool skip_limit = (bits & 8) != 0;
         const bool fence_work = (bits & 16) != 0;
         const bool operations = (bits & 32) != 0;
-        const bool loose = (bits & 64) != 0;
         const bool old_made = should_flush || committed || query_flushes || skip_limit ||
                               fence_work || operations;
         const bool real_work = should_flush || committed || query_flushes;
@@ -840,13 +861,8 @@ TEST_CASE("Reactive loose fence coalescing", "[video_core][nx2_reactive]") {
             asked = true;
             return skip_limit || fence_work || operations;
         };
-        const bool made = Flush::CoalesceMadeAnyway(loose, real_work, stubbed);
-        REQUIRE(asked == (!real_work && !loose));
-        if (!loose) {
-            REQUIRE(made == old_made);
-        } else {
-            REQUIRE(made == real_work);
-        }
+        const bool made = Flush::CoalesceMadeAnyway(real_work, stubbed);
+        REQUIRE(asked == !real_work);
+        REQUIRE(made == old_made);
     }
-    REQUIRE(!Flush::CoalesceLoose()); // unset in the test environment
 }

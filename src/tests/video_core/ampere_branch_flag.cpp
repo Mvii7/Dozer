@@ -96,4 +96,23 @@ TEST_CASE("Ampere BRA.CONV always branches and BRA.DIV never does", "[video_core
         REQUIRE((lowered.instructions.front() >> 52 == 0xe24) == (branch.words[1] == 0x13));
     }
 }
+
+TEST_CASE("Ampere program with only predicated EXITs ends at its self-branch",
+          "[video_core][ampere]") {
+    const std::array<Instruction, 5> program{{
+        {{0x00007802, 0, 0x00000f00, 0}},          // MOV
+        {{0x0000094d, 0, 0x03800000, 0}},          // @P0 EXIT
+        {{0x00007947, 0xffffffd0, 0x0383ffff, 0}}, // BRA to the MOV
+        {{0x00007947, 0xfffffff0, 0x0383ffff, 0}}, // BRA to itself
+        {{0, 0, 0, 0}},                            // past the program's end
+    }};
+    ProgramCaptureState capture;
+    for (u32 index = 0; index < 3; ++index) {
+        REQUIRE(capture.Observe(program[index], index) == ProgramCaptureState::Result::Continue);
+    }
+    REQUIRE(capture.Observe(program[3], 3) == ProgramCaptureState::Result::Complete);
+    const auto lowered = LowerToMaxwell(program);
+    REQUIRE(static_cast<bool>(lowered));
+    REQUIRE(lowered.source_size == 4 * sizeof(Instruction));
+}
 } // namespace

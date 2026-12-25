@@ -32,14 +32,18 @@
 #include "common/lru_cache.h"
 #include "common/range_sets.h"
 #include "common/scope_exit.h"
+#include "common/nx2_switch.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
 #include "video_core/buffer_cache/buffer_base.h"
 #include "video_core/buffer_cache/nx2_draw_memo.h"
+#include "video_core/buffer_cache/storage_descriptor.h"
+#include "video_core/buffer_cache/tracked_write_stamps.h"
 #include "video_core/buffer_cache/usage_tracker.h"
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/nx2.h"
+#include "video_core/rasterizer_download_area.h"
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_reactive_flush.h"
 #include "video_core/delayed_destruction_ring.h"
@@ -51,38 +55,32 @@
 #include "video_core/surface.h"
 #include "video_core/texture_cache/types.h"
 
+namespace Shader {
+struct StorageBufferDescriptor;
+}
+
 namespace VideoCommon {
 
-/// A 0/1/2 switch (unset or another value: 1), read at the first call: not at static
-/// initialization, before main loads nx2_switches.txt into the environment (yuzu main.cpp), and
-/// without a function-local static's thread-safe initialization check on every call (MSVC: a
-/// thread-local read). Two threads racing on the first call both compute the same value.
-inline int ReadNx2Mode(std::atomic<s8>& mode, const char* name) {
-    s8 value = mode.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        const char* env = std::getenv(name);
-        value = static_cast<s8>(env == nullptr ? 1 : env[0] == '0' ? 0 : env[0] == '2' ? 2 : 1);
-        mode.store(value, std::memory_order_relaxed);
-    }
-    return value;
+/// A 0/1/2 switch (unset or another value: 1), refreshed on Common::Nx2Switch::Generation().
+inline int ReadNx2Mode(Common::Nx2Switch::Cache<s8>& mode, const char* name) {
+    return Common::Nx2Switch::Mode012Cached(mode, name);
 }
 // EDEN_NX2_VERTEX_SKIP (BufferCache::VertexSkipEnabled) and EDEN_NX2_SYNC_MEMO (SynchronizeBuffer):
-// per-draw queries, read through ReadNx2Mode (as function-local statics every query paid a
-// thread-safe initialization check: VertexSkipEnabled alone ~0.8% of the split back thread).
+// per-draw queries, read through ReadNx2Mode.
 inline bool Nx2VertexSkip() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_VERTEX_SKIP") != 0;
 }
 /// EDEN_NX2_SYNC_MEMO=0 synchronizes every range as before.
 inline bool Nx2SyncMemo() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_SYNC_MEMO") != 0;
 }
 /// EDEN_NX2_SYNC_SETS (with EDEN_NX2_SYNC_MEMO): ranges are remembered as the 4 KiB pages they
 /// left clean, four to a set (SyncMemoSets). =0 the direct-mapped byte ranges as before; =2 still
 /// walks a remembered range and reports any upload found there (as EDEN_NX2_SYNC_SKIP=2).
 inline int Nx2SyncSets() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_SYNC_SETS");
 }
 /// EDEN_NX2_SSBO_FAST: a storage buffer binding's layout size from a remembered run of one page
@@ -90,15 +88,40 @@ inline int Nx2SyncSets() {
 /// page, and no multi-range query for a range within one 4 KiB page (one segment at most). =0
 /// as before; =2 also does each the old way and logs any difference ("EDEN_NX2_SSBO_FAST: ...").
 inline int Nx2SsboFast() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_SSBO_FAST");
+}
+/// Storage buffer sizing made for The Duskbloods network test, on for it in core/nx2_game_defaults.h
+/// (StorageRules). EDEN_NX2_SSBO_CBUF0_SIZE: the word after a storage buffer's address is its size
+/// only in constant buffer 0 (the game's 0x3f810000 word made a new 1 GiB buffer every few draws).
+inline bool Nx2SsboCbuf0Size() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_SSBO_CBUF0_SIZE");
+        return value != nullptr && value[0] != '0';
+    });
+}
+/// EDEN_NX2_SSBO_NATIVE_BARE: a native program's pointer binds up to 8 MiB, stopping at its device
+/// range, and a size word only extends a compute or NVN slot binding (from Lichii).
+inline bool Nx2SsboNativeBare() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_SSBO_NATIVE_BARE");
+        return value != nullptr && value[0] != '0';
+    });
+}
+/// EDEN_NX2_TABLE_REACH=0: a read-only pointer read from a table (EDEN_NX2_TABLE_TRACKING) is
+/// capped as other bindings instead of bound to the end of its device range.
+inline bool Nx2TableReach() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_TABLE_REACH");
 }
 /// EDEN_NX2_GPU_WRITTEN_FILTER: the GPU-written ranges and the download range sets answer queries
 /// far from their ranges from a summary instead of their trees (SummarizedRangeSet: hull, and for
 /// gpu_modified_ranges a 4 KiB page bitmap). =0 as before; =2 also asks the trees and counts any
 /// disagreement (the "GPU-written ranges" line, every 2^20 queries, shows it).
 inline int Nx2GpuWrittenFilter() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_GPU_WRITTEN_FILTER");
 }
 /// EDEN_NX2_UNIFORM_SYNC_SKIP: EDEN_NX2_LIGHT_SYNC_SKIP for the uniform way's light draws too
@@ -109,11 +132,11 @@ inline int Nx2GpuWrittenFilter() {
 /// changed the range (Common::Nx2SyncSerial, BufferCache::uniform_write_log). =0 as before; =2
 /// reads and compares anyway, binds as before and logs any range that changed.
 inline int Nx2UniformKeep() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_UBO_KEEP");
 }
 inline int Nx2UniformSyncSkip() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_UNIFORM_SYNC_SKIP");
 }
 /// EDEN_NX2_STORAGE_KEEP: UpdateStorageBuffers leaves a stage whose storage bindings are as it
@@ -122,7 +145,7 @@ inline int Nx2UniformSyncSkip() {
 /// ResolveMultiRangeStorage no segments again. =0 as before; =2 resolves anyway and logs a
 /// binding that resolved differently.
 inline int Nx2StorageKeep() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_STORAGE_KEEP");
 }
 /// EDEN_NX2_UBO_BIND_SKIP (elBart0 0015): BindGraphicsUniformBuffer keeps a binding resolved to
@@ -130,7 +153,7 @@ inline int Nx2StorageKeep() {
 /// clearing it for UpdateUniformBuffers to find; an unmapped address binds NULL_BINDING. =0 as
 /// before; =2 only counts them ("Uniform buffer binds" line, every 2^22 binds).
 inline int Nx2UboBindSkip() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_UBO_BIND_SKIP");
 }
 /// EDEN_NX2_INLINE_FIX (Duck912 4a6b890171): the inline index buffer, when it grows or the
@@ -138,13 +161,13 @@ inline int Nx2UboBindSkip() {
 /// and the LRU list, destroyed after the GPU is done with it). =0 erases its slot as before, which
 /// left page_table entries and an LRU item naming a freed slot and destroyed the buffer at once.
 inline bool Nx2InlineFix() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_INLINE_FIX") != 0;
 }
 /// EDEN_NX2_VERTEX_FAST=0: UpdateVertexBuffer tests page_table on every memo hit and keeps no
 /// per-stream memo, and vertex slots are reached through VertexBufferSlot's index check, as before.
 inline bool Nx2VertexFast() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_VERTEX_FAST") != 0;
 }
 /// EDEN_NX2_VERTEX_CLEAN (with EDEN_NX2_VERTEX_SKIP): a stream its registers disable (enable bit
@@ -157,7 +180,7 @@ inline bool Nx2VertexFast() {
 /// got enabled without its flag (logs "EDEN_NX2_VERTEX_CLEAN: stream N enabled without its dirty
 /// flag", first 16, and resolves it).
 inline int Nx2VertexClean() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_VERTEX_CLEAN");
 }
 /// EDEN_NX2_LIGHT_SYNC_SKIP: in a plain light draw (RasterizerVulkan::TryLightDraw: nothing but
@@ -170,7 +193,7 @@ inline int Nx2VertexClean() {
 /// that uploaded ("EDEN_NX2_LIGHT_SYNC_SKIP: clean stream N of a plain light draw uploaded"; none
 /// expected).
 inline int Nx2LightSyncSkip() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_LIGHT_SYNC_SKIP");
 }
 
@@ -347,6 +370,7 @@ class BufferCache : public VideoCommon::ChannelSetupCaches<BufferCacheChannelInf
 
     static constexpr s64 DEFAULT_EXPECTED_MEMORY = 512_MiB;
     static constexpr s64 DEFAULT_CRITICAL_MEMORY = 1_GiB;
+    static constexpr u64 CollectBytes = 1_GiB; ///< Native tiling: the buffers' size to collect at
 
     // Debug Flags.
 
@@ -375,6 +399,12 @@ public:
 
     void TickFrame();
 
+    /// Whether TickFrame may collect buffers, downloading what the GPU wrote in them.
+    [[nodiscard]] bool TickMayCollect() const {
+        const bool native_tiling = gpu_memory != nullptr && gpu_memory->UsesNativeTiling();
+        return !native_tiling || buffer_bytes >= CollectBytes;
+    }
+
     bool BindMultiRangeStorage(const Binding& binding, bool is_written,
                                std::span<const MultiRangeSegment> pool);
 
@@ -400,7 +430,8 @@ public:
     /// waiting for the host GPU. Returns where the read's bytes are (the tick to wait for and the
     /// newest download the read lands), nothing once guest memory is up to date there. The bytes
     /// stay GPU-modified until FinishReadDownloads writes them.
-    std::optional<VideoCore::ReadPoint> DownloadMemoryForRead(DAddr device_addr, u64 size);
+    std::optional<VideoCore::ReadPoint> DownloadMemoryForRead(DAddr device_addr, u64 size,
+                                                             bool staged_submit = false);
 
     /// Waits for a tick DownloadMemoryForRead returned, on any thread without the lock.
     void WaitForReadDownload(u64 tick) {
@@ -432,6 +463,16 @@ public:
         }
     }
 
+    /// A stage that cannot take the cache lock publishes the guest bytes it will
+    /// replace, just as a CPU writer publishes its write before awaiting a landing.
+    void PreserveStageWrite(DAddr device_addr, u64 size) {
+        {
+            std::scoped_lock lock{stage_writes_mutex};
+            stage_writes.Add(device_addr, size);
+        }
+        VideoCore::DownloadLanding::Await(device_addr, size);
+    }
+
     /// A write to guest memory from the GPU's side, after FinishReadDownloads landed what was
     /// under it.
     void NoteGpuSideWrite(DAddr device_addr, u64 size) {
@@ -457,6 +498,13 @@ public:
     /// EDEN_NX2_EARLY_DOWNLOADS: records the early downloads due and lands those the host GPU
     /// ran (after a dispatch, at fences and frames). dispatch: EDEN_NX2_EARLY_SUBMIT may submit.
     void NoteReadBackPoint(bool dispatch = false);
+
+    void NoteListRead(DAddr page) {
+        NoteReadBack(page, page + Core::DEVICE_PAGESIZE, true, true);
+    }
+    [[nodiscard]] bool ListDownloadDue() const {
+        return list_download_due;
+    }
 
     /// Lands read downloads the host GPU has already finished (non-blocking).
     void WriteRunReadDownloads(
@@ -517,12 +565,15 @@ public:
 
     bool BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
                                    bool is_written, u32 indirect_offset = ~0U,
-                                   u32 indirect_offset2 = ~0U);
+                                   u32 indirect_offset2 = ~0U, u32* capture = nullptr);
 
     void UnbindGraphicsTextureBuffers(size_t stage);
 
     void BindGraphicsTextureBuffer(size_t stage, size_t tbo_index, GPUVAddr gpu_addr, u32 size,
                                    PixelFormat format, bool is_written, bool is_image);
+
+    void BindComputeStorageBuffers(std::span<const Shader::StorageBufferDescriptor> descriptors,
+                                   const ComputeStorageLayout& layout);
 
     void UnbindComputeStorageBuffers();
 
@@ -573,6 +624,13 @@ public:
 
     /// Pop asynchronous downloads
     void PopAsyncFlushes();
+    /// Pops up to `count` committed async buffer flushes in one pass under buffer_cache.mutex,
+    /// coalescing sync-serial/epoch bumps and returning whether copy-back waiters should be
+    /// notified after the caller releases buffer_cache.mutex.
+    [[nodiscard]] bool PopAsyncFlushesBatch(size_t count);
+    void NotifyCopyBackWaiters() {
+        copy_back_cv.notify_all();
+    }
     void PopAsyncBuffers();
 
     bool DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount);
@@ -584,6 +642,11 @@ public:
 
     /// Whether all of [addr, addr + size) holds GPU writes.
     [[nodiscard]] bool IsRegionFullyGpuModified(DAddr addr, size_t size) const;
+
+    /// CPU-read pages last read within `age` frames.
+    [[nodiscard]] u64 CpuReadPagesWithin(u64 age) const {
+        return read_page_ages.CountWithin(frame_tick, age);
+    }
 
     /// Whether every buffer the bound compute program writes already holds GPU writes in full
     /// (after UpdateComputeBuffers, before BindHostComputeBuffers marks them written).
@@ -609,12 +672,8 @@ public:
     /// trapped instead (QueueDownload), and a trapped read flushes them (GetFlushArea in the
     /// rasterizer). EDEN_NX2_READ_TRAPS=0 turns them off.
     [[nodiscard]] bool ReadTrapsActive() const {
-        static const bool disabled = [] {
-            const char* value = std::getenv("EDEN_NX2_READ_TRAPS");
-            return value != nullptr && value[0] == '0';
-        }();
-        return !disabled && !Settings::values.use_reactive_flushing.GetValue() &&
-               !AsyncBufferDownloads();
+        return !Common::Nx2Reactive::ReadTrapsDisabled() &&
+               !Settings::values.use_reactive_flushing.GetValue() && !AsyncBufferDownloads();
     }
 
     /// Lock-free software read traps when reactive flushing is enabled: filters cached CPU reads
@@ -703,6 +762,10 @@ public:
     /// TickFrame's reset starts a new generation, the next packet tracks it again.
     void MarkVertexStreamsUsed();
 
+    /// Marks a vertex stream's range used, unless its buffer tracked it already
+    /// (vertex_usage_marks): then it is only stamped. Returns whether it was only stamped.
+    bool MarkVertexStreamUsed(u32 index, Buffer& buffer, const Binding& binding, u64 offset);
+
     [[nodiscard]] std::pair<Buffer*, u32> GetDrawIndirectBuffer();
 
     template <typename Func>
@@ -741,6 +804,29 @@ public:
     /// Whether a write noted since the log counted `since` may have reached the range.
     [[nodiscard]] bool UniformWrittenSince(u64 since, DAddr device_addr, u64 size) const {
         const UniformWriteLog& log = uniform_write_log;
+        if (log.count - since > UniformWriteLog::SIZE) {
+            return true;
+        }
+        const DAddr end = device_addr + size;
+        for (u64 i = since; i < log.count; ++i) {
+            const auto& [begin, write_end] = log.ranges[i % UniformWriteLog::SIZE];
+            if (begin < end && device_addr < write_end) {
+                return true;
+            }
+        }
+        return false;
+    }
+    /// GPUBack-only ring of CB-only invalidations that skipped buffer_cache.mutex.
+    UniformWriteLog cb_uniform_write_log;
+    void NoteCbUniformData(std::span<const std::pair<DAddr, std::size_t>> ranges) {
+        UniformWriteLog& log = cb_uniform_write_log;
+        for (const auto& [addr, size] : ranges) {
+            log.ranges[log.count % UniformWriteLog::SIZE] = {addr, addr + size};
+            ++log.count;
+        }
+    }
+    [[nodiscard]] bool CbUniformWrittenSince(u64 since, DAddr device_addr, u64 size) const {
+        const UniformWriteLog& log = cb_uniform_write_log;
         if (log.count - since > UniformWriteLog::SIZE) {
             return true;
         }
@@ -822,6 +908,9 @@ private:
 
     void BindHostVertexBuffer(u32 index, Buffer& buffer, u32 offset, u32 size, u32 stride);
 
+    bool CanReuseBindingReads() const;
+    bool TrackBindingRead(Buffer& buffer, const Binding& binding, u32 offset, u32 size,
+                          BindingReadMemo* memo);
     void BindHostComputeUniformBuffers();
 
     void BindHostComputeStorageBuffers();
@@ -880,6 +969,10 @@ private:
 
     bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size);
 
+    /// EDEN_NX2_WRITE_RUNS: what SynchronizeBuffer uploads for the range, with the rest of the
+    /// run of pages the game rewrote when that costs no render pass.
+    std::pair<DAddr, u64> UploadRun(Buffer& buffer, DAddr device_addr, u64 size);
+
     void UploadMemory(Buffer& buffer, u64 total_size_bytes, u64 largest_copy,
                       std::span<BufferCopy> copies);
 
@@ -897,30 +990,46 @@ private:
 
     void DeleteBuffer(BufferId buffer_id, bool do_not_mark = false);
 
-    /// Where a storage buffer's descriptor is: in the constant buffer, or at indirect_offset in
-    /// the table the constant buffer points to (and at indirect_offset2 in the table found there)
+    /// The binding of a storage buffer whose address is in a table at indirect_offset, the
+    /// table's address being at ssbo_addr (Shader::StorageBufferDescriptor::indirect_offset).
+    [[nodiscard]] Binding IndirectStorageBufferBinding(GPUVAddr ssbo_addr, u32 indirect_offset,
+                                                       u32 cbuf_index, bool is_written,
+                                                       u32* capture = nullptr) const;
+
+    /// Where a storage buffer's descriptor is under EDEN_NX2_TABLE_TRACKING: at indirect_offset
+    /// in the table the constant buffer points to (and at indirect_offset2 in the table found
+    /// there); 0 when a table pointer is null
     [[nodiscard]] GPUVAddr StorageDescriptorAddress(GPUVAddr cbuf_addr, u32 indirect_offset,
                                                     u32 indirect_offset2) const;
 
-    /// How StorageBufferBindingAt sizes a binding
+    /// The binding of a storage buffer bound at ssbo_addr, through either table tracking
+    /// (IndirectStorageBufferBinding, or StorageDescriptorAddress with EDEN_NX2_TABLE_TRACKING)
+    [[nodiscard]] Binding ResolveStorageBinding(GPUVAddr ssbo_addr, u32 cbuf_index, bool is_written,
+                                                u32 indirect_offset, u32 indirect_offset2,
+                                                u32 sizing, bool compute, u32* capture);
+
+    /// How StorageBufferBindingAt sizes a binding, besides main's rule. Only the Duskbloods
+    /// switches (Nx2SsboCbuf0Size, Nx2SsboNativeBare) and table tracking set any (StorageRules).
     enum StorageSizing : u32 {
         STORAGE_NATIVE = 1U << 0,  ///< A native program's pointer: the next word is not a size
         STORAGE_TABLE = 1U << 1,   ///< A pointer read from a table in memory
         STORAGE_COMPUTE = 1U << 2, ///< Bound for a dispatch
         STORAGE_SIZED = 1U << 3,   ///< In an NVN descriptor slot, which declares a size
+        STORAGE_NO_SIZE_WORD = 1U << 4, ///< Not constant buffer 0 under EDEN_NX2_SSBO_CBUF0_SIZE
     };
 
+    /// The StorageSizing bits of sizing the running game's switches use
+    [[nodiscard]] static u32 StorageRules(u32 sizing, u32 cbuf_index);
+
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                               bool is_written, u32 sizing) const;
+                                                bool is_written, bool compute, u32* capture,
+                                                u32 rules = 0);
 
     /// StorageBufferBinding from the two words already read at ssbo_addr (gpu_addr non-zero).
+    /// Without a size word the binding spans the memory mapping, up to max_size.
     [[nodiscard]] Binding StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword,
                                                  u32 cbuf_index, bool is_written,
-                                                 u32 sizing) const;
-
-    /// StorageBufferBinding through storage_binding_memo (EDEN_NX2_SSBO_MEMO).
-    [[nodiscard]] Binding MemoStorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                   bool is_written, u32 sizing);
+                                                 u32 max_size = 8U << 20, u32 rules = 0) const;
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);
@@ -938,6 +1047,19 @@ private:
     void UpdateVertexBufferSlot(u32 index, const Binding& binding);
 
     void ClearDownload(DAddr base_addr, u64 size);
+
+    /// Guest CPU writes to [begin, end) collected and not applied yet: a download landing there
+    /// keeps their bytes. Asked inside the landing's DownloadLanding.
+    [[nodiscard]] static Common::RangeSet<DAddr> PendingCpuWrites(DAddr begin, DAddr end);
+
+    /// Calls func(start, end) for the parts of [start, end) outside `excluded`.
+    template <typename Func>
+    static void ForEachOutside(const Common::RangeSet<DAddr>& excluded, DAddr start, DAddr end,
+                               Func&& func);
+
+    /// Writes downloaded bytes to [start, end), but not over `cpu_written`.
+    void LandBytes(const Common::RangeSet<DAddr>& cpu_written, DAddr start, DAddr end,
+                   const u8* bytes);
 
     void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                     std::span<const u8> inlined_buffer);
@@ -1005,20 +1127,11 @@ private:
     /// Whether UpdateIndexBuffer reuses translations (index_memo). EDEN_NX2_INDEX_SKIP=0 turns it
     /// off.
     static bool IndexSkipEnabled() {
-        // Read at the first call, as a function-local static const is, without that static's
-        // thread-safe initialization check on every call (MSVC: a thread-local read; this runs
-        // for each indexed draw).
-        static std::atomic<s8> enabled{-1};
-        s8 value = enabled.load(std::memory_order_relaxed);
-        if (value < 0) [[unlikely]] {
-            const char* env = std::getenv("EDEN_NX2_INDEX_SKIP");
-            value = static_cast<s8>(env == nullptr || env[0] != '0');
-            enabled.store(value, std::memory_order_relaxed);
-        }
-        return value != 0;
+        static Common::Nx2Switch::Cache<bool> cache;
+        return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_INDEX_SKIP");
     }
 
-    /// Back stages, cut c: the range each vertex stream tracked last (MarkVertexStreamsUsed).
+    /// The range each vertex stream tracked last (MarkVertexStreamUsed).
     std::array<UsageMarkMemo, 32> vertex_usage_marks{};
     /// The buffer each vertex stream touched last and frame_tick + 1 then (BindHostVertexBuffers).
     std::array<BufferId, 32> vertex_touched_ids{};
@@ -1048,6 +1161,7 @@ private:
 
     /// Bumped by every page_table change (ChangeRegister) (EDEN_NX2_VERTEX_FAST).
     u64 buffer_layout_epoch = 0;
+    u64 next_content_serial{};
     /// The memo entry each vertex stream resolved through last (EDEN_NX2_VERTEX_FAST). Valid on
     /// the same terms as vertex_memo's; a stream marked dirty with the range it had (its stride,
     /// enable or frequency changed, or the state was invalidated) finds it here without hashing
@@ -1071,31 +1185,25 @@ private:
     /// EDEN_NX2_SYNC_SETS: the same, in pages and sets (Nx2SyncSets).
     SyncMemoSets sync_sets;
 
-    /// EDEN_NX2_SSBO_MEMO (BindGraphicsStorageBuffer): bindings StorageBufferBindingAt resolved,
-    /// keyed by the two constant buffer words it read (address, then the size when packed), the
-    /// memory manager and its MappingEpoch read before, direct-mapped by address. Besides those
-    /// words the binding depends only on that manager's page table and kind map (both changed
-    /// only together with MappingEpoch) and on the device's storage buffer alignment (fixed), so
-    /// an entry matching all of them is what StorageBufferBindingAt would return again. Only
-    /// resolved bindings are kept: the failing ones still log as before.
-    struct StorageBindingMemo {
-        GPUVAddr gpu_addr;
-        u64 next_qword;
-        u64 map_epoch;
-        size_t owner;
-        Binding binding;
-        u32 cbuf_index;
-        u32 sizing;
-        bool is_written;
+    /// Only cache successful address resolutions. The alignment is fixed and mapping changes
+    /// advance the memory manager's epoch. Buffer IDs and synchronization are resolved later.
+    StorageBindingCache<Binding> storage_binding_memo;
+    bool fast_storage{};
+    bool reuse_storage_ranges{};
+    bool reuse_compute_reads{};
+    bool reuse_compute_ids{};
+    std::array<UniformTranslation, NUM_COMPUTE_UNIFORM_BUFFERS> uniform_addresses{};
+    struct StorageBufferEntry {
+        StorageBufferKey key{};
+        BufferId id{};
     };
-    static constexpr size_t STORAGE_BINDING_MEMO_SIZE = 256;
-    std::array<StorageBindingMemo, STORAGE_BINDING_MEMO_SIZE> storage_binding_memo{};
+    bool ResolveStorageId(Binding& binding, StorageBufferEntry& entry, size_t owner, u64 mapping);
+    std::array<StorageBufferEntry, NUM_STORAGE_BUFFERS> compute_ids{};
+    std::array<std::array<StorageBufferEntry, NUM_STORAGE_BUFFERS>, NUM_STAGES> graphics_ids{};
+    std::array<BindingReadMemo, NUM_STORAGE_BUFFERS> compute_reads{};
     /// EDEN_NX2_SSBO_FAST: GetMemoryLayoutSize answers (StorageBufferBindingAt).
     mutable LayoutRunMemo layout_runs;
     mutable ContinuousRunIndex continuous_runs;
-    /// Storage buffer sizing rules made for The Duskbloods (StorageBufferBindingAt); -1 until read.
-    mutable s8 ssbo_cbuf0_size = -1;
-    mutable s8 ssbo_native_bare = -1;
 
     MemoryTracker memory_tracker;
     SummarizedRangeSet<false> uncommitted_gpu_modified_ranges;
@@ -1106,18 +1214,19 @@ private:
     /// dispatch, the fencing thread holding the buffer cache while it wrote them), while its CPU
     /// read GPU-written memory at most 64 times in 200 s (counted with reactive flushing) and
     /// the native MME's DMA reads never touched those pages. Without them a fence costs ~1 us
-    /// instead of ~5 and draw setup ~7% less. The titles that do read those pages back are listed
-    /// in Nx2NeedsBufferDownloads (nx2.h). EDEN_NX2_BUFFER_DOWNLOADS=0/1 overrides both.
+    /// instead of ~5 and draw setup ~7% less. EDEN_NX2_BUFFER_DOWNLOADS=0/1 overrides this; Pokemon
+    /// Pokopia reads those pages back on a path the buffer cache does not see and has it at 1
+    /// (core/nx2_game_defaults.h). Open work: find what reads them.
     bool AsyncBufferDownloads() const {
-        static const int forced = [] {
-            const char* value = std::getenv("EDEN_NX2_BUFFER_DOWNLOADS");
+        static Common::Nx2Switch::Cache<int> cache;
+        const int forced = cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_BUFFER_DOWNLOADS");
             return value == nullptr ? -1 : (value[0] == '0' ? 0 : 1);
-        }();
+        });
         if (forced >= 0) {
             return forced == 1;
         }
-        return gpu_memory == nullptr || !gpu_memory->UsesNativeTiling() ||
-               Tegra::Nx2NeedsBufferDownloads();
+        return gpu_memory == nullptr || !gpu_memory->UsesNativeTiling();
     }
     SummarizedRangeSet<true> gpu_modified_ranges;
     std::deque<SummarizedRangeSet<false>> committed_gpu_modified_ranges;
@@ -1149,12 +1258,42 @@ private:
     }
 
 public:
+    [[nodiscard]] static bool EngineWriteKeepTracked() noexcept {
+        static const bool keep_tracked = [] {
+            const char* value = std::getenv("EDEN_NX2_ENGINE_WRITE_TRACKED");
+            return value == nullptr || value[0] != '0';
+        }();
+        return keep_tracked;
+    }
+
+    /// Lock-free check: true when a CB-only data write may affect cached buffers, GPU-written
+    /// state or read-back verification and must take buffer_cache.mutex.
+    [[nodiscard]] bool ConstantDataReachesBuffers(DAddr device_addr,
+                                                  std::size_t size) const noexcept {
+        if (size == 0) {
+            return false;
+        }
+        return !EngineWriteKeepTracked() ||
+               memory_tracker.IsRegionEverSynchronized(device_addr, size) ||
+               !DefinitelyClean(device_addr, size) ||
+               Tegra::Nx2MayBeGpuWritten(device_addr, size) ||
+               VideoCommon::Nx2AsyncReadback::Verify() ||
+               VideoCore::g_read_checks.load(std::memory_order_relaxed);
+    }
+
+    /// A synchronous download can clear the summary before landing its bytes.
+    [[nodiscard]] bool DefinitelyClean(DAddr addr, size_t size) const noexcept {
+        return sync_downloads_in_flight.load(std::memory_order_acquire) == 0 &&
+               gpu_modified_ranges.IsDefinitelyCleanLockFree(addr, size) &&
+               sync_downloads_in_flight.load(std::memory_order_acquire) == 0;
+    }
+
     /// Lock-free fast-out for RasterizerVulkan::GetFlushArea under software read traps: returns
     /// true when every page in [page_start, page_end) is already noted in cpu_read_ranges and is
     /// definitely not GPU-modified, avoiding buffer_cache.mutex contention on clean CPU reads.
     [[nodiscard]] bool CanSkipFlushAreaLockFree(DAddr page_start, DAddr page_end) const noexcept {
         if (page_end <= page_start || !SoftwareReadTrapsActive() || SkipFenceCopyBackForSwTraps() ||
-            EffectiveReadLatchAge() != 0 || VideoCommon::Nx2AsyncReadback::EarlyDownloads() ||
+            VideoCommon::Nx2AsyncReadback::EarlyDownloads() ||
             VideoCommon::Nx2AsyncReadback::Verify() ||
             VideoCommon::Nx2Reactive::FlushFirstRead() ||
             sync_downloads_in_flight.load(std::memory_order_acquire) != 0) {
@@ -1165,6 +1304,11 @@ public:
             return false;
         }
         return sync_downloads_in_flight.load(std::memory_order_acquire) == 0;
+    }
+
+    /// A read CanSkipFlushAreaLockFree let through keeps its pages from aging.
+    void TouchCpuReadLockFree(DAddr page_start, DAddr page_end) noexcept {
+        cpu_read_bitmap.TouchLockFree(page_start, page_end);
     }
 
 private:
@@ -1222,15 +1366,6 @@ private:
         return queued;
     }
 
-    struct WrittenMemoEntry {
-        DAddr begin{};
-        DAddr end{};
-        u64 state_epoch{};
-        u64 flush_epoch{};
-        u64 cpu_set_epoch{};
-        u32 recent_set{};
-        bool has_cpu_read{};
-    };
     static constexpr size_t WRITTEN_MEMO_SIZE = 128;
     std::array<WrittenMemoEntry, WRITTEN_MEMO_SIZE> written_memo{};
     u64 written_state_epoch = 1;
@@ -1323,17 +1458,22 @@ private:
     /// A copy back landed in [addr, addr + size): disarms the read traps of its pages the GPU
     /// has not written since (EDEN_NX2_TRAP_POP_DISARM=1; unset: they stay armed until a read).
     void DisarmCopiedReadTraps(DAddr addr, u64 size);
-    /// Notified after each PopAsyncBuffers (WaitForCopyBack).
+    /// Notified after each PopAsyncFlushesBatch that landed a copy back (WaitForCopyBack).
     std::condition_variable_any copy_back_cv;
     u32 copy_back_waiters{};
 
     // Async Buffers
     Common::OverlapRangeSet<DAddr> async_downloads;
+    /// Bytes of async_downloads the GPU wrote again after their newest copy was recorded: they
+    /// stay GPU-modified when it lands, or the newer data would never reach guest memory.
+    Common::RangeSet<DAddr> rewritten_downloads;
     std::deque<std::optional<Async_Buffer>> async_buffers;
     std::deque<boost::container::small_vector<BufferCopy, 16>> pending_downloads;
     std::optional<Async_Buffer> current_buffer;
 
     std::deque<Async_Buffer> async_buffers_death_ring;
+    /// Guest memory large uploads came from since the last cold hint (device address, size).
+    std::vector<std::pair<DAddr, u64>> uploaded_buffer_ranges;
 
     /// EDEN_NX2_ASYNC_READBACK: copies for guest CPU reads (and early ones, before them) not in
     /// guest memory yet
@@ -1348,6 +1488,7 @@ private:
         Common::RangeSet<DAddr> write_ranges;
         /// The bytes no GPU write changed since: GPU-modified no longer once written.
         Common::RangeSet<DAddr> clean_ranges;
+        Common::RangeSet<DAddr> preserved; ///< Newer guest stores made outside the buffer lock.
     };
     std::deque<ReadDownload> read_downloads;
     /// What the read downloads bring that is still the GPU's latest
@@ -1383,10 +1524,14 @@ private:
         Common::RangeSet<DAddr> changed;
     };
     std::deque<ReadCheck> read_checks;
+    std::mutex stage_writes_mutex;
+    Common::RangeSet<DAddr> stage_writes;
+
+    void CollectStageWrites();
+
     /// Bytes early downloads landed that no write changed since (=2 only)
     Common::RangeSet<DAddr> early_landed_ranges;
     void RecordReadCheck(DAddr device_addr, u64 size);
-    /// Guest memory got bytes there that no download brought (=2 only).
     void NoteGuestChange(DAddr device_addr, u64 size) {
         if (read_checks.empty() && early_landed_ranges.Empty()) [[likely]] {
             return;
@@ -1408,6 +1553,7 @@ private:
         u16 unread_writes{};    ///< Frames with GPU writes since its last read
         bool written{};         ///< A GPU write since its last read
         bool queued{};          ///< In early_pages
+        bool command_list{};
     };
     static constexpr u16 EarlyAfterReads = 2;
     /// Writes in a row without a read that stop early downloads (matches Lichii).
@@ -1416,12 +1562,22 @@ private:
     static constexpr u64 EarlyBytesPerFrame = 2ULL << 20;
     static constexpr u32 MaxPendingEarlyDownloads = 64;
     std::vector<ReadBackPage> read_back_pages; ///< Sorted by page
+    [[nodiscard]] bool HasReadBackPagesIn(DAddr addr, u64 size) const noexcept {
+        if (read_back_pages.empty() || size == 0) {
+            return false;
+        }
+        const DAddr begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
+        const DAddr end = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE);
+        const auto it = std::ranges::lower_bound(read_back_pages, begin, {}, &ReadBackPage::page);
+        return it != read_back_pages.end() && it->page < end;
+    }
+    bool list_download_due{};
     std::vector<DAddr> early_pages;            ///< Written since their last early download
     u64 read_back_reads{};
     u64 early_bytes_this_frame{};
     u32 pending_early_downloads{};
     /// A read (GetFlushArea) of [begin, end): learns the pages it finds GPU writes in.
-    void NoteReadBack(DAddr begin, DAddr end, bool gpu_modified);
+    void NoteReadBack(DAddr begin, DAddr end, bool gpu_modified, bool command_list = false);
     /// A GPU write: the learned pages under it get an early download.
     void NoteReadBackWrite(DAddr device_addr, u64 size);
     [[nodiscard]] bool IsEarlyPage(DAddr page) const;
@@ -1441,6 +1597,14 @@ private:
     std::vector<MultiRangeSegment> graphics_segments;
     std::vector<MultiRangeSegment> compute_segments;
     u64 frame_tick = 0;
+    /// EDEN_NX2_WRITE_RUNS, since the last log line
+    struct WriteRunStats {
+        u64 writes{};
+        u64 opened{};
+        u64 uploads{};
+        u64 uploaded{};
+    };
+    WriteRunStats write_run_stats{};
     /// Buffers created since the last TickFrame; ResolveOverlaps does not cut these
     std::vector<BufferId> frame_created_buffers;
     /// Settings::IsGPUFenceBehaviorAccurate(), read once a frame for the per-draw paths.

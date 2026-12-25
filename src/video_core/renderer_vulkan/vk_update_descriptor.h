@@ -6,6 +6,8 @@
 
 #pragma once
 
+#include <array>
+#include <atomic>
 #include <cstring>
 #include <variant>
 #include <vector>
@@ -56,7 +58,7 @@ public:
         return supports_descriptor_buffer;
     }
 
-    void TickFrame();
+    void TickFrame(Scheduler* recorder = nullptr);
     void Acquire(Scheduler& scheduler, size_t required_entries = 0,
                  bool use_descriptor_buffer_ = false);
 
@@ -149,6 +151,7 @@ private:
     const bool supports_descriptor_buffer;
     bool use_descriptor_buffer{false};
     size_t frame_index{0};
+    std::array<std::atomic<bool>, FRAMES_IN_FLIGHT> pending_reads{};
     DescriptorUpdateEntry* payload_cursor = nullptr;
     DescriptorUpdateEntry* payload_start = nullptr;
     DescriptorUpdateEntry* upload_start = nullptr;

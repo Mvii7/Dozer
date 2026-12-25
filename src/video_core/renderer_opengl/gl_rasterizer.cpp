@@ -609,7 +609,7 @@ void RasterizerOpenGL::ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) {
 }
 
 void RasterizerOpenGL::SignalFence(std::function<void()>&& func, bool never_skip) {
-    fence_manager.SignalFence(std::move(func), never_skip);
+    fence_manager.SignalFence(std::move(func), std::nullopt, never_skip);
 }
 
 void RasterizerOpenGL::SyncOperation(std::function<void()>&& func) {
@@ -1457,6 +1457,11 @@ bool AccelerateDMA::BufferToImage(const Tegra::DMA::ImageCopy& copy_info,
                                   const Tegra::DMA::BufferOperand& buffer_operand,
                                   const Tegra::DMA::ImageOperand& image_operand) {
     return DmaBufferImageCopy<true>(copy_info, buffer_operand, image_operand);
+}
+
+bool AccelerateDMA::UsesMaxwellGobs(GPUVAddr address, size_t size, bool is_write) {
+    std::scoped_lock lock{texture_cache.mutex};
+    return texture_cache.UsesMaxwellGobsAt(address, size, is_write);
 }
 
 } // namespace OpenGL

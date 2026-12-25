@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "common/common_types.h"
+#include "common/nx2_switch.h"
 #include "common/range_sets.h"
 #include "video_core/buffer_cache/nx2_page_ranges.h"
 
@@ -133,7 +134,7 @@ private:
 /// epoch (bumped after every kind_map change) are the same. Unmapped answers (0) are not kept.
 class LayoutRunMemo {
 public:
-    static constexpr size_t NUM_RUNS = 4;
+    static constexpr size_t NUM_RUNS = 8;
 
     /// The size for `addr` from a remembered run.
     bool Find(size_t owner, u64 epoch, u64 addr, u64& size) const noexcept {
@@ -274,11 +275,8 @@ private:
 class PageOrTreeRangeSet {
 public:
     [[nodiscard]] static bool UsePages() {
-        static const bool use = [] {
-            const char* const value = std::getenv("EDEN_NX2_PAGE_RANGES");
-            return value == nullptr || value[0] != '0';
-        }();
-        return use;
+        static Common::Nx2Switch::Cache<bool> cache;
+        return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_PAGE_RANGES");
     }
 
     void Add(u64 addr, size_t size) {
@@ -372,10 +370,9 @@ public:
         // EDEN_NX2_ADD_MEMO (on unless =0): a range inside one added earlier, with no Subtract
         // or Clear reaching it since, is in the set already (each written storage binding adds
         // the same window every draw).
-        static const bool add_memo = [] {
-            const char* const value = std::getenv("EDEN_NX2_ADD_MEMO");
-            return value == nullptr || value[0] != '0';
-        }();
+        static Common::Nx2Switch::Cache<bool> add_memo_cache;
+        const bool add_memo =
+            Common::Nx2Switch::DefaultOnCached(add_memo_cache, "EDEN_NX2_ADD_MEMO");
         if (add_memo && size != 0) {
             const u64 end = addr + size;
             for (const Added& range : added) {
@@ -766,9 +763,42 @@ public:
         return true;
     }
 
+    /// Marks set pages as used; any thread.
+    void TouchLockFree(u64 page_start, u64 page_end) noexcept {
+        page_end = (std::min)(page_end, u64{1} << SPACE_BITS);
+        for (u64 page = page_start >> PAGE_BITS; (page << PAGE_BITS) < page_end; ++page) {
+            Block* const block = l1[page >> L2_SHIFT].load(std::memory_order_acquire);
+            if (block == nullptr) {
+                continue;
+            }
+            auto& word = block->touched[(page >> 6) & (L2_WORDS - 1)];
+            const u64 mask = u64{1} << (page & 63);
+            if ((word.load(std::memory_order_relaxed) & mask) == 0) {
+                word.fetch_or(mask, std::memory_order_relaxed);
+            }
+        }
+    }
+
+    /// Whether the page was used since the last call for it.
+    bool TakeTouched(u64 addr) noexcept {
+        const u64 page = addr >> PAGE_BITS;
+        if (page >= u64{1} << (SPACE_BITS - PAGE_BITS)) {
+            return false;
+        }
+        Block* const block = l1[page >> L2_SHIFT].load(std::memory_order_acquire);
+        if (block == nullptr) {
+            return false;
+        }
+        auto& word = block->touched[(page >> 6) & (L2_WORDS - 1)];
+        const u64 mask = u64{1} << (page & 63);
+        return (word.load(std::memory_order_relaxed) & mask) != 0 &&
+               (word.fetch_and(~mask, std::memory_order_relaxed) & mask) != 0;
+    }
+
 private:
     struct Block {
         std::array<std::atomic<u64>, L2_WORDS> words{};
+        std::array<std::atomic<u64>, L2_WORDS> touched{};
     };
     std::array<std::atomic<Block*>, L1_COUNT> l1{};
     std::vector<std::unique_ptr<Block>> blocks;

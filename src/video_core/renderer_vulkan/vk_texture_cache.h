@@ -195,7 +195,10 @@ public:
                             std::span<const VideoCommon::SwizzleParameters> swizzles);
 
     /// RGBA8 decode images, one per shape, reused by every transcode of that shape (the decode
-    /// pass's first barrier waits for the previous encode's reads). Freed after 300 frames unused.
+    /// pass's first barrier waits for the previous encode's reads). Freed after 300 frames unused,
+    /// shared ones after 3600.
+    /// EDEN_NX2_TRANSCODE_REUSE (on unless =0): `shared` ones, made a size class larger with every
+    /// level, serve any texture that fits and hold the buffer its blocks are encoded into.
     struct TranscodeScratch {
         u32 width;
         u32 height;
@@ -203,8 +206,10 @@ public:
         u32 layers;
         vk::Image image;
         std::vector<vk::ImageView> views;
+        vk::Buffer output;
         u64 tick;
         u32 unused_frames;
+        bool shared;
     };
     std::vector<TranscodeScratch> transcode_scratch;
 

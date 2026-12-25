@@ -33,6 +33,9 @@ class GpuSplit;
 }
 
 namespace Tegra {
+namespace ResidentGrid {
+class Handoff;
+}
 class MemoryManager;
 }
 
@@ -258,6 +261,18 @@ public:
     /// GPU thread split with macros on its front half (gpu_split.h, EDEN_NX2_SPLIT=2), called by
     /// the front instead of CallMethod for native compute engines: runs their macros and macro
     /// uploads against a copy of the registers and sends the register writes to the back.
+    bool HandOffGrid(VideoCommon::GpuSplit& split, std::shared_ptr<ResidentGrid::Handoff> grid);
+    void ResolveFrontGrid(const char* reason, u32 method, bool shared_ram_only = false);
+    void FrontGridSnapshot(VideoCommon::GpuSplit& split, u64 ticket);
+    [[nodiscard]] u64 ResidentGridTicket() const {
+        return dispatch_ticket;
+    }
+    [[nodiscard]] bool DeferredGridDispatch() const {
+        return deferred_dispatch && dispatch_ticket != 0;
+    }
+    [[nodiscard]] GPUVAddr GridUploadAddress() const {
+        return upload_ticket == dispatch_ticket ? grid_upload : 0;
+    }
     bool FrontRunsMacros() const { return native_mode; }
     void FrontCallMethod(Core::System& system, VideoCommon::GpuSplit& split, u32 method,
                          u32 argument, bool is_last_call, const GPUVAddr* segment);
@@ -271,6 +286,9 @@ private:
     void FrontApply(FrontState& state, u32 method, u32 argument);
     MacroEngine& FrontMacroEngine(FrontState& state);
     std::span<u32> FrontMacroPositions(FrontState& state);
+    enum class GridAction { Resolve, Independent, Replayed };
+    GridAction RunGridConsumer(Core::System& system, VideoCommon::GpuSplit& split, FrontState& fs,
+                               u32 method, u32 start, MacroEngine& macro);
     void FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split, FrontState& state);
     /// The release SET_REPORT_SEMAPHORE_D (`control`) makes on the back
     /// (GpuSplit::NoteSemaphoreWrite).
@@ -348,6 +366,23 @@ private:
     static constexpr std::size_t MaxPendingUploads = 4096;
     std::vector<UploadInfo> uploads;
     std::optional<GPUVAddr> indirect_compute{};
+    GPUVAddr grid_upload{};
+    u64 upload_ticket{};
+    std::shared_ptr<ResidentGrid::Handoff> back_grid;
+    u32 back_grid_mask{};
+    bool deferred_dispatch{};
+
+    void OverwriteGridWord(u32 method) {
+        const u32 axis = method - 0xd4;
+        if (axis < 3 && back_grid_mask) {
+            back_grid_mask &= ~(1U << axis);
+            if (!back_grid_mask) {
+                back_grid.reset();
+            }
+        }
+    }
+    bool tracking_grid{};
+    u64 dispatch_ticket{}; // Back only, scoped to an inline QMD commit.
 };
 
 #define ASSERT_REG_POSITION(field_name, position)                                                  \

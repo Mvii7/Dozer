@@ -31,6 +31,7 @@
 #include "core/hle/service/server_manager.h"
 #include "frontend_common/firmware_manager.h"
 #include "video_core/gpu.h"
+#include "video_core/native_qmd.h"
 #include "video_core/nx2.h"
 
 namespace Service::Nvidia {
@@ -134,6 +135,8 @@ Module::Module(Core::System& system)
     Tegra::Nx2ClearSemaphoreRegions();
     Tegra::Nx2ClearGpuWrittenPages();
     Tegra::Nx2ClearSparseRegions();
+    Tegra::Nx2SemaphoreWaiters::Get().Clear();
+    Tegra::NativeQmdScheduler::ClearSharedStates();
     Devices::g_nx2_driver = false;
     Tegra::g_nx2_ampere = false;
     Core::g_nx2_present_count = 0;

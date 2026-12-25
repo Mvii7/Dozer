@@ -17,6 +17,8 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/cpu_features.h"
+#include "common/thread.h"
+#include "video_core/nx2_profile_counters.h"
 
 #ifdef ARCHITECTURE_x86_64
 #ifdef _MSC_VER
@@ -104,6 +106,38 @@ enum class Zone : u32 {
     StageUniforms,       ///< BindHostGraphicsUniformBuffers
     StageStorage,        ///< BindHostGraphicsStorageBuffers
     StageTextureBuffers, ///< BindHostGraphicsTextureBuffers
+    Dispatch,       ///< Ring traversal and writes outside timed methods and callbacks
+    OwnerCall,
+    EngineCall,
+    OrderedCall,
+    ReleaseCall,
+    ListEnd,
+    SyncRequests,
+    Composite,
+    GpuTickWait,
+    WorkerDrain,
+    PresentFrame,
+    PresentFence,
+    ComputeStorage,
+    ComputeTextures,
+    ComputeBuffers,
+    ComputeResolve,
+    ComputeUniformBind,
+    ComputeStorageBind,
+    FrameBlit,
+    FrameSubmit,
+    FrameCallbacks,
+    FrameDescriptors,
+    FrameFences,
+    FrameStaging,
+    TextureLock,
+    TextureTick,
+    TextureGC,
+    TextureDestroy,
+    TextureDecode,
+    BufferLock,
+    BufferTick,
+    BufferDestroy,
     Count,
 };
 
@@ -121,7 +155,26 @@ inline constexpr std::array<const char*, static_cast<size_t>(Zone::Count)> zone_
     "index bind", "vertex bind", "light queries", "uniform storage", "uniform update",
     "uniform binds", "uniform record", "buf index", "buf vertex", "buf uniform", "buf storage",
     "buf storage ranges", "buf texture", "buf create", "stage uniforms", "stage storage",
-    "stage texture buffers",
+    "stage texture buffers", "ring dispatch", "cache callback", "engine callback",
+    "ordered callback", "release callback", "list end", "sync requests", "composite other",
+    "GPU tick wait", "worker drain", "frame acquire", "present fence",
+    "compute storage setup", "compute textures", "compute buffer other",
+    "compute resolve", "compute uniform bind", "compute storage bind",
+    "frame blit",
+    "frame flush and handoff",
+    "frame callbacks",
+    "descriptor tick",
+    "fence tick",
+    "staging tick",
+    "texture lock wait",
+    "texture tick other",
+    "texture GC",
+    "texture destruction",
+    "texture decode and unswizzle",
+    "buffer lock wait",
+    "buffer tick other",
+    "buffer destruction",
+
 };
 
 /// Report's thread names for the back stages (nx2_stages.h): A, B (BC with cut a alone), C.
@@ -220,15 +273,164 @@ struct HistogramData {
     u64 dropped{}; ///< Notes of values that found no free slot
 };
 
+// EDEN_NX2_GPFIFO_PROFILE=1 with GPU profiling. Only the front records these reads.
+enum class GpfifoRead : size_t {
+    ComputeTriple,
+    ComputeMacro,
+    OtherList,
+    MaxwellParameters,
+    InlineParameters,
+    PartialMaxwell,
+    FirstList,
+    OwnerList,
+    OwnerFirstList,
+    OwnerMaxwell,
+    Count,
+};
+
+struct AsyncListStats {
+    struct Snapshots {
+        u64 count{};
+        u64 first_poll{};
+        u64 elapsed_ns{};
+        u64 after_owner_ns{};
+    };
+    Snapshots snapshots{};
+    u64 completed{};
+    u64 copies{};
+    u64 flushes{};
+    u64 verified{};
+    u64 mismatches{};
+    u64 elapsed_ns{};
+    u64 owner_ns{};
+    u64 copy_resume_ns{};
+    u64 polls{};
+};
+
+struct GpfifoStats {
+    u64 checks{};
+    u64 first_reads{};
+    u64 repeated{};
+    u64 repeated_ns{};
+    u64 first_drain_ns{};
+    u64 waits{};
+    u64 flushes{};
+    u64 drain_ns{};
+    u64 check_ns{};
+    u64 flush_ns{};
+    u64 next_drains{};
+    u64 next_ns{};
+    u64 longest_ns{};
+    u64 entry_id{};
+    s32 engine{};
+    u32 method{};
+    u32 remaining{};
+    u32 words{};
+    size_t resume{};
+    u64 consumed_before{};
+    u64 queued{};
+    u64 consumed_after{};
+};
+
+inline bool GpfifoProfileEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_GPFIFO_PROFILE");
+        return value && value[0] == '1';
+    }();
+    return enabled && Enabled();
+}
+
+struct RenderReadStats {
+    u64 downstream{};
+    u64 retired{};
+    u64 buffer_unknown{};
+    u64 busy{};
+    u64 unknown{};
+    u64 clean{};
+    u64 checked{};
+    u64 mismatches{};
+    u64 dirty{};
+    u64 clean_wait_ns{};
+    u64 dirty_wait_ns{};
+};
+
+inline constexpr std::array join_names{"engine", "channel", "value", "flush", "condition",
+                                       "upload", "tagged", "other"};
+
 struct ThreadData {
     std::array<u64, static_cast<size_t>(Zone::Count)> exclusive_ticks{}; ///< See Ticks
     std::array<u64, static_cast<size_t>(Zone::Count)> count{};
-    std::array<u64, 192> counters{}; ///< See Counter
+    std::array<u64, join_names.size()> join_wait_ns{};
+    std::array<u64, join_names.size()> join_work_ns{};
+    u64 target_reuses{};
+    u64 target_walks{};
+    std::array<u64, join_names.size()> join_max_ns{};
+    RenderReadStats render_reads{};
+    struct StorageStats {
+        u64 lookups{};
+        u64 hits{};
+    };
+    std::array<StorageStats, 2> storage{};
+    CounterValues counters{};
     std::array<std::array<u64, 3>, 10> drains{}; ///< See DrainSite: calls, waits, wait ticks
     std::array<HistogramData, static_cast<size_t>(Histogram::Count)> histograms{};
+    std::array<GpfifoStats, static_cast<size_t>(GpfifoRead::Count)> gpfifo{};
+    std::array<AsyncListStats, static_cast<size_t>(GpfifoRead::Count)> async_lists{};
+    GpfifoRead previous_read{GpfifoRead::Count};
+    u64 read_end_ns{};
+    u64 grid_producers{};
+    u64 grid_learned{};
+    u64 grid_upload_words{};
+    u64 grid_launches{};
+    u64 grid_gpu_write{};
+    u64 grid_gpu_checked{};
+    u64 grid_gpu_mismatch{};
+    u64 grid_gpu_dispatch{};
+    u64 grid_indirect{};
+    u64 grid_expired{};
+    u64 grid_rejected{};
+    u64 grid_stored{};
+    u64 grid_empty{};
+    u64 grid_deferred{};
+    u64 grid_invalid{};
+    u64 grid_dispatched{};
+    u64 grid_no_ticket{};
+    u64 grid_patched{};
+    u64 grid_skipped{};
+    u64 handoff_taken{};
+    u64 handoff_upload{};
+    u64 handoff_launch{};
+    u64 handoff_early{};
+    u64 handoff_independent{};
+    struct RestoreMethod {
+        u64 calls{};
+        u64 ns{};
+    };
+    std::array<RestoreMethod, 256> restore_methods{};
+    u64 grid_unused_args{};
+    u64 handoff_record_ns{};
+    u64 handoff_poll_ns{};
+    u64 grid_replaced{};
+    u64 grid_ram_overwritten{};
+    u64 grid_fully_overwritten{};
+    u64 restore_3d_ns{};
+    u64 restore_compute_ns{};
+    u64 restore_producer_ns{};
+    u64 handoff_front_ns{};
+    u64 handoff_resolved{};
+    u64 handoff_wait_ns{};
+    u64 handoff_verified{};
+    u64 handoff_mismatch{};
+    u64 handoff_flush{};
+    u64 handoff_compared{};
+    u64 handoff_failed{};
+    u64 list_prefetch_batches{};
     u64 child_ticks{}; ///< Time of the zones nested in the current one
     u64 window_start{};       ///< Now() when the window began
     u64 window_start_ticks{}; ///< Ticks() then
+    u64 window_start_cpu_ns{};
+    u64 composite_ns{};
+    u64 composite_cpu_ns{};
 };
 
 inline thread_local ThreadData t_data;
@@ -275,200 +477,6 @@ public:
     explicit FineScope(Zone zone_) : Scope{zone_, FineEnabled()} {}
 };
 
-/// Amounts counted on the GPU thread, logged per second with the zones.
-enum class Counter : u32 {
-    DownloadBytes,  ///< Buffer data copied back from the host GPU at fences
-    DownloadCopies, ///< Buffer ranges copied back
-    DmaReadBytes,   ///< Guest memory the native MME read with DMA
-    DownloadBytesOnDmaPages, ///< Of DownloadBytes: on pages the MME has DMA-read
-    MethodWrites,   ///< 3D register writes (Maxwell3D::CallMethod below the macro range)
-    SameValueWrites, ///< Of MethodWrites: the register already held the value
-    AcquireChecks,  ///< Semaphore acquires evaluated
-    AcquireWaits,   ///< Of AcquireChecks: not met yet (the channel waits)
-    ParameterBlocks, ///< Small macro/inline parameter blocks starting a GP entry
-    ParameterFlushChecks, ///< Of ParameterBlocks: on GPU-written pages (the front drains)
-    ParameterFlushes, ///< Of ParameterFlushChecks: dirty in the buffer cache (downloaded)
-    ParameterDrainWaits, ///< Of ParameterFlushChecks: the drain had to wait for the back
-    CommandListChecks, ///< GP entries on GPU-written pages (FlushGpuWrittenCommands drains)
-    CommandListFlushes, ///< Of CommandListChecks: dirty in the buffer cache (downloaded)
-    CommandListDrainWaits, ///< Of CommandListChecks: the drain had to wait for the back
-    HleIndirectDraws, ///< NVN indexed indirect draws whose record the host GPU reads
-    IndirectBarriers, ///< Barriers before indirect draws (buffers written since the last one)
-    EmptyDraws,       ///< Draws with no indices, vertices or instances
-    HleIndirectMerged, ///< Of HleIndirectDraws: joined the previous call's multi-draw
-    DescriptorStages, ///< Graphics stages with image descriptors (EDEN_NX2_DESC_REUSE)
-    DescriptorStagesReused, ///< Of DescriptorStages: copied from the stage's last draw
-    // Of HleIndirectDraws, why one did not join the previous call (EDEN_NX2_INDIRECT_BATCH):
-    IndirectNoPrevious,   ///< No earlier call to join
-    IndirectRestarted,    ///< The split ring started over since the previous call
-    IndirectInterposed,   ///< Other ring entries came after the previous call
-    IndirectPublished,    ///< The previous call's entry was already visible to the back
-    IndirectTopology,     ///< Another topology than the previous call
-    IndirectGroupFull,    ///< The previous call already holds the most records
-    IndirectNotAfter,     ///< The record is not after the previous one
-    IndirectStepRange,    ///< Step to a single previous record outside 20-256 bytes or unaligned
-    IndirectStepMismatch, ///< Step other than the previous group's stride
-    // EDEN_NX2_LIGHT_DRAW (split back): what changed since the previous draw, by draw kind, one of
-    // the DrawChange categories (vk_rasterizer.cpp).
-    DrawChangeDirect,
-    DrawChangeIndirect = DrawChangeDirect + 7,
-    LightDraws = DrawChangeIndirect + 7, ///< Draws set up the light way
-    LightIndirectDraws,  ///< Of LightDraws: indirect draws
-    // Draws set up in full, why (the first reason that applies):
-    LightNotArmed,       ///< The previous draw was not one a light draw can follow
-    LightStateChanged,   ///< Registers other than vertex/index buffers and draw parameters changed
-    LightOtherWork,      ///< Other work in between: commands recorded, caches invalidated, memory written
-    LightShape,          ///< Another kind of draw (indexed, indirect, topology)
-    LightFellBack,       ///< Buffers deleted, uploaded or the render pass ended on the way
-    // Draws set up in full that a light draw may not follow, why (the first reason that applies):
-    LightRefusedShape,    ///< Instances, inline indices, quads, 8-bit indices, count buffer, byte count
-    LightRefusedWrites,   ///< Its pipeline writes memory: only a light draw with uniforms may follow
-    LightRefusedFeedback, ///< Transform feedback on
-    LightRefusedTargets,  ///< Render targets or sampled images: feedback loop, newer alias, CPU-modified
-    LightRefusedCutShort, ///< The setup ended early (no pipeline, configure failed, reset fix)
-    // EDEN_NX2_LIGHT_UNIFORM: draws set up the light way with their uniform buffers and descriptors
-    LightUniformDraws,
-    LightUniformIndirectDraws, ///< Of LightUniformDraws: indirect draws
-    // Draws that could only go the uniform way but were set up in full, why:
-    LightUniformMemory,      ///< Cached writes other than constant buffer data, or too many ranges
-    LightUniformCaches,      ///< A write reached an image or a shader
-    LightUniformBinds,       ///< A descriptor word changed in a slot bound elsewhere
-    LightUniformHandles,     ///< A texture handle written with another value
-    LightUniformStorage,     ///< A storage buffer descriptor (address, size) written with another value
-    LightUniformTic,         ///< A texture header pool entry the draw uses was written
-    LightUniformTsc,         ///< A sampler pool entry the draw uses was written
-    LightUniformFellBack,    ///< Image descriptors not kept, buffers uploaded or the render pass ended
-    // Draws that passed the descriptor checks with words written or rebound, same value:
-    LightUniformSameHandles,
-    LightUniformSameStorage,
-    LightUniformVerified,    ///< EDEN_NX2_LIGHT_UNIFORM=2: decided light, set up in full and compared
-    LightUniformMismatches,  ///< Of LightUniformVerified: the full setup differed (logged)
-    LightUniformSlicesSame,  ///< Uniform buffers the full setup streamed elsewhere, same bytes
-    SameWritesSkipped, ///< Constant buffer writes of held bytes not made (EDEN_NX2_SAME_SKIP)
-    SameWritesMade,    ///< Counted ones made all the same: across pages, or too many held
-    SameWritesInvalidatedLater, ///< Skipped, then invalidated at FlushCaching (work in between)
-    SameWritesUntracked, ///< Held bytes not counted: a page written around the caches
-    UniformStageReuses,  ///< Uniform binds EDEN_NX2_UBO_STAGE alone reused
-    ResetUploads,      ///< Indirect draw reset uploads batched (EDEN_NX2_RESET_BATCH)
-    ResetCopyCommands, ///< The copy commands they were recorded in
-    // Draws set up in full that only fixed function state kept off the uniform way, for the
-    // EDEN_NX2_LIGHT_PIPELINE design (counted only, RasterizerVulkan::NoteLightPipeline); the
-    // first of these that applies:
-    LightPipelineCandidates,
-    LightPipelinePrograms,    ///< The pipeline found has other programs than the previous one
-    LightPipelineTargets,     ///< Render targets marked dirty (their registers written)
-    LightPipelineDescriptors, ///< A descriptor word the previous pipeline reads changed
-    LightPipelineSame,        ///< The previous pipeline: only dynamic state changed
-    LightPipelineSamePlain,   ///< Of LightPipelineSame: no uniform data or binds changed either
-    LightPipelineSwitch,      ///< Another pipeline with the same programs
-    // EDEN_NX2_LIGHT_STORAGE: draws whose storage buffer descriptors (address and size words) the
-    // uniform way found written with other values (whether that way took them or not), and of them:
-    LightStorageChanged,
-    LightStorageBuffers,     ///< Descriptors that changed, summed (per draw: / LightStorageChanged)
-    LightStorageAddress,     ///< An address changed (the others changed size words only)
-    LightStorageWritten,     ///< One the pipeline writes through changed
-    LightStorageWithHandles, ///< A texture handle changed too (set up in full, as "handles")
-    LightStorageDraws,       ///< Of LightUniformDraws: bound their storage buffers again
-    LightStorageFellBack,    ///< Bound them again, then fell back (uploads, render pass ended)
-    // Vertex streams per draw (BindHostVertexBuffers, once a draw), summed:
-    VertexDraws,          ///< Draws whose vertex buffers were bound
-    VertexEnabled,        ///< Enabled streams
-    VertexBuffers,        ///< Different buffers they bind
-    VertexDirtyEnabled,   ///< Enabled streams flagged dirty (bound anew)
-    VertexSyncSkipped,    ///< Clean streams of plain light draws not synchronized (LIGHT_SYNC_SKIP)
-    VertexSyncWouldSkip,  ///< The same at EDEN_NX2_LIGHT_SYNC_SKIP=2 (synchronized and checked)
-    VertexSyncGuarded,    ///< Clean ones synchronized as their range may have changed since
-    // UpdateVertexBuffers with Dirty::VertexBuffers set, and the streams it resolved again:
-    VertexUpdates,
-    VertexResolved,
-    VertexResolvedDisabled, ///< Of VertexResolved: bound nothing (disabled, empty or unmapped)
-    // EDEN_NX2_SYNC_MEMO: synchronizations of a range the memo was asked about, and of them:
-    SyncMemoHits,
-    SyncMemoMissEmpty,    ///< The slot held no range
-    SyncMemoMissOther,    ///< The slot held another range, apart from this one (a collision)
-    SyncMemoMissPartial,  ///< The slot held one overlapping or touching it, not covering it
-    SyncMemoMissStamped,  ///< The slot covered it, but a 4 MiB region of it was stamped since
-    SyncMemoMissUploaded, ///< Of the misses: the walk uploaded something
-    SyncMemoMissBytes,    ///< Bytes the misses walked
-    SyncMemoUploadBytes,  ///< Bytes they uploaded
-    VertexMemoMisses,     ///< Streams resolved through the page table and FindBuffer
-    VertexWalks,          ///< Of them: sized with MaxContinuousRange
-    VertexMapEpochs,      ///< GPU page table changes UpdateVertexBuffer saw
-    // Back stages (EDEN_NX2_BACK_STAGES, nx2_stages.h), where they happen:
-    JoinsA,          ///< Joins from A (JoinFromA); of them by reason, in JoinReason's order:
-    JoinsAEngine,
-    JoinsAChannel,
-    JoinsAValue,
-    JoinsAFlush,
-    JoinsACondition,
-    JoinsAUpload,
-    JoinsATagged,
-    JoinsAOther,
-    JoinCandidates,        ///< Ring 1 entries with an executable method of an engine but Maxwell3D
-    JoinCandidatesCompute, ///< Of JoinCandidates: KeplerCompute's
-    JoinsB,                ///< Joins from B (cut c)
-    Parks,                 ///< B parked for C (ParkB, cut c)
-    RingBytesB,            ///< Bytes written to ring 2 (A to B)
-    RingBytesC,            ///< Bytes written to ring 3 (B to C)
-    DeltaWords,            ///< Register delta words sent
-    SideStates,            ///< Side states sent
-    PassThrough,           ///< =3: ring 1 words run from A's ranges
-    StageComputeWords,     ///< EDEN_NX2_STAGE_COMPUTE: compute ring 1 words run on BC
-    LightRepairsState,     ///< Light draws C repaired: command state (cut c)
-    LightRepairsTexture,   ///< ... textures set up again
-    GeometryReplays,       ///< The geometry mirror recorded in full again (cut c)
-    // EDEN_NX2_STAGE_CHECK and =2:
-    HazardPages,      ///< The page summary said no GPU-written data, the caches said some (D6)
-    HazardUntracked,  ///< A write around the caches B did not see yet (S12)
-    HazardEpoch,      ///< Work C did that B's light epoch did not count yet (S12)
-    StageViolations,  ///< CheckStage reports
-    StageUnproxied,   ///< A reached the real rasterizer outside a join (S3)
-    VerifyChecks,     ///< =2: replica comparisons
-    VerifyMismatches, ///< Of VerifyChecks: differed
-    // Diagnostics choosing the cut c classes (T4; counted unstaged too, where draws are set up):
-    TextureBufferDraws,    ///< Draws whose pipeline has texture buffers
-    ImageBufferDraws,      ///< ... image buffers
-    TransformFeedbackDraws,
-    ResetFixLists,         ///< Indirect draw reset fix lists set up (RESETFIX)
-    ResetFixFlushes,       ///< Of ResetFixLists: with a FlushRegion
-    InlineWrites,          ///< Inline-to-memory writes (AccelerateInlineToMemory)
-    InlineOnImages,        ///< Of InlineWrites: on a page an image holds
-    InlineOnPools,         ///< ... on a texture header or sampler pool page
-    DmaWrites,             ///< MaxwellDMA copies and fills writing guest memory
-    DmaOnImages,
-    DmaOnPools,
-    CbDataOnImages,        ///< Constant buffer data writes on a page an image holds
-    CbDataOnPools,         ///< ... on a texture header or sampler pool page
-    HoldsGpuWrittenQuery,  ///< HoldsGpuWrittenData true for: the query cache
-    HoldsGpuWrittenBuffer, ///< ... the buffer cache
-    HoldsGpuWrittenTexture, ///< ... the texture cache
-    LightRecordedSubmit,   ///< Light candidates after recorded commands, made by: a submit
-    LightRecordedTickWork, ///< ... TickWork (presents, CPU requests)
-    LightRecordedEvent,    ///< ... another event (clear, query, fence, ...)
-    TickWorkRequests,      ///< Requests TickWork ran
-    TickWorkFlushes,       ///< Of them: CPU flush requests
-    TickWorkComposites,    ///< ... presents
-    ComputeDispatches,
-    Clears,
-    FencesSignaled,
-    MemoryDirtyQueries,    ///< MemoryManager::IsMemoryDirty calls
-    MemoryDirtyThunks,     ///< Of them: DmaPusher's deferred ones
-    MemoryDirtyThunksSkipped, ///< DmaPusher's skipped ones: a macro the front runs
-                              ///< (EDEN_NX2_DIRTY_THUNK_SKIP)
-    ConditionalRenderings, ///< AccelerateConditionalRendering calls (S1)
-    // Cut c, what B's and C's draw paths took the short way for (stage costs):
-    RepairsNotFollowable, ///< Of LightRepairsState: C's anchor could not be followed (C's part)
-    RepairsPipeline,      ///< ... C's anchor had another pipeline (or none)
-    RepairsRecords,       ///< ... commands recorded since C's anchor (a submit, other work)
-    PresetsKept,          ///< PreSetTargets of a light draw: the targets' ranges reused
-    StreamMarks,          ///< Vertex streams MarkVertexStreamsUsed saw
-    StreamMarksStamped,   ///< Of them: tracked before, only stamped (the range and its buffer's
-                          ///< usage generation unchanged)
-    HleDirectCalls,       ///< Macro calls run by their C++ version (EDEN_NX2_HLE_DIRECT=1)
-    HleDirectDeclined,    ///< Calls of those macros it left to the JIT (not a case it covers)
-    Count,
-};
-
 /// Split GPU thread drains by caller (EDEN_NX2_GPU_PROFILE; counted where they are called, see
 /// CountDrain): calls, calls that waited for the back, and the time they waited.
 enum class DrainSite : u32 {
@@ -493,19 +501,6 @@ inline constexpr std::array<const char*, static_cast<size_t>(DrainSite::Count)> 
 static_assert(static_cast<size_t>(DrainSite::Count) <=
               std::tuple_size_v<decltype(ThreadData::drains)>);
 
-/// Categories of DrawChangeDirect / DrawChangeIndirect, the widest change that applies.
-enum class DrawChange : u32 {
-    Nothing,       ///< Draw parameters at most
-    VertexStreams, ///< Vertex stream addresses and limits
-    IndexBuffer,   ///< + index buffer start and limit
-    Uniforms,      ///< + constant buffer data or binds
-    Textures,      ///< + texture and sampler pools
-    State,         ///< + any other register (pipeline, fixed function state)
-    OtherWork,     ///< Memory written in between (inline, DMA, semaphores), other commands or engines
-    Count,
-};
-static_assert(static_cast<size_t>(Counter::Count) <= std::tuple_size_v<decltype(ThreadData::counters)>);
-
 /// Device pages (4 KiB) the native MME has DMA-read since start (GPU thread only; filled only
 /// while profiling): which buffer downloads anything on the GPU thread reads back.
 inline std::unordered_set<u64>& DmaReadPages() {
@@ -525,6 +520,13 @@ template <typename Split>
 inline bool CountDrain(Split& split, DrainSite site) {
     if (!Enabled()) {
         return split.Drain();
+    }
+    // Interval to the next counted drain attempt, even when it finds the back idle.
+    if (t_data.previous_read != GpfifoRead::Count) {
+        auto& previous = t_data.gpfifo[static_cast<size_t>(t_data.previous_read)];
+        previous.next_ns += Now() - t_data.read_end_ns;
+        ++previous.next_drains;
+        t_data.previous_read = GpfifoRead::Count;
     }
     const u64 start = Ticks();
     const bool waited = split.Drain();
@@ -583,6 +585,7 @@ inline void Report(const char* thread_name = "GPU thread") {
     if (data.window_start == 0) {
         data.window_start = now;
         data.window_start_ticks = now_ticks;
+        data.window_start_cpu_ns = Common::GetCurrentThreadCpuTimeNs();
         data.child_ticks = 0;
         return;
     }
@@ -590,6 +593,7 @@ inline void Report(const char* thread_name = "GPU thread") {
     if (window < 10'000'000'000ULL) {
         return;
     }
+    const u64 cpu_ns = Common::GetCurrentThreadCpuTimeNs();
     // The zones' ticks in nanoseconds, by the window measured both ways.
     const u64 window_ticks = now_ticks - data.window_start_ticks;
     const double ns_per_tick =
@@ -631,28 +635,29 @@ inline void Report(const char* thread_name = "GPU thread") {
                             static_cast<double>(draws) * 1e9 / window,
                             static_cast<double>(busy) / 1000.0 / static_cast<double>(draws));
     }
+    const auto rate = [&](size_t i) { return static_cast<double>(data.counters[i]) * 1e9 / window; };
+    const auto counter = [&](Counter c) { return rate(static_cast<size_t>(c)); };
     line += fmt::format(" | buffer downloads {:.0f} KiB in {:.0f} copies ({:.0f} KiB on pages "
                         "MME DMA reads) | MME DMA reads {:.0f} KiB",
-                        static_cast<double>(data.counters[0]) * 1e9 / 1024.0 / window,
-                        static_cast<double>(data.counters[1]) * 1e9 / window,
-                        static_cast<double>(data.counters[3]) * 1e9 / 1024.0 / window,
-                        static_cast<double>(data.counters[2]) * 1e9 / 1024.0 / window);
+                        counter(Counter::DownloadBytes) / 1024.0, counter(Counter::DownloadCopies),
+                        counter(Counter::DownloadBytesOnDmaPages) / 1024.0,
+                        counter(Counter::DmaReadBytes) / 1024.0);
     line += fmt::format(" | 3D register writes {:.0f} ({:.0f} same value)",
-                        static_cast<double>(data.counters[4]) * 1e9 / window,
-                        static_cast<double>(data.counters[5]) * 1e9 / window);
+                        counter(Counter::MethodWrites), counter(Counter::SameValueWrites));
     line += fmt::format(" | acquires {:.0f} ({:.0f} waited)",
-                        static_cast<double>(data.counters[6]) * 1e9 / window,
-                        static_cast<double>(data.counters[7]) * 1e9 / window);
-    const auto rate = [&](size_t i) { return static_cast<double>(data.counters[i]) * 1e9 / window; };
+                        counter(Counter::AcquireChecks), counter(Counter::AcquireWaits));
     line += fmt::format(" | parameter blocks {:.0f} ({:.0f} on written pages, {:.0f} waited, {:.0f} flushed)",
-                        rate(8), rate(9), rate(11), rate(10));
+                        counter(Counter::ParameterBlocks), counter(Counter::ParameterFlushChecks),
+                        counter(Counter::ParameterDrainWaits), counter(Counter::ParameterFlushes));
     line += fmt::format(" | memory dirty thunks {:.0f} ({:.0f} skipped)",
-                        rate(static_cast<size_t>(Counter::MemoryDirtyThunks)),
-                        rate(static_cast<size_t>(Counter::MemoryDirtyThunksSkipped)));
-    line += fmt::format(" | written command lists {:.0f} ({:.0f} waited, {:.0f} flushed)", rate(12),
-                        rate(14), rate(13));
+                        counter(Counter::MemoryDirtyThunks),
+                        counter(Counter::MemoryDirtyThunksSkipped));
+    line += fmt::format(" | written command lists {:.0f} ({:.0f} waited, {:.0f} flushed)",
+                        counter(Counter::CommandListChecks),
+                        counter(Counter::CommandListDrainWaits), counter(Counter::CommandListFlushes));
     line += fmt::format(" | indirect draws from GPU records {:.0f} ({:.0f} merged, {:.0f} barriers) | empty draws {:.0f}",
-                        rate(15), rate(18), rate(16), rate(17));
+                        counter(Counter::HleIndirectDraws), counter(Counter::HleIndirectMerged),
+                        counter(Counter::IndirectBarriers), counter(Counter::EmptyDraws));
     const auto& histograms = data.histograms;
     const auto interposer = [](s64 key) {
         // FrontIndirectDraw's key: kind << 16 | method (p: pushbuffer method, r: pushbuffer
@@ -665,15 +670,19 @@ inline void Report(const char* thread_name = "GPU thread") {
                         "{:.0f} entries between (first: {}), {:.0f} published, {:.0f} topology, "
                         "{:.0f} group full, {:.0f} not after, {:.0f} step out of range, "
                         "{:.0f} step mismatch (steps: {}; group strides: {})",
-                        rate(21), rate(22), rate(23),
+                        counter(Counter::IndirectNoPrevious), counter(Counter::IndirectRestarted),
+                        counter(Counter::IndirectInterposed),
                         TopValues(histograms[static_cast<size_t>(Histogram::IndirectInterposer)], interposer),
-                        rate(24), rate(25), rate(26), rate(27), rate(28), rate(29),
+                        counter(Counter::IndirectPublished), counter(Counter::IndirectTopology),
+                        counter(Counter::IndirectGroupFull), counter(Counter::IndirectNotAfter),
+                        counter(Counter::IndirectStepRange), counter(Counter::IndirectStepMismatch),
                         TopValues(histograms[static_cast<size_t>(Histogram::IndirectStep)], number),
                         TopValues(histograms[static_cast<size_t>(Histogram::IndirectGroupStride)], number));
     // Counted where draws are configured: with the split on, the back thread's line only (the
     // front's would always read 0).
     if (data.count[static_cast<size_t>(Zone::PushDescriptors)] != 0) {
-        line += fmt::format(" | image descriptor stages {:.0f} ({:.0f} reused)", rate(19), rate(20));
+        line += fmt::format(" | image descriptor stages {:.0f} ({:.0f} reused)",
+                            counter(Counter::DescriptorStages), counter(Counter::DescriptorStagesReused));
     }
     // EDEN_NX2_LIGHT_DRAW: per draw kind (direct/indirect), the widest change since the previous
     // draw and the registers that most often kept draws off the light path; then how many were
@@ -689,7 +698,21 @@ inline void Report(const char* thread_name = "GPU thread") {
                            rate(static_cast<size_t>(Counter::DrawChangeDirect) + index),
                            rate(static_cast<size_t>(Counter::DrawChangeIndirect) + index));
     };
-    const auto counter = [&](Counter c) { return rate(static_cast<size_t>(c)); };
+    if (counter(Counter::InactiveTargetsSkipped) || counter(Counter::ReadPageBackupHits) ||
+        counter(Counter::CleanBufferLockSkips)) {
+        line += fmt::format(" | inactive targets skipped {:.0f}/s, backup page hits {:.0f}/s, "
+                            "clean buffer lock skips {:.0f}/s",
+                            counter(Counter::InactiveTargetsSkipped),
+                            counter(Counter::ReadPageBackupHits),
+                            counter(Counter::CleanBufferLockSkips));
+    }
+    if (counter(Counter::TextureWriteSkips) || counter(Counter::GraphicsIdHits) ||
+        counter(Counter::UniformAddressHits)) {
+        line += fmt::format(" | texture writes skipped {:.0f}/s, ID reuse {:.0f}/s, "
+                            "compute uniform translation reuse {:.0f}/s",
+                            counter(Counter::TextureWriteSkips), counter(Counter::GraphicsIdHits),
+                            counter(Counter::UniformAddressHits));
+    }
     const auto method = [](s64 value) { return fmt::format("{:#x}", value); };
     // Cut c: B decides light draws without classifying them (PrepareDrawB): its light counters
     // alone.
@@ -715,7 +738,7 @@ inline void Report(const char* thread_name = "GPU thread") {
                             "{:.0f} state, {:.0f} other work, {:.0f} draw kind, {:.0f} fell back; "
                             "not followable: {:.0f} shape, {:.0f} memory writes (uniform way only), "
                             "{:.0f} transform feedback, {:.0f} render targets or images, {:.0f} cut "
-                            "short",
+                            "short, {:.0f} computed handles",
                             counter(Counter::LightDraws), counter(Counter::LightIndirectDraws),
                             counter(Counter::LightNotArmed), counter(Counter::LightStateChanged),
                             counter(Counter::LightOtherWork), counter(Counter::LightShape),
@@ -723,7 +746,10 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::LightRefusedWrites),
                             counter(Counter::LightRefusedFeedback),
                             counter(Counter::LightRefusedTargets),
-                            counter(Counter::LightRefusedCutShort));
+                            counter(Counter::LightRefusedCutShort),
+                            counter(Counter::LightRefusedHandles));
+        line += fmt::format(" | light vertex draws {:.0f}/s",
+                            counter(Counter::LightVertexDraws));
         line += fmt::format(" | light uniform draws {:.0f} ({:.0f} indirect); full: {:.0f} memory, "
                             "{:.0f} caches, {:.0f} binds, {:.0f} handles, {:.0f} storage "
                             "descriptors, {:.0f} TIC, {:.0f} TSC, {:.0f} fell back; rewritten with "
@@ -786,12 +812,12 @@ inline void Report(const char* thread_name = "GPU thread") {
     // Counted where uniform buffers are bound: the back's line with the split on.
     if (data.counters[static_cast<size_t>(Counter::UniformStageReuses)] != 0) {
         line += fmt::format(" | uniform binds reused through the stage slot only {:.0f}",
-                            rate(static_cast<size_t>(Counter::UniformStageReuses)));
+                            counter(Counter::UniformStageReuses));
     }
     if (data.counters[static_cast<size_t>(Counter::ResetUploads)] != 0) {
         line += fmt::format(" | indirect draw reset uploads {:.0f} in {:.0f} copy commands",
-                            rate(static_cast<size_t>(Counter::ResetUploads)),
-                            rate(static_cast<size_t>(Counter::ResetCopyCommands)));
+                            counter(Counter::ResetUploads),
+                            counter(Counter::ResetCopyCommands));
     }
     // Counted where vertex buffers are bound: the back's line with the split on.
     if (const u64 draws = data.counters[static_cast<size_t>(Counter::VertexDraws)]; draws != 0) {
@@ -844,13 +870,53 @@ inline void Report(const char* thread_name = "GPU thread") {
         }
         return false;
     };
+    if (any(Counter::LocalScopes, Counter::JoinsA)) {
+        std::string waits;
+        for (size_t i = 0; i < join_names.size(); ++i) {
+            if (data.join_wait_ns[i]) {
+                waits += fmt::format(" {} {:.2f}/{:.0f}", join_names[i],
+                                     data.join_wait_ns[i] * 1000.0 / window,
+                                     data.join_max_ns[i] / 1e3);
+            }
+        }
+        std::string work;
+        for (size_t i = 0; i < join_names.size(); ++i) {
+            if (data.join_work_ns[i]) {
+                work += fmt::format(" {} {:.2f}", join_names[i],
+                                    data.join_work_ns[i] * 1000.0 / window);
+            }
+        }
+        if (counter(Counter::LocalScopes) != 0) {
+            LOG_INFO(HW_GPU, "Unified cache owner: {:.0f} local scopes/s, work (ms/s){}",
+                     counter(Counter::LocalScopes), work);
+        } else {
+            LOG_INFO(HW_GPU, "A work while joined (ms/s){}", work);
+            LOG_INFO(HW_GPU, "A join waits (ms/s, peak us){}", waits);
+        }
+    }
+    if (data.target_reuses || data.target_walks) {
+        LOG_INFO(HW_GPU, "A target translations: {} reused, {} walks",
+                 data.target_reuses, data.target_walks);
+    }
+    const auto& reads = data.render_reads;
+    if (reads.busy || reads.unknown || reads.clean || reads.clean_wait_ns || reads.dirty) {
+        LOG_INFO(HW_GPU,
+                 "A render reads in {:.3f} s: BC busy {}, unknown {}, clean {}, verified {}, "
+                 "mismatches {}, dirty {}, joined clean/dirty waits {:.2f}/{:.2f} ms/s, "
+                 "held by C {}, buffer uncertain {}, clean after C retired {}",
+                 window / 1e9, reads.busy, reads.unknown, reads.clean, reads.checked,
+                 reads.mismatches, reads.dirty, reads.clean_wait_ns * 1000.0 / window,
+                 reads.dirty_wait_ns * 1000.0 / window, reads.downstream, reads.buffer_unknown,
+                 reads.retired);
+    }
     if (any(Counter::JoinsA, Counter::GeometryReplays)) {
         line += fmt::format(
             " | stages: joins from A {:.0f} (engine {:.0f}, channel {:.0f}, value {:.0f}, flush "
             "{:.0f}, condition {:.0f}, upload {:.0f}, tagged {:.0f}, other {:.0f}; candidates "
             "{:.0f}, compute {:.0f}), joins from B {:.0f}, parks {:.0f}, ring KiB B {:.0f} C "
             "{:.0f}, delta words {:.0f}, side states {:.0f}, pass-through words {:.0f}, compute "
-            "words {:.0f}, light repairs state {:.0f} textures {:.0f}, geometry replays {:.0f}",
+            "words {:.0f}, light repairs state {:.0f} textures {:.0f}, geometry replays {:.0f}, "
+            "retired uploads {:.0f}",
             counter(Counter::JoinsA), counter(Counter::JoinsAEngine),
             counter(Counter::JoinsAChannel), counter(Counter::JoinsAValue),
             counter(Counter::JoinsAFlush), counter(Counter::JoinsACondition),
@@ -862,7 +928,7 @@ inline void Report(const char* thread_name = "GPU thread") {
             counter(Counter::SideStates), counter(Counter::PassThrough),
             counter(Counter::StageComputeWords),
             counter(Counter::LightRepairsState), counter(Counter::LightRepairsTexture),
-            counter(Counter::GeometryReplays));
+            counter(Counter::GeometryReplays), counter(Counter::RetiredUploads));
     }
     if (any(Counter::HazardPages, Counter::VerifyMismatches)) {
         line += fmt::format(" | stage check: violations {:.0f}, unproxied {:.0f}, hazards pages "
@@ -881,6 +947,58 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::RepairsPipeline), counter(Counter::RepairsRecords),
                             counter(Counter::PresetsKept), counter(Counter::StreamMarks),
                             counter(Counter::StreamMarksStamped));
+    }
+    if (counter(Counter::ComputeDispatches) > 0) {
+        // Preserve the former compute zone total alongside its exclusive parts.
+        const u64 buffer_ns = exclusive_ns[static_cast<size_t>(Zone::ComputeBuffers)] +
+                              exclusive_ns[static_cast<size_t>(Zone::ComputeResolve)] +
+                              exclusive_ns[static_cast<size_t>(Zone::ComputeUniformBind)] +
+                              exclusive_ns[static_cast<size_t>(Zone::ComputeStorageBind)];
+        const u64 compute_ns = exclusive_ns[static_cast<size_t>(Zone::Compute)] +
+                               exclusive_ns[static_cast<size_t>(Zone::ComputeStorage)] +
+                               exclusive_ns[static_cast<size_t>(Zone::ComputeTextures)] +
+                               buffer_ns;
+        line += fmt::format(" | compute buffer update and bind {:.1f} ms/s"
+                            " | compute read reuse {:.0f}/s | single storage ranges reused {:.0f}/s",
+                            buffer_ns * 1000.0 / window, counter(Counter::ComputeReadHits),
+                            counter(Counter::SingleStorageHits));
+        line += fmt::format(" | compute buffer ID reuse {:.0f}/s",
+                            counter(Counter::ComputeIdHits));
+        line += fmt::format(" | compute total {:.1f} ms/s ({:.0f}/s prepared layouts)",
+                            compute_ns * 1000.0 / window, counter(Counter::ComputeLayouts));
+    }
+    for (size_t i = 0; i < data.storage.size(); ++i) {
+        const auto& stats = data.storage[i];
+        if (stats.lookups) {
+            line += fmt::format(" | {} storage bindings {:.0f}/s ({:.1f}% reused)",
+                                i ? "compute" : "graphics", stats.lookups * 1e9 / window,
+                                100.0 * stats.hits / stats.lookups);
+        }
+    }
+    if (counter(Counter::DirectCbWords) > 0) {
+        line += fmt::format(" | direct CB run words {:.0f}/s", counter(Counter::DirectCbWords));
+    }
+    if (any(Counter::FastCbWrites, Counter::FastCbDeclined)) {
+        line += fmt::format(" | CB writes fast {:.0f}/s, buffers looked up {:.0f}/s, "
+                            "declined {:.0f}/s, binds skipped {:.0f}/s, "
+                            "invalidations without buffer lock {:.0f}/s, with {:.0f}/s",
+                            counter(Counter::FastCbWrites), counter(Counter::FastCbLookups),
+                            counter(Counter::FastCbDeclined),
+                            counter(Counter::CbBindSkips), counter(Counter::CbBufferLockSkips),
+                            counter(Counter::CbBufferLocks));
+    }
+    if (any(Counter::WrittenMemoHits, Counter::WrittenMemoMisses)) {
+        line += fmt::format(" | written memo hits {:.0f}/s, misses {:.0f}/s",
+                            counter(Counter::WrittenMemoHits),
+                            counter(Counter::WrittenMemoMisses));
+    }
+    if (any(Counter::UniformKept, Counter::UniformStreamed)) {
+        line += fmt::format(" | uniform binds kept {:.0f}/s, reused {:.0f}/s, streamed {:.0f}/s",
+                            counter(Counter::UniformKept), counter(Counter::UniformReused),
+                            counter(Counter::UniformStreamed));
+    }
+    if (counter(Counter::FastMethods) > 0) {
+        line += fmt::format(" | direct 3D methods {:.0f}", counter(Counter::FastMethods));
     }
     if (any(Counter::HleDirectCalls, Counter::HleDirectDeclined)) {
         line += fmt::format(" | HLE direct macro calls {:.0f} ({:.0f} left to the JIT)",
@@ -932,10 +1050,128 @@ inline void Report(const char* thread_name = "GPU thread") {
                             TopValues(histograms[static_cast<size_t>(Histogram::IndirectGapMethods)],
                                       interposer, 16));
     }
+    if (data.handoff_taken || data.handoff_launch || data.handoff_front_ns) {
+        LOG_INFO(HW_GPU, "Grid handoff front: {} stores, {} uploads, {} launches, {} early resolves, "
+                         "{:.3f} ms restoring RAM, {} macro comparisons, {} mismatches, "
+                         "{} independent macros",
+                 data.handoff_taken, data.handoff_upload, data.handoff_launch, data.handoff_early,
+                 data.handoff_front_ns / 1e6, data.handoff_compared, data.handoff_failed,
+                 data.handoff_independent);
+    }
+    if (data.grid_ram_overwritten || data.grid_fully_overwritten) {
+        LOG_INFO(HW_GPU, "Grid overwrites: {} RAM triples, {} fully retired",
+                 data.grid_ram_overwritten, data.grid_fully_overwritten);
+    }
+    if (data.grid_unused_args || data.handoff_front_ns) {
+        LOG_INFO(HW_GPU, "Grid independent calls with unused arguments: {}", data.grid_unused_args);
+        for (size_t slot = 0; slot < data.restore_methods.size(); ++slot) {
+            const auto& sample = data.restore_methods[slot];
+            if (sample.calls) {
+                LOG_INFO(HW_GPU, "Grid compute restore method={:#x} calls={} total={:.3f} ms",
+                         0xe00 + 2 * slot, sample.calls, sample.ns / 1e6);
+            }
+        }
+    }
+    if (data.grid_replaced || data.handoff_front_ns) {
+        LOG_INFO(HW_GPU, "Grid post-launch: {} replaced, restore ms 3D {:.3f}, producer {:.3f}, "
+                         "other compute {:.3f}", data.grid_replaced, data.restore_3d_ns / 1e6,
+                 data.restore_producer_ns / 1e6, data.restore_compute_ns / 1e6);
+    }
+    if (data.handoff_resolved) {
+        LOG_INFO(HW_GPU, "Grid handoff on {}: {} resolved, {} verified, {} mismatches, "
+                         "{} fallback flushes, {:.3f} ms resolving",
+                 thread_name, data.handoff_resolved, data.handoff_verified, data.handoff_mismatch,
+                 data.handoff_flush, data.handoff_wait_ns / 1e6);
+        LOG_INFO(HW_GPU, "Grid resolution on {}: {:.3f} ms awaiting capture, {:.3f} ms polling",
+                 thread_name, data.handoff_record_ns / 1e6, data.handoff_poll_ns / 1e6);
+    }
+    if (data.grid_stored || data.grid_empty || data.grid_deferred || data.grid_invalid ||
+        data.grid_dispatched || data.grid_patched) {
+        LOG_INFO(HW_GPU, "Grid QMD: {} stored only, {} deferred, {} empty, {} invalid, "
+                         "{} nonempty ({} without ticket, {} skipped), {} uniform patches",
+                 data.grid_stored, data.grid_deferred, data.grid_empty, data.grid_invalid,
+                 data.grid_dispatched, data.grid_no_ticket, data.grid_skipped, data.grid_patched);
+    }
+    if (data.grid_producers || data.grid_launches || data.grid_upload_words) {
+        LOG_INFO(HW_GPU, "Resident grid front: {} snapshots, {} pure stores, {} upload words, "
+                         "{} inline candidates",
+                 data.grid_producers, data.grid_learned, data.grid_upload_words, data.grid_launches);
+    }
+    if (data.grid_gpu_write || data.grid_gpu_dispatch) {
+        LOG_INFO(HW_GPU, "Deferred grid: {} GPU writes, {} checked, {} mismatches, {} dispatches",
+                 data.grid_gpu_write, data.grid_gpu_checked, data.grid_gpu_mismatch,
+                 data.grid_gpu_dispatch);
+    }
+    if (data.grid_indirect || data.grid_expired || data.grid_rejected) {
+        LOG_INFO(HW_GPU, "Resident grid Vulkan: {} indirect, {} expired, {} rejected",
+                 data.grid_indirect, data.grid_expired, data.grid_rejected);
+    }
+    if (data.list_prefetch_batches) {
+        LOG_INFO(HW_GPU, "GPFIFO prefetch in {:.3f} s: {} batches submitted after dispatch",
+                 window / 1e9, data.list_prefetch_batches);
+    }
+    constexpr std::array<const char*, static_cast<size_t>(GpfifoRead::Count)> read_names{
+        "compute 0xe74 triple", "other compute macro", "other list", "Maxwell parameters",
+        "inline parameters", "partial Maxwell 0xe59", "first list",
+        "owner list", "owner first list", "owner Maxwell parameters"};
+    for (size_t i = 0; i < data.gpfifo.size(); ++i) {
+        const auto& pending = data.async_lists[i];
+        if (pending.completed) {
+            LOG_INFO(HW_GPU,
+                     "GPFIFO async {} in {:.3f} s: {} completed, {} GPU snapshots, {} fallback "
+                     "flushes, {} clean, {} verified, {} mismatches, {:.1f} us average queue to "
+                     "resume (includes other work), {:.1f} us to owner completion, {:.1f} us "
+                     "owner to resume for snapshots, {} GPU polls",
+                     read_names[i], window / 1e9, pending.completed, pending.copies, pending.flushes,
+                     pending.completed - pending.copies - pending.flushes,
+                     pending.verified, pending.mismatches, pending.elapsed_ns / 1e3 / pending.completed,
+                     pending.owner_ns / 1e3 / pending.completed,
+                     pending.copies ? pending.copy_resume_ns / 1e3 / pending.copies : 0.0,
+                     pending.polls);
+            if (i == static_cast<size_t>(GpfifoRead::ComputeTriple)) {
+                if (const auto& src = pending.snapshots; src.count) {
+                    LOG_INFO(HW_GPU,
+                             "GPFIFO grid: {} snapshots, {} ready on first poll, "
+                             "{:.1f} us queue to resume, {:.1f} us owner to resume",
+                             src.count, src.first_poll, src.elapsed_ns / 1e3 / src.count,
+                             src.after_owner_ns / 1e3 / src.count);
+                }
+            }
+        }
+        const auto& read = data.gpfifo[i];
+        if (read.checks == 0) {
+            continue;
+        }
+        LOG_INFO(HW_GPU,
+                 "GPFIFO {} in {:.3f} s: {} checks ({} first, {} repeated), {} waits, {} flushes"
+                 " | drain {:.3f} ms (first {:.3f} ms) check {:.3f} ms flush {:.3f} ms"
+                 " | repeated total {:.3f} ms"
+                 " | next drain {:.1f} us avg over {}"
+                 " | longest {:.3f} ms entry {} engine {} method {:#x} remaining {} words {}"
+                 " resume {} consumed {} to {} queued {}",
+                 read_names[i], window / 1e9, read.checks, read.first_reads, read.repeated,
+                 read.waits, read.flushes, read.drain_ns / 1e6, read.first_drain_ns / 1e6, read.check_ns / 1e6,
+                 read.flush_ns / 1e6, read.repeated_ns / 1e6,
+                 read.next_drains ? read.next_ns / 1e3 / read.next_drains : 0.0,
+                 read.next_drains, read.longest_ns / 1e6, read.entry_id, read.engine, read.method,
+                 read.remaining, read.words, read.resume, read.consumed_before, read.consumed_after,
+                 read.queued);
+    }
+    // Unlike busy wall time this includes spinning and excludes time descheduled or asleep.
+    if (data.composite_ns) {
+        line += fmt::format(" | composite inclusive {:.1f} ms/s, CPU {:.1f} ms/s",
+                            data.composite_ns * 1000.0 / window,
+                            data.composite_cpu_ns * 1000.0 / window);
+    }
+    if (data.window_start_cpu_ns != 0 && cpu_ns >= data.window_start_cpu_ns) {
+        const double ms = static_cast<double>(cpu_ns - data.window_start_cpu_ns) * 1000.0 / window;
+        line += fmt::format(" | thread CPU {:.1f} ms/s", ms);
+    }
     LOG_INFO(HW_GPU, "{} per second:{}", thread_name, line);
     data = {};
     data.window_start = now;
     data.window_start_ticks = now_ticks;
+    data.window_start_cpu_ns = cpu_ns;
 }
 
 } // namespace VideoCommon::Nx2Profile

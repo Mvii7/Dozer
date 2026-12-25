@@ -57,11 +57,16 @@ const bool slow_frame_jit_hook = [] {
     return true;
 }();
 
+#ifdef ARCHITECTURE_x86_64
+// A core sharing emitted code must refetch its cached code page after another core invalidates it.
+std::atomic<u64> g_code_invalidations{1};
+#endif
+
 // EDEN_NX2_JIT_BLOCK_LIST (on; =0 off): the blocks the JIT compiles are saved per title
 // (<cache>/nx2_jit/<title id>.bin, every 30 s and when emulation stops), as offsets from the
 // process's code address (the loader moves it every boot). After the game is loaded and before it
-// runs, every core's JIT compiles the saved blocks in executable memory, in parallel, so code
-// reached in an earlier session is not compiled in the frame that first runs it, once by each core.
+// runs, the saved blocks in executable memory are compiled in parallel, so code reached in an
+// earlier session is not compiled in the frame that first runs it.
 namespace JitBlockList {
 
 constexpr u64 Magic = 0x33304C424A32584EULL; // "NX2JBL03"
@@ -81,6 +86,7 @@ bool Enabled() {
 
 // EDEN_NX2_JIT_IDLE_COMPILE (on with the block list; =0 off): a block one core compiles is
 // compiled by the other cores while they idle, instead of in the frame each one first runs it.
+// Skipped when the shared code cache is active, as all cores already share compiled blocks.
 bool IdleCompileEnabled() {
     static const bool enabled = [] {
         const char* value = std::getenv("EDEN_NX2_JIT_IDLE_COMPILE");
@@ -101,6 +107,7 @@ struct State {
     std::vector<u64> order;        ///< The same, oldest first
     size_t first_kept = 0;         ///< order's first saved block (older ones did not fit)
     size_t saved_count = 0;        ///< order.size() at the last save
+    std::atomic<bool> shared_cache{false}; ///< True when the active process uses a shared code cache
     /// The process's JIT on each core, while it lives. Its core_mutex is held to use it.
     std::array<ArmDynarmic64*, Hardware::NUM_CPU_CORES> cores{};
     std::array<std::mutex, Hardware::NUM_CPU_CORES> core_mutex;
@@ -138,7 +145,7 @@ void Record(const Kernel::KProcess* process, size_t core, u64 descriptor) {
         return;
     }
     state.order.push_back(relative);
-    if (!IdleCompileEnabled()) {
+    if (state.shared_cache.load(std::memory_order_relaxed) || !IdleCompileEnabled()) {
         return;
     }
     for (size_t other = 0; other < state.cores.size(); ++other) {
@@ -651,9 +658,11 @@ std::optional<u32> DynarmicCallbacks64::MemoryReadCode(u64 vaddr) {
     if (!m_memory.IsValidVirtualAddressRange(vaddr, sizeof(u32)))
         return std::nullopt;
     auto const aligned_vaddr = vaddr & ~Core::Memory::YUZU_PAGEMASK;
-    if (last_code_addr != aligned_vaddr) {
+    const u64 generation = code_generation->load(std::memory_order_acquire);
+    if (last_code_addr != aligned_vaddr || cached_code_generation != generation) {
         m_memory.ReadBlock(aligned_vaddr, &cached_code_page, sizeof(cached_code_page));
         last_code_addr = aligned_vaddr;
+        cached_code_generation = generation;
     }
     const u32 word = cached_code_page.inst[(vaddr & Core::Memory::YUZU_PAGEMASK) / sizeof(u32)];
     // Not with cycle counting (single core): the host code would be charged no guest ticks.
@@ -706,7 +715,7 @@ bool DynarmicCallbacks64::MemoryWriteExclusive128(u64 vaddr, Dynarmic::A64::Vect
 }
 
 void DynarmicCallbacks64::InstructionCacheOperationRaised(Dynarmic::A64::InstructionCacheOperation op, u64 value) {
-    last_code_addr = u64(-1); //invalidate cached page
+    code_generation->fetch_add(1, std::memory_order_release);
     switch (op) {
     case Dynarmic::A64::InstructionCacheOperation::InvalidateByVAToPoU: {
         static constexpr u64 ICACHE_LINE_SIZE = 64;
@@ -1110,6 +1119,15 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // address: the CPU's return predictor predicts guest returns instead of one shared
         // indirect jump through the return stack buffer (multicore only, no cycle counter).
         config.host_call_return = !config.enable_cycle_counting;
+        // One code cache for all cores of the process: a block is compiled once, not per core.
+        // 1 GiB of address space, committed as used.
+        if (m_shared_code_cache && config.host_call_return && page_table &&
+            !config.check_halt_on_memory_access) {
+            config.shared_code_cache = m_shared_code_cache;
+            config.code_cache_size = std::uint32_t(1_GiB);
+            m_cb->code_generation = &g_code_invalidations;
+            m_uses_shared_code_cache = true;
+        }
         // EDEN_NX2_JIT_SCALAR_FWD (on; =0 off): scalar FP results stay in host vector registers
         // between instructions instead of round-tripping through the guest state and a GPR.
         config.scalar_vector_forwarding = Common::Nx2SwitchMode("EDEN_NX2_JIT_SCALAR_FWD", 1) != 0;
@@ -1122,21 +1140,30 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         static std::once_flag jit_switches_logged;
         std::call_once(jit_switches_logged, [&] {
             LOG_INFO(Core_ARM,
-                     "JIT switches: EDEN_NX2_JIT_SCALAR_FWD={} EDEN_NX2_JIT_SCALAR_ELEM={} "
-                     "EDEN_NX2_JIT_FCMP_FLAGS={} "
-                     "EDEN_NX2_MEMSET_HLE={} EDEN_NX2_MEMCPY_HLE={} EDEN_NX2_MEMMOVE_HLE={} "
-                     "EDEN_NX2_MEMCPY_GPU={} (host flag reuse {}, SDK functions as host code {})",
-                     config.scalar_vector_forwarding ? 1 : 0,
+                     "JIT switches: EDEN_NX2_JIT_SHARED_CACHE={} EDEN_NX2_JIT_SCALAR_FWD={} "
+                     "EDEN_NX2_JIT_SCALAR_ELEM={} EDEN_NX2_JIT_FCMP_FLAGS={} EDEN_NX2_MEMSET_HLE={} "
+                     "EDEN_NX2_MEMCPY_HLE={} EDEN_NX2_MEMMOVE_HLE={} EDEN_NX2_MEMCPY_GPU={} "
+                     "(shared cache {}, host flag reuse {}, SDK functions as host code {})",
+                     SharedCacheEnabled() ? 1 : 0, config.scalar_vector_forwarding ? 1 : 0,
                      config.scalar_element_forwarding ? 1 : 0, config.fp_compare_host_flags ? 1 : 0,
                      SdkHle::Mode(SdkHle::Function::Memset), SdkHle::Mode(SdkHle::Function::Memcpy),
-                     SdkHle::Mode(SdkHle::Function::Memmove),
-                     SdkHle::CopiesGpuMemory() ? 1 : 0,
+                     SdkHle::Mode(SdkHle::Function::Memmove), SdkHle::CopiesGpuMemory() ? 1 : 0,
+                     m_uses_shared_code_cache ? "on" : "off",
                      config.reuse_host_flags ? "on" : "off",
                      m_uses_wall_clock ? "on" : "off with cycle counting");
         });
     }
 #endif
     m_jit.emplace(config);
+}
+
+bool ArmDynarmic64::SharedCacheEnabled() {
+#if defined(ARCHITECTURE_x86_64)
+    static const bool enabled = Common::Nx2SwitchMode("EDEN_NX2_JIT_SHARED_CACHE", 1) != 0;
+    return enabled;
+#else
+    return false;
+#endif
 }
 
 HaltReason ArmDynarmic64::RunThread(Kernel::KThread* thread) {
@@ -1173,10 +1200,11 @@ void ArmDynarmic64::RewindBreakpointInstruction() {
     this->SetContext(m_breakpoint_context);
 }
 
-ArmDynarmic64::ArmDynarmic64(System& system, bool uses_wall_clock, Kernel::KProcess* process, DynarmicExclusiveMonitor& exclusive_monitor, std::size_t core_index)
+ArmDynarmic64::ArmDynarmic64(System& system, bool uses_wall_clock, Kernel::KProcess* process, DynarmicExclusiveMonitor& exclusive_monitor, std::size_t core_index, std::shared_ptr<Dynarmic::A64::SharedCodeCache> shared_code_cache)
     : ArmInterface{uses_wall_clock}, m_system{system}, m_exclusive_monitor{exclusive_monitor}
-    , m_cb(std::make_optional<DynarmicCallbacks64>(*this, process))
+    , m_cb(std::in_place, *this, process)
     , m_core_index{core_index}
+    , m_shared_code_cache{std::move(shared_code_cache)}
 {
     auto& page_table = process->GetPageTable().GetBasePageTable();
     auto& page_table_impl = page_table.GetImpl();
@@ -1193,11 +1221,11 @@ ArmDynarmic64::~ArmDynarmic64() {
 }
 
 void ArmDynarmic64::CompileForOtherCores(std::size_t core, const std::atomic<bool>& interrupted) {
+    auto& state = JitBlockList::Get();
     if (!JitBlockList::Enabled() || !JitBlockList::IdleCompileEnabled() ||
-        core >= Hardware::NUM_CPU_CORES) {
+        state.shared_cache.load(std::memory_order_relaxed) || core >= Hardware::NUM_CPU_CORES) {
         return;
     }
-    auto& state = JitBlockList::Get();
     while (state.pending_size[core].load(std::memory_order_relaxed) != 0 && !interrupted) {
         std::scoped_lock core_lock{state.core_mutex[core]};
         ArmDynarmic64* arm = nullptr;
@@ -1205,7 +1233,7 @@ void ArmDynarmic64::CompileForOtherCores(std::size_t core, const std::atomic<boo
         {
             std::scoped_lock lock{state.mutex};
             arm = state.cores[core];
-            if (arm == nullptr || state.pending[core].empty()) {
+            if (arm == nullptr || arm->UsesSharedCodeCache() || state.pending[core].empty()) {
                 JitBlockList::ClearPending(state, core);
                 return;
             }
@@ -1236,17 +1264,54 @@ void ArmDynarmic64::PrecompileBlockList(System& system, Kernel::KProcess& proces
     JitBlockList::Load(process, system.GetApplicationProcessBuildID());
     const auto start = std::chrono::steady_clock::now();
     const auto ready = JitBlockList::Ready(process);
+    std::vector<ArmDynarmic64*> arms;
+    arms.reserve(Hardware::NUM_CPU_CORES);
+    for (size_t core = 0; core < Hardware::NUM_CPU_CORES; ++core) {
+        ArmInterface* const core_interface = process.GetArmInterface(core);
+        if (core_interface != nullptr &&
+            core_interface->GetArchitecture() == Architecture::AArch64) {
+            auto* const arm = static_cast<ArmDynarmic64*>(core_interface);
+            JitBlockList::SetCore(core, arm, nullptr);
+            arms.push_back(arm);
+        }
+    }
+    const bool shared = !arms.empty() && arms[0]->UsesSharedCodeCache();
+    JitBlockList::Get().shared_cache.store(shared, std::memory_order_relaxed);
+
     std::atomic<size_t> fitted{ready.descriptors.size()};
     {
         // Before the process runs. (No RTTI: a 64-bit process's interfaces are this class unless
         // NCE runs it.)
         std::vector<std::jthread> workers;
-        for (size_t core = 0; core < Hardware::NUM_CPU_CORES; ++core) {
-            ArmInterface* const core_interface = process.GetArmInterface(core);
-            if (core_interface != nullptr &&
-                core_interface->GetArchitecture() == Architecture::AArch64) {
-                auto* const arm = static_cast<ArmDynarmic64*>(core_interface);
-                JitBlockList::SetCore(core, arm, nullptr);
+        if (shared) {
+            // Partition saved blocks across worker threads into the single shared code cache so
+            // each block is translated and emitted once instead of once per core.
+            static constexpr size_t BatchSize = 64;
+            std::atomic<size_t> next_idx{0};
+            std::atomic<bool> full{false};
+            for (ArmDynarmic64* const arm : arms) {
+                workers.emplace_back([arm, &ready, &next_idx, &full, &fitted] {
+                    while (!full.load(std::memory_order_relaxed)) {
+                        const size_t begin = next_idx.fetch_add(BatchSize, std::memory_order_relaxed);
+                        if (begin >= ready.descriptors.size()) {
+                            break;
+                        }
+                        const size_t batch = (std::min)(BatchSize, ready.descriptors.size() - begin);
+                        const size_t done =
+                            arm->m_jit->Precompile(ready.descriptors.data() + begin, batch);
+                        if (done < batch) {
+                            full.store(true, std::memory_order_relaxed);
+                            const size_t reached = begin + done;
+                            for (size_t seen = fitted.load();
+                                 reached < seen && !fitted.compare_exchange_weak(seen, reached);) {
+                            }
+                            break;
+                        }
+                    }
+                });
+            }
+        } else {
+            for (ArmDynarmic64* const arm : arms) {
                 workers.emplace_back([arm, &ready, &fitted] {
                     const size_t done = arm->m_jit->Precompile(ready.descriptors.data(),
                                                                ready.descriptors.size());
@@ -1258,8 +1323,9 @@ void ArmDynarmic64::PrecompileBlockList(System& system, Kernel::KProcess& proces
         }
     }
     JitBlockList::Fit(ready, fitted.load());
-    LOG_INFO(Core_ARM, "nx2 jit block list: {} of {} saved blocks compiled on every core in {} ms",
+    LOG_INFO(Core_ARM, "nx2 jit block list: {} of {} saved blocks compiled {} in {} ms",
              fitted.load(), ready.descriptors.size(),
+             shared ? "into the shared cache" : "on every core",
              std::chrono::duration_cast<std::chrono::milliseconds>(
                  std::chrono::steady_clock::now() - start)
                  .count());
@@ -1318,11 +1384,12 @@ std::vector<u8> ArmDynarmic64::GetBlockHostCode(u64 pc) const {
 }
 
 void ArmDynarmic64::ClearInstructionCache() {
-    m_cb->last_code_addr = u64(-1);
+    m_cb->code_generation->fetch_add(1, std::memory_order_release);
     m_jit->ClearCache();
 }
 
 void ArmDynarmic64::InvalidateCacheRange(u64 addr, std::size_t size) {
+    m_cb->code_generation->fetch_add(1, std::memory_order_release);
     m_jit->InvalidateCacheRange(addr, size);
 }
 

@@ -9,6 +9,7 @@
 #include <type_traits>
 
 #include "common/common_types.h"
+#include "common/nx2_switch.h"
 
 namespace Vulkan {
 
@@ -25,15 +26,12 @@ concept HasSecondaryHandle = requires(const Descriptor& desc) { desc.has_seconda
     return env == nullptr || env[0] != '0';
 }
 
-/// EDEN_NX2_DESC_SECONDARY, read at the first call.
+/// EDEN_NX2_DESC_SECONDARY, refreshed on generation change.
 [[nodiscard]] inline bool DescSecondaryOn() {
-    static std::atomic<s8> mode{-1};
-    s8 value = mode.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        value = static_cast<s8>(ParseDescSecondary(std::getenv("EDEN_NX2_DESC_SECONDARY")));
-        mode.store(value, std::memory_order_relaxed);
-    }
-    return value != 0;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        return ParseDescSecondary(Common::Nx2Switch::GetEnv("EDEN_NX2_DESC_SECONDARY"));
+    });
 }
 
 /// Calls add(cbuf_index, cbuf_offset) for each constant buffer word ConfigureImpl's read_handle

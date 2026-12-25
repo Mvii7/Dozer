@@ -16,6 +16,7 @@
 
 #include "common/assert.h"
 #include "common/common_types.h"
+#include "common/nx2_switch.h"
 #include <ranges>
 
 namespace Common {
@@ -24,11 +25,8 @@ namespace Common {
 /// words (the slots of a long session are mostly free; the buffer cache walks them every frame).
 /// =0 tests slot by slot, as before.
 inline bool SlotSkipEmptyWords() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_SLOT_SKIP");
-        return value == nullptr || value[0] != '0';
-    }();
-    return enabled;
+    static Nx2Switch::Cache<bool> cache;
+    return Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_SLOT_SKIP");
 }
 
 struct SlotId {

@@ -19,6 +19,7 @@ public:
     using Word = std::uint32_t;
     using Address = std::uint64_t;
     using Descriptor = std::array<Word, 64>;
+    enum class RootResult { Invalid, Deferred, Empty, Dispatch, Finished };
     struct RejectShaderDispatch { bool operator()(const Descriptor&) const { return false; } };
     // Optional diagnostics: called with the QMD, slot and raw words of a release it skips.
     std::function<void(Address, std::size_t, std::span<const Word, 4>)> skipped_release;
@@ -30,6 +31,9 @@ public:
         if (flags & (1U << 26)) return size == 1 && !(flags & (7U << 20));
         return size <= 1;
     }
+    static void ClearSharedStates() {
+        states.clear();
+    }
     // Optional diagnostics: called with "load"/"count"/"defer"/"run" events.
     std::function<void(std::string_view, Address, std::int32_t)> trace;
     template <typename Read, typename Release>
@@ -37,7 +41,8 @@ public:
         return Signal(address, argument, read, release, RejectShaderDispatch{});
     }
     template <typename Read, typename Release, typename Dispatch>
-    std::string_view Signal(Address address, Word argument, Read read, Release release, Dispatch dispatch) {
+    std::string_view Signal(Address address, Word argument, Read read, Release release, Dispatch dispatch,
+                            RootResult* root = nullptr, bool indirect_root = false) {
         struct Pending { Address address; Word action; Word count; };
         std::string_view error;
         std::array<Pending, 256> pending{};
@@ -108,7 +113,12 @@ public:
             } else {
                 return "unsupported PCAS action";
             }
-            if (!state.loaded || !state.scheduled || state.completed || state.dependencies > 0) continue;
+            if (!state.loaded || !state.scheduled || state.completed || state.dependencies > 0) {
+                if (root && i == 0) {
+                    *root = RootResult::Deferred;
+                }
+                continue;
+            }
             if (state.dependencies < 0) return "QMD dependency underflow";
             // The SDK patches release payloads while a scheduled QMD is
             // waiting for its remaining dependencies. Fetch them at execution.
@@ -121,7 +131,16 @@ public:
             const auto qmd = state.descriptor;
             // A program Eden can't run is skipped, but the QMD still completes: its releases
             // are what other queues and the CPU wait on (the console never fails a launch).
-            const bool dispatched = !(qmd[12] && (qmd[13] & 0xffff) && (qmd[14] & 0xffff)) || dispatch(qmd);
+            // A GPU-resident root tests for zero work at indirect dispatch.
+            const bool empty = !(indirect_root && i == 0) &&
+                               !(qmd[12] && (qmd[13] & 0xffff) && (qmd[14] & 0xffff));
+            if (root && i == 0) {
+                *root = empty ? RootResult::Empty : RootResult::Dispatch;
+            }
+            const bool dispatched = empty || dispatch(qmd);
+            if (root && i == 0 && !empty) {
+                *root = RootResult::Finished;
+            }
             if (!dispatched) error = "native shader dispatch required";
             if (trace) trace("run", request.address, dispatched ? 1 : 0);
             state.completed = true;

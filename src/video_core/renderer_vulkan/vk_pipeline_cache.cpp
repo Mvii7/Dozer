@@ -21,6 +21,7 @@
 #include <bit>
 #include <numeric>
 #include "common/cityhash.h"
+#include "common/nx2_switch.h"
 #include "common/scope_exit.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
@@ -37,6 +38,7 @@
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/memory_manager.h"
+#include "video_core/nx2.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/nx2_vertex_check.h"
@@ -124,7 +126,7 @@ using VideoCommon::GraphicsEnvironment;
 
 // The disk cache stores lowered native code, so lowering changes need a new version. Ours count
 // from 1000 + upstream's: 2.5.0's 19 is another file layout and must never be read here.
-constexpr u32 CACHE_VERSION = 1021;
+constexpr u32 CACHE_VERSION = 1027;
 constexpr size_t VULKAN_CACHE_FLUSH_PIPELINES = 128;
 constexpr size_t VULKAN_CACHE_FLUSH_MIN_SECONDS = 30;
 constexpr std::array<char, 8> VULKAN_CACHE_MAGIC_NUMBER{'y', 'u', 'z', 'u', 'v', 'k', 'c', 'h'};
@@ -473,7 +475,7 @@ size_t GetTotalPipelineWorkers() {
 // (for A/B tests). Otherwise, with asynchronous shaders on, native graphics pipelines are
 // translated on worker threads.
 bool IsAsyncTranslationAllowed() {
-    const char* const value = std::getenv("EDEN_NX2_ASYNC_TRANSLATION");
+    const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_ASYNC_TRANSLATION");
     return value == nullptr || value[0] != '0';
 }
 
@@ -493,7 +495,7 @@ std::chrono::microseconds GetTranslationWaitBudget() {
 // Unset: waits for it within a per-frame budget, then is skipped. =0 waits in full (before 0.1.7);
 // =1 is skipped at once (Selevet 8b076b167f).
 PipelineCache::NativeDrawWait GetNativeDrawWait() {
-    const char* const value = std::getenv("EDEN_NX2_ASYNC_SKIP");
+    const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_ASYNC_SKIP");
     if (value != nullptr && value[0] == '0') {
         return PipelineCache::NativeDrawWait::Full;
     }
@@ -513,6 +515,28 @@ std::chrono::microseconds GetNativeDrawWaitBudget() {
         return std::chrono::microseconds{0};
     }
     return std::chrono::microseconds{static_cast<s64>(milliseconds * 1000.0)};
+}
+
+// EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1: draws that CanSkipNativeDraw rejects wait for their pipeline,
+// and compute dispatches skipped for over 2 s wait for theirs, instead of being skipped. Off by
+// default: these waits stall the GPU thread while new pipelines compile.
+bool WaitsForUnskippablePipelines() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE");
+        return value != nullptr && value[0] == '1';
+    });
+}
+
+// EDEN_NX2_TENSOR_SKIP_UNBUILT=1 (off by default; =2, for Tears of the Kingdom: not when native
+// draws wait in full for their pipelines): dispatches of a tensor (HMMA) program are skipped while
+// the driver compiles it, instead of waiting. That compile took 37 s for Tears of the Kingdom's
+// movie network: the picture stood still while the sound went on.
+bool SkipsUnbuiltTensorPrograms(bool waits_in_full) {
+    static Common::Nx2Switch::Cache<int> cache;
+    const int setting =
+        cache.Get([] { return Common::Nx2SwitchMode("EDEN_NX2_TENSOR_SKIP_UNBUILT", 0); });
+    return setting == 1 || (setting == 2 && !waits_in_full);
 }
 
 // Translation threads also run the driver compile of what they translate. They get half of the
@@ -542,7 +566,7 @@ bool GraphicsPipelineCacheKey::operator==(const GraphicsPipelineCacheKey& rhs) c
     // EDEN_NX2_KEY_CMP (elBart0 0017): the shader hashes as six words first, then the state's
     // bytes in use; the same bytes as one memcmp of Size() (no padding between them). =0 one
     // memcmp as before; =2 both, logging a different answer.
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     const int compare = VideoCommon::ReadNx2Mode(mode, "EDEN_NX2_KEY_CMP");
     if (compare == 0) {
         return std::memcmp(&rhs, this, Size()) == 0;
@@ -572,7 +596,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
       render_pass_cache{render_pass_cache_}, buffer_cache{buffer_cache_},
       texture_cache{texture_cache_}, shader_notify{shader_notify_},
       use_asynchronous_shaders{Settings::values.use_asynchronous_shaders.GetValue()},
-      use_vulkan_pipeline_cache{Settings::values.use_vulkan_driver_pipeline_cache.GetValue()},
+      use_vulkan_pipeline_cache{Settings::values.use_vulkan_driver_pipeline_cache.GetValue() &&
+                                !device_.DriverCachesPipelines()},
       // Translation threads compile in parallel with the pipeline workers: not on drivers that
       // break with parallel compiles.
       use_async_translation{use_asynchronous_shaders && IsAsyncTranslationAllowed() &&
@@ -589,6 +614,10 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
                            Common::ThreadPlacement::Background),
       translation_workers(num_translation_threads, "VkPipelineTranslator", {},
                           Common::ThreadPlacement::Background) {
+    if (Settings::values.use_vulkan_driver_pipeline_cache.GetValue() &&
+        !use_vulkan_pipeline_cache) {
+        LOG_INFO(Render_Vulkan, "Driver keeps its own pipeline cache, not saving a Vulkan one");
+    }
     if (use_async_translation) {
         LOG_INFO(Render_Vulkan,
                  "Native graphics pipelines are translated on {} worker threads, wait budget "
@@ -730,6 +759,16 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
         .max_user_clip_distances = device.GetMaxUserClipDistances()
     };
+    if (device.IsExtMeshShaderSupported()) {
+        const auto& mesh{device.GetMeshShaderProperties()};
+        profile.max_mesh_output_vertices = mesh.maxMeshOutputVertices;
+        profile.max_mesh_output_primitives = mesh.maxMeshOutputPrimitives;
+        profile.max_mesh_shared_memory_size = mesh.maxMeshSharedMemorySize;
+        profile.max_task_payload_size = mesh.maxTaskPayloadSize;
+        // Mesh tasks are emitted as (count, 1, 1).
+        profile.max_mesh_work_group_count =
+            (std::min)(mesh.maxMeshWorkGroupCount[0], mesh.maxMeshWorkGroupTotalCount);
+    }
 
     host_info = Shader::HostTranslateInfo{
         .min_ssbo_alignment = device.GetStorageBufferAlignment(),
@@ -883,6 +922,10 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key) {
     auto& pipeline{pair->second};
     if (is_new) {
         pipeline = CreateComputePipeline(key, shader);
+        if (pipeline && shader->lowered_native && shader->lowered_native->matrix_multiply) {
+            pipeline->skip_unbuilt =
+                SkipsUnbuiltTensorPrograms(native_draw_wait == NativeDrawWait::Full);
+        }
     }
     // A program with an emulated HMMA that fails to build (CreateComputePipeline logs why) gets
     // KeplerCompute's upscale stand-in, which looks for "matrix multiply", as a rejected one does.
@@ -1142,9 +1185,10 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
     auto it{graphics_cache.find(graphics_key)};
     if (it == graphics_cache.end()) {
         if (translating_graphics.contains(graphics_key)) {
-            // Its translation is still running on a worker thread. A draw that may build a
-            // texture used later waits for it (see BuildNewGraphicsPipeline).
-            if (CanSkipNativeDraw()) {
+            // Its translation is still running on a worker thread. With
+            // EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1 a draw that may build a texture used later waits
+            // for it (see BuildNewGraphicsPipeline).
+            if (!WaitsForUnskippablePipelines() || CanSkipNativeDraw()) {
                 return nullptr;
             }
             const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds{5};
@@ -1222,6 +1266,30 @@ bool PipelineCache::WaitForUnbuiltDispatch(ComputePipeline& pipeline) {
         return false;
     case NativeDrawWait::Bounded:
         break;
+    }
+    // With EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1, a dispatch skipped for over 2 s waits for its
+    // pipeline instead of being skipped again. Off by default.
+    const auto now{std::chrono::steady_clock::now()};
+    const bool watchdog{WaitsForUnskippablePipelines()};
+    if (watchdog && !pipeline.first_skip) {
+        pipeline.first_skip = now;
+    } else if (watchdog && now - *pipeline.first_skip > std::chrono::seconds{2}) {
+        LOG_WARNING(Render_Vulkan,
+                    "Compute pipeline {:016x} still building after {} ms of skipped dispatches "
+                    "(driver compile {}); waiting for it",
+                    pipeline.ShaderHash(),
+                    std::chrono::duration_cast<std::chrono::milliseconds>(now - *pipeline.first_skip)
+                        .count(),
+                    pipeline.BuildStarted() ? "running" : "not started, still queued");
+        const auto begin{std::chrono::steady_clock::now()};
+        while (!pipeline.WaitBuilt(std::chrono::seconds{5})) {
+            LOG_WARNING(Render_Vulkan, "Compute pipeline {:016x} still building after {} s more",
+                        pipeline.ShaderHash(),
+                        std::chrono::duration_cast<std::chrono::seconds>(
+                            std::chrono::steady_clock::now() - begin)
+                            .count());
+        }
+        return true;
     }
     if (native_draw_wait_left.count() > 0) {
         const auto begin = std::chrono::steady_clock::now();
@@ -1306,9 +1374,9 @@ bool PipelineCache::BuildNewGraphicsPipeline() {
             }
             // Only scene geometry, redrawn every frame, is skipped (CanSkipNativeDraw). Another
             // draw with a depth buffer bound can bake a texture the frame reads later, which left
-            // skipped is garbage (likely Yoshi and the Mysterious Book's passing exploded
-            // geometry): it waits for its pipeline.
-            if (CanSkipNativeDraw()) {
+            // skipped may be garbage: with EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1 it waits for its
+            // pipeline.
+            if (!WaitsForUnskippablePipelines() || CanSkipNativeDraw()) {
                 return false;
             }
             if (done->wait_for(std::chrono::seconds{5}) != std::future_status::ready) {
@@ -1350,7 +1418,7 @@ std::unique_ptr<GraphicsPipeline> PipelineCache::CreateGraphicsPipeline(
     return std::make_unique<GraphicsPipeline>(
         scheduler, buffer_cache, texture_cache, vulkan_pipeline_cache, &shader_notify, device,
         descriptor_pool, guest_descriptor_queue, descriptor_buffer_ring, thread_worker, statistics,
-        render_pass_cache, key, shaders->modules, shaders->InfoPointers());
+        render_pass_cache, key, shaders->modules, shaders->InfoPointers(), shaders->mesh);
 
 } catch (const Shader::Exception& exception) {
     LOG_ERROR(Render_Vulkan, "{}", exception.what());
@@ -1442,17 +1510,6 @@ std::shared_ptr<ReusableShaders> PipelineCache::BuildGraphicsShaders(
         }
         Shader::Environment& env{*envs[env_index]};
         ++env_index;
-        if ((env.ShaderStage() == Shader::Stage::Task || env.ShaderStage() == Shader::Stage::Mesh) &&
-            !device.IsExtMeshShaderSupported()) {
-            // The compute fallback is a separate change. Until then a missing extension keeps
-            // today's behaviour: the draw is skipped.
-            static bool logged = false;
-            if (!logged) {
-                logged = true;
-                LOG_WARNING(Render_Vulkan, "Mesh shaders are not supported; skipping the draw");
-            }
-            return nullptr;
-        }
 
         // Control flow analysis, translation and the dual vertex merge are charged together.
         std::optional<PipelineStats::ScopedTimer> translate_timer;
@@ -1488,6 +1545,169 @@ std::shared_ptr<ReusableShaders> PipelineCache::BuildGraphicsShaders(
             layer_source_program = &programs[index];
         }
     }
+    // Mesh programs on a device without VK_EXT_mesh_shader run as compute. Anything this
+    // fallback cannot draw is skipped, which is what a missing extension did before.
+    std::optional<MeshEmulationSetup> mesh_emulation;
+    if (!device.IsExtMeshShaderSupported()) {
+        const bool has_task{key.unique_hashes[1] != 0 && programs[1].stage == Shader::Stage::Task};
+        size_t mesh_index{};
+        for (size_t index = 1; index < Maxwell::MaxShaderProgram; ++index) {
+            if (key.unique_hashes[index] != 0 && programs[index].stage == Shader::Stage::Mesh) {
+                mesh_index = index;
+                break;
+            }
+        }
+        const bool any_mesh{std::ranges::any_of(programs, [](const Shader::IR::Program& program) {
+            return program.stage == Shader::Stage::Task || program.stage == Shader::Stage::Mesh;
+        })};
+        if (any_mesh) {
+            bool eligible{mesh_index != 0 && (mesh_index == 1 || has_task) &&
+                          layer_source_program == nullptr};
+            const Shader::IR::Program& mesh{programs[mesh_index]};
+            const u32 topology{mesh.mesh.topology};
+            eligible = eligible && (topology == 0 || topology == 1 || topology == 4) &&
+                       !mesh.mesh.vertex_lines.empty() && mesh.mesh.max_vertices != 0 &&
+                       mesh.mesh.max_primitives != 0;
+            for (size_t index = 1; index < Maxwell::MaxShaderProgram && eligible; ++index) {
+                const bool emulated{index == mesh_index || (has_task && index == 1)};
+                eligible = emulated || key.unique_hashes[index] == 0 ||
+                           programs[index].stage == Shader::Stage::Fragment;
+            }
+            std::bitset<Shader::IR::NUM_GENERICS> vertex_generics;
+            std::bitset<Shader::IR::NUM_GENERICS> primitive_generics;
+            const char* reason{};
+            if (eligible) {
+                for (const u32 line : mesh.mesh.vertex_lines) {
+                    const auto attribute{static_cast<Shader::IR::Attribute>(line)};
+                    if (Shader::IR::IsGeneric(attribute)) {
+                        vertex_generics.set(Shader::IR::GenericAttributeIndex(attribute));
+                    }
+                }
+                bool writes_primitive_id{};
+                for (const u32 line : mesh.mesh.primitive_lines) {
+                    const auto attribute{static_cast<Shader::IR::Attribute>(line)};
+                    if (Shader::IR::IsGeneric(attribute)) {
+                        primitive_generics.set(Shader::IR::GenericAttributeIndex(attribute));
+                    } else if (attribute == Shader::IR::Attribute::PrimitiveId) {
+                        writes_primitive_id = true;
+                    } else if ((attribute == Shader::IR::Attribute::Layer ||
+                                attribute == Shader::IR::Attribute::ViewportIndex) &&
+                               !profile.support_viewport_index_layer_non_geometry) {
+                        reason = "Layer or ViewportIndex without VK_EXT_shader_viewport_index_layer";
+                    } else if (attribute == Shader::IR::Attribute::ViewportIndex &&
+                               !profile.support_multi_viewport) {
+                        reason = "ViewportIndex without multiViewport";
+                    }
+                }
+                if ((vertex_generics & primitive_generics).any()) {
+                    reason = "a generic written both per vertex and per primitive";
+                }
+                const size_t pixel_index{static_cast<size_t>(Maxwell::ShaderType::Pixel)};
+                const Shader::Info* const pixel{key.unique_hashes[pixel_index] != 0
+                                                    ? &programs[pixel_index].info
+                                                    : nullptr};
+                u32 primitive_id_location{~0U};
+                if (writes_primitive_id && pixel &&
+                    pixel->loads[Shader::IR::Attribute::PrimitiveId]) {
+                    const auto used{vertex_generics | primitive_generics};
+                    for (u32 location = 0; location < Shader::IR::NUM_GENERICS &&
+                                           !pixel->loads.Legacy();
+                         ++location) {
+                        if (!used[location] && !pixel->loads.Generic(location)) {
+                            primitive_id_location = location;
+                            break;
+                        }
+                    }
+                    if (primitive_id_location == ~0U) {
+                        reason = "no free generic location for PrimitiveId";
+                    }
+                }
+                u32 output_binding{};
+                u32 compute_storage{has_task ? 4U : 1U};
+                u32 compute_sampled{};
+                u32 compute_samplers{};
+                u32 compute_resources{compute_storage};
+                size_t storage_buffers{};
+                if (!reason) {
+                    for (size_t index = 1; index < Maxwell::MaxShaderProgram; ++index) {
+                        if (key.unique_hashes[index] == 0) {
+                            continue;
+                        }
+                        const Shader::Info& info{programs[index].info};
+                        const bool emulated{index == mesh_index || (has_task && index == 1)};
+                        const auto add = [&](const auto& descriptors, u32* category) {
+                            output_binding += static_cast<u32>(descriptors.size());
+                            if (emulated && category) {
+                                const u32 count{Shader::NumDescriptors(descriptors)};
+                                compute_resources += count;
+                                *category += count;
+                            } else if (emulated) {
+                                compute_resources += Shader::NumDescriptors(descriptors);
+                            }
+                        };
+                        add(info.constant_buffer_descriptors, nullptr);
+                        add(info.storage_buffers_descriptors, &compute_storage);
+                        storage_buffers +=
+                            Shader::NumDescriptors(info.storage_buffers_descriptors);
+                        add(info.texture_buffer_descriptors, &compute_sampled);
+                        add(info.image_buffer_descriptors, nullptr);
+                        add(info.texture_descriptors, &compute_sampled);
+                        add(info.image_descriptors, nullptr);
+                        if (emulated) {
+                            compute_samplers += Shader::NumDescriptors(info.texture_descriptors);
+                        }
+                    }
+                    const auto fits = [](u32 count, u32 limit) {
+                        return limit == 0 || count <= limit;
+                    };
+                    const u32 set_limit{device.GetMaxDescriptorSetStorageBuffers()};
+                    if (!fits(static_cast<u32>(storage_buffers + (has_task ? 4U : 1U)),
+                              set_limit) ||
+                        !fits(compute_storage, set_limit) ||
+                        !fits(compute_sampled, device.GetMaxPerStageDescriptorSampledImages()) ||
+                        !fits(compute_samplers, device.GetMaxDescriptorSetSamplers()) ||
+                        !fits(compute_resources, device.GetMaxPerStageResources())) {
+                        reason = "descriptor limits";
+                    }
+                }
+                if (!reason) {
+                    mesh_emulation.emplace();
+                    mesh_emulation->output_binding = output_binding;
+                    mesh_emulation->mesh_stage = static_cast<u32>(mesh_index - 1);
+                    mesh_emulation->primitive_id_location = primitive_id_location;
+                    mesh_emulation->block_words =
+                        Shader::Backend::SPIRV::MeshEmulationBlockWords(mesh.mesh);
+                    mesh_emulation->max_primitives = mesh.mesh.max_primitives;
+                    mesh_emulation->primitive_vertices = mesh.mesh.PrimitiveVertices();
+                    if (has_task) {
+                        mesh_emulation->has_task = true;
+                        mesh_emulation->payload_stride =
+                            (std::max)(programs[1].mesh.payload_words, 2U);
+                        mesh_emulation->payload_binding = output_binding + 1;
+                        mesh_emulation->offsets_binding = output_binding + 2;
+                        mesh_emulation->args_binding = output_binding + 3;
+                        mesh_emulation->distribution_spirv =
+                            Shader::Backend::SPIRV::EmitMeshEmulationDistribution(profile);
+                    }
+                    static bool logged = false;
+                    if (!logged) {
+                        logged = true;
+                        LOG_INFO(Render_Vulkan,
+                                 "Mesh programs are running as compute: no VK_EXT_mesh_shader");
+                    }
+                }
+            }
+            if (!mesh_emulation) {
+                static bool logged = false;
+                if (!logged) {
+                    logged = true;
+                    LOG_WARNING(Render_Vulkan, "Mesh shaders are not supported; skipping the draw{}",
+                                reason ? fmt::format(" ({})", reason) : "");
+                }
+                return nullptr;
+            }
+        }
+    }
     std::array<const Shader::Info*, Maxwell::MaxShaderStage> infos{};
     auto modules{std::make_shared<GraphicsShaderModules>()};
 
@@ -1513,6 +1733,28 @@ std::shared_ptr<ReusableShaders> PipelineCache::BuildGraphicsShaders(
             runtime_info.vertex_check_address =
                 Nx2VertexCheck::RecordAddress(key.unique_hashes[index], index);
             runtime_info.vertex_check_floor = Nx2VertexCheck::FloorBits(index);
+        }
+        if (mesh_emulation && (program.stage == Shader::Stage::Mesh ||
+                               program.stage == Shader::Stage::Task)) {
+            runtime_info.mesh_as_compute = true;
+            runtime_info.mesh_output_binding = mesh_emulation->output_binding;
+            if (mesh_emulation->has_task) {
+                runtime_info.mesh_task_payload_binding = mesh_emulation->payload_binding;
+                runtime_info.mesh_task_offsets_binding = mesh_emulation->offsets_binding;
+                runtime_info.mesh_task_args_binding = mesh_emulation->args_binding;
+                runtime_info.mesh_task_payload_stride = mesh_emulation->payload_stride;
+            }
+            if (program.stage == Shader::Stage::Mesh) {
+                mesh_emulation->vertex_spirv = Shader::Backend::SPIRV::EmitMeshEmulationVertex(
+                    profile, program.mesh, mesh_emulation->output_binding,
+                    runtime_info.convert_depth_mode && !profile.support_native_ndc,
+                    runtime_info.fixed_state_point_size.value_or(1.0f),
+                    mesh_emulation->primitive_id_location);
+            }
+        }
+        if (mesh_emulation && program.stage == Shader::Stage::Fragment) {
+            runtime_info.per_primitive_flat = true;
+            runtime_info.primitive_id_location = mesh_emulation->primitive_id_location;
         }
         ConvertLegacyToGeneric(program, runtime_info);
         if (index == static_cast<size_t>(Maxwell::ShaderType::Geometry)) {
@@ -1560,6 +1802,7 @@ std::shared_ptr<ReusableShaders> PipelineCache::BuildGraphicsShaders(
 
     auto shaders{std::make_shared<ReusableShaders>()};
     shaders->modules = std::move(modules);
+    shaders->mesh = std::move(mesh_emulation);
     for (size_t stage = 0; stage < infos.size(); ++stage) {
         if (infos[stage]) {
             shaders->infos[stage] = *infos[stage];

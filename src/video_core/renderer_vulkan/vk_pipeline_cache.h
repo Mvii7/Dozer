@@ -130,6 +130,9 @@ public:
     /// writes: whether to go on with it (built in time, or EDEN_NX2_ASYNC_SKIP=0) or skip it.
     [[nodiscard]] bool WaitForUnbuiltDispatch(ComputePipeline& pipeline);
 
+    /// Counts a skipped native draw or dispatch for the log.
+    void NoteNativeSkip(bool draw) noexcept;
+
     /// What a native draw does when its pipeline is still compiling (EDEN_NX2_ASYNC_SKIP).
     enum class NativeDrawWait {
         Full,    ///< Waits until it is built.
@@ -152,8 +155,6 @@ private:
     [[nodiscard]] bool CanSkipNativeDraw();
 
     void ChargeNativeDrawWait(std::chrono::steady_clock::duration waited) noexcept;
-
-    void NoteNativeSkip(bool draw) noexcept;
 
     /// Builds the pipeline of graphics_key, which is not in graphics_cache. Returns false when it
     /// was left translating on a worker thread (the draw is skipped), true when graphics_cache

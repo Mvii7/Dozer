@@ -1,0 +1,82 @@
+// SPDX-FileCopyrightText: Copyright 2026 Dozer Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <cstddef>
+#include <utility>
+
+#include "common/common_types.h"
+
+namespace VideoCommon {
+
+/// EDEN_NX2_WRITE_RUNS: which pages of a region the game rewrites together. A guest write to a
+/// protected page takes a fault and a protection change, and so does protecting it again for the
+/// next upload; games rewrite whole runs of pages each frame. Pages opened in the same frame last
+/// time are taken to be such a run. Only a real fault lets a page be opened with its neighbours,
+/// and only a few times, so one the game no longer writes drops out.
+template <size_t NumPages>
+class WriteRuns {
+public:
+    static constexpr size_t MaxPages = 64;
+
+    /// The game writes protected page `page`: the pages [first, end) to open for it.
+    /// `can_open(page)`: protected, and without newer data on the GPU.
+    template <typename CanOpen>
+    std::pair<size_t, size_t> Open(size_t page, u64 frame, CanOpen&& can_open) {
+        const u16 now = static_cast<u16>(frame % 0xffff + 1);
+        const u16 last = opened[page];
+        opened[page] = now;
+        // Not the same for all pages of a run, so they don't all fault again in one frame.
+        credits[page] = static_cast<u8>(8 + (page * 7) % 16);
+        size_t first = page;
+        size_t end = page + 1;
+        // Opened before in this frame: its run is still in use, leave the rest protected.
+        if (last == 0 || last == now) {
+            return {first, end};
+        }
+        const auto take = [&](size_t other) {
+            if (opened[other] != last || credits[other] == 0 || !can_open(other)) {
+                return false;
+            }
+            opened[other] = now;
+            --credits[other];
+            return true;
+        };
+        while (end < NumPages && end - first < MaxPages && take(end)) {
+            ++end;
+        }
+        while (first > 0 && end - first < MaxPages && take(first - 1)) {
+            --first;
+        }
+        return {first, end};
+    }
+
+    /// Pages [first, end) are about to be uploaded: them and the rest of their run.
+    /// `is_written(page)`: open and not uploaded since.
+    template <typename IsWritten>
+    [[nodiscard]] std::pair<size_t, size_t> Upload(size_t first, size_t end,
+                                                   IsWritten&& is_written) const {
+        const u16 last_frame = is_written(end - 1) ? opened[end - 1] : u16{0};
+        const u16 first_frame = is_written(first) ? opened[first] : u16{0};
+        for (size_t left = MaxPages; last_frame != 0 && left != 0 && end < NumPages &&
+                                     opened[end] == last_frame && is_written(end);
+             --left) {
+            ++end;
+        }
+        for (size_t left = MaxPages; first_frame != 0 && left != 0 && first > 0 &&
+                                     opened[first - 1] == first_frame && is_written(first - 1);
+             --left) {
+            --first;
+        }
+        return {first, end};
+    }
+
+private:
+    std::array<u16, NumPages> opened{}; ///< The frame it was opened in, 0: never
+    std::array<u8, NumPages> credits{}; ///< Times it may still be opened without a fault
+};
+
+} // namespace VideoCommon

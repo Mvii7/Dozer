@@ -12,6 +12,7 @@
 #include "common/alignment.h"
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_sync_serial.h"
 #include "common/nx2_zero_check.h"
 #include "core/core.h"
@@ -20,6 +21,7 @@
 #include "memory_manager.h"
 #include "video_core/guest_memory.h"
 #include "video_core/nx2.h"
+#include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/host1x/host1x.h"
@@ -75,25 +77,18 @@ namespace {
 // logs "EDEN_NX2_DESC_XLAT: small read ... differs from the page walk", first 16). Read at the
 // first use, as BufferCache's ReadNx2Mode: after main loads nx2_switches.txt, and without a
 // function-local static's initialization check on every read.
-std::atomic<s8> g_nx2_desc_xlat_mode{-1};
-
 int DescXlatMode() {
-    s8 value = g_nx2_desc_xlat_mode.load(std::memory_order_relaxed);
-    if (value < 0) [[unlikely]] {
-        const char* env = std::getenv("EDEN_NX2_DESC_XLAT");
-        value = static_cast<s8>(env == nullptr ? 1 : env[0] == '0' ? 0 : env[0] == '2' ? 2 : 1);
-        g_nx2_desc_xlat_mode.store(value, std::memory_order_relaxed);
-    }
-    return value;
+    static Common::Nx2Switch::Cache<s8> cache;
+    return Common::Nx2Switch::Mode012Cached(cache, "EDEN_NX2_DESC_XLAT");
 }
 
 // Small writes within one 4 KiB page (macros' constant buffer words: four per draw in title 1,
 // ~2% of the split back thread walking the page tables in WriteBlockImpl for each; inline records)
 // go through the same remembered page pointers. EDEN_NX2_SMALL_WRITE=0 walks for every write.
-const bool g_nx2_small_write = [] {
-    const char* value = std::getenv("EDEN_NX2_SMALL_WRITE");
-    return value == nullptr || value[0] != '0';
-}();
+bool SmallWriteEnabled() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_SMALL_WRITE");
+}
 
 struct SmallReadCache {
     static constexpr std::size_t NumSlots = 64;
@@ -102,6 +97,7 @@ struct SmallReadCache {
     u64 device_generation = 0;
     std::array<u64, NumSlots> pages{};          ///< 4 KiB page number + 1; 0 is an empty slot
     std::array<const u8*, NumSlots> pointers{}; ///< Host pointer of the page's first byte
+    std::array<VideoCommon::ReadPageBackup, NumSlots> backup{};
     std::array<DAddr, NumSlots> dev_pages{};    ///< Device address of the page's first byte
     std::array<u8, NumSlots> write_ok{};        ///< 1 if big page is not EntryType::Reserved
 };
@@ -211,9 +207,14 @@ GPUVAddr MemoryManager::PageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr de
     };
     for (u64 offset{}; offset < size; offset += page_size) {
         const GPUVAddr current_gpu_addr = gpu_addr + offset;
-        [[maybe_unused]] const auto current_entry_type = GetEntry(current_gpu_addr, false);
+        const auto current_entry_type = GetEntry(current_gpu_addr, false);
+        // A mapped page can change backing without changing its entry type.
+        const bool remapped = current_entry_type == EntryType::Mapped &&
+                              entry_type == EntryType::Mapped &&
+                              page_table[PageEntryIndex(current_gpu_addr, false)] !=
+                                  static_cast<u32>((dev_addr + offset) >> cpu_page_bits);
         SetEntry(current_gpu_addr, entry_type, false);
-        if (current_entry_type != entry_type) {
+        if (current_entry_type != entry_type || remapped) {
             if (modified_size == 0) {
                 modified_start = current_gpu_addr;
             }
@@ -251,9 +252,14 @@ GPUVAddr MemoryManager::BigPageTableOp(GPUVAddr gpu_addr, [[maybe_unused]] DAddr
     };
     for (u64 offset{}; offset < size; offset += big_page_size) {
         const GPUVAddr current_gpu_addr = gpu_addr + offset;
-        [[maybe_unused]] const auto current_entry_type = GetEntry(current_gpu_addr, true);
+        const auto current_entry_type = GetEntry(current_gpu_addr, true);
+        // A mapped page can change backing without changing its entry type.
+        const bool remapped = current_entry_type == EntryType::Mapped &&
+                              entry_type == EntryType::Mapped &&
+                              big_page_table_dev[PageEntryIndex(current_gpu_addr, true)] !=
+                                  static_cast<u32>((dev_addr + offset) >> cpu_page_bits);
         SetEntry(current_gpu_addr, entry_type, true);
-        if (current_entry_type != entry_type) {
+        if (current_entry_type != entry_type || remapped) {
             if (modified_size == 0) {
                 modified_start = current_gpu_addr;
             }
@@ -370,6 +376,7 @@ const u8* MemoryManager::SmallReadPointer(GPUVAddr gpu_addr) const {
         cache.mapping_epoch = epoch;
         cache.device_generation = generation;
         cache.pages.fill(0);
+        cache.backup.fill({});
     }
     const u64 page = (gpu_addr >> cpu_page_bits) + 1;
     const std::size_t slot = static_cast<std::size_t>(page) & (SmallReadCache::NumSlots - 1);
@@ -377,13 +384,24 @@ const u8* MemoryManager::SmallReadPointer(GPUVAddr gpu_addr) const {
     if (cache.pages[slot] == page) {
         return cache.pointers[slot] + offset;
     }
+    const bool second = UsesNativeTiling();
+    if (second) {
+        if (const auto* hit = cache.backup[slot].Lookup(page, offset)) {
+            VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ReadPageBackupHits, 1);
+            return hit;
+        }
+    }
     const std::optional<DAddr> dev_addr = GpuToCpuAddress(gpu_addr);
     if (!dev_addr) {
         return nullptr;
     }
     const u8* const pointer = memory.GetPointer<u8>(*dev_addr);
     if (pointer != nullptr) {
-        // Unmapped pages are not remembered: their reads keep taking the full path.
+        // The backup is read-only. Writes and device translations still require
+        // the primary entry and its reserved-page check.
+        if (second && cache.pages[slot]) {
+            cache.backup[slot] = {cache.pages[slot], cache.pointers[slot]};
+        }
         cache.pages[slot] = page;
         cache.pointers[slot] = pointer - offset;
         cache.dev_pages[slot] = *dev_addr - offset;
@@ -409,6 +427,7 @@ u8* MemoryManager::SmallWritePointer(GPUVAddr gpu_addr) const {
         cache.mapping_epoch = epoch;
         cache.device_generation = generation;
         cache.pages.fill(0);
+        cache.backup.fill({});
     }
     const u64 page = (gpu_addr >> cpu_page_bits) + 1;
     const std::size_t slot = static_cast<std::size_t>(page) & (SmallReadCache::NumSlots - 1);
@@ -709,7 +728,7 @@ void MemoryManager::ReadBlock(GPUVAddr gpu_src_addr, void* dest_buffer, std::siz
     ReadBlockImpl(gpu_src_addr, dest_buffer, size, which, false);
 }
 
-void MemoryManager::ReadWordsUnsafe(GPUVAddr gpu_src_addr, u32* dest, std::size_t count) const {
+bool MemoryManager::ReadWordsUnsafe(GPUVAddr gpu_src_addr, u32* dest, std::size_t count) const {
     const std::size_t size = count * sizeof(u32);
     const auto shim = native_syncpoint_shim.load(std::memory_order_acquire);
     const GPUVAddr shim_end = shim + GPUVAddr{NumShimSyncpoints} * sizeof(u32);
@@ -721,9 +740,10 @@ void MemoryManager::ReadWordsUnsafe(GPUVAddr gpu_src_addr, u32* dest, std::size_
         for (std::size_t i = 0; i < count; ++i) {
             dest[i] = Read<u32>(gpu_src_addr + i * sizeof(u32));
         }
-        return;
+        return false;
     }
     ReadBlockUnsafe(gpu_src_addr, dest, size);
+    return true;
 }
 
 void MemoryManager::ReadBlockUnsafe(GPUVAddr gpu_src_addr, void* dest_buffer, const std::size_t size) const {
@@ -808,7 +828,7 @@ void MemoryManager::WriteBlockImpl(GPUVAddr gpu_dest_addr, const void* src_buffe
 
 bool MemoryManager::WriteSmall(GPUVAddr gpu_dest_addr, const void* src_buffer, std::size_t size) {
     constexpr std::size_t SmallPage = std::size_t{1} << cpu_page_bits;
-    if (!g_nx2_small_write || size == 0 || page_bits < cpu_page_bits ||
+    if (!SmallWriteEnabled() || size == 0 || page_bits < cpu_page_bits ||
         big_page_bits < cpu_page_bits || (gpu_dest_addr & (SmallPage - 1)) + size > SmallPage ||
         !IsWithinGPUAddressRange(gpu_dest_addr)) {
         return false;
@@ -1208,6 +1228,67 @@ void MemoryManager::ReviewSkippedWrites() {
     skipped_count = 0;
 }
 
+u64 MemoryManager::TranslationGeneration() const noexcept {
+    return memory.TranslationGeneration();
+}
+
+u8* MemoryManager::GetDevicePointer(DAddr device_addr) const noexcept {
+    return memory.GetPointer<u8>(device_addr);
+}
+
+bool MemoryManager::IsDeviceRangeWritable(GPUVAddr gpu_addr, std::size_t size) const {
+    return size != 0 && page_bits >= cpu_page_bits && big_page_bits >= cpu_page_bits &&
+           IsWithinGPUAddressRange(gpu_addr) && size <= address_space_size - gpu_addr &&
+           IsContinuousRange(gpu_addr, size);
+}
+
+void MemoryManager::WriteConstantBufferDevice(DAddr device_addr, std::size_t size) {
+    ++cached_writes;
+    if (size == 0) {
+        return;
+    }
+    // Rounded out to 32 bytes as InvalidationAccumulator::Add does, so that words written with
+    // small gaps become one range. The write lies within one page, and so does this.
+    constexpr DAddr RoundMask = 31;
+    const DAddr begin = device_addr & ~RoundMask;
+    const DAddr end = (device_addr + size + RoundMask) & ~RoundMask;
+    if (!cb_inval_ranges.empty()) {
+        auto& [last_addr, last_size] = cb_inval_ranges.back();
+        const DAddr last_end = last_addr + last_size;
+        if (begin <= last_end && last_addr <= end) {
+            const DAddr merged_begin = (std::min)(last_addr, begin);
+            const DAddr merged_end = (std::max)(last_end, end);
+            last_addr = merged_begin;
+            last_size = static_cast<std::size_t>(merged_end - merged_begin);
+            return;
+        }
+    }
+    cb_inval_ranges.emplace_back(begin, static_cast<std::size_t>(end - begin));
+}
+
+namespace {
+void SortAndMergeDeviceRanges(
+    boost::container::small_vector<std::pair<DAddr, std::size_t>, 32>& ranges) {
+    if (ranges.size() <= 1) {
+        return;
+    }
+    if (!std::is_sorted(ranges.begin(), ranges.end())) {
+        std::sort(ranges.begin(), ranges.end());
+    }
+    std::size_t last = 0;
+    for (std::size_t i = 1; i < ranges.size(); ++i) {
+        const auto [addr, size] = ranges[i];
+        auto& [last_addr, last_size] = ranges[last];
+        if (addr <= last_addr + last_size) {
+            last_size = (std::max)(last_size, static_cast<std::size_t>(addr + size - last_addr));
+        } else {
+            ranges[++last] = ranges[i];
+        }
+    }
+    ranges.resize(last + 1);
+}
+} // namespace
+
 bool MemoryManager::FlushCaching() {
     if (skipped_count != 0) [[unlikely]] {
         ReviewSkippedWrites();
@@ -1215,17 +1296,24 @@ bool MemoryManager::FlushCaching() {
     Tegra::g_nx2_flushes.fetch_add(1, std::memory_order_relaxed);
     // EDEN_NX2_INVAL_SKIP=0: every accumulated range translated page by page and handed to the
     // caches as collected.
-    static const bool merge_ranges = [] {
-        const char* value = std::getenv("EDEN_NX2_INVAL_SKIP");
-        return value == nullptr || value[0] != '0';
-    }();
+    static Common::Nx2Switch::Cache<bool> merge_ranges_cache;
+    const bool merge_ranges =
+        Common::Nx2Switch::DefaultOnCached(merge_ranges_cache, "EDEN_NX2_INVAL_SKIP");
     if (!merge_ranges) {
         // Flush from the invalidate accumulator
-        if (accumulator.InvalidateAll([this](GPUVAddr addr, size_t size) {
+        const bool had_acc = accumulator.InvalidateAll([this](GPUVAddr addr, size_t size) {
             GetSubmappedRangeImpl<false>(addr, size, page_stash2);
-        })) {
-            rasterizer->InnerInvalidation(page_stash2);
-            page_stash2.clear();
+        });
+        const bool had_cb = !cb_inval_ranges.empty();
+        if (had_cb) {
+            page_stash2.insert(page_stash2.end(), cb_inval_ranges.begin(), cb_inval_ranges.end());
+            cb_inval_ranges.clear();
+        }
+        if (had_acc || had_cb) {
+            if (!page_stash2.empty()) {
+                rasterizer->InnerInvalidation(page_stash2);
+                page_stash2.clear();
+            }
             return true;
         }
         return false;
@@ -1237,13 +1325,20 @@ bool MemoryManager::FlushCaching() {
     // invalidates the same (the buffer cache clears pending downloads over the whole union when
     // any of it is GPU-modified); ranges within one page (nearly all) are translated directly,
     // as GetSubmappedRangeImpl would.
+    const bool has_cb = !cb_inval_ranges.empty();
     if (accumulator.Empty()) {
-        return false;
+        if (!has_cb) {
+            return false;
+        }
+        SortAndMergeDeviceRanges(cb_inval_ranges);
+        rasterizer->InvalidateConstantBufferData(cb_inval_ranges);
+        cb_inval_ranges.clear();
+        return true;
     }
     constexpr std::size_t SmallPage = std::size_t{1} << cpu_page_bits;
     GPUVAddr single_addr = 0;
     size_t single_size = 0;
-    if (accumulator.TakeSingleRange(single_addr, single_size)) {
+    if (!has_cb && accumulator.TakeSingleRange(single_addr, single_size)) {
         if (single_size == 0) {
             return true;
         }
@@ -1290,7 +1385,13 @@ bool MemoryManager::FlushCaching() {
                 ranges.emplace_back(addr, size);
             }
         })) {
-        return false;
+        if (!has_cb) {
+            return false;
+        }
+        SortAndMergeDeviceRanges(cb_inval_ranges);
+        rasterizer->InvalidateConstantBufferData(cb_inval_ranges);
+        cb_inval_ranges.clear();
+        return true;
     }
     const size_t collected = ranges.size();
     if (collected > 1) {
@@ -1340,6 +1441,11 @@ bool MemoryManager::FlushCaching() {
         }
         GetSubmappedRangeImpl<false>(addr, size, page_stash2);
     }
+    if (has_cb) {
+        page_stash2.insert(page_stash2.end(), cb_inval_ranges.begin(), cb_inval_ranges.end());
+        cb_inval_ranges.clear();
+        SortAndMergeDeviceRanges(page_stash2);
+    }
     thread_local u64 stat_calls{}, stat_collected{}, stat_merged{}, stat_direct{}, stat_device{};
     ++stat_calls;
     stat_collected += collected;
@@ -1358,16 +1464,38 @@ bool MemoryManager::FlushCaching() {
     return true;
 }
 
-const u8* MemoryManager::GetSpan(const GPUVAddr src_addr, const std::size_t size) const {
+const u8* MemoryManager::TryReadPage(GPUVAddr address, std::size_t size) const {
+    constexpr size_t page = size_t{1} << cpu_page_bits;
+    if (page_bits < cpu_page_bits || big_page_bits < cpu_page_bits || !size ||
+        size > page - (address & (page - 1)) ||
+        pending_write_count.load(std::memory_order_acquire) != 0) {
+        return nullptr;
+    }
+    return SmallReadPointer(address);
+}
+
+const u8* MemoryManager::GetSpan(GPUVAddr src_addr, std::size_t size, DAddr* device) const {
     WaitPendingWrites(src_addr, size);
+    constexpr size_t page = size_t{1} << cpu_page_bits;
+    if (device && big_page_bits >= cpu_page_bits && size &&
+        size <= page - (src_addr & (page - 1))) {
+        // A cached writable translation excludes reserved pages and covers this whole range.
+        if (const auto cached = SmallDevAddress(src_addr)) {
+            *device = *cached;
+            return memory.GetSpan(*cached, size);
+        }
+    }
     if (!IsContinuousRange(src_addr, size)) {
         return nullptr;
     }
-    auto dev_addr = GpuToCpuAddress(src_addr);
-    if (dev_addr) {
-        return memory.GetSpan(*dev_addr, size);
+    const auto dev_addr = GpuToCpuAddress(src_addr);
+    if (!dev_addr) {
+        return nullptr;
     }
-    return nullptr;
+    if (device) {
+        *device = *dev_addr;
+    }
+    return memory.GetSpan(*dev_addr, size);
 }
 
 u8* MemoryManager::GetSpan(const GPUVAddr src_addr, const std::size_t size) {

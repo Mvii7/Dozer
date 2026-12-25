@@ -14,6 +14,7 @@
 #include "common/common_types.h"
 #include "shader_recompiler/backend/spirv/emit_spirv.h"
 #include "shader_recompiler/shader_info.h"
+#include "video_core/renderer_vulkan/rescaling_mask.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/renderer_vulkan/vk_update_descriptor.h"
 #include "video_core/surface.h"
@@ -246,17 +247,52 @@ public:
         if (is_compute) {
             return VK_SHADER_STAGE_COMPUTE_BIT;
         }
-        return is_mesh ? (VK_SHADER_STAGE_ALL_GRAPHICS | VK_SHADER_STAGE_TASK_BIT_EXT |
-                          VK_SHADER_STAGE_MESH_BIT_EXT)
-                       : VK_SHADER_STAGE_ALL_GRAPHICS;
+        VkShaderStageFlags stages{VK_SHADER_STAGE_ALL_GRAPHICS};
+        if (is_mesh) {
+            stages |= VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT;
+        }
+        if (mesh_emulation) {
+            stages |= VK_SHADER_STAGE_COMPUTE_BIT;
+        }
+        return stages;
+    }
+
+    void EnableMeshEmulation() noexcept {
+        mesh_emulation = true;
+    }
+
+    /// Storage buffer appended after the program bindings. The guest descriptor queue writes it
+    /// last, and the given stages see it.
+    void AddMeshEmulationOutput(u32 binding_index,
+                                VkShaderStageFlags stage_flags = VK_SHADER_STAGE_VERTEX_BIT |
+                                                                 VK_SHADER_STAGE_COMPUTE_BIT) {
+        bindings.push_back({
+            .binding = binding_index,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .descriptorCount = 1,
+            .stageFlags = stage_flags,
+            .pImmutableSamplers = nullptr,
+        });
+        entries.push_back({
+            .dstBinding = binding_index,
+            .dstArrayElement = 0,
+            .descriptorCount = 1,
+            .descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER,
+            .offset = offset,
+            .stride = sizeof(DescriptorUpdateEntry),
+        });
+        ++binding;
+        ++num_descriptors;
+        offset += sizeof(DescriptorUpdateEntry);
     }
 
     vk::PipelineLayout CreatePipelineLayout(VkDescriptorSetLayout descriptor_set_layout) const {
         using Shader::Backend::SPIRV::RenderAreaLayout;
         using Shader::Backend::SPIRV::RescalingLayout;
         const u32 size_offset = is_compute ? sizeof(RescalingLayout::down_factor) : 0u;
+        const VkShaderStageFlags stages{PushConstantStages()};
         const VkPushConstantRange range{
-            .stageFlags = PushConstantStages(),
+            .stageFlags = stages,
             .offset = 0,
             .size = static_cast<u32>(sizeof(RescalingLayout)) - size_offset +
                     static_cast<u32>(sizeof(RenderAreaLayout)),
@@ -273,7 +309,7 @@ public:
     }
 
     void Add(const Shader::Info& info, VkShaderStageFlags stage) {
-        is_compute |= (stage & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
+        is_compute |= (stage & VK_SHADER_STAGE_COMPUTE_BIT) != 0 && !mesh_emulation;
         is_mesh |= (stage & (VK_SHADER_STAGE_TASK_BIT_EXT | VK_SHADER_STAGE_MESH_BIT_EXT)) != 0;
 
         Add(VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, stage, info.constant_buffer_descriptors);
@@ -313,6 +349,7 @@ private:
     const Device* device{};
     bool is_compute{};
     bool is_mesh{};
+    bool mesh_emulation{};
     boost::container::small_vector<VkDescriptorSetLayoutBinding, 32> bindings;
     boost::container::small_vector<VkDescriptorUpdateTemplateEntry, 32> entries;
     u32 binding{};
@@ -320,39 +357,8 @@ private:
     size_t offset{};
 };
 
-class RescalingPushConstant {
-public:
-    explicit RescalingPushConstant() noexcept {}
-
-    void PushTexture(bool is_rescaled) noexcept {
-        *texture_ptr |= is_rescaled ? texture_bit : 0u;
-        texture_bit <<= 1u;
-        if (texture_bit == 0u) {
-            texture_bit = 1u;
-            ++texture_ptr;
-        }
-    }
-
-    void PushImage(bool is_rescaled) noexcept {
-        *image_ptr |= is_rescaled ? image_bit : 0u;
-        image_bit <<= 1u;
-        if (image_bit == 0u) {
-            image_bit = 1u;
-            ++image_ptr;
-        }
-    }
-
-    const std::array<u32, NUM_TEXTURE_AND_IMAGE_SCALING_WORDS>& Data() const noexcept {
-        return words;
-    }
-
-private:
-    std::array<u32, NUM_TEXTURE_AND_IMAGE_SCALING_WORDS> words{};
-    u32* texture_ptr{words.data()};
-    u32* image_ptr{words.data() + Shader::Backend::SPIRV::NUM_TEXTURE_SCALING_WORDS};
-    u32 texture_bit{1u};
-    u32 image_bit{1u};
-};
+using RescalingPushConstant = RescalingMask<Shader::Backend::SPIRV::NUM_TEXTURE_SCALING_WORDS,
+                                            Shader::Backend::SPIRV::NUM_IMAGE_SCALING_WORDS>;
 
 class RenderAreaPushConstant {
 public:
@@ -360,16 +366,12 @@ public:
     std::array<f32, 4> words{};
 };
 
+/// Views begin after the texel buffer entries.
 inline void PushImageDescriptors(TextureCache& texture_cache,
                                  GuestDescriptorQueue& guest_descriptor_queue,
                                  const Shader::Info& info, RescalingPushConstant& rescaling,
                                  const VideoCommon::SamplerId*& samplers,
-                                 const VideoCommon::ImageViewInOut*& views,
-                                 u8* rescaled_out = nullptr) {
-    const u32 num_texture_buffers = Shader::NumDescriptors(info.texture_buffer_descriptors);
-    const u32 num_image_buffers = Shader::NumDescriptors(info.image_buffer_descriptors);
-    views += num_texture_buffers;
-    views += num_image_buffers;
+                                 const VideoCommon::ImageViewInOut*& views) {
     for (const auto& desc : info.texture_descriptors) {
         bool is_rescaled{};
         for (u32 index = 0; index < desc.count; ++index) {
@@ -388,9 +390,6 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
             is_rescaled |= element_rescaled;
         }
         rescaling.PushTexture(is_rescaled);
-        if (rescaled_out) {
-            *rescaled_out++ = static_cast<u8>(is_rescaled);
-        }
     }
     for (const auto& desc : info.image_descriptors) {
         bool is_rescaled{};
@@ -405,9 +404,6 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
             is_rescaled |= element_rescaled;
         }
         rescaling.PushImage(is_rescaled);
-        if (rescaled_out) {
-            *rescaled_out++ = static_cast<u8>(is_rescaled);
-        }
     }
 }
 

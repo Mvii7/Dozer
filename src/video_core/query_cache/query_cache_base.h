@@ -18,6 +18,7 @@
 #include "common/assert.h"
 #include "common/bit_field.h"
 #include "common/common_types.h"
+#include "common/nx2_switch.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/query_cache/query_base.h"
@@ -110,6 +111,11 @@ public:
     void CounterReport(GPUVAddr addr, QueryType counter_type, QueryPropertiesFlags flags,
                        u32 payload, u32 subreport);
 
+    /// A semaphore release's value (and timestamp, which it returns) to guest memory, now. With
+    /// EDEN_NX2_FENCES_TO_C the rasterizer calls it instead of CounterReport and syncs the value
+    /// to the GPU's copy itself.
+    u64 WritePayload(DAddr cpu_addr, bool has_timestamp, u32 payload, bool is_fence);
+
     void NotifyWFI();
 
     bool AccelerateHostConditionalRendering();
@@ -151,10 +157,9 @@ protected:
         // EDEN_NX2_QUERY_BOUNDS: pages outside the lowest and highest page that ever held a
         // query have none (every pre-draw invalidation range and inline write comes here):
         // nothing to visit, so no lock. =0 always takes the lock and looks.
-        static const bool skip_outside = [] {
-            const char* value = std::getenv("EDEN_NX2_QUERY_BOUNDS");
-            return value == nullptr || value[0] != '0';
-        }();
+        static Common::Nx2Switch::Cache<bool> skip_outside_cache;
+        const bool skip_outside =
+            Common::Nx2Switch::DefaultOnCached(skip_outside_cache, "EDEN_NX2_QUERY_BOUNDS");
         if (skip_outside &&
             (page_end < lowest_query_page.load(std::memory_order_acquire) ||
              (addr_begin >> Core::DEVICE_PAGEBITS) >

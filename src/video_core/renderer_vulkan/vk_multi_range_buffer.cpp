@@ -7,6 +7,7 @@
 #include <utility>
 
 #include "common/logging.h"
+#include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/renderer_vulkan/vk_multi_range_buffer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/vulkan_common/vulkan_device.h"
@@ -76,15 +77,6 @@ u64 MultiRangeBufferCache::HashSources(std::span<const MultiRangeSource> sources
         mix(u64(source.handle));
         mix(u64(source.offset));
         mix(u64(source.size));
-    }
-    return hash;
-}
-
-u64 MultiRangeBufferCache::HashContent(std::span<const MultiRangeSource> sources) const {
-    u64 hash = 0xcbf29ce484222325ULL;
-    for (const MultiRangeSource& source : sources) {
-        hash ^= source.write_tick;
-        hash *= 0x100000001b3ULL;
     }
     return hash;
 }
@@ -174,19 +166,6 @@ void MultiRangeBufferCache::RetireEntry(Scheduler& scheduler, Entry& entry) {
     if (!entry.sparse_handle && !entry.gathered) {
         return;
     }
-    if (retired.size() == retired.capacity()) {
-        DrainRetired(scheduler);
-    }
-    if (retired.size() == retired.capacity()) {
-        u64 oldest = retired.front().tick;
-        for (const Retired& item : retired) {
-            if (item.tick < oldest) {
-                oldest = item.tick;
-            }
-        }
-        scheduler.Wait(oldest);
-        DrainRetired(scheduler);
-    }
     const VkDeviceSize gathered_size = entry.gathered ? entry.size : 0;
     gathered_bytes -= gathered_size;
     retired_gathered_bytes += gathered_size;
@@ -249,6 +228,15 @@ void MultiRangeBufferCache::DrainRetired(Scheduler& scheduler) {
 }
 
 void MultiRangeBufferCache::TickFrame(Scheduler& scheduler) {
+    ++frame;
+    for (auto it = entries.begin(); it != entries.end();) {
+        if (frame - it->second.last_used <= MAX_UNUSED_FRAMES) {
+            ++it;
+            continue;
+        }
+        RetireEntry(scheduler, it->second);
+        it = entries.erase(it);
+    }
     DrainRetired(scheduler);
 }
 
@@ -263,11 +251,12 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
         DrainRetired(scheduler);
     }
     const u64 geometry = HashSources(sources);
-    const u64 content = HashContent(sources);
+    const u64 content = VideoCommon::GatherContentKey(sources);
     const auto it = entries.find(key);
     if (it != entries.end() && it->second.geometry == geometry && it->second.size == total) {
         Entry& entry = it->second;
         entry.last_use = ++use_counter;
+        entry.last_used = frame;
         if (entry.content != content) {
             entry.content = content;
             entry.dirty = true;
@@ -300,6 +289,7 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
     entry.geometry = geometry;
     entry.content = content;
     entry.size = total;
+    entry.last_used = frame;
     if (can_bind_sparse) {
         EvictSparse(scheduler);
         entry.sparse_handle = CreateSparse(device, scheduler, sources, total);
@@ -420,6 +410,7 @@ void MultiRangeBufferCache::DropOwner(Scheduler& scheduler, VkBuffer owner) {
         RetireEntry(scheduler, entry);
         it = entries.erase(it);
     }
+    DrainRetired(scheduler);
 }
 
 void MultiRangeBufferCache::Invalidate(u64 key) {

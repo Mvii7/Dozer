@@ -12,6 +12,7 @@
 #include <type_traits>
 #include <queue>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <boost/container/small_vector.hpp>
@@ -123,6 +124,14 @@ auto BreadthFirstSearchPruned(Value value, Pred&& pred,
     }
     exhausted.insert(visited.begin(), visited.end());
     return std::nullopt;
+}
+
+template <typename Pred>
+auto BreadthFirstSearchPruned(Value value, Pred&& pred,
+                              std::unordered_set<const Inst*>& exhausted)
+    -> std::invoke_result_t<Pred, const Inst*> {
+    return BreadthFirstSearchPruned(value, std::forward<Pred>(pred), exhausted,
+                                    [](const Inst&) { return true; });
 }
 
 } // namespace Shader::IR

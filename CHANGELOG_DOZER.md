@@ -6,8 +6,164 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
-## Unreleased
+## Dozer 0.3.2 (`v0.3.2`)
 
+- **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while
+  driving): the graphics service could hold a lock the GPU thread needs while it waited for the emulated
+  kernel, and the GPU thread waited for the kernel itself when it gave a region memory. Blocks are now
+  prepared ahead on the service's helper thread, and the service doesn't hold the lock across kernel calls.
+
+- **Fixed CPU writes the GPU could miss**: a single guest write to memory the GPU uses told the GPU thread
+  before its bytes were stored. If the page was uploaded in between, the GPU kept the old bytes until the
+  next write there, which could show as misplaced or badly animated models. It is now told again afterwards,
+  as block writes already do (`EDEN_NX2_BLOCK_WRITE_AFTER=0`: as before).
+
+- **Fixed an invalid shader that could crash NVIDIA's driver** while Mario Kart World's saved shaders load
+  (`nvgpucomp64.dll`): for a storage buffer whose address may come from a table in memory, unrelated data
+  from another branch of the shader could be taken for the address, and used where it was never set.
+
+- **Fixed Kirby and the Forgotten Land (Switch 2 Edition)** (`#307`): the picture was shown upside down
+  (the game's present flag for a flip was ignored), and the video went black after the menu because a
+  vertex shader and some compute shaders were rejected, so their draws were skipped.
+
+- **Fixed crashes, garbled graphics, speed and movies in Zelda: Tears of the Kingdom (Switch 2 Edition)**
+  (`#309`): hinted textures are read and written in the Switch 1 block order, a texture-sample operand
+  that was read wrongly (the 3D block compression shader read one texel 16 times) is fixed, the movie
+  network and skipped draws are lowered, and presents are paced by the buffers' release fences. Its
+  tensor programs that the driver has not built yet are skipped by default, so the first movie no
+  longer stands still. For the driver crash in `nvgpucomp64.dll` while pipelines build, there are new
+  diagnostics: `EDEN_NX2_PIPELINE_BUILD_TRACE=<file>` logs each driver build, `EDEN_NX2_PIPELINE_BUILD_SERIAL=1`
+  builds them one at a time, and `EDEN_NX2_PIPELINE_NO_OPT=<shader hash>,...` builds chosen pipelines
+  unoptimised. The switches are in `dist/nx2_switches.txt`.
+
+- All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
+  MSVC and Linux GCC, macOS had no link-time optimization.
+
+- The busiest GPU thread runs on the third CPU core and the next busiest on the second, the other way
+  around than before: other programs use the second core more, which slowed it down
+  (`EDEN_NX2_BACK_CORE`, `EDEN_NX2_FRONT_CORE`).
+
+## Dozer 0.3.1 (`v0.3.1`)
+
+- **Fixed a regression from 0.3.0's restart-free game switching** (`#285`): the Dynamic FPS flags were
+  cleared after NVDRV started, which is after the loader had applied the patches. VI2 then missed
+  Donkey Kong Bananza's VRR handler, and frame pacing was off for both games. The flags are now reset
+  before the next game's patches are applied (`#297`).
+- **Docs**: the README is compact again, and the full manual is in `GUIDE_DOZER.md` (`#295`). The
+  experimental `start-reactive-experimental.bat` launcher is removed, and the README and guide cover
+  the Linux and macOS builds (`#296`). The uninstaller removes `GUIDE_DOZER.md`.
+
+## Dozer 0.3.0 (`v0.3.0`)
+
+- **Defaults**: the Default preset now enables Reactive Flushing, software read traps, Render target fit
+  (`EDEN_NX2_RX_RT_FIT=3`) and Barrier Feedback Loops, in the menu and `start-default.bat`. The
+  Experimental preset is gone. Configs move to FormatVersion 3 once: boxes left at their default take
+  the new defaults, boxes set by hand are kept. Barrier feedback loops are switched on at the first start only.
+- **Reactive Flushing, software read traps** (`EDEN_NX2_READ_TRAPS`): GPU-written pages are tracked in a
+  lock-free two-level bitmap, so a CPU read of them needs no `VirtualProtect` call, TLB shootdown or
+  hardware fault. Buffer and texture caches arm and disarm it, and memoised arms are invalidated per
+  8 MiB bucket, so unrelated buffers stay hot. Batched CPU read-backs serve a frame's reads with one
+  async download, and most clean-page checks skip the buffer cache lock.
+  - Eager fence copy-backs stay on under the traps (`EDEN_NX2_SW_TRAP_COPYBACK=0` skips them).
+    EarlyDownloads stay off under the traps unless `EDEN_NX2_EARLY_DOWNLOADS=1`.
+  - The pitch-linear forced flush stays on for Switch 2 with Reactive Flushing (`EDEN_NX2_RX_PITCH_FORCED=0`
+    turns it off); it fixes the folded Lakitu lap and countdown sign in Mario Kart World.
+- **Block writes notify the GPU after they land**, for any size (`EDEN_NX2_BLOCK_WRITE_AFTER=0` restores
+  the old order). A write to a page the GPU was not caching is now checked afterwards, with fences on
+  both sides. The Duskbloods' network test no longer shows stuck or exploding vertices.
+- **Native Switch 2 task and mesh shaders** are drawn with `VK_EXT_mesh_shader`. Without that extension
+  they run as compute and their output is drawn (`#161`). Indirect mesh draws are still skipped.
+- **Native draws that cannot be skipped no longer wait for their pipeline** by default. The
+  waits come back with `EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1`.
+- **Stage B and kernel throughput**: fast paths for small writes, TLB hits, dynamic state and
+  single-range flushes; batched same-buffer copies in the fence copy-back; a GPU-modified texture
+  page filter, so CPU reads stop taking the texture cache lock; a compute version of the sampled
+  texture memo; a lock-free scheduler context guard; a `CoreTiming::RescheduleEvent` used by the
+  hardware timer. They aim at the CPU cost of the ~25k/s signal and wait address calls in Switch 2 titles.
+- **Yoshi and the Mysterious Book** boots and runs: the Ampere shader forms its shaders use are
+  lowered (draws were skipped before), `VSMS_MAPPING` and the engine support bits are reported,
+  and the movie decoder's images are mapped for the GPU. Syncpoint waits wake after a mirrored increment.
+- **Switch 2 Editions**: a linked NX or NUP archive whose Switch 1 program has a Switch 2 Edition
+  boots the Switch 2 program and shares the Switch 1 add-ons (`#243`). Super Mario Bros. Wonder keeps
+  its 19.2 MHz guest counter (`EDEN_NX2_CNTFRQ` overrides it). `pl:u` `RequestLoadNxFont` and `prepo:u`
+  command 10500 are implemented, so Tears of the Kingdom's Switch 2 Edition no longer aborts.
+- **Switch Sports Resort**: the six-axis sensor ranges are reported (the gyro abort), and 64-bit
+  integer compares (`ISETP.EX`) are lowered, which brings back its black and missing shaders.
+- Switch Sports Resort's crash on a null system archive name is fixed (`#261`).
+- **Pokémon Pokopia**: command buffers submitted before their GPU mapping lands read the pushbuffer
+  again (`#284`), so the game no longer hangs when it opens channel 3 at start. It replaces Super Mario Bros.
+  Wonder in the README's game table; its FPS figure is carried over and not verified.
+- **Early switch loading**: `nx2_switches.txt` is read before static initialisation, so the switches
+  that were read into globals at startup (`EDEN_NX2_ALIAS_LAZY`, `EDEN_NX2_SSBO_MEMO` and others)
+  now take the value the file sets (`#233`).
+- Build fixes: the Linux release build (X11 `Success` and `BadValue` macros, `#291`), MSVC (Switch 2
+  mesh shader ops and narrowing, `#160`), and lambda captures on Clang and GCC (`#286`, `#288`).
+- Upstream fixes ported from Lichii and Orchid: Switch 2 shader lowering (SHFL, IMAD.WIDE, LEA, TLD,
+  texture and surface forms, phi and immediate fixes), texture and buffer cache fixes (synchronised
+  uploads, sparse segments, blit sources, aliases), kernel and common fixes (page tables, sparse vectors,
+  fibers, worker tasks), and HLE fixes (H.264 framing, NV12 copies, CMIF out buffers). The commits are in
+  the git history since `v0.2.9`.
+- **Shared x64 Dynarmic code cache** (`EDEN_NX2_JIT_SHARED_CACHE`, on on x64 multicore; `=0` off):
+  all 6 CPU cores share a single 1 GiB x64 code cache (committed as used) instead of 6 separate
+  512 MiB per-core caches, cutting ~72-74% of duplicated JIT code and block metadata.
+  - `EDEN_NX2_JIT_IDLE_COMPILE` is skipped automatically while the shared cache is active, as
+    blocks compiled by one core are immediately runnable by all other cores.
+  - `EDEN_NX2_JIT_BLOCK_LIST` precompilation partitions saved blocks across worker threads into
+    the shared cache so each block is compiled once instead of once per core.
+- Windows: a low-priority `ZeroTrim` thread in `DeviceMemory` trims all-zero resident guest pages
+  out of the process working set (`HostMemory::TrimZeroPages`, ported from Lichii #961 and #1451),
+  reducing RAM usage in Donkey Kong Bananza and other titles without disk paging. Only while host
+  RAM is short.
+- Linux: `HostMemory::ClearBackingRegion` punches holes (`fallocate` `FALLOC_FL_PUNCH_HOLE`) when
+  clearing whole dirty granules to zero (`EDEN_PUNCH_HOLE=0` disables it).
+- `EDEN_NX2_UPLOAD_AHEAD` (on unless `=0`): a buffer upload to bytes only earlier
+  frames used goes ahead of the frame's draws, behind one barrier, instead of ending their render
+  pass. A buffer used every frame never lost its marks before, so its uploads all stayed among the
+  draws. `EDEN_NX2_SLOW_FRAME_MS` lines now count render passes and uploads of both kinds.
+- The split GPU thread now leaves the texture cache, descriptors and render targets to the recording
+  thread (`EDEN_NX2_AB_CACHES=1`: the back thread owns every cache). The back thread now works on
+  the engine's own 3D registers there and sends only changes, with the direct path's fast constant
+  buffer writes (`EDEN_NX2_AB_PRIMARY=0`: on a copy of them), and render target page ranges are kept
+  across frames. Longer GPU-written command lists no longer make the front wait there.
+  `EDEN_NX2_UBO_KEEP` works there now (it never kept a uniform buffer before), and a draw no longer
+  reads the recording thread's position to note its render targets and texture pools.
+- State register writes that only set a register are stored in one loop on the back thread
+  (`EDEN_NX2_STATE_RUNS=0`: one by one as before). Index buffer size lookups and the check of constant
+  buffer writes against the texture pools in flight remember their last answers.
+- Fences, semaphore releases and the end of a frame go to the recording thread too
+  (`EDEN_NX2_FENCES_TO_C=0`: as before). The back thread stopped for it at each.
+- Compute dispatches are sent to the recording thread as well, which was stopped for each group of
+  them (`EDEN_NX2_COMPUTE_TO_C=0`: as before).
+- Conditional rendering that reads memory no longer waits for everything the recording thread has
+  queued (`EDEN_NX2_COND_AHEAD=0`: as before).
+- Buffer pages the game rewrites together each frame are opened by its first write to one of them, and
+  uploaded together, instead of page by page (`EDEN_NX2_WRITE_RUNS=0`: as before).
+- ASTC textures recompressed on the GPU share a few larger temporary images instead of needing one of
+  their exact size, which each new size had to make on the GPU thread while a course streamed in
+  (`EDEN_NX2_TRANSCODE_REUSE=0`: as before).
+- `EDEN_NX2_SLOW_FRAME_MS` logs once a second which other programs use the CPU (Windows). In a Mario
+  Kart World race both split GPU threads slowed down with it.
+- Switch 2 movies: the next frame is converted before the game gives an image back. Mario Kart World
+  could miss it by a fraction of a millisecond, and its race intro then stuttered.
+- The storage range cache checks a range against new unmaps when it is next used, not all of its up
+  to 65,536 ranges at each unmap, and its entries are about a third of the size.
+- Low-RAM cold hints (ported from Lichii #756, #1568, #1581): uploaded texture/buffer guest memory
+  and GPU-only/sparse backing are hinted cold (`VirtualUnlock` on Windows, `MADV_COLD` on Linux)
+  only while available host RAM is below 25% and below 4 GiB.
+- Vulkan multi-range buffer cache retires entries unused for more than 60 frames (ported from
+  Lichii #2054).
+- `EDEN_NX2_SPARSE_TILES` (on; `=0` off): `nx2:gpu` sub 216 inside a sparse region maps tiles onto
+  the game's own memory instead of backing separate 4 MiB blocks (saves ~3 GiB in Mario Kart World).
+- `EDEN_NX2_GPU_ONLY_LAZY` (on; `=0` off): non-sparse `nx2:gpu` sub 214 GPU-only regions (such as
+  Donkey Kong Bananza's 1.2 GiB of render-target pools) are backed lazily per 4 MiB block on first
+  GPU write instead of whole at creation (The Duskbloods keeps whole backing).
+- Reduced `Nx2GraphicsServerMemorySize` from 8 GiB to 4 GiB (cutting upfront Switch 2 Windows boot
+  commit from 20 GiB to 16 GiB), and ported Lichii #645's Windows `VirtualAlloc` probe and retry on
+  `CreateFileMapping2` so Windows expands a system-managed pagefile instead of failing boot or
+  dropping fastmem.
+- Vulkan: skip `VkPipelineCache` (`vulkan_pipelines.bin`) on NVIDIA, AMD proprietary, RADV (with
+  Mesa's shader cache enabled), and MoltenVK, where the driver already caches compiled pipelines on
+  disk (avoids duplicating compiled pipeline blobs in RAM and mid-session save stalls).
 - **Switch 2 controllers**: Pro Controller 2 and Joy-Con 2 (left, right and as a pair).
   - USB: SDL's Switch 2 HIDAPI driver is enabled explicitly, and Switch 2 Joy-Cons are recognised
     by vendor and product ID, so they pair as dual Joy-Cons and get the SL/SR defaults.
@@ -16,6 +172,8 @@ and `=0` brings back the 2.0.0 code path.
   - Games: the Switch 2 Joy-Con pair style (`NpadStyleTag` bit 12) is served by the dual Joy-Con
     pad only to games that ask for it by name, and the Joy-Con mouse sensor (`hid` 3110-3113)
     is answered, driven from the sticks (stick click lifts that Joy-Con off the surface).
+- Fixed crash when stopping and starting a game in the same emulator session. Removed warning that a
+  restart is required.
 
 ## Dozer 0.2.9 (`v0.2.9`)
 
@@ -31,7 +189,7 @@ and `=0` brings back the 2.0.0 code path.
   starts.
   `EDEN_NX2_REFLEX=0/1/2` overrides it. Needs a restart.
 - **FPS Limit** setting under it (0, no limit, by default; grayed out while Reflex is Off): a
-  frame cap held where the Reflex sleep is, counted from the previous frame's start, and it can be changed while a game runs.
+  frame cap held where the Reflex sleep is, on a fixed schedule that lets a slow frame catch up at most one frame, and it can be changed while a game runs.
 - A Switch 2 game's vblank rate follows an FPS Limit of 20-60 (the vsync events tick at it, read again
   on every tick; the pacing grid stays at 60 Hz), so a capped cutscene stays with its audio.
   `EDEN_NX2_VSYNC_HZ` sets it instead; above 60 stays at 60 Hz. Both stay on while a VP9 video
@@ -162,7 +320,9 @@ and `=0` brings back the 2.0.0 code path.
 - Switch 2 task and mesh shaders (`VK_EXT_mesh_shader`). While mesh control is on, the vertex
   slot is the task program (or the mesh program when there is no task) and the tessellation slot
   is the mesh program. Those draws run as `vkCmdDrawMeshTasksEXT`. A device without the extension
-  still skips them.
+  runs the same programs as compute shaders and draws the primitives they write. Indirect mesh
+  draws, and mesh pipelines that are not a task plus a mesh plus a fragment shader, are still
+  skipped. `EDEN_NX2_NO_MESH_SHADER=1` takes the fallback on a device that has the extension.
 - Mario Kart World's heavy stretch: about 12% faster (21.4 to 18.9 ms per frame on one lap),
   and Donkey Kong Bananza no slower. `=0` turns each off:
   - `EDEN_NX2_LIGHT_INDEX`: an index format change, `render_enable.mode` and

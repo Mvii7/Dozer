@@ -80,6 +80,14 @@ enum class FenceCall : u8 { Signal, Sync, SyncPoint, Reference, Release };
     return call != FenceCall::Release || force || !async_check;
 }
 
+/// EDEN_NX2_FENCES_TO_C: whether AB runs only its half of a semaphore release or fence, C the rest
+/// in a record of its own instead of parked. Not with a packet open or a cache lock held, nor
+/// where a fence's callback waits for the host GPU (high accuracy, another fence behaviour).
+[[nodiscard]] constexpr bool SplitsFences(bool enabled, bool in_packet, bool gpu_level_high,
+                                          bool default_fences) noexcept {
+    return enabled && !in_packet && !gpu_level_high && default_fences;
+}
+
 /// The caches a write the CPU made invalidates (OnCachedWrite, OnCacheInvalidation): every one but
 /// the query cache, as their old bodies.
 inline constexpr CacheType CpuWriteCaches = CacheType::NoQueryCache;
@@ -119,29 +127,64 @@ struct CacheHalves {
 /// parked having run everything): Clear.
 class InFlightRanges {
 public:
-    void Note(u64 begin, u64 end, u64 seq, u64 ran) {
-        // The same ranges come again and again (a draw's pools, a semaphore): the last ones.
+    /// Moves the seq of one of the last ranges, if [begin, end) is one: the same ranges come again
+    /// and again (a draw's pools, a semaphore).
+    [[nodiscard]] bool Renew(u64 begin, u64 end, u64 seq) {
         const size_t count = ranges.size();
         for (size_t i = count; i-- > 0 && i + RecentLooks >= count;) {
             Range& range = ranges[i];
             if (range.begin == begin && range.end == end) {
                 range.seq = (std::max)(range.seq, seq);
-                return;
+                return true;
             }
         }
-        if (count >= prune_at) {
+        return false;
+    }
+
+    void Note(u64 begin, u64 end, u64 seq, u64 ran) {
+        if (Renew(begin, end, seq)) {
+            return;
+        }
+        if (ranges.size() >= prune_at) {
             Drop(ran);
             prune_at = (std::max)(MinPrune, ranges.size() * 2);
         }
         ranges.push_back({.begin = begin, .end = end, .seq = seq});
+        for (u64& page : clear_pages) {
+            if (page != 0 && begin < page << PageBits && (page - 1) << PageBits < end) {
+                page = 0;
+            }
+        }
     }
 
     /// Whether [begin, end) meets a range C may not have run yet.
     [[nodiscard]] bool Overlaps(u64 begin, u64 end, u64 ran) {
-        Drop(ran);
-        return std::ranges::any_of(ranges, [begin, end](const Range& range) {
+        const auto meets = [begin, end](const Range& range) {
             return begin < range.end && range.begin < end;
-        });
+        };
+        // Asked for every constant buffer write, which nearly never meets one and mostly comes
+        // to the pages of the last ones: a page no range meets is remembered until one does.
+        const u64 page = begin >> PageBits;
+        if (begin < end && (end - 1) >> PageBits == page) {
+            u64& clear = clear_pages[page % clear_pages.size()];
+            if (clear == page + 1) {
+                return false;
+            }
+            const u64 page_begin = page << PageBits;
+            const u64 page_end = page_begin + (u64{1} << PageBits);
+            if (std::ranges::none_of(ranges, [page_begin, page_end](const Range& range) {
+                    return page_begin < range.end && range.begin < page_end;
+                })) {
+                clear = page + 1;
+                return false;
+            }
+        }
+        // No Drop when it meets none.
+        if (!std::ranges::any_of(ranges, meets)) {
+            return false;
+        }
+        Drop(ran);
+        return std::ranges::any_of(ranges, meets);
     }
 
     /// Whether any range may be in flight.
@@ -181,6 +224,7 @@ private:
     };
     static constexpr size_t RecentLooks = 2;
     static constexpr size_t MinPrune = 16;
+    static constexpr u32 PageBits = 12;
 
     void Drop(u64 ran) {
         std::erase_if(ranges, [ran](const Range& range) { return range.seq <= ran; });
@@ -188,6 +232,7 @@ private:
 
     std::vector<Range> ranges;
     size_t prune_at = MinPrune;
+    std::array<u64, 16> clear_pages{}; ///< Page number + 1 of pages no range meets; 0: none
 };
 
 /// B: whether a draw packet binds every vertex stream again (ForceVertexBinds) instead of only

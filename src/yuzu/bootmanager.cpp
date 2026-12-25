@@ -787,7 +787,8 @@ bool GRenderWindow::InitRenderTarget() {
 void GRenderWindow::ReleaseRenderTarget() {
     if (child_widget) {
         layout()->removeWidget(child_widget);
-        child_widget->deleteLater();
+        child_widget->hide();
+        delete child_widget;
         child_widget = nullptr;
     }
     main_context.reset();

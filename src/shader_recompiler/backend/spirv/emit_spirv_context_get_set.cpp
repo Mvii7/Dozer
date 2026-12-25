@@ -557,6 +557,12 @@ void EmitSetOFlag(EmitContext&) {
 }
 
 Id EmitWorkgroupId(EmitContext& ctx) {
+    if (ctx.stage == Stage::Mesh && Sirit::ValidId(ctx.mesh_group_index)) {
+        // A mesh program run as compute after a task: its group within that task, as a native
+        // launch numbers it, not its slot in the whole dispatch.
+        return ctx.OpCompositeConstruct(ctx.U32[3], ctx.OpLoad(ctx.U32[1], ctx.mesh_group_index),
+                                        ctx.u32_zero_value, ctx.u32_zero_value);
+    }
     return ctx.OpLoad(ctx.U32[3], ctx.workgroup_id);
 }
 

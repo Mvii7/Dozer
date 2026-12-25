@@ -8,6 +8,9 @@
 
 #include <array>
 #include <atomic>
+#include <memory>
+#include <optional>
+#include <source_location>
 #include <span>
 #include <utility>
 #include <vector>
@@ -22,6 +25,7 @@
 #include "video_core/nx2_stage_draw.h"
 #include "video_core/nx2_stage_split.h"
 #include "video_core/nx2_stages.h"
+#include "video_core/nx2_target_ranges.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/vk_buffer_cache.h"
@@ -74,6 +78,8 @@ public:
     bool BufferToImage(const Tegra::DMA::ImageCopy& copy_info, const Tegra::DMA::BufferOperand& src,
                        const Tegra::DMA::ImageOperand& dst) override;
 
+    bool UsesMaxwellGobs(GPUVAddr address, size_t size, bool is_write) override;
+
 private:
     template <bool IS_IMAGE_UPLOAD>
     bool DmaBufferImageCopy(const Tegra::DMA::ImageCopy& copy_info,
@@ -84,6 +90,8 @@ private:
     TextureCache& texture_cache;
     Scheduler& scheduler;
 };
+
+class GridResolvePass;
 
 class RasterizerVulkan final : public VideoCore::RasterizerInterface,
                                protected VideoCommon::ChannelSetupCaches<VideoCommon::ChannelInfo> {
@@ -98,6 +106,7 @@ public:
     void DrawIndirect() override;
     void DrawTexture() override;
     void Clear(u32 layer_count) override;
+    bool WriteGrid(GPUVAddr address, u64 ticket, const u32* expected) override;
     void DispatchCompute() override;
     void ResetCounter(VideoCommon::QueryType type) override;
     void Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
@@ -112,6 +121,10 @@ public:
     void FlushAll() override;
     void FlushRegion(DAddr addr, u64 size,
                      VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
+    bool BufferDefinitelyClean(DAddr addr, u64 size) const override {
+        return buffer_cache.DefinitelyClean(addr, size);
+    }
+    bool RecordsSpareMemory(DAddr addr, u64 size) override;
     bool MustFlushRegion(DAddr addr, u64 size,
                          VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     bool HoldsGpuWrittenData(DAddr addr, u64 size) override;
@@ -122,20 +135,26 @@ public:
         if (split_draws && VideoCommon::Nx2Stages::OnStage(VideoCommon::Nx2Stages::Stage::B))
             [[unlikely]] {
             // Cut c: B's copy (S12), what B's own events moved, in B's order.
-            return light_epoch_b.load(std::memory_order_seq_cst);
+            return light_epoch_b.load(std::memory_order_acquire);
         }
-        return light_epoch.load(std::memory_order_seq_cst);
+        return light_epoch.load(std::memory_order_acquire);
     }
     VideoCore::RasterizerDownloadArea GetFlushArea(DAddr addr, u64 size) override;
-    std::optional<VideoCore::ReadPoint> FlushRegionForRead(DAddr addr, u64 size) override;
+    std::optional<VideoCore::ReadPoint> FlushRegionForRead(
+        DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
+    ListPoll SnapshotList(DAddr addr, u32 size, u64* grid_ticket) override;
     void WaitForRead(u64 tick) override;
     void FinishRead(DAddr addr, u64 size, u64 seq, bool on_gpu_thread) override;
     void FinishGpuSideWrite(DAddr addr, u64 size) override;
     /// Whether an image was ever registered on these pages (EDEN_NX2_TEX_PAGE_FILTER).
     [[nodiscard]] bool MayHoldImages(DAddr addr, u64 size) const;
+    /// Whether an image ever marked GpuModified covered these pages (EDEN_NX2_TEX_PAGE_FILTER).
+    [[nodiscard]] bool MayHoldGpuModifiedImages(DAddr addr, u64 size) const;
     void InvalidateRegion(DAddr addr, u64 size,
                           VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
+    void InvalidateConstantBufferData(
+        std::span<const std::pair<DAddr, std::size_t>> sequences) override;
     void OnCacheInvalidation(DAddr addr, u64 size) override;
     void OnCachedWrite(DAddr addr, u64 size) override;
     bool TryCacheInvalidation(DAddr addr, u64 size) override;
@@ -144,7 +163,9 @@ public:
     void UnmapMemory(DAddr addr, u64 size) override;
     void ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) override;
     void SignalFence(std::function<void()>&& func, bool never_skip = false) override;
+    void SignalFenceWrite(GPUVAddr addr, std::function<void()>&& func) override;
     void SyncOperation(std::function<void()>&& func) override;
+    void SyncQueryOperation(VideoCommon::FenceOperation op, std::function<void()>&& func) override;
     void SignalSyncPoint(u32 value) override;
     void SignalReference() override;
     void ReleaseFences(bool force = true) override;
@@ -254,13 +275,14 @@ private:
     };
     void BeginLightDraw(bool indirect, bool shape_ok);
     template <typename Func>
-    bool TryLightDraw(bool is_indexed, bool indirect, bool invalidated, Func& draw_func);
+    bool TryLightDraw(const LightAnchor& anchor, bool is_indexed, bool indirect, bool invalidated,
+                      Func& draw_func);
     /// TryLightDraw: whether nothing a full setup reads changed but constant buffer data the
     /// uniform way sets up again (counts why not, profiling). rebind_storage: storage buffer
     /// descriptors hold other values too, which ConfigureUniforms then binds again
     /// (EDEN_NX2_LIGHT_STORAGE).
-    [[nodiscard]] bool LightUniformOk(GraphicsPipeline& pipeline, bool invalidated,
-                                      bool& rebind_storage);
+    [[nodiscard]] bool LightUniformOk(const LightAnchor& anchor, GraphicsPipeline& pipeline,
+                                      bool invalidated, bool& rebind_storage);
     [[nodiscard]] bool LightFeedbackOff() const;
     /// What may follow this fully set up draw (counts why not a plain light draw, profiling).
     [[nodiscard]] LightLevel LightFollowable(const GraphicsPipeline& pipeline);
@@ -273,12 +295,12 @@ private:
                            bool invalidated);
     /// Work outside draws that may change what the next draw would bind (any thread).
     void NoteLightWork() noexcept {
-        light_epoch.fetch_add(1, std::memory_order_seq_cst);
+        light_epoch.fetch_add(1, std::memory_order_acq_rel);
         if (split_draws && !VideoCommon::Nx2Stages::OnStage(VideoCommon::Nx2Stages::Stage::C))
             [[unlikely]] {
             // S12: every event C will run that notes work passes B first and moves B's copy
             // there; C's own notes (its half of the same event) move only the shared one.
-            light_epoch_b.fetch_add(1, std::memory_order_seq_cst);
+            light_epoch_b.fetch_add(1, std::memory_order_acq_rel);
         }
     }
 
@@ -344,7 +366,9 @@ private:
     /// B, inside a packet with the buffer cache locked: AccelerateInlineRuns' memory half.
     void InlineRunsB(std::span<const std::pair<GPUVAddr, u32>> runs, std::span<const u8> data);
     void InlineToMemoryB(GPUVAddr address, size_t copy_size, std::span<const u8> memory);
-    void InnerInvalidationB(std::span<const std::pair<DAddr, std::size_t>> sequences);
+    /// constant_data: only inline constant buffer data was written there.
+    void InnerInvalidationB(std::span<const std::pair<DAddr, std::size_t>> sequences,
+                            bool constant_data = false);
     /// B: the memory manager's guest writes, reads and dirty checks (WriteBlock, ReadBlock,
     /// IsMemoryDirty on B's replicas' memory managers). InvalidateRegionB also takes the CPU's
     /// writes (OnCacheInvalidation; OnCachedWrite: `cached_write`, the buffer cache copying just
@@ -358,6 +382,11 @@ private:
     /// Nx2Stages::MayTakeBufferLock): whether the buffer cache holds GPU-written data at
     /// [addr, addr + size), without waiting for it. None: B holds it.
     [[nodiscard]] std::optional<bool> BufferGpuModifiedNoWait(DAddr addr, u64 size);
+    /// B (EDEN_NX2_COMPUTE_TO_C): DispatchCompute's memory half, the rest sent to C. False: the
+    /// dispatch needs a join (see SplitJoins; indirect ones too), nothing was bound.
+    [[nodiscard]] bool DispatchComputeB();
+    /// The packet: `head`, then stage_dispatch_tail.
+    void SendStageDispatch(const ComputePipeline::StageDispatch& head);
     void ClearB(u32 layer_count);
     void DrawTextureB();
     void WaitForIdleB();
@@ -365,12 +394,34 @@ private:
     void Nx2MembarB();
     /// B: a join of its own: C parked, the old bodies run here (b_in_join).
     template <typename Func>
-    void JoinB(Func&& func);
+    void JoinB(Func&& func, std::source_location site = std::source_location::current());
     /// B inside a packet holding the buffer cache mutex: JoinFromBLocked (b_in_join).
     template <typename Func>
     void JoinBLocked(Func&& func);
     /// A query report or counter reset's old body (A or B in a join): B's next WaitForIdle joins.
     void NoteQueryForWfi() noexcept;
+    // EDEN_NX2_FENCES_TO_C. AB (its own work or in a join) keeps the values of the semaphore
+    // releases and syncs them to the GPU's copy itself (SyncValues' part, B's), so the query cache
+    // has none of them left to sync and a fence or WaitForIdle after them needs no join.
+
+    /// AB: whether fences and semaphore releases split here now (SplitsFences).
+    [[nodiscard]] bool SplitsFencesNow();
+    /// AB: a semaphore release: noted here, written by C, from a fence where it carries one.
+    void ReleasePayload(DAddr addr, bool has_timestamp, bool is_fence, u32 payload);
+    /// B: the buffer cache's part of a fence here, then `record(committed)` on C. After a counter
+    /// report or reset `joined`, the old body, in a join. `writes`: what C writes from the fence.
+    template <typename Joined, typename Record>
+    void StageFence(Joined&& joined, const Record& record, std::optional<DAddr> writes = {});
+    /// AB, before a fence made the old way (in a join) or a WaitForIdle: the noted values synced.
+    void SyncPayloads(bool before_fence);
+    /// The buffer cache locked: the noted values' copies recorded.
+    void RecordPayloadSync();
+    /// The halves of a frame's end: C's (the texture cache, descriptors, C's staging pool) and
+    /// B's (the buffer cache), which B runs at its next fence once C composited (TickMemoryB).
+    void TickRecording();
+    void TickMemory();
+    void TickMemoryB();
+
     /// B, before it writes guest memory at device address `addr` (none: not one device range):
     /// a query report it sent C that would land there after it does not (T7c review finding 3).
     /// One C writes at once runs first (a join); one C writes from a later fence is cancelled
@@ -411,6 +462,7 @@ private:
     /// B (omur-1): the texture header and sampler pools C reads for work `seq` (a packet, or
     /// DrawTexture before the next one), kept until C ran it.
     void NotePoolsB(const Tegra::Engines::Maxwell3D& mb, u64 seq);
+    void NotePoolB(GPUVAddr pool, u32 limit, u64 seq);
     /// B: whether a write of [address, address + size) hits a pool C may still read for work
     /// B sent (the ones C ran dropped first).
     [[nodiscard]] bool WritesPoolsB(GPUVAddr address, u64 size);
@@ -436,6 +488,8 @@ private:
 
     /// C: ring 3's records.
     static void StageDrawThunk(const u64* payload, u32 words);
+    static void StageDispatchThunk(const u64* payload, u32 words);
+    void DispatchComputeC(const ComputePipeline::StageDispatch& head, const u64* tail);
     static void StageInvalidateThunk(const u64* payload, u32 words);
     void PrepareDrawC(const StageDrawReader& in, const StageDrawParams& params);
     void RunStageRecords(RecordList* records, u64 seq);
@@ -469,6 +523,9 @@ private:
     void CheckSplitSetup(GraphicsPipeline& pipeline, std::span<const u32> handles, bool is_indexed,
                          bool light, bool followed, const SplitCheckBase& base);
 
+    void RecordDispatch(ComputePipeline* pipeline, const ComputePipeline::BindState& bind_state,
+                        const std::array<u32, 3>& dim);
+
     /// `ends_pass`: this call is a compute dispatch, which closes the graphics pass.
     void FlushWork(bool ends_pass = false);
 
@@ -479,7 +536,7 @@ private:
                               std::span<const u8> data);
 
     void UpdateDynamicStates();
-    /// UpdateDynamicStates' pipeline: the pipeline cache's current one, with cut c stage_dynamic's.
+    /// Use the configured draw pipeline. Unstaged blits fall back to the cache.
     [[nodiscard]] GraphicsPipeline* DynamicStatePipeline() {
         if (stage_dynamic.active) [[unlikely]] {
             return stage_dynamic.pipeline;
@@ -522,15 +579,33 @@ private:
 
     void UpdateVertexInput(Tegra::Engines::Maxwell3D::Regs& regs);
 
+    /// Buffers for a mesh program running as compute. False skips the draw.
+    [[nodiscard]] bool PrepareMeshEmulation(GraphicsPipeline& pipeline, u32 groups);
+    void ReleaseMeshEmulationBuffers();
+
     Tegra::GPU& gpu;
     Tegra::MaxwellDeviceMemoryManager& device_memory;
 
+    struct VertexInputCache;
+    std::unique_ptr<VertexInputCache> vertex_input_cache;
     const Device& device;
     MemoryAllocator& memory_allocator;
     StateTracker& state_tracker;
     Scheduler& scheduler;
 
     StagingBufferPool staging_pool;
+    /// Output of the mesh fallback, freed at the next frame. The arena is reused by each task
+    /// draw (each exits the render pass and barriers against the previous draw's vertex reads).
+    std::vector<StagingBufferRef> mesh_emulation_buffers;
+    StagingBufferRef mesh_arena{};
+    bool mesh_arena_ready{};
+    struct MeshEmulationDraw {
+        bool active{};
+        const GraphicsPipeline* pipeline{};
+        u32 vertices{};
+        VkBuffer indirect{};
+        VkDeviceSize indirect_offset{};
+    } mesh_emulation_draw{};
     DescriptorPool descriptor_pool;
     GuestDescriptorQueue guest_descriptor_queue;
     ComputePassDescriptorQueue compute_pass_descriptor_queue;
@@ -541,6 +616,24 @@ private:
     TextureCacheRuntime texture_cache_runtime;
     TextureCache texture_cache;
     BufferCacheRuntime buffer_cache_runtime;
+    // Bounded deferred staging allocations owned by this rasterizer's pool. A polling
+    // channel holds a second reference until it has copied the completed snapshot.
+    struct ListSlot {
+        StagingBufferRef staging;
+        u64 tick{};
+        u64 grid_ticket{};
+        u64 last_dispatch{};
+
+        [[nodiscard]] u64 RetireTick() const {
+            return last_dispatch > tick ? last_dispatch : tick;
+        }
+    };
+    ListSlot* FindGridSlot(u64 ticket);
+    std::unique_ptr<GridResolvePass> grid_resolve;
+    u64 next_grid_ticket{};
+    std::array<std::shared_ptr<ListSlot>, 32> list_slots{};
+    ListPoll SnapshotListOwned(DAddr addr, u32 size, u64* grid_ticket);
+    ListPoll PollList(std::shared_ptr<ListSlot> held, u32 size);
     BufferCache buffer_cache;
     QueryCacheRuntime query_cache_runtime;
     QueryCache query_cache;
@@ -562,6 +655,8 @@ private:
     /// EDEN_NX2_LIGHT_UNIFORM=2: a draw decided light with uniforms, then set up in full.
     struct LightVerify {
         bool active{};
+        bool expect_vertex{};
+        bool recorded_vertex{};
         GraphicsPipeline* pipeline{};
         std::vector<DescriptorUpdateEntry> payload; ///< What ConfigureUniforms built
         std::vector<u32> values; ///< The pipeline's descriptor word values it left
@@ -569,11 +664,32 @@ private:
     LightVerify light_verify;
 
     // Back stages, cut c (T7).
+    bool unified_caches{}; ///< Fused AB owns recording and all three caches.
     bool split_draws{}; ///< Set once (constructor): EDEN_NX2_BACK_STAGES with cut c
     bool b_in_join{};   ///< B runs a join of its own (JoinB, the record owner hook)
     /// B: a Query / ResetCounter went to C since the last WaitForIdle made in a join (F3): the
     /// next one may sync query writes (SyncValues takes the buffer cache) and joins.
     bool stage_query_since_wfi{true};
+    /// AB (EDEN_NX2_FENCES_TO_C): the same since the last fence, for counters only.
+    bool stage_counters{true};
+    /// AB: semaphore releases not synced to the GPU's copy yet, one per address.
+    struct StagePayload {
+        DAddr address;
+        u64 value;
+        u64 size;
+    };
+    std::vector<StagePayload> stage_payloads;
+    u64 stage_fences_split{};  ///< B: fences sent to C (logged)
+    u64 stage_fences_joined{}; ///< B: the ones that joined all the same
+    u64 cond_asked{};          ///< B: RecordsSpareMemory's answers (logged)
+    u64 cond_spared{};
+    u64 cond_images{};
+    u64 cond_releases{};
+    u64 cond_counters{};
+    u64 stage_dispatches_split{};         ///< B: dispatches sent to C (logged)
+    u64 stage_dispatches_joined{};        ///< B: the ones made in a join
+    std::vector<u64> stage_dispatch_tail; ///< B: scratch for DispatchComputeB
+    std::atomic<bool> tick_memory_due{}; ///< C ran TickRecording: B owes TickMemory
     /// B's copy of light_epoch (S12): moved by B's events and other threads' notes, not by C's.
     std::atomic<u64> light_epoch_b{};
     /// B's light anchor: LightAnchor's fields B sees.
@@ -612,29 +728,19 @@ private:
     /// B: C's half of B's invalidations not sent yet, two words each: the device address, the
     /// size with what in the top bits (vk_rasterizer.cpp: StageRangeTexture, StageRangeQuery).
     std::vector<u64> stage_c_ranges;
-    /// Cut c: the pipeline UpdateDynamicStates sets its pipeline-dependent state for (vertex input,
+    /// The pipeline UpdateDynamicStates sets its pipeline-dependent state for (vertex input,
     /// alpha to coverage / one) while `active`: the draw's (C's packet, B's join), or none (C's
     /// DrawTexture: those steps wait, their dirty flags kept). The pipeline cache is B's.
     struct StageDynamicPipeline {
         bool active{};
         GraphicsPipeline* pipeline{};
     };
-    alignas(64) StageDynamicPipeline stage_dynamic; ///< C (B in its joins)
-    /// B: the device ranges of the bound render targets and depth (T8's PreSet for each packet),
-    /// found again when the registers, the memory manager (GetID) or its page table
-    /// (MappingEpoch) change; TickFrame and Start drop them too.
-    struct StageTargets {
-        Tegra::MemoryManager* gpu_memory{};
-        size_t memory_id{};
-        u64 mapping_epoch{};
-        std::array<std::pair<GPUVAddr, u64>, Tegra::Engines::Maxwell3D::Regs::NumRenderTargets + 1>
-            key{};
-        bool valid{};
-        /// The last call's registers gave `key` (not a target too large to walk).
-        bool current{};
-        std::vector<std::pair<DAddr, u64>> ranges;
-    };
-    alignas(64) StageTargets stage_targets;
+    alignas(64) StageDynamicPipeline stage_dynamic; ///< Draw owner
+    /// B: the device ranges of render targets and depth (T8's PreSet for each packet), and the
+    /// bound ones: what the last PreSetTargets' registers gave, null for a target too large to
+    /// walk. TickFrame drops the bound ones, Start all.
+    VideoCommon::Nx2Stages::TargetRanges target_ranges;
+    alignas(64) const VideoCommon::Nx2Stages::TargetRanges::Set* bound_targets{};
     /// B (omur-1): the pool ranges (GPU addresses) of work C may not have run yet, each with the
     /// last seq that reads it; dropped once C ran that seq (Nx2GpuPages::RanSeq) and at B's joins.
     VideoCommon::Nx2Stages::InFlightRanges stage_pools;

@@ -146,6 +146,21 @@ void PostEvent(Event event, bool is_indexed, u32 count) {
         });
         return;
     }
+    if (TryRunB([&] {
+            auto& real = OnBc("Nx2StageProxy draw");
+            if (side_words != 0) {
+                Nx2Profile::Scope apply{Nx2Profile::Zone::ReplicaApply};
+                if (auto* const replica = ReplicaOf(primary, Stage::B)) {
+                    Nx2Profile::Add(Nx2Profile::Counter::SideStates, 1);
+                    primary.StageTransferSide(*replica, g_check);
+                } else {
+                    ReportUnstaged("drew without a replica for B", -1);
+                }
+            }
+            RunEvent(real, event, is_indexed, count);
+        })) {
+        return;
+    }
     u64* const payload = Reserve(Ring::ToB, &EventThunk, 2 + side_words);
     payload[0] = EventWord(event, is_indexed, count);
     payload[1] = reinterpret_cast<u64>(&primary);
@@ -153,6 +168,16 @@ void PostEvent(Event event, bool is_indexed, u32 count) {
         WriteSideState(primary, payload + 2);
     }
     Commit(Ring::ToB);
+}
+
+/// A constant buffer bind: the buffer cache's alone, C needs nothing of it.
+template <typename F>
+void PostBind(const F& func) {
+    if (Get().ab_primary) {
+        RunAsB(func);
+    } else {
+        Post(Ring::ToB, func);
+    }
 }
 
 /// Words 0-2: GPU address, copy size, bytes; then the bytes. Cut c (R2 kayit-3, v1): in a join
@@ -227,6 +252,10 @@ void Nx2StageProxy::Clear(u32 layer_count) {
     PostEvent(Event::Clear, false, layer_count);
 }
 
+bool Nx2StageProxy::WriteGrid(GPUVAddr address, u64 ticket, const u32* expected) {
+    return !Forwarding() && real.WriteGrid(address, ticket, expected);
+}
+
 void Nx2StageProxy::DispatchCompute() {
     if (!Forwarding()) {
         return real.DispatchCompute();
@@ -260,7 +289,7 @@ void Nx2StageProxy::BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr 
     if (!Forwarding()) {
         return real.BindGraphicsUniformBuffer(stage, index, gpu_addr, size);
     }
-    Post(Ring::ToB, [stage, index, gpu_addr, size] {
+    PostBind([stage, index, gpu_addr, size] {
         OnBc("Nx2StageProxy::BindGraphicsUniformBuffer")
             .BindGraphicsUniformBuffer(stage, index, gpu_addr, size);
     });
@@ -270,7 +299,7 @@ void Nx2StageProxy::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
     if (!Forwarding()) {
         return real.DisableGraphicsUniformBuffer(stage, index);
     }
-    Post(Ring::ToB, [stage, index] {
+    PostBind([stage, index] {
         OnBc("Nx2StageProxy::DisableGraphicsUniformBuffer")
             .DisableGraphicsUniformBuffer(stage, index);
     });
@@ -278,11 +307,16 @@ void Nx2StageProxy::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
 
 // The fences (R2 F3, T9c): with cut c their bodies (the fence manager: the caches' async flushes,
 // the query cache's, the scheduler's flush) run in a join from B, C parked, B the record owner;
-// as SignalSyncPoint. K1 (BC): at once, as before.
+// as SignalSyncPoint. K1 (BC): at once, as before. FencesToC: the rasterizer splits them itself.
 
 void Nx2StageProxy::SignalFence(std::function<void()>&& func, bool never_skip) {
     if (!Forwarding()) {
         return real.SignalFence(std::move(func), never_skip);
+    }
+    if (TryRunB([&] {
+            JoinFromB([&] { OnBc("Nx2StageProxy::SignalFence").SignalFence(std::move(func)); });
+        })) {
+        return;
     }
     auto* const heap = new std::function<void()>(std::move(func));
     Post(Ring::ToB, [heap, never_skip] {
@@ -293,9 +327,21 @@ void Nx2StageProxy::SignalFence(std::function<void()>&& func, bool never_skip) {
     });
 }
 
+void Nx2StageProxy::SignalFenceWrite(GPUVAddr addr, std::function<void()>&& func) {
+    if (!Forwarding()) {
+        return real.SignalFenceWrite(addr, std::move(func));
+    }
+    SignalFence(std::move(func));
+}
+
 void Nx2StageProxy::SyncOperation(std::function<void()>&& func) {
     if (!Forwarding()) {
         return real.SyncOperation(std::move(func));
+    }
+    if (TryRunB([&] {
+            JoinFromB([&] { OnBc("Nx2StageProxy::SyncOperation").SyncOperation(std::move(func)); });
+        })) {
+        return;
     }
     auto* const heap = new std::function<void()>(std::move(func));
     Post(Ring::ToB, [heap] {
@@ -313,6 +359,10 @@ void Nx2StageProxy::SignalSyncPoint(u32 value) {
     // it, GPU::RequestComposite's Composite (TickFrame) among them: on B, the record owner then,
     // never on B outside a join. K1 (BC): at once, as before.
     Post(Ring::ToB, [value] {
+        if (FencesToC()) {
+            OnBc("Nx2StageProxy::SignalSyncPoint").SignalSyncPoint(value);
+            return;
+        }
         JoinFromB([value] { OnBc("Nx2StageProxy::SignalSyncPoint").SignalSyncPoint(value); });
     });
 }
@@ -322,6 +372,10 @@ void Nx2StageProxy::SignalReference() {
         return real.SignalReference();
     }
     Post(Ring::ToB, [] {
+        if (FencesToC()) {
+            OnBc("Nx2StageProxy::SignalReference").SignalReference();
+            return;
+        }
         JoinFromB([] { OnBc("Nx2StageProxy::SignalReference").SignalReference(); });
     });
 }
@@ -408,6 +462,12 @@ void Nx2StageProxy::InnerInvalidation(std::span<const std::pair<DAddr, std::size
     }
     for (size_t first = 0; first < sequences.size(); first += MaxRanges) {
         const size_t count = (std::min)(sequences.size() - first, MaxRanges);
+        if (TryRunB([&] {
+                OnBc("Nx2StageProxy::InnerInvalidation")
+                    .InnerInvalidation(sequences.subspan(first, count));
+            })) {
+            continue;
+        }
         u64* const payload =
             Reserve(Ring::ToB, &InvalidationThunk, static_cast<u32>(count * 2));
         for (size_t i = 0; i < count; ++i) {
@@ -416,6 +476,14 @@ void Nx2StageProxy::InnerInvalidation(std::span<const std::pair<DAddr, std::size
         }
         Commit(Ring::ToB);
     }
+}
+
+void Nx2StageProxy::InvalidateConstantBufferData(
+    std::span<const std::pair<DAddr, std::size_t>> sequences) {
+    if (!Forwarding()) {
+        return real.InvalidateConstantBufferData(sequences);
+    }
+    InnerInvalidation(sequences);
 }
 
 void Nx2StageProxy::OnCacheInvalidation(PAddr addr, u64 size) {
@@ -604,6 +672,14 @@ void Nx2StageProxy::AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
     if ((memory.size() + sizeof(u64) - 1) / sizeof(u64) > MaxInlineWords) [[unlikely]] {
         JoinFromA(JoinReason::Upload,
                   [&] { real.AccelerateInlineToMemory(address, copy_size, memory); });
+        return;
+    }
+    // With no earlier C readers, B can write guest memory and queue the renderer
+    // invalidations. InlineToMemoryB still checks descriptor pools and query overlap.
+    if (copy_size != 0 && copy_size == memory.size() && TryRetiredUpload([&] {
+            OnBc("Nx2StageProxy::AccelerateInlineToMemory")
+                .AccelerateInlineToMemory(address, copy_size, memory);
+        })) {
         return;
     }
     PostInline(address, copy_size, memory);

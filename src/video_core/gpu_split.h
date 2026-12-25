@@ -32,6 +32,7 @@ namespace VideoCommon {
 /// Where a deferred call runs with the back stages on (EDEN_NX2_BACK_STAGES, nx2_stages.h): bits
 /// 4-5 of its Call entry, which the unstaged back (GpuSplit::Execute) ignores.
 enum class DeferTarget : u8 {
+    ReleaseTiming = 3, ///< Owner callback that may run inside an existing engine join
     Owner = 0, ///< The stage owning the caches (K1: BC), forwarded in the stream's order
     OnA = 1,   ///< A: register and draw manager work (FinishFrontMacro, IndirectDrawCall)
     Join = 2,  ///< A, the stages below parked (RunCommand, a channel to stage, ...)
@@ -185,6 +186,10 @@ public:
     [[nodiscard]] u32 DiagHeldWrites() const {
         return pending_count;
     }
+    /// Published and consumed positions are safe to sample from a diagnostic thread.
+    [[nodiscard]] u64 DiagPublished() const {
+        return published.load(std::memory_order_acquire);
+    }
     [[nodiscard]] u64 DiagConsumed() const {
         return consumed.load(std::memory_order_acquire);
     }
@@ -246,6 +251,12 @@ public:
     /// `position` (D1; Drain, WaitForSpace and BackCaughtUp read it as from BackLoop).
     /// `caught_up`: A had run everything published then (the busy clock's BackStored).
     void StageConsumed(u64 position, bool caught_up);
+
+    /// C can request exclusive cache access even while A is waiting for the front.
+    void WakeFusedProducer() {
+        wake.fetch_add(1, std::memory_order_seq_cst);
+        wake.notify_one();
+    }
     /// Back stages, =3 (ExecA): B runs `words` words of ring 1 from `position` as BackLoop did,
     /// handing ring space back every 4096 words (B is the last stage).
     void StageExecute(u64 position, u64 words);
@@ -375,7 +386,7 @@ private:
     /// forwarded to B); the rest as Execute.
     size_t ExecuteStagedA(const u64* entry, u64 published_left);
     /// Whether A runs the entry in a join, and why: an executable method of an engine whose
-    /// methods do not run on A (stage_methods_on_a false), or a Call entry tagged Join.
+    /// methods do not run on A (stage_maxwell null), or a Call entry tagged Join.
     bool StagedJoinStarts(const u64* entry, Nx2Stages::JoinReason& reason);
     /// In such a join, whether the next entry joins it too: an entry of an engine whose methods do
     /// not run on A (or a switch to one), a Call entry tagged Join (S9/2).
@@ -423,6 +434,7 @@ private:
     Tegra::Engines::EngineInterface* stage_engine_sent{};
     /// EDEN_NX2_STAGE_COMPUTE=1 with stages (=1) and cut a alone: KeplerCompute on BC.
     bool stage_compute{};
+    bool compute_to_c{}; ///< Nx2Stages::ComputeToC, read when the back starts
 
     static GpuSplit instance;
 

@@ -70,6 +70,24 @@ public:
     /// Binds a rasterizer to this engine.
     void BindRasterizer(VideoCore::RasterizerInterface* rasterizer);
 
+    GPUVAddr NextLinearWord() const {
+        if (!native_partial || !is_linear || regs.line_count != 1 ||
+            write_offset > copy_size || copy_size - write_offset < sizeof(u32)) {
+            return 0;
+        }
+        return regs.dest.Address() + write_offset;
+    }
+
+    GPUVAddr PendingGridAddress() const {
+        const auto addr = NextLinearWord();
+        return addr && flushed_offset == write_offset && copy_size - write_offset >= 12 ? addr : 0;
+    }
+
+    void CommitGridUpload() {
+        write_offset += 12;
+        flushed_offset = write_offset;
+    }
+
     GPUVAddr ExecTargetAddress() const {
         return regs.dest.Address();
     }

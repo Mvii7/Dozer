@@ -59,13 +59,15 @@ void SetEngineRasterizer(Tegra::Control::ChannelState& channel,
                          VideoCore::RasterizerInterface* rasterizer);
 
 /// The Maxwell3D a cache of `role` reads for the channel: the primary while the stages are off
-/// or the channel is not staged; else B's replica, or C's for Record with cut c.
+/// or the channel is not staged; else B's replica (the primary with Config::ab_primary), or C's
+/// for Record with cut c.
 /// ChannelSetupCaches<P>::BindToChannel takes it by the cache's role, set with
 /// ChannelSetupCaches<P>::SetStageRole(Role) (control/channel_state_cache.h, T2; Record unless
 /// set). K1 reads B's replica for both roles and sets none; K2 sets Memory for the buffer and
 /// pipeline caches (T7). The StateTracker's flags are the Record engine's (T2).
 Tegra::Engines::Maxwell3D& EngineFor(Tegra::Control::ChannelState& channel, Role role);
-/// The replica of `primary` `stage` keeps (consumers of Target records); null when there is none.
+/// The replica of `primary` `stage` keeps (consumers of Target records); null when there is none,
+/// `primary` itself for B with Config::ab_primary.
 Tegra::Engines::Maxwell3D* ReplicaOf(Tegra::Engines::Maxwell3D& primary, Stage stage);
 
 /// A's register capture (one, for every staged Maxwell3D).

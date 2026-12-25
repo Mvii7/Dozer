@@ -6,7 +6,7 @@
 #include <span>
 #include <vector>
 
-#include <boost/container/static_vector.hpp>
+#include <boost/container/small_vector.hpp>
 
 #include "common/common_funcs.h"
 #include "common/common_types.h"
@@ -28,6 +28,7 @@ struct MultiRangeSource {
     VkDeviceSize offset{};
     VkDeviceSize size{};
     u64 write_tick{};
+    u64 content_serial{};
     u32 memory_type{};
 };
 
@@ -49,6 +50,7 @@ public:
     static constexpr VkDeviceSize GATHER_LIMIT = 4ULL << 30;
     /// Sparse buffers kept at once: a binding whose start moves gets one per start.
     static constexpr size_t SPARSE_LIMIT = 256;
+    static constexpr u64 MAX_UNUSED_FRAMES = 60;
 
     explicit MultiRangeBufferCache(const Device& device);
 
@@ -89,12 +91,12 @@ private:
         u64 last_use{};
         u64 geometry{};
         u64 content{};
+        u64 last_used{};
         bool dirty{true};
     };
 
     [[nodiscard]] u64 HashSources(std::span<const MultiRangeSource> sources) const;
 
-    [[nodiscard]] u64 HashContent(std::span<const MultiRangeSource> sources) const;
 
     [[nodiscard]] bool CanBindSparse(std::span<const MultiRangeSource> sources) const;
 
@@ -113,11 +115,12 @@ private:
     void EvictSparse(Scheduler& scheduler);
 
     ::Common::unordered_map<u64, Entry> entries;
-    boost::container::static_vector<Retired, MAX_RETIRED> retired;
+    boost::container::small_vector<Retired, MAX_RETIRED> retired;
     VkDeviceSize gathered_bytes{};
     VkDeviceSize retired_gathered_bytes{};
     u64 use_counter{};
     VkBufferUsageFlags sparse_usage{};
+    u64 frame{};
 };
 
 } // namespace Vulkan

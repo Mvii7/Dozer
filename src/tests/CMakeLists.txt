@@ -35,10 +35,12 @@ add_executable(tests
     core/nx2_dk_foliage.cpp
     core/nx2_dk_reflections.cpp
     core/nx2_dk_shadow.cpp
+    core/nx2_game_defaults.cpp
     core/nx2_mkw_dynamic_fps.cpp
     core/nx2_ipc_trace.cpp
     core/nx2_osd_speed.cpp
     core/nx2_perf_settings.cpp
+    core/nx2_present_queue.cpp
     core/nx2_present_rate.cpp
     core/nx2_vblank_hz.cpp
     core/nx2_vi2_reply.cpp
@@ -59,6 +61,9 @@ add_executable(tests
     video_core/ampere_bindless_texture.cpp
     video_core/ampere_hmma.cpp
     video_core/ampere_duskbloods_shaders.cpp
+    video_core/ampere_sports_resort.cpp
+    video_core/texture_header_index.cpp
+    video_core/handle_program.cpp
     video_core/ampere_yoshi.cpp
     video_core/nx2_mode_gov.cpp
     video_core/nx2_mode_pace.cpp
@@ -96,6 +101,22 @@ target_link_libraries(tests PRIVATE ${PLATFORM_LIBRARIES} Catch2::Catch2WithMain
 if (TARGET dynarmic::dynarmic)
     target_sources(tests PRIVATE core/jit_codegen_options.cpp)
     target_link_libraries(tests PRIVATE dynarmic::dynarmic)
+
+    # The shared code cache is x64 only.
+    if (ARCHITECTURE_x86_64)
+        target_sources(tests PRIVATE core/jit_shared_cache.cpp)
+        if (DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT)
+            set_property(SOURCE core/jit_shared_cache.cpp APPEND PROPERTY
+                COMPILE_DEFINITIONS DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT)
+        endif()
+
+        # The shared code cache test on its own for ThreadSanitizer: configure a separate build with
+        # -DCMAKE_C_FLAGS=-fsanitize=thread -DCMAKE_CXX_FLAGS=-fsanitize=thread (dynarmic must be
+        # instrumented too), then build and run jit_shared_cache_tests.
+        add_executable(jit_shared_cache_tests EXCLUDE_FROM_ALL core/jit_shared_cache.cpp)
+        target_link_libraries(jit_shared_cache_tests PRIVATE common dynarmic::dynarmic
+            Catch2::Catch2WithMain Threads::Threads)
+    endif()
 endif()
 
 target_compile_definitions(tests PRIVATE

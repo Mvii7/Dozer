@@ -117,6 +117,9 @@ NvResult nvhost_as_gpu::Ioctl1(DeviceFD fd, Ioctl command, std::span<const u8> i
                     },
                     [this](u64 gpu_address, u64 cpu_address, u64 size) {
                         Nx2BackSparse(gpu_address, cpu_address, size);
+                    },
+                    [this](u64 gpu_address, u64 cpu_address, u64 size) {
+                        Nx2SparseTile(gpu_address, cpu_address, size);
                     });
             }
             return result;
@@ -221,16 +224,19 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
                        ? std::make_shared<Kernel::KScopedAutoObject<Kernel::KProcess>>(
                              system.Kernel(), session->process)
                        : nullptr;
-    system.GPU().MapInOrder(
-        gpu_address, size,
+    gmmu->BeginPendingMap(gpu_address, size);
+    system.GPU().RunInOrder(
         [gmmu = gmmu.get(), &smmu = system.Host1x().MemoryManager(), process = std::move(process),
          asid = session->asid, gpu_address, cpu_address, device_address, size] {
+            std::scoped_lock map_lock{gmmu->MapMutex()};
             if (process) {
                 Nx2RefreshBacking(smmu, process->GetPointerUnsafe()->GetMemory(), asid,
                                   device_address, cpu_address, size);
             }
             gmmu->Map(gpu_address, device_address, size, Tegra::PTEKind::PITCH, false);
-        });
+            gmmu->EndPendingMapLocked(gpu_address, size);
+        },
+        true);
     LOG_DEBUG(Service_NVDRV, "Switch 2 GPU mapping {:#x}+{:#x} -> CPU {:#x}", gpu_address, size,
               cpu_address);
 }
@@ -241,7 +247,12 @@ void nvhost_as_gpu::Nx2Unmap(u64 gpu_address, u64 size) {
         return;
     }
     // The GPU thread may still be running command lists that use the range.
-    system.GPU().RunInOrder([gmmu = gmmu.get(), gpu_address, size] { gmmu->Unmap(gpu_address, size); });
+    gmmu->BeginPendingMap(gpu_address, size);
+    system.GPU().RunInOrder([gmmu = gmmu.get(), gpu_address, size] {
+        std::scoped_lock map_lock{gmmu->MapMutex()};
+        gmmu->Unmap(gpu_address, size);
+        gmmu->EndPendingMapLocked(gpu_address, size);
+    });
     LOG_DEBUG(Service_NVDRV, "Switch 2 GPU unmapping {:#x}+{:#x}", gpu_address, size);
 }
 
@@ -261,7 +272,11 @@ void nvhost_as_gpu::Nx2Release(u64 cpu_address, u64 size) {
         it = nx2_device_ranges.erase(it);
         auto* const mapper = range.heap && session != nullptr ? session->mapper.get() : nullptr;
         // Queued after the GPU unmaps of the range, so the GPU thread is done with it.
-        system.GPU().RunInOrder([&smmu, mapper, range, range_cpu, range_size] {
+        system.GPU().RunInOrder([gmmu = gmmu.get(), &smmu, mapper, range, range_cpu, range_size] {
+            std::unique_lock<std::mutex> map_lock;
+            if (gmmu != nullptr) {
+                map_lock = std::unique_lock{gmmu->MapMutex()};
+            }
             if (range.heap) {
                 if (mapper != nullptr) {
                     mapper->Unmap(range_cpu, range_size);
@@ -290,11 +305,14 @@ void nvhost_as_gpu::Nx2Sparse(u64 gpu_address, u64 size, bool create) {
         const DAddr device_address = it->second.second;
         nx2_sparse_ranges.erase(it);
         // After the command lists that may still use it.
+        gmmu->BeginPendingMap(gpu_address, size);
         system.GPU().RunInOrder([gmmu = gmmu.get(), &smmu, gpu_address, size, device_address,
                                  device_size] {
+            std::scoped_lock map_lock{gmmu->MapMutex()};
             gmmu->Unmap(gpu_address, size);
             smmu.Unmap(device_address, size);
             smmu.Free(device_address, device_size);
+            gmmu->EndPendingMapLocked(gpu_address, size);
         });
         return;
     }
@@ -305,9 +323,14 @@ void nvhost_as_gpu::Nx2Sparse(u64 gpu_address, u64 size, bool create) {
         return;
     }
     nx2_sparse_ranges[gpu_address] = {size, device_address};
-    system.GPU().MapInOrder(gpu_address, size, [gmmu = gmmu.get(), gpu_address, device_address, size] {
-        gmmu->Map(gpu_address, device_address, size, Tegra::PTEKind::PITCH, false);
-    });
+    gmmu->BeginPendingMap(gpu_address, size);
+    system.GPU().RunInOrder(
+        [gmmu = gmmu.get(), gpu_address, device_address, size] {
+            std::scoped_lock map_lock{gmmu->MapMutex()};
+            gmmu->Map(gpu_address, device_address, size, Tegra::PTEKind::PITCH, false);
+            gmmu->EndPendingMapLocked(gpu_address, size);
+        },
+        true);
     LOG_DEBUG(Service_NVDRV, "Switch 2 sparse region {:#x}+{:#x} -> device {:#x}", gpu_address,
               size, device_address);
 }
@@ -325,8 +348,40 @@ void nvhost_as_gpu::Nx2BackSparse(u64 gpu_address, u64 cpu_address, u64 size) {
     if (gpu_address + size > start + region_size) {
         return;
     }
+    std::unique_lock<std::mutex> map_lock;
+    if (gmmu) {
+        map_lock = std::unique_lock{gmmu->MapMutex()};
+    }
     system.Host1x().MemoryManager().Map(device_address + (gpu_address - start), cpu_address, size,
                                         session->asid, true);
+}
+
+void nvhost_as_gpu::Nx2SparseTile(u64 gpu_address, u64 cpu_address, u64 size) {
+    std::scoped_lock lock(mutex);
+    if (size == 0) {
+        return;
+    }
+    auto it = nx2_sparse_ranges.upper_bound(gpu_address);
+    auto* session = container.GetSession(nx2_session);
+    if (it == nx2_sparse_ranges.begin() || session == nullptr) {
+        return;
+    }
+    --it;
+    const auto& [start, range] = *it;
+    const auto& [region_size, device_address] = range;
+    if (gpu_address < start || size > region_size || gpu_address - start > region_size - size) {
+        return;
+    }
+    const DAddr device = device_address + (gpu_address - start);
+    const auto asid = session->asid;
+    auto& smmu = system.Host1x().MemoryManager();
+    // Queued behind command lists already submitted, which still sample the previous tile.
+    system.GPU().RunInOrder([&smmu, device, cpu_address, size, asid] {
+        smmu.Unmap(device, size);
+        if (cpu_address != 0) {
+            smmu.Map(device, cpu_address, size, asid, true);
+        }
+    });
 }
 
 void nvhost_as_gpu::OnClose(DeviceFD fd) {}
