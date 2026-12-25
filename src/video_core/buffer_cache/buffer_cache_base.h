@@ -110,13 +110,13 @@ inline int Nx2UniformKeep() {
     static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_UBO_KEEP");
 }
-/// EDEN_NX2_UBO_STREAM=1: Switch 2 titles always stream small uniform buffers the GPU has not
-/// written. Otherwise TickFrame binds them from the buffer cache while at least 98% of the binds
-/// hit it, which frames without any bind (a level load) count as, and that then lasts: each
-/// guest write to one uploads its pages and tracks them again.
+/// EDEN_NX2_UBO_STREAM: Switch 2 titles always stream small uniform buffers the GPU has not
+/// written. =0: TickFrame binds them from the buffer cache while at least 98% of a channel's
+/// binds hit it, which no binds at all counts as. It rarely sees the channel that draws, so a
+/// wrong choice can last: each guest write to one uploads its pages and tracks them again.
 inline bool Nx2UniformStream() {
     static Common::Nx2Switch::Cache<bool> cache;
-    return cache.Get([] { return Common::Nx2SwitchMode("EDEN_NX2_UBO_STREAM", 0) != 0; });
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_UBO_STREAM");
 }
 inline int Nx2UniformSyncSkip() {
     static Common::Nx2Switch::Cache<s8> mode;

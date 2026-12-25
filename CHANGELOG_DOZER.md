@@ -28,8 +28,8 @@ and `=0` brings back the 2.0.0 code path.
 - `EDEN_NX2_HLE_BINDS=1` (test switch, off): the game's shader and constant buffer binds run in C++ instead
   of the macro JIT.
 
-- `EDEN_NX2_UBO_STREAM=1` (test switch, off): keeps shader constants on the fast path. After some level
-  loads they stayed on a slow one, which cost Donkey Kong Bananza up to 20 fps until a later load.
+- **Fixed low fps that came and went with level loads** (up to 20 fps in Donkey Kong Bananza): shader
+  constants could get stuck on a slow path until a later load (`EDEN_NX2_UBO_STREAM=0`: as before).
 
 - All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
   MSVC and Linux GCC, macOS had no link-time optimization.
