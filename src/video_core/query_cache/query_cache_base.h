@@ -66,21 +66,16 @@ public:
     }
 
     void FlushRegion(VAddr addr, std::size_t size) {
-        if (SemiFlushRegion(addr, size)) {
-            RequestGuestHostSync();
-            // The read that got here disarmed the page: its next read must flush again.
-            ArmReadTrap(addr, size);
-        }
-    }
-
-    /// Writes out the finalized reports in the region. True when some still wait for host results.
-    bool SemiFlushRegion(VAddr addr, std::size_t size) {
         bool result = false;
         // Visits every query in the range: each final value not written yet is written here.
         IterateCache<false>(addr, size, [this, &result](QueryLocation location) {
             result |= SemiFlushQueryDirty(location);
         });
-        return result;
+        if (result) {
+            RequestGuestHostSync();
+            // The read that got here disarmed the page: its next read must flush again.
+            ArmReadTrap(addr, size);
+        }
     }
 
     static u64 BuildMask(std::span<const QueryType> types) {

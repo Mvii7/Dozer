@@ -28,7 +28,6 @@ std::pair<Id, Id> ExtractArgs(EmitContext& ctx, Id offset, u32 mask, u32 count) 
     const Id count_id{ctx.Const(count)};
     return {bit, count_id};
 }
-
 } // Anonymous namespace
 
 Id EmitLoadSharedU8(EmitContext& ctx, Id offset) {

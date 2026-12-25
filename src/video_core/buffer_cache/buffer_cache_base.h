@@ -33,7 +33,6 @@
 #include "common/range_sets.h"
 #include "common/scope_exit.h"
 #include "common/nx2_switch.h"
-#include "common/nx2_sync_fixes.h"
 #include "common/settings.h"
 #include "common/slot_vector.h"
 #include "video_core/buffer_cache/buffer_base.h"
@@ -91,12 +90,6 @@ inline int Nx2SyncSets() {
 inline int Nx2SsboFast() {
     static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_SSBO_FAST");
-}
-/// EDEN_NX2_NATIVE_SSBO_SIZE=1: a native compute program's storage pointer does not take the word
-/// after it as its size, as an NVN descriptor's (StorageBufferBindingAt).
-inline bool Nx2NativeSsboSize() {
-    static Common::Nx2Switch::Cache<bool> cache;
-    return Common::Nx2SyncFixes::IsOn(cache, "EDEN_NX2_NATIVE_SSBO_SIZE", false);
 }
 /// EDEN_NX2_GPU_WRITTEN_FILTER: the GPU-written ranges and the download range sets answer queries
 /// far from their ranges from a summary instead of their trees (SummarizedRangeSet: hull, and for
@@ -529,6 +522,7 @@ public:
 
     void BindHostGeometryBuffers(bool is_indexed);
 
+    /// Binds them again when a submission since `bound_tick` dropped them.
     void RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 bound_tick);
 
     void BindHostStageBuffers(size_t stage);
@@ -970,15 +964,13 @@ private:
                                                        u32* capture = nullptr) const;
 
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                bool is_written, bool compute, u32* capture,
-                                                bool native = false);
+                                                bool is_written, bool compute, u32* capture);
 
     /// StorageBufferBinding from the two words already read at ssbo_addr (gpu_addr non-zero).
     /// Without a size word the binding spans the memory mapping, up to max_size.
     [[nodiscard]] Binding StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword,
                                                  u32 cbuf_index, bool is_written,
-                                                 u32 max_size = 8U << 20,
-                                                 bool native = false) const;
+                                                 u32 max_size = 8U << 20) const;
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);

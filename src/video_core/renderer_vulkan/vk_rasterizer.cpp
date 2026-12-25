@@ -8,8 +8,6 @@
 #include <array>
 #include <atomic>
 #include <bit>
-#include <chrono>
-#include <condition_variable>
 #include <limits>
 #include <memory>
 #include <cstdio>
@@ -2112,13 +2110,6 @@ bool IsAmdDriver(const Device& device) {
     return driver_id == VK_DRIVER_ID_AMD_PROPRIETARY ||
            driver_id == VK_DRIVER_ID_AMD_OPEN_SOURCE || driver_id == VK_DRIVER_ID_MESA_RADV;
 }
-
-// EDEN_NX2_COMPUTE_DRAW_BARRIER (on for AMD drivers): the next render pass waits for what a
-// dispatch writes, such as the arguments and instance data of GPU-driven draws.
-bool OrderComputeForDraws(const Device& device) {
-    static Common::Nx2Switch::Cache<bool> cache;
-    return Common::Nx2SyncFixes::IsOn(cache, "EDEN_NX2_COMPUTE_DRAW_BARRIER", IsAmdDriver(device));
-}
 } // Anonymous namespace
 
 bool RasterizerVulkan::WriteGrid(GPUVAddr address, u64 ticket, const u32* expected) {
@@ -2436,7 +2427,7 @@ void RasterizerVulkan::DispatchCompute() {
             indirect_offset = offset;
         }
         scheduler.RequestOutsideRenderPassOperationContext();
-        if (OrderComputeForDraws(device)) {
+        if (IsAmdDriver(device)) {
             scheduler.NoteComputeWrites();
         }
         const bool bind_descriptor_buffer =
@@ -2487,7 +2478,7 @@ void RasterizerVulkan::RecordDispatch(ComputePipeline* pipeline,
                                       const ComputePipeline::BindState& bind_state,
                                       const std::array<u32, 3>& dim) {
     scheduler.RequestOutsideRenderPassOperationContext();
-    if (OrderComputeForDraws(device)) {
+    if (IsAmdDriver(device)) {
         scheduler.NoteComputeWrites();
     }
     const bool bind_descriptor_buffer =
@@ -3455,40 +3446,6 @@ void RasterizerVulkan::SignalReference() {
     SyncPayloads(true);
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FencesSignaled, 1);
     fence_manager.SignalReference();
-}
-
-void RasterizerVulkan::FlushQueryResults(DAddr addr, u64 size) {
-    if (addr == 0 || size == 0) {
-        return;
-    }
-    if (SplitOnB()) [[unlikely]] {
-        const DAddr begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
-        const size_t span = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE) - begin;
-        if (HoldsGpuWrittenDataB(begin, span)) {
-            JoinB([&] { FlushQueryResults(addr, size); });
-            return;
-        }
-        NoteLightWork();
-        return;
-    }
-    NoteLightWork();
-    if (!query_cache.SemiFlushRegion(addr, size)) {
-        return;
-    }
-    // Below High GPU accuracy a plain fence runs its callback at once: signal it as a report's,
-    // so the callback waits behind the pending report writes.
-    std::mutex wait_mutex;
-    std::condition_variable wait_cv;
-    bool written{};
-    VideoCore::g_signaling_query_report_fence = true;
-    fence_manager.SignalFence([&] {
-        std::scoped_lock lock{wait_mutex};
-        written = true;
-        wait_cv.notify_all();
-    });
-    VideoCore::g_signaling_query_report_fence = false;
-    std::unique_lock lock{wait_mutex};
-    wait_cv.wait(lock, [&written] { return written; });
 }
 
 void RasterizerVulkan::ReleaseFences(bool force) {

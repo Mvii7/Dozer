@@ -843,26 +843,7 @@
 # AUTO_INPUT_FILE=<file>: timed presses on a virtual pad. AUTO_EXIT=<s>[@boot|@present|@album]:
 # close the window that many seconds later (dozer-cli, for unattended measuring).
 
-# --- switches only Orbitals' rows turn on so far (core/nx2_game_defaults.h). Off for other games;
-# --- =0 turns one off for Orbitals, =1 turns it on for another game.
 # REPORT_WAIT: query reports a fence carries are written once the host GPU did the work before them,
-# and a CPU read of a pending one waits (see-through scenes, load freeze, split-screen flicker).
-# With the split GPU thread each such report is a join.
+# and a CPU read of a pending one waits. With the split GPU thread each such report is a join. Off;
+# Orbitals' rows turn it on (see-through scenes, a freeze on load, split-screen flicker).
 #EDEN_NX2_REPORT_WAIT=1
-# QUERY_READ_WAIT: macro reads of occlusion counts wait for the host GPU, and a submission pauses the
-# samples counter instead of resetting it.
-#EDEN_NX2_QUERY_READ_WAIT=1
-# COMPUTE_DRAW_BARRIER: a render pass after a compute dispatch waits for what it wrote (objects
-# popping in and out). Always on for AMD drivers unless =0.
-#EDEN_NX2_COMPUTE_DRAW_BARRIER=1
-# WARP_SHARED_ORDER: a memory barrier before a shared load an unordered shared store can reach.
-#EDEN_NX2_WARP_SHARED_ORDER=1
-# NATIVE_SSBO_SIZE: a native compute program's storage pointer is bound up to 8 MiB, not to the size
-# in the word after it, which may be another parameter.
-#EDEN_NX2_NATIVE_SSBO_SIZE=1
-# QMD_TIMESTAMP_QUERY: a four-word QMD release with a max flag (bit 19) is a timestamp query.
-#EDEN_NX2_QMD_TIMESTAMP_QUERY=1
-# GPU_SM_INFO: the GPU SM mapping (nvhost_ctrl_gpu 0x13) and engine support bits. The other way
-# around: on for every game, and Orbitals' row turns it off.
-#EDEN_NX2_GPU_SM_INFO=1
-# Orbitals' row also sets UNDEF_ZERO=1 (above).

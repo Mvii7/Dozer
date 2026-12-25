@@ -131,7 +131,6 @@ struct StorageBindingKey {
     u64 map_epoch;
     size_t owner;
     bool written;
-    bool native{}; ///< A native compute program's bare pointer (no size word after it)
 
     bool operator==(const StorageBindingKey&) const = default;
 };

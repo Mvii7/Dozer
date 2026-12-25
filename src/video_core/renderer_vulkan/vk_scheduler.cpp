@@ -14,7 +14,6 @@
 
 #include <fmt/format.h>
 
-#include "common/nx2_sync_fixes.h"
 #include "video_core/renderer_vulkan/vk_query_cache.h"
 
 #include "common/logging.h"
@@ -570,13 +569,7 @@ void Scheduler::InvalidateState() {
 }
 
 void Scheduler::EndPendingOperations() {
-    if (Common::Nx2SyncFixes::QueryReadWait()) {
-        // A submission can land between a guest's counter reset and its report: resetting here
-        // would drop the samples counted so far.
-        query_cache->CounterClose(VideoCommon::QueryType::ZPassPixelCount64);
-    } else {
-        query_cache->CounterReset(VideoCommon::QueryType::ZPassPixelCount64);
-    }
+    query_cache->CounterReset(VideoCommon::QueryType::ZPassPixelCount64);
     EndRenderPass();
 }
 

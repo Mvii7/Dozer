@@ -1641,7 +1641,6 @@ void BufferCache<P>::BindComputeStorageBuffers(
             channel_state->enabled_compute_storage_buffers = layout.enabled;
             channel_state->written_compute_storage_buffers = layout.written;
             channel_state->image_compute_texture_buffers = 0;
-            const bool native_storage = kepler_compute->IsNativeMode() && Nx2NativeSsboSize();
             size_t slot = 0;
             for (const auto& desc : descriptors) {
                 const auto& cbuf = launch.const_buffer_config[desc.cbuf_index];
@@ -1651,7 +1650,7 @@ void BufferCache<P>::BindComputeStorageBuffers(
                         ? IndirectStorageBufferBinding(ssbo_addr, desc.indirect_offset,
                                                        desc.cbuf_index, desc.is_written)
                         : StorageBufferBinding(ssbo_addr, desc.cbuf_index, desc.is_written, true,
-                                               nullptr, native_storage);
+                                               nullptr);
             }
             Nx2Profile::Add(Nx2Profile::Counter::ComputeLayouts, 1);
             return;
@@ -1718,11 +1717,10 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
 
     const auto& cbufs = launch_desc.const_buffer_config;
     const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
-    const bool native = kepler_compute->IsNativeMode() && Nx2NativeSsboSize();
     channel_state->compute_storage_buffers[ssbo_index] =
         indirect_offset != ~0U
             ? IndirectStorageBufferBinding(ssbo_addr, indirect_offset, cbuf_index, is_written)
-            : StorageBufferBinding(ssbo_addr, cbuf_index, is_written, true, nullptr, native);
+            : StorageBufferBinding(ssbo_addr, cbuf_index, is_written, true, nullptr);
 }
 
 template <class P>
@@ -4784,8 +4782,7 @@ Binding BufferCache<P>::IndirectStorageBufferBinding(GPUVAddr ssbo_addr, u32 ind
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                             bool is_written, bool compute, u32* capture,
-                                             bool native) {
+                                             bool is_written, bool compute, u32* capture) {
     const bool fast = fast_storage && gpu_memory->UsesNativeTiling();
     const auto [gpu_addr, next_qword] =
         ReadStorageDescriptor(*gpu_memory, ssbo_addr, capture, fast);
@@ -4793,11 +4790,10 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
         return NULL_BINDING;
     }
     if (!Nx2SsboMemo()) {
-        return StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written, 8U << 20,
-                                      native);
+        return StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written);
     }
     const StorageBindingKey key{gpu_addr, next_qword, gpu_memory->MappingEpoch(),
-                                gpu_memory->GetID(), is_written, native};
+                                gpu_memory->GetID(), is_written};
     const Binding* memo = storage_binding_memo.Find(key, fast);
     if (Nx2Profile::Enabled()) {
         auto& stats = Nx2Profile::t_data.storage[compute ? 1 : 0];
@@ -4807,8 +4803,7 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
     if (memo) {
         return *memo;
     }
-    const Binding binding =
-        StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written, 8U << 20, native);
+    const Binding binding = StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written);
     if (binding.buffer_id != NULL_BUFFER_ID) {
         storage_binding_memo.Insert(key, binding, fast);
     }
@@ -4817,8 +4812,7 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword, u32 cbuf_index,
-                                               bool is_written, u32 max_size,
-                                               bool native) const {
+                                               bool is_written, u32 max_size) const {
     const int fast = Nx2SsboFast();
     const auto layout_size = [&]() -> u64 {
         if (fast == 0) {
@@ -4848,33 +4842,12 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
         layout_runs.Store(owner, epoch, gpu_addr, looked_up);
         return looked_up;
     };
-    const auto size = [&]() -> u32 {
+    const auto size = [&]() {
         const u32 memory_layout_size = static_cast<u32>(layout_size());
         const u32 packed_size = static_cast<u32>(next_qword);
         const bool next_qword_is_size = static_cast<u32>(next_qword >> 32) == 0 &&
                                         packed_size != 0 &&
                                         packed_size <= memory_layout_size;
-        if (native) {
-            // A native compute program's pointer is bare: the word after it is another parameter
-            // (a count, stride or handle), not a size, and taking it as one cut the binding short
-            // (Lichii). A larger one still extends a read-only binding.
-            const u32 bare = (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
-            const u32 wanted = !is_written && next_qword_is_size && packed_size > bare
-                                   ? packed_size
-                                   : bare;
-            const u32 native_size =
-                static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr, wanted));
-            if (next_qword_is_size && packed_size < native_size) {
-                static std::atomic<u32> logged{};
-                if (logged.fetch_add(1, std::memory_order_relaxed) < 16) {
-                    LOG_INFO(HW_GPU,
-                             "Native compute storage pointer {:#x}: bound {:#x} bytes, the word "
-                             "after it ({:#x}) would have cut it short{}",
-                             gpu_addr, native_size, packed_size, is_written ? " (written)" : "");
-                }
-            }
-            return native_size;
-        }
         if (next_qword_is_size) {
             return packed_size;
         }

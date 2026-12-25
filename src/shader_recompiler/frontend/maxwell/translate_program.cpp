@@ -15,7 +15,6 @@
 #include <string>
 
 #include "common/logging.h"
-#include "common/nx2_switch.h"
 #include "common/settings.h"
 #include "shader_recompiler/exception.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
@@ -483,10 +482,6 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
         Optimization::RescalingPass(program);
     }
     Optimization::DeadCodeEliminationPass(program);
-    // EDEN_NX2_WARP_SHARED_ORDER. After dead code elimination: loads it removes get no barrier.
-    if (Common::Nx2SwitchMode("EDEN_NX2_WARP_SHARED_ORDER", 0) != 0) {
-        Optimization::WarpSharedOrderPass(program);
-    }
     TightenOutputVertices(program);
     if (Settings::values.renderer_debug) {
         Optimization::VerificationPass(program);

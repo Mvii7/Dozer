@@ -82,28 +82,10 @@ inline constexpr auto Table = std::to_array<Row>({
     {MarioWonder, "EDEN_NX2_CNTFRQ", "19200000",
      "converts ticks at 19.2 MHz (older SDK): 1.63x too fast otherwise"},
 
-    {Orbitals, "EDEN_NX2_GPU_SM_INFO", "0", "its gameplay hangs the GPU with the SM mapping"},
     {Orbitals, "EDEN_NX2_REPORT_WAIT", "1",
      "see-through scenes, a freeze on load and split-screen flicker"},
-    {Orbitals, "EDEN_NX2_QUERY_READ_WAIT", "1",
-     "macros read occlusion counts that are not written yet"},
-    {Orbitals, "EDEN_NX2_COMPUTE_DRAW_BARRIER", "1", "objects pop in and out on NVIDIA"},
-    {Orbitals, "EDEN_NX2_UNDEF_ZERO", "1", "the ship renders black"},
-    {Orbitals, "EDEN_NX2_WARP_SHARED_ORDER", "1", "its GPU sort reads shared memory out of order"},
-    {Orbitals, "EDEN_NX2_NATIVE_SSBO_SIZE", "1", "compute buffers are cut short"},
-    {Orbitals, "EDEN_NX2_QMD_TIMESTAMP_QUERY", "1", "its gameplay hung the GPU"},
-
-    {OrbitalsDeluxe, "EDEN_NX2_GPU_SM_INFO", "0", "its gameplay hangs the GPU with the SM mapping"},
     {OrbitalsDeluxe, "EDEN_NX2_REPORT_WAIT", "1",
      "see-through scenes, a freeze on load and split-screen flicker"},
-    {OrbitalsDeluxe, "EDEN_NX2_QUERY_READ_WAIT", "1",
-     "macros read occlusion counts that are not written yet"},
-    {OrbitalsDeluxe, "EDEN_NX2_COMPUTE_DRAW_BARRIER", "1", "objects pop in and out on NVIDIA"},
-    {OrbitalsDeluxe, "EDEN_NX2_UNDEF_ZERO", "1", "the ship renders black"},
-    {OrbitalsDeluxe, "EDEN_NX2_WARP_SHARED_ORDER", "1",
-     "its GPU sort reads shared memory out of order"},
-    {OrbitalsDeluxe, "EDEN_NX2_NATIVE_SSBO_SIZE", "1", "compute buffers are cut short"},
-    {OrbitalsDeluxe, "EDEN_NX2_QMD_TIMESTAMP_QUERY", "1", "its gameplay hung the GPU"},
 
     {Pokopia, "EDEN_NX2_BUFFER_DOWNLOADS", "1", "the sky is black or flickers"},
 

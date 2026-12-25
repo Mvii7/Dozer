@@ -8,18 +8,14 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Dozer 0.3.2 (`v0.3.2`)
 
-- **Orbitals** (base game and Deluxe Edition) runs. What only it is known to need is in its rows of the
-  game table, and other games keep the previous behaviour (`dist/nx2_switches.txt` explains each):
-  `EDEN_NX2_REPORT_WAIT`, `EDEN_NX2_QUERY_READ_WAIT`, `EDEN_NX2_COMPUTE_DRAW_BARRIER`,
-  `EDEN_NX2_UNDEF_ZERO`, `EDEN_NX2_WARP_SHARED_ORDER`, `EDEN_NX2_NATIVE_SSBO_SIZE`,
-  `EDEN_NX2_QMD_TIMESTAMP_QUERY` and `EDEN_NX2_GPU_SM_INFO`. For every game:
+- **Orbitals** (base game and Deluxe Edition) runs. Its rows of the game table turn on
+  `EDEN_NX2_REPORT_WAIT`: query reports are written once the GPU did the work before them, and the
+  game's reads of them wait (see-through scenes, a freeze on load, split-screen flicker). For every game:
   - About 40 more Switch 2 compute shader forms are lowered (from Lichii and Orchid): surface loads on
     buffers and 3D surfaces, TXD and TXQ forms, SURED, REDUX, ATOMS, F2I and I2F modes, IADD3.X and others.
   - 2D-engine copies between 3D surfaces copy the addressed slice.
-  - Compute launches over 2^24 workgroups are read again and skipped if still that large, instead of
-    hanging the GPU.
-  - Texel buffer views stay inside their buffer and on the device's alignment. Vertex and index buffers
-    are bound again when a submission lands before the draw. The query sum shader keeps its last batch.
+  - Vertex and index buffers are bound again when a submission lands before the draw, and the query sum
+    shader keeps its last batch.
 
 - **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while
   driving): the graphics service could hold a lock the GPU thread needs while it waited for the emulated
