@@ -266,6 +266,10 @@
 #EDEN_NX2_BACK_CPU=0
 #EDEN_NX2_BACK_CORE=4
 #EDEN_NX2_FRONT_CORE=2
+# EVEN_PRESENT=<ms> (0, at most 12): an image that comes early after a late one is held up to that
+# long, so the images reach the screen evenly. "nx2 even present" in the log counts the uneven ones
+# before and after (also with SLOW_FRAME_MS alone). Not with frame generation.
+#EDEN_NX2_EVEN_PRESENT=6
 # WRITE_BATCH=0: every macro write is a ring entry of its own (default: batched).
 #EDEN_NX2_WRITE_BATCH=0
 # BATCH_DIRECT=0: a batch entry's writes reach the engine one virtual call each (default:
@@ -313,6 +317,9 @@
 # HLE_INDIRECT=0: run NVN's indexed indirect draw macro as it is, reading its records on the
 # CPU (default: one host indirect draw from the GPU-written records).
 #EDEN_NX2_HLE_INDIRECT=0
+# HLE_MULTI_DRAW=0: run NVN's multi-draw with a count as it is, waiting for the count and records
+# the GPU wrote (default: one host draw that reads both on the GPU; Mario Kart World).
+#EDEN_NX2_HLE_MULTI_DRAW=0
 # HLE_DIRECT=1: run NVN's direct draw macros (index buffer and draw, vertex attribute formats,
 # vertex streams) in C++ instead of the macro JIT. =2 checks the C++ against the macro on one call
 # in 8 (logs mismatches; the JIT still runs them all). Off by default while it is tested.
@@ -345,6 +352,11 @@
 # queued work that may still write them. On for Yoshi and the Mysterious Book only, as it costs
 # extra waits. Try it when another game flickers, draws stray lines or wrong effects.
 #EDEN_NX2_COMPUTE_ARGS=1
+# RECORD_ORDER=1: indirect draw records are read in order instead of as the game submitted them,
+# also where the GPU is not known to have written them. On for Donkey Kong Bananza only, which can
+# hang the GPU loading a level without it. RECORD_DIAG=1 logs the ones that would have been garbage.
+#EDEN_NX2_RECORD_ORDER=1
+#EDEN_NX2_RECORD_DIAG=1
 # PBFLUSH_WINDOW_KIB=<n>: a GPU-written pushbuffer record is flushed with the n KiB window
 # around it (default 256); 0 flushes the record alone.
 #EDEN_NX2_PBFLUSH_WINDOW_KIB=0
@@ -399,6 +411,11 @@
 # =2 compares anyway and logs "EDEN_NX2_UBO_KEEP: ... changed" for any range a keep would have
 # got wrong; the "Uniform buffer reuse" line counts kept, checked and changed binds.
 #EDEN_NX2_UBO_KEEP=0
+# UBO_STREAM: Switch 2 games always stream small uniform buffers. With =0 a check at the end of a
+# frame that bound none can switch them to the buffer cache, where they may stay: Donkey Kong
+# Bananza did ten times the render passes and lost up to 20 fps. The log says "Uniform buffers:
+# cache hits ... prefer ..." each time that check changes its mind.
+#EDEN_NX2_UBO_STREAM=0
 #EDEN_NX2_SSBO_FAST=0
 #EDEN_NX2_SSBO_MEMO=0
 #EDEN_NX2_SYNC_SETS=0
@@ -526,6 +543,9 @@
 # On Windows also one "nx2 CPU use:" line a second with the names of the other programs that used
 # the most CPU: look through it before posting a log.
 #EDEN_NX2_SLOW_FRAME_MS=100
+# FRAME_TIMELINE=1 (diagnostic, off, with SLOW_FRAME_MS): one more line for each of those frames, with
+# when the game, the front, the back and the GPU were waited for.
+#EDEN_NX2_FRAME_TIMELINE=1
 # FS_READ_MBPS=<MB/s>: the rate game data (IStorage) reads are held to, 40 unless set; =0 no
 # limit (each read is charged at most 64 KiB).
 #EDEN_NX2_FS_READ_MBPS=0
@@ -846,8 +866,9 @@
 # 2: shadow verify (logs mismatches against BC and buffer watermarks without affecting Signal).
 #EDEN_NX2_FRONT_QMD=0
 #EDEN_NX2_FRONT_QMD_UPLOAD=0
-# MACRO_DUMP=<n>: log the code of the macros called most and <n> of their calls (parameters, data
-# RAM, every write), for writing hand-made versions of them. Logging only.
+# MACRO_DUMP=<n>: log the code of the macros called most, and of those with more than 64
+# parameters, and <n> of their calls (parameters, data RAM, every write), for writing hand-made
+# versions of them. Logging only.
 #EDEN_NX2_MACRO_DUMP=16
 #EDEN_NX2_PROFILE_FINE=0
 #EDEN_NX2_PROFILE_LEAN=1
@@ -855,3 +876,8 @@
 #EDEN_NX2_PROBE_FRONT_US=100
 # AUTO_INPUT_FILE=<file>: timed presses on a virtual pad. AUTO_EXIT=<s>[@boot|@present|@album]:
 # close the window that many seconds later (dozer-cli, for unattended measuring).
+
+# REPORT_WAIT: query reports a fence carries are written in fence order, after the downloads before
+# them, and a CPU read of a pending counter waits. With the split GPU thread each such report is a join. Off;
+# Orbitals' rows turn it on (see-through scenes, a freeze on load, split-screen flicker).
+#EDEN_NX2_REPORT_WAIT=1

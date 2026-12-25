@@ -32,6 +32,7 @@
 #include "video_core/nx2_front_same.h"
 #include "video_core/nx2_hle_render_enable.h"
 #include "video_core/nx2_hle_direct.h"
+#include "video_core/nx2_hle_multi_draw.h"
 #include "video_core/nx2_macro_dump.h"
 #include "video_core/nx2_indirect_diag.h"
 #include "video_core/nx2_mode_diag.h"
@@ -1843,6 +1844,13 @@ struct Maxwell3D::FrontState {
     bool skip_same{}; ///< SkipSameValueWrites() && FrontSkipSame(), read once
     /// FrontTakeIndirectRecord: the GPU address of the current call's record (0: none).
     GPUVAddr indirect_record{};
+    /// FrontTakeMultiDraw: where the current call's count (0: none) and records are, and whether
+    /// the macro at multi_draw_start is NVN's multi-draw for the code generation.
+    GPUVAddr multi_draw_count{};
+    GPUVAddr multi_draw_records{};
+    u32 multi_draw_start{~0U};
+    u64 multi_draw_generation{~0ULL};
+    bool multi_draw{};
     /// Per macro start: how many calls made exactly NVN's indexed indirect draw writes
     /// (IndirectDrawWrites), or whether one did not. Cleared when the macro code changes.
     struct IndirectCheck {
@@ -1851,6 +1859,9 @@ struct Maxwell3D::FrontState {
         bool failed{};
     };
     std::unordered_map<u32, IndirectCheck> indirect_checks;
+    /// FrontIsIndirectDraw's answers by start, for indirect_draws_generation's code.
+    std::unordered_map<u32, bool> indirect_draws;
+    u64 indirect_draws_generation{~0ULL};
     u64 indirect_generation{~0ULL};
     std::vector<std::pair<u32, u32>> checked_writes; ///< The writes of a call being checked
     /// The last FrontIndirectDraw's entry while the back cannot see it yet (split ring
@@ -2041,6 +2052,24 @@ bool IndirectTopologySafe(u32 topology) {
     return {{{0x5f7, p[3]}, {0x446, p[4]}, {0x50d, p[4]}, {0x50e, p[5]}, {0x8e3, 0x640},
              {0x8e4, p[4]}, {0x8e5, p[5]}, {0x586, p[0]}, {0x5f8, p[1]}, {0x585, 0},
              {0x446, 0}, {0x50d, 0}, {0x50e, 0}, {0x8e3, 0x640}, {0x8e4, 0}, {0x8e5, 0}}};
+}
+
+// Whether the macro at `start` makes those writes, on made-up parameters and with them kept here.
+bool ProbeIndirectDraw(std::span<const u32> code, u32 start,
+                       const TuringMacroInterpreter::DataRam& data_ram) {
+    std::vector<u32> parameters{4, 6, 1, 12, 20, 28};
+    const auto expected = IndirectDrawWrites(parameters);
+    std::vector<std::pair<u32, u32>> writes;
+    auto ram = data_ram;
+    TuringMacroInterpreter interpreter;
+    interpreter.active_dram = &ram;
+    const auto result = interpreter.Execute(
+        code, start, parameters, [](u32) { return 0U; },
+        [&writes, &expected](u32 method, u32 value) {
+            writes.emplace_back(method, value);
+            return writes.size() <= expected.size();
+        });
+    return result.success && std::ranges::equal(writes, expected);
 }
 
 // Executable methods ProcessMethodCall handles itself; the rest go to the draw manager.
@@ -2600,6 +2629,15 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
     const u32 start = positions[((method - MacroRegistersStart) >> 1) % positions.size()];
     namespace Diag = VideoCommon::Nx2FrontDiag;
     const bool diag = Diag::On();
+    if (fs.multi_draw_count != 0) {
+        const GPUVAddr count = std::exchange(fs.multi_draw_count, GPUVAddr{0});
+        FrontMultiDraw(system, split, fs, count, fs.multi_draw_records);
+        fs.parameters.clear();
+        if (fs.lean) [[unlikely]] {
+            fs.FlushLean();
+        }
+        return;
+    }
     // EDEN_NX2_MACRO_DUMP: before the C++ macros below take theirs.
     if (VideoCommon::Nx2MacroDump::On() && fs.indirect_record == 0) [[unlikely]] {
         VideoCommon::Nx2MacroDump::Get().Note(engine.native_code, engine.native_code_generation,
@@ -3109,6 +3147,70 @@ void Maxwell3D::FrontVerify(VideoCommon::GpuSplit& split, FrontState& fs) {
     }
 }
 
+bool Maxwell3D::FrontIsIndirectDraw(Core::System& system, VideoCommon::GpuSplit& split,
+                                    u32 method) {
+    auto& engine = GetNativeMacroEngine();
+    if (!split.FrontMacros() || !engine.native_turing) {
+        return false;
+    }
+    auto& fs = Front(system, split);
+    if (fs.executing_macro == 0 || (method & ~1U) != fs.executing_macro ||
+        fs.parameters.size() != 1) {
+        return false;
+    }
+    if (fs.indirect_draws_generation != engine.native_code_generation) {
+        fs.indirect_draws.clear();
+        fs.indirect_draws_generation = engine.native_code_generation;
+    }
+    const auto positions = GetNativeMacroPositions();
+    const u32 start =
+        positions[((fs.executing_macro - MacroRegistersStart) >> 1) % positions.size()];
+    const auto [it, inserted] = fs.indirect_draws.try_emplace(start, false);
+    if (inserted) {
+        it->second = ProbeIndirectDraw(engine.native_code, start, native_data_ram);
+        if (it->second) {
+            LOG_INFO(HW_GPU,
+                     "Macro at {:#x} is NVN's indexed indirect draw: its records are read in "
+                     "order (EDEN_NX2_RECORD_ORDER)",
+                     start);
+        }
+    }
+    if (it->second) {
+        return true;
+    }
+    // Or FrontRunMacro has seen it draw.
+    const auto check = fs.indirect_checks.find(start);
+    return check != fs.indirect_checks.end() &&
+           fs.indirect_generation == engine.native_code_generation && !check->second.failed &&
+           check->second.matches >= FrontState::IndirectCheck::Needed;
+}
+
+void Maxwell3D::FrontNoteStaleRecord(GPUVAddr record, const u32* submitted) {
+    static const bool enabled = [] {
+        const char* const value = std::getenv("EDEN_NX2_RECORD_DIAG");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (!enabled) [[likely]] {
+        return;
+    }
+    static u64 records{};
+    static u64 garbage{};
+    ++records;
+    // No draw has this many instances: the words are other data.
+    if (submitted[1] > 0x10000 && ++garbage <= 32) {
+        LOG_WARNING(HW_GPU,
+                    "Indirect draw record {:#x} left to the GPU: submitted as {:08x} {:08x} {:08x} "
+                    "{:08x} {:08x}",
+                    record, submitted[0], submitted[1], submitted[2], submitted[3], submitted[4]);
+    }
+    if ((records & (records - 1)) == 0) {
+        LOG_INFO(HW_GPU,
+                 "Indirect draw records left to the GPU on pages not known as GPU-written: {}, "
+                 "garbage as submitted: {}",
+                 records, garbage);
+    }
+}
+
 bool Maxwell3D::FrontTakeIndirectRecord(Core::System& system, VideoCommon::GpuSplit& split,
                                         u32 method, GPUVAddr record) {
     // Donkey Kong Bananza draws its terrain with NVN's indexed indirect draw macro: a culling
@@ -3238,8 +3340,78 @@ void Maxwell3D::FrontIndirectDraw(Core::System& system, VideoCommon::GpuSplit& s
     }
 }
 
+bool Maxwell3D::FrontTakeMultiDraw(Core::System& system, VideoCommon::GpuSplit& split, u32 method,
+                                   GPUVAddr count, GPUVAddr records, u32 words) {
+    namespace MultiDraw = VideoCommon::Nx2HleMultiDraw;
+    auto& engine = GetNativeMacroEngine();
+    if (!MultiDraw::Enabled() || !split.FrontMacros() || !engine.native_turing) {
+        return false;
+    }
+    auto& fs = Front(system, split);
+    if (fs.executing_macro == 0 || (method & ~1U) != fs.executing_macro ||
+        fs.parameters.size() != MultiDraw::HeaderWords ||
+        fs.control == Regs::ShadowRamControl::Replay) {
+        return false;
+    }
+    // From the first draw on only: the count is of all draws, the host's of those it makes.
+    const u32 draws = fs.parameters[1];
+    const u32 padding = fs.parameters[3];
+    if (fs.parameters[0] != 0 || draws == 0 || !IndirectTopologySafe(fs.parameters[2]) ||
+        padding > 64 || u64{draws} * (MultiDraw::RecordWords + padding) != words) {
+        return false;
+    }
+    const auto positions = GetNativeMacroPositions();
+    const u32 start =
+        positions[((fs.executing_macro - MacroRegistersStart) >> 1) % positions.size()];
+    if (fs.multi_draw_start != start || fs.multi_draw_generation != engine.native_code_generation) {
+        const bool known = fs.multi_draw;
+        fs.multi_draw_start = start;
+        fs.multi_draw_generation = engine.native_code_generation;
+        fs.multi_draw = MultiDraw::Identify(engine.native_code, start);
+        if (fs.multi_draw && !known) {
+            LOG_INFO(HW_GPU,
+                     "Macro at {:#x} is NVN's multi-draw with a count: the GPU reads the count "
+                     "and up to {} records (EDEN_NX2_HLE_MULTI_DRAW=0: off)",
+                     start, draws);
+        }
+    }
+    if (!fs.multi_draw) {
+        return false;
+    }
+    fs.multi_draw_count = count;
+    fs.multi_draw_records = records;
+    return true;
+}
+
+void Maxwell3D::FrontMultiDraw(Core::System& system, VideoCommon::GpuSplit& split, FrontState& fs,
+                               GPUVAddr count, GPUVAddr records) {
+    namespace Profile = VideoCommon::Nx2Profile;
+    Profile::Add(Profile::Counter::HleIndirectDraws, 1);
+    const u32 draws = fs.parameters[1];
+    const u32 topology = fs.parameters[2];
+    const u32 stride =
+        (VideoCommon::Nx2HleMultiDraw::RecordWords + fs.parameters[3]) * u32{sizeof(u32)};
+    fs.draw_pending = false;
+    split.DeferTo<VideoCommon::DeferTarget::OnA>(
+        [this, system_ptr = &system, count, records, draws, topology, stride] {
+            BackDrawIndexedIndirect(*system_ptr, topology, records, draws, stride, count);
+        });
+    // The state the macro leaves behind, but for index_buffer.first and count (as
+    // FrontIndirectDraw).
+    static constexpr std::array<std::pair<u32, u32>, 7> resets{{{0x446, 0},
+                                                                {0x50d, 0},
+                                                                {0x50e, 0},
+                                                                {0x8e3, 0x640},
+                                                                {0x8e4, 0},
+                                                                {0x8e5, 0},
+                                                                {0x8e6, 0}}};
+    for (const auto& [address, value] : resets) {
+        FrontWrite(split, fs, address, value, true, true);
+    }
+}
+
 void Maxwell3D::BackDrawIndexedIndirect(Core::System& system, u32 topology, GPUVAddr record,
-                                        u32 count, u32 stride) {
+                                        u32 count, u32 stride, GPUVAddr count_address) {
     // What CallMacroMethod does around a macro.
     ConsumeSink(system);
     draw_manager.DrawDeferred(*this);
@@ -3249,18 +3421,22 @@ void Maxwell3D::BackDrawIndexedIndirect(Core::System& system, u32 topology, GPUV
     // they read the draw's own instead.
     const u32 estimate = static_cast<u32>(EstimateIndexBufferSize());
     dirty.flags[VideoCommon::Dirty::IndexBuffer] = true;
-    engine_state = EngineHint::OnHLEMacro;
+    const bool counted = count_address != 0;
+    engine_state = counted ? EngineHint::OnHLEMultiDraw : EngineHint::OnHLEMacro;
     SetHLEReplacementAttributeType(0, 0x640, HLEReplacementAttributeType::BaseVertex);
     SetHLEReplacementAttributeType(0, 0x644, HLEReplacementAttributeType::BaseInstance);
+    if (counted) {
+        SetHLEReplacementAttributeType(0, 0x648, HLEReplacementAttributeType::DrawID);
+    }
     auto& params = draw_manager.indirect_state;
     params.is_byte_count = false;
     params.is_indexed = true;
-    params.include_count = false;
-    params.count_start_address = 0;
+    params.include_count = counted;
+    params.count_start_address = count_address;
     params.indirect_start_address = record;
     params.buffer_size = size_t{count - 1} * stride + 5 * sizeof(u32);
     params.max_draw_counts = count;
-    params.stride = count > 1 ? stride : 0;
+    params.stride = counted || count > 1 ? stride : 0;
     draw_manager.DrawIndexedIndirect(*this, static_cast<Regs::PrimitiveTopology>(topology), 0,
                                      estimate);
     VideoCommon::Nx2IndirectDiag::Note(*this, topology, record, count);

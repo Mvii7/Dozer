@@ -6,8 +6,8 @@
 #include "common/nx2_switch.h"
 
 /// Fixes that keep guest and GPU memory in step, one switch each (dist/nx2_switches.txt): on
-/// unless it is 0, but for COMPUTE_ARGS, on only for the games that need it
-/// (core/nx2_game_defaults.h).
+/// unless it is 0, but for COMPUTE_ARGS, RECORD_ORDER and REPORT_WAIT, on only for the games that
+/// need them (core/nx2_game_defaults.h).
 namespace Common::Nx2SyncFixes {
 
 [[nodiscard]] inline bool IsOn(Nx2Switch::Cache<bool>& cache, const char* name,
@@ -46,6 +46,19 @@ namespace Common::Nx2SyncFixes {
 [[nodiscard]] inline bool ComputeArgs() noexcept {
     static Nx2Switch::Cache<bool> cache;
     return IsOn(cache, "EDEN_NX2_COMPUTE_ARGS", false);
+}
+
+/// Indirect draw records are read in order, not as submitted, on any page.
+[[nodiscard]] inline bool RecordOrder() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_RECORD_ORDER", false);
+}
+
+/// Fence-flagged query reports are written in fence order, after the downloads before them, and a
+/// CPU read of a counter still pending waits for it.
+[[nodiscard]] inline bool ReportWait() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_REPORT_WAIT", false);
 }
 
 } // namespace Common::Nx2SyncFixes
