@@ -6,6 +6,13 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Unreleased
+
+- Opt-in CPU switches for games limited by the JIT, off until tested: `EDEN_NX2_SDK_HLE_DIRECT=1` copies and
+  fills guest memory in one host call for the SDK's memcpy, memmove and memset,
+  `EDEN_NX2_JIT_CHECK_FLAGS=1` and `EDEN_NX2_JIT_XMM_SCALARS=1` shorten the host code of CBZ/TBZ and of scalar
+  float code. `EDEN_NX2_SDK_HLE_TIMER=1` logs how much time the SDK functions take on each guest thread.
+
 ## Dozer 0.3.2 (`v0.3.2`)
 
 - **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while

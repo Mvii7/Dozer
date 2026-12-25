@@ -112,6 +112,12 @@
 # JIT_FCMP_FLAGS=1 (off): a float compare leaves its result in the host flags for an FCSEL,
 # CSEL or B.cond right after it, which then skip reloading the flags from memory (x64 only).
 #EDEN_NX2_JIT_FCMP_FLAGS=1
+# JIT_CHECK_FLAGS=1 (off): CBZ, CBNZ, TBZ and TBNZ branch on the host flags of one test of their
+# register instead of making a byte of the result and testing that (x64 only).
+#EDEN_NX2_JIT_CHECK_FLAGS=1
+# JIT_XMM_SCALARS=1 (off): a scalar float that is read from a vector register, or written back to
+# one, stays in host vector registers instead of going through a GPR (x64 only).
+#EDEN_NX2_JIT_XMM_SCALARS=1
 # MEMSET_HLE (on with the x64 JIT, multicore only; =0 off): the SDK's memset runs as host code
 # instead of guest code (found by its instructions). =2 only finds it and logs how it is called
 # every 10 s. The switches take 0/1/2 (or off/on, false/true, no/yes).
@@ -119,6 +125,13 @@
 # MEMCPY_HLE (on with the x64 JIT; =0 off): the same for the SDK's memcpy and memmove (a memcpy
 # with overlapping ranges still runs the guest code). =2 only finds them and logs the calls.
 #EDEN_NX2_MEMCPY_HLE=0
+# SDK_HLE_DIRECT=1 (off): MEMSET_HLE and MEMCPY_HLE copy or fill the host memory in one call
+# when all pages of the ranges are ordinary memory (the destination not cached by the GPU), instead
+# of 4 KiB at a time through a buffer. The 10 s log line counts them as "direct".
+#EDEN_NX2_SDK_HLE_DIRECT=1
+# SDK_HLE_TIMER=1 (off): logs every 10 s how much of each core's time those functions take, by
+# guest thread, and how long a call takes (without the JIT's way in and out).
+#EDEN_NX2_SDK_HLE_TIMER=1
 # BLOCK_WRITE_AFTER=0: guest writes that trapped and block writes (WriteBlock, ZeroBlock, so memset
 # and memcpy as host code) tell the GPU about rasterizer-cached pages only before the write, as
 # before. Default: again once the bytes land, whatever their size, if the page is (still or again)

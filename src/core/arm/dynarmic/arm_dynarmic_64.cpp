@@ -14,10 +14,13 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 #if defined(_M_X64) || defined(__x86_64__)
 #include <immintrin.h>
@@ -27,12 +30,17 @@
 #include "common/nx2_switch.h"
 #include "common/nx2_slow_frame.h"
 #include "common/settings.h"
+#if defined(_M_X64) || defined(__x86_64__)
+#include "common/x64/rdtsc.h"
+#endif
+#include "core/arm/debug.h"
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #include "core/arm/dynarmic/arm_dynarmic_64.h"
 #include "core/arm/dynarmic/dynarmic_exclusive_monitor.h"
 #include "core/core_timing.h"
 #include "core/hardware_properties.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_thread.h"
 #include "dynarmic/interface/A64/a64.h"
 #include "dynarmic/interface/A64/config.h"
 
@@ -508,64 +516,157 @@ std::optional<Function> Identify(Core::Memory::Memory& memory, u64 pc, u32 word)
     return std::nullopt;
 }
 
-struct Stats {
-    std::atomic<u64> calls{};
-    std::atomic<u64> bytes{};
-    std::atomic<u64> guest{};   ///< Left to the guest code (=2, debugger, unmapped, overlap)
-    std::atomic<u64> overlap{}; ///< memcpy with overlapping ranges
-    std::array<std::atomic<u64>, 4> sizes{}; ///< Under 64 B, 1 KiB, 64 KiB, and more
+// EDEN_NX2_SDK_HLE_DIRECT=1: memmove / memset straight on the host memory where all of both ranges
+// is ordinary memory, instead of through a 4 KiB buffer and two page walks per chunk.
+bool Direct() {
+    static const bool enabled = Common::Nx2SwitchMode("EDEN_NX2_SDK_HLE_DIRECT", 0) == 1;
+    return enabled;
+}
+
+// EDEN_NX2_SDK_HLE_TIMER=1: how much of each core's time the functions take, by guest thread.
+bool Timed() {
+    static const bool enabled = Common::Nx2SwitchMode("EDEN_NX2_SDK_HLE_TIMER", 0) == 1;
+    return enabled;
+}
+
+s64 NowNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+               std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
+enum class Ran { Guest, Overlap, Host, Direct };
+
+enum Counter : size_t { Calls, Bytes, Under64, Under1K, Under64K, Larger, GuestRuns, Overlaps, Directs, Count };
+using Counts = std::array<u64, Counter::Count>;
+
+// Only the core's own thread writes its counters, so counting takes no locked instruction.
+struct alignas(64) CoreStats {
+    std::array<std::array<std::atomic<u64>, Counter::Count>, 3> functions{};
+    u32 calls{};
 };
-std::array<Stats, 3> stats;
-std::atomic<u64> total_calls{};
+std::array<CoreStats, Core::Hardware::NUM_CPU_CORES> stats;
 std::atomic<s64> window_start{};
 
-void Note(Function function, u64 size, bool ran_guest, bool overlap) {
-    Stats& s = stats[Index(function)];
-    s.calls.fetch_add(1, std::memory_order_relaxed);
-    s.bytes.fetch_add(size, std::memory_order_relaxed);
-    if (ran_guest) {
-        s.guest.fetch_add(1, std::memory_order_relaxed);
+void Note(size_t core, Function function, u64 size, Ran ran) {
+    CoreStats& own = stats[core];
+    auto& counters = own.functions[Index(function)];
+    const auto add = [&](Counter counter, u64 value) {
+        counters[counter].store(counters[counter].load(std::memory_order_relaxed) + value,
+                                std::memory_order_relaxed);
+    };
+    add(Calls, 1);
+    add(Bytes, size);
+    add(size < 64 ? Under64 : size < 1024 ? Under1K : size < 65536 ? Under64K : Larger, 1);
+    if (ran == Ran::Guest || ran == Ran::Overlap) {
+        add(GuestRuns, 1);
     }
-    if (overlap) {
-        s.overlap.fetch_add(1, std::memory_order_relaxed);
+    if (ran == Ran::Overlap) {
+        add(Overlaps, 1);
     }
-    const size_t bucket = size < 64 ? 0 : size < 1024 ? 1 : size < 65536 ? 2 : 3;
-    s.sizes[bucket].fetch_add(1, std::memory_order_relaxed);
-    if ((total_calls.fetch_add(1, std::memory_order_relaxed) + 1) % 256 != 0) {
+    if (ran == Ran::Direct) {
+        add(Directs, 1);
+    }
+    if (++own.calls % 256 != 0) {
         return;
     }
-    const s64 now = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now().time_since_epoch()).count();
-    s64 start = window_start.load(std::memory_order_relaxed);
+    const s64 now = NowNs();
+    s64 start = window_start.load(std::memory_order_acquire);
     if (start == 0) {
-        window_start.compare_exchange_strong(start, now, std::memory_order_relaxed);
+        window_start.compare_exchange_strong(start, now);
         return;
     }
-    if (now - start < 10'000'000'000 ||
-        !window_start.compare_exchange_strong(start, now, std::memory_order_relaxed)) {
+    if (now - start < 10'000'000'000 || !window_start.compare_exchange_strong(start, now)) {
         return;
     }
+    // One thread every 10 s gets here.
+    static std::array<Counts, 3> logged{};
     const double seconds = static_cast<double>(now - start) / 1e9;
     std::string line;
-    for (size_t i = 0; i < stats.size(); ++i) {
-        Stats& f = stats[i];
-        const u64 n = f.calls.exchange(0, std::memory_order_relaxed);
-        const u64 b = f.bytes.exchange(0, std::memory_order_relaxed);
+    for (size_t i = 0; i < Names.size(); ++i) {
+        Counts sum{};
+        for (const CoreStats& each : stats) {
+            for (size_t c = 0; c < sum.size(); ++c) {
+                sum[c] += each.functions[i][c].load(std::memory_order_relaxed);
+            }
+        }
+        const Counts before = std::exchange(logged[i], sum);
+        for (size_t c = 0; c < sum.size(); ++c) {
+            sum[c] -= before[c];
+        }
         line += fmt::format(
             "{}{}: {:.0f} calls/s, {:.1f} MB/s, avg {} B (under 64 B {}, 1 KiB {}, 64 KiB {}, "
-            "larger {}), ran as guest code {}, overlapping {}",
-            i == 0 ? "" : " | ", Names[i], static_cast<double>(n) / seconds,
-            static_cast<double>(b) / seconds / 1e6, n != 0 ? b / n : 0,
-            f.sizes[0].exchange(0, std::memory_order_relaxed),
-            f.sizes[1].exchange(0, std::memory_order_relaxed),
-            f.sizes[2].exchange(0, std::memory_order_relaxed),
-            f.sizes[3].exchange(0, std::memory_order_relaxed),
-            f.guest.exchange(0, std::memory_order_relaxed),
-            f.overlap.exchange(0, std::memory_order_relaxed));
+            "larger {}), ran as guest code {}, overlapping {}, direct {}",
+            i == 0 ? "" : " | ", Names[i], static_cast<double>(sum[Calls]) / seconds,
+            static_cast<double>(sum[Bytes]) / seconds / 1e6,
+            sum[Calls] != 0 ? sum[Bytes] / sum[Calls] : 0, sum[Under64], sum[Under1K],
+            sum[Under64K], sum[Larger], sum[GuestRuns], sum[Overlaps], sum[Directs]);
     }
     LOG_INFO(Core_ARM, "SDK functions as host code in {:.1f} s (EDEN_NX2_MEMSET_HLE={} "
-             "EDEN_NX2_MEMCPY_HLE={}): {}", seconds, Mode(Function::Memset),
-             Mode(Function::Memcpy), line);
+             "EDEN_NX2_MEMCPY_HLE={} EDEN_NX2_SDK_HLE_DIRECT={}): {}", seconds,
+             Mode(Function::Memset), Mode(Function::Memcpy), Direct() ? 1 : 0, line);
+}
+
+u64 Ticks() {
+#if defined(_M_X64) || defined(__x86_64__)
+    return Common::X64::FencedRDTSC();
+#else
+    return static_cast<u64>(NowNs());
+#endif
+}
+
+struct ThreadTime {
+    std::string name;
+    u64 calls{};
+    u64 ticks{};
+};
+
+// Each core's own thread times and logs what ran on it.
+struct CoreTimes {
+    std::unordered_map<const Kernel::KThread*, ThreadTime> threads;
+    s64 start_ns{};
+    u64 start_ticks{};
+};
+std::array<CoreTimes, Core::Hardware::NUM_CPU_CORES> times;
+
+void NoteTime(size_t core, const Kernel::KThread* thread, u64 begin) {
+    const u64 end = Ticks();
+    CoreTimes& own = times[core];
+    if (own.start_ticks == 0) {
+        own.start_ticks = begin;
+        own.start_ns = NowNs();
+    }
+    const auto [it, first] = own.threads.try_emplace(thread);
+    if (first) {
+        it->second.name = Core::GetThreadName(thread).value_or("?");
+    }
+    ++it->second.calls;
+    it->second.ticks += end - begin;
+    if (it->second.calls % 256 != 0) {
+        return;
+    }
+    const s64 now = NowNs();
+    if (now - own.start_ns < 10'000'000'000) {
+        return;
+    }
+    const double ns = static_cast<double>(now - own.start_ns);
+    const double ns_per_tick = ns / static_cast<double>(end - own.start_ticks);
+    std::vector<ThreadTime> sorted;
+    for (auto& entry : own.threads) {
+        sorted.push_back(std::move(entry.second));
+    }
+    std::ranges::sort(sorted, std::greater{}, &ThreadTime::ticks);
+    std::string line;
+    for (size_t i = 0; i < std::min<size_t>(sorted.size(), 6); ++i) {
+        const double spent = static_cast<double>(sorted[i].ticks) * ns_per_tick;
+        line += fmt::format("{}{} {:.1f}% ({:.0f} calls/s, {:.0f} ns each)", i == 0 ? "" : ", ",
+                            sorted[i].name, spent / ns * 100.0,
+                            static_cast<double>(sorted[i].calls) * 1e9 / ns,
+                            spent / static_cast<double>(sorted[i].calls));
+    }
+    LOG_INFO(Core_ARM, "SDK functions' time on core {} in {:.1f} s: {}", core, ns / 1e9, line);
+    own.threads.clear();
+    own.start_ticks = Ticks();
+    own.start_ns = NowNs();
 }
 
 } // namespace SdkHle
@@ -743,7 +844,14 @@ void DynarmicCallbacks64::ExceptionRaised(u64 pc, Dynarmic::A64::Exception excep
 void DynarmicCallbacks64::CallSVC(u32 svc) {
     if (svc >= static_cast<u32>(SdkHle::Function::Memmove) && svc <= static_cast<u32>(SdkHle::Function::Memset) &&
         SdkHle::Mode(static_cast<SdkHle::Function>(svc)) != 0) {
-        RunSdkFunction(svc);
+        if (SdkHle::Timed()) {
+            const u64 begin = SdkHle::Ticks();
+            RunSdkFunction(svc);
+            SdkHle::NoteTime(m_parent.m_core_index,
+                             Kernel::GetCurrentThreadPointer(m_parent.m_system.Kernel()), begin);
+        } else {
+            RunSdkFunction(svc);
+        }
         return;
     }
     m_parent.m_svc = svc;
@@ -760,6 +868,7 @@ void DynarmicCallbacks64::RunSdkFunction(u32 svc) {
     const u64 src = jit.GetRegister(1);
     const u64 size = jit.GetRegister(2);
     const auto do_return = [&] { jit.SetPC(jit.GetRegister(30)); };
+    const auto note = [&](SdkHle::Ran ran) { SdkHle::Note(m_parent.m_core_index, function, size, ran); };
     const auto run_guest = [&] {
         if (function == SdkHle::Function::Memcpy) {
             jit.SetPC(SdkHle::BranchTarget(entry, m_memory.Read32(entry)));
@@ -781,8 +890,13 @@ void DynarmicCallbacks64::RunSdkFunction(u32 svc) {
     }
     const bool can_host = SdkHle::Mode(function) == 1 && !m_debugger_enabled && size <= (u64{1} << 32);
     if (function == SdkHle::Function::Memset) {
+        if (can_host && SdkHle::Direct() && m_memory.FillDirect(dst, static_cast<u8>(src), size)) {
+            note(SdkHle::Ran::Direct);
+            do_return();
+            return;
+        }
         if (!can_host || !m_memory.IsValidVirtualAddressRange(dst, size)) {
-            SdkHle::Note(function, size, true, false);
+            note(SdkHle::Ran::Guest);
             run_guest();
             return;
         }
@@ -797,14 +911,20 @@ void DynarmicCallbacks64::RunSdkFunction(u32 svc) {
                                     static_cast<size_t>(std::min<u64>(size - offset, buffer.size())));
             }
         }
-        SdkHle::Note(function, size, false, false);
+        note(SdkHle::Ran::Host);
         do_return();
         return;
     }
     const bool overlap = dst < src + size && src < dst + size;
-    if (!can_host || (function == SdkHle::Function::Memcpy && overlap) ||
+    const bool overlapping_memcpy = function == SdkHle::Function::Memcpy && overlap;
+    if (can_host && !overlapping_memcpy && SdkHle::Direct() && m_memory.MoveDirect(dst, src, size)) {
+        note(SdkHle::Ran::Direct);
+        do_return();
+        return;
+    }
+    if (!can_host || overlapping_memcpy ||
         !m_memory.IsValidVirtualAddressRange(dst, size) || !m_memory.IsValidVirtualAddressRange(src, size)) {
-        SdkHle::Note(function, size, true, overlap && function == SdkHle::Function::Memcpy);
+        note(overlapping_memcpy ? SdkHle::Ran::Overlap : SdkHle::Ran::Guest);
         run_guest();
         return;
     }
@@ -820,7 +940,7 @@ void DynarmicCallbacks64::RunSdkFunction(u32 svc) {
             m_memory.WriteBlock(dst + offset, buffer.data(), length);
         }
     }
-    SdkHle::Note(function, size, false, false);
+    note(SdkHle::Ran::Host);
     do_return();
 }
 
@@ -1115,15 +1235,25 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // EDEN_NX2_JIT_FCMP_FLAGS=1: FCMP also leaves its result in the host flags for an FCSEL,
         // CSEL or B.cond right after it, which then skip reloading NZCV from the guest state.
         config.fp_compare_host_flags = Common::Nx2SwitchMode("EDEN_NX2_JIT_FCMP_FLAGS", 0) == 1;
+        // EDEN_NX2_JIT_CHECK_FLAGS=1: CBZ/CBNZ/TBZ/TBNZ branch on the flags of one TEST or BT
+        // instead of making a byte of them and testing that.
+        config.check_bit_host_flags = Common::Nx2SwitchMode("EDEN_NX2_JIT_CHECK_FLAGS", 0) == 1;
+        // EDEN_NX2_JIT_XMM_SCALARS=1: a scalar float read from a vector register, or written back
+        // to one, does not go through a GPR.
+        config.scalars_in_xmm = Common::Nx2SwitchMode("EDEN_NX2_JIT_XMM_SCALARS", 0) == 1;
         static std::once_flag jit_switches_logged;
         std::call_once(jit_switches_logged, [&] {
             LOG_INFO(Core_ARM,
                      "JIT switches: EDEN_NX2_JIT_SHARED_CACHE={} EDEN_NX2_JIT_SCALAR_FWD={} "
-                     "EDEN_NX2_JIT_FCMP_FLAGS={} EDEN_NX2_MEMSET_HLE={} EDEN_NX2_MEMCPY_HLE={} "
+                     "EDEN_NX2_JIT_FCMP_FLAGS={} EDEN_NX2_JIT_CHECK_FLAGS={} "
+                     "EDEN_NX2_JIT_XMM_SCALARS={} EDEN_NX2_MEMSET_HLE={} EDEN_NX2_MEMCPY_HLE={} "
+                     "EDEN_NX2_SDK_HLE_DIRECT={} EDEN_NX2_SDK_HLE_TIMER={} "
                      "(shared cache {}, host flag reuse {}, SDK functions as host code {})",
                      SharedCacheEnabled() ? 1 : 0, config.scalar_vector_forwarding ? 1 : 0,
-                     config.fp_compare_host_flags ? 1 : 0, SdkHle::Mode(SdkHle::Function::Memset),
-                     SdkHle::Mode(SdkHle::Function::Memcpy),
+                     config.fp_compare_host_flags ? 1 : 0, config.check_bit_host_flags ? 1 : 0,
+                     config.scalars_in_xmm ? 1 : 0, SdkHle::Mode(SdkHle::Function::Memset),
+                     SdkHle::Mode(SdkHle::Function::Memcpy), SdkHle::Direct() ? 1 : 0,
+                     SdkHle::Timed() ? 1 : 0,
                      m_uses_shared_code_cache ? "on" : "off",
                      config.reuse_host_flags ? "on" : "off",
                      m_uses_wall_clock ? "on" : "off with cycle counting");
