@@ -1859,6 +1859,9 @@ struct Maxwell3D::FrontState {
         bool failed{};
     };
     std::unordered_map<u32, IndirectCheck> indirect_checks;
+    /// FrontIsIndirectDraw's answers by start, for indirect_draws_generation's code.
+    std::unordered_map<u32, bool> indirect_draws;
+    u64 indirect_draws_generation{~0ULL};
     u64 indirect_generation{~0ULL};
     std::vector<std::pair<u32, u32>> checked_writes; ///< The writes of a call being checked
     /// The last FrontIndirectDraw's entry while the back cannot see it yet (split ring
@@ -2049,6 +2052,24 @@ bool IndirectTopologySafe(u32 topology) {
     return {{{0x5f7, p[3]}, {0x446, p[4]}, {0x50d, p[4]}, {0x50e, p[5]}, {0x8e3, 0x640},
              {0x8e4, p[4]}, {0x8e5, p[5]}, {0x586, p[0]}, {0x5f8, p[1]}, {0x585, 0},
              {0x446, 0}, {0x50d, 0}, {0x50e, 0}, {0x8e3, 0x640}, {0x8e4, 0}, {0x8e5, 0}}};
+}
+
+// Whether the macro at `start` makes those writes, on made-up parameters and with them kept here.
+bool ProbeIndirectDraw(std::span<const u32> code, u32 start,
+                       const TuringMacroInterpreter::DataRam& data_ram) {
+    std::vector<u32> parameters{4, 6, 1, 12, 20, 28};
+    const auto expected = IndirectDrawWrites(parameters);
+    std::vector<std::pair<u32, u32>> writes;
+    auto ram = data_ram;
+    TuringMacroInterpreter interpreter;
+    interpreter.active_dram = &ram;
+    const auto result = interpreter.Execute(
+        code, start, parameters, [](u32) { return 0U; },
+        [&writes, &expected](u32 method, u32 value) {
+            writes.emplace_back(method, value);
+            return writes.size() <= expected.size();
+        });
+    return result.success && std::ranges::equal(writes, expected);
 }
 
 // Executable methods ProcessMethodCall handles itself; the rest go to the draw manager.
@@ -3123,6 +3144,70 @@ void Maxwell3D::FrontVerify(VideoCommon::GpuSplit& split, FrontState& fs) {
     }
     if ((checks & 63) == 1) {
         LOG_INFO(HW_GPU, "Split front register checks: {} done, {} differences", checks, differences);
+    }
+}
+
+bool Maxwell3D::FrontIsIndirectDraw(Core::System& system, VideoCommon::GpuSplit& split,
+                                    u32 method) {
+    auto& engine = GetNativeMacroEngine();
+    if (!split.FrontMacros() || !engine.native_turing) {
+        return false;
+    }
+    auto& fs = Front(system, split);
+    if (fs.executing_macro == 0 || (method & ~1U) != fs.executing_macro ||
+        fs.parameters.size() != 1) {
+        return false;
+    }
+    if (fs.indirect_draws_generation != engine.native_code_generation) {
+        fs.indirect_draws.clear();
+        fs.indirect_draws_generation = engine.native_code_generation;
+    }
+    const auto positions = GetNativeMacroPositions();
+    const u32 start =
+        positions[((fs.executing_macro - MacroRegistersStart) >> 1) % positions.size()];
+    const auto [it, inserted] = fs.indirect_draws.try_emplace(start, false);
+    if (inserted) {
+        it->second = ProbeIndirectDraw(engine.native_code, start, native_data_ram);
+        if (it->second) {
+            LOG_INFO(HW_GPU,
+                     "Macro at {:#x} is NVN's indexed indirect draw: its records are read in "
+                     "order (EDEN_NX2_RECORD_ORDER)",
+                     start);
+        }
+    }
+    if (it->second) {
+        return true;
+    }
+    // Or FrontRunMacro has seen it draw.
+    const auto check = fs.indirect_checks.find(start);
+    return check != fs.indirect_checks.end() &&
+           fs.indirect_generation == engine.native_code_generation && !check->second.failed &&
+           check->second.matches >= FrontState::IndirectCheck::Needed;
+}
+
+void Maxwell3D::FrontNoteStaleRecord(GPUVAddr record, const u32* submitted) {
+    static const bool enabled = [] {
+        const char* const value = std::getenv("EDEN_NX2_RECORD_DIAG");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (!enabled) [[likely]] {
+        return;
+    }
+    static u64 records{};
+    static u64 garbage{};
+    ++records;
+    // No draw has this many instances: the words are other data.
+    if (submitted[1] > 0x10000 && ++garbage <= 32) {
+        LOG_WARNING(HW_GPU,
+                    "Indirect draw record {:#x} left to the GPU: submitted as {:08x} {:08x} {:08x} "
+                    "{:08x} {:08x}",
+                    record, submitted[0], submitted[1], submitted[2], submitted[3], submitted[4]);
+    }
+    if ((records & (records - 1)) == 0) {
+        LOG_INFO(HW_GPU,
+                 "Indirect draw records left to the GPU on pages not known as GPU-written: {}, "
+                 "garbage as submitted: {}",
+                 records, garbage);
     }
 }
 
