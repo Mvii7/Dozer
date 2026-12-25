@@ -16,6 +16,7 @@
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
+#include <fmt/format.h>
 
 #if defined(__linux__) && defined(__x86_64__)
 #include <spawn.h>
@@ -53,6 +54,10 @@ void EnableCodegenOptions(A64::UserConfig& config) {
     config.reuse_host_flags = true;
     config.halt_check_on_back_edges = true;
     config.host_call_return = true;
+    config.scalar_vector_forwarding = true;
+    config.fp_compare_host_flags = true;
+    config.check_bit_host_flags = true;
+    config.scalars_in_xmm = true;
 }
 
 struct State {
@@ -128,6 +133,7 @@ private:
 
 /// One A64 encoding class from the decoder table: fixed bits and the bits that may vary.
 struct Encoding {
+    std::string name;
     u32 bits = 0;
     u32 mask = 0;
 };
@@ -150,7 +156,7 @@ std::vector<Encoding> TestableEncodings() {
         if (std::find(excluded.begin(), excluded.end(), fn) != excluded.end()) {
             continue;
         }
-        Encoding encoding;
+        Encoding encoding{.name = fn};
         for (size_t i = 0; i < 32; ++i) {
             const u32 bit = 1u << (31 - i);
             if (bitstring[i] == '0' || bitstring[i] == '1') {
@@ -201,12 +207,18 @@ bool BranchesIntoBlock(u32 inst, u64 pc, u64 start, u64 end) {
     return to >= start && to <= end;
 }
 
-} // namespace
-
-TEST_CASE("JIT codegen options: random blocks", "[jit_codegen_options]") {
-    const std::vector<Encoding> encodings = TestableEncodings();
+/// Runs random blocks of `body` instructions that end in one of `last` with the options off and on.
+/// `special`: registers and vector elements are often zeros, infinities, NaNs or denormals.
+void CompareRandomBlocks(const std::vector<Encoding>& body, const std::vector<Encoding>& last,
+                         size_t iterations, bool special) {
     std::mt19937_64 rng{150};
     const auto rand = [&rng](u64 min, u64 max) { return std::uniform_int_distribution<u64>{min, max}(rng); };
+    const auto rand32 = [&]() -> u64 {
+        constexpr std::array<u32, 10> values{0,           0x8000'0000, 0x3F80'0000, 0xBF00'0000, 0x7F80'0000,
+                                             0xFF80'0000, 0x7FC0'0001, 0x7F80'0001, 0x0000'0001, 0x0080'0000};
+        return special && rand(0, 1) == 0 ? values[rand(0, values.size() - 1)] : rand(0, ~u32{0});
+    };
+    const auto rand64 = [&] { return rand32() << 32 | rand32(); };
 
     std::array<RandomBlockEnv, 2> envs;
     std::array<std::optional<ExclusiveMonitor>, 2> monitors;
@@ -223,20 +235,22 @@ TEST_CASE("JIT codegen options: random blocks", "[jit_codegen_options]") {
         envs[i].jit = &*jits[i];
     }
 
-    for (size_t iteration = 0; iteration < 1000; ++iteration) {
+    for (size_t iteration = 0; iteration < iterations; ++iteration) {
         std::array<u64, 31> regs;
         std::array<Vector, 32> vecs;
-        std::generate(regs.begin(), regs.end(), [&] { return rand(0, ~u64{0}); });
-        std::generate(vecs.begin(), vecs.end(), [&] { return Vector{rand(0, ~u64{0}), rand(0, ~u64{0})}; });
+        std::generate(regs.begin(), regs.end(), rand64);
+        std::generate(vecs.begin(), vecs.end(), [&] { return Vector{rand64(), rand64()}; });
         const u64 start = rand(0, 0x10'0000'0000) * 4;
         const size_t count = rand(1, 40);
         std::vector<u32> code(count);
         for (size_t j = 0; j < count; ++j) {
             const u64 pc = start + j * 4;
+            const bool is_last = j == count - 1;
+            const std::vector<Encoding>& encodings = is_last ? last : body;
             do {
                 const Encoding& encoding = encodings[rand(0, encodings.size() - 1)];
                 code[j] = encoding.bits | (u32(rand(0, ~u32{0})) & ~encoding.mask);
-            } while (!ShouldTest(code[j], pc, j == count - 1) || BranchesIntoBlock(code[j], pc, start, start + count * 4));
+            } while (!ShouldTest(code[j], pc, is_last) || BranchesIntoBlock(code[j], pc, start, start + count * 4));
         }
         const u64 sp = rand(0x30'0000'0000, 0x40'0000'0000) * 4;
         const u32 pstate = u32(rand(0, 0xF)) << 28;
@@ -260,12 +274,45 @@ TEST_CASE("JIT codegen options: random blocks", "[jit_codegen_options]") {
             jit.Run();
             states[i] = Capture(jit, envs[i].memory);
         }
-        INFO("iteration " << iteration << ", " << count << " instructions at 0x" << std::hex << start);
+        std::string words;
         for (const u32 inst : code) {
-            INFO("0x" << std::hex << inst);
+            words += fmt::format("{:08x} ", inst);
         }
+        INFO("iteration " << iteration << ", fpcr 0x" << std::hex << fpcr << " at 0x" << start << ": " << words);
+        for (size_t v = 0; v < 32; ++v) {
+            INFO("v" << std::dec << v);
+            REQUIRE(states[0].vecs[v] == states[1].vecs[v]);
+        }
+        REQUIRE(states[0].regs == states[1].regs);
+        REQUIRE(states[0].pc == states[1].pc);
         REQUIRE(states[0] == states[1]);
     }
+}
+
+} // namespace
+
+TEST_CASE("JIT codegen options: random blocks", "[jit_codegen_options]") {
+    const std::vector<Encoding> encodings = TestableEncodings();
+    CompareRandomBlocks(encodings, encodings, 1000, false);
+}
+
+// check_bit_host_flags and scalars_in_xmm: scalar float code on vector elements, then a branch on
+// a register.
+TEST_CASE("JIT codegen options: scalar float blocks", "[jit_codegen_options]") {
+    std::vector<Encoding> body;
+    std::vector<Encoding> last;
+    for (const Encoding& encoding : TestableEncodings()) {
+        const std::string& name = encoding.name;
+        if (name == "CBZ" || name == "CBNZ" || name == "TBZ" || name == "TBNZ") {
+            last.push_back(encoding);
+        } else if (name.find("_float") != std::string::npos || name.find("_elt") != std::string::npos ||
+                   name == "UMOV" || name == "SMOV") {
+            body.push_back(encoding);
+        }
+    }
+    REQUIRE(last.size() == 4);
+    REQUIRE(body.size() > 50);
+    CompareRandomBlocks(body, last, 5000, true);
 }
 
 #if defined(__linux__) && defined(__x86_64__)

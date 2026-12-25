@@ -149,8 +149,20 @@ public:
     /// Byte offset mask of a set (or entry) in fast_dispatch_table.
     u32 fast_dispatch_table_mask = 0;
     size_t fast_dispatch_set_size = 1;
-    /// EmitA64SetCheckBit left the check bit in ZF for the CheckBit terminal.
-    bool check_bit_in_zf = false;
+    /// Where the check bit is for the CheckBit terminal, when not at CheckBitAddress().
+    enum class CheckBitFlag {
+        None,
+        ZeroIfClear, ///< ZF is set when the bit is clear
+        ZeroIfSet,   ///< ZF is set when the bit is set
+        Carry,       ///< CF is the bit
+    };
+    CheckBitFlag check_bit_flag = CheckBitFlag::None;
+    /// check_bit_host_flags: the IsZero or TestBit whose only use is the block's final
+    /// SetCheckBit right after it, else nullptr.
+    IR::Inst* FindCheckBitSource(IR::Block& block) const;
+    void EmitCheckBitFlag(A64EmitContext& ctx, IR::Inst* source);
+    /// scalars_in_xmm: fills BlockOfCode::xmm_scalars.
+    void FindXmmScalars(IR::Block& block);
     /// host_call_return: the guest return address of the block's BL/BLR, pushed as a host call
     /// frame right before the terminal.
     std::optional<IR::LocationDescriptor> call_return_target;

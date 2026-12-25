@@ -6,6 +6,19 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Unreleased
+
+- **Donkey Kong Bananza's dynamic frame rate now goes below 40 fps**: the game dropped to 30 whenever it could
+  not hold 40; it now runs at what it can reach, down to 25 (`EDEN_NX2_DK_DYN_MIN_FPS`; `=40`: as before).
+  Setting that switch lower had no such effect before, because the game checks for 40 fps in a second place.
+
+- **Less CPU time for memory copies and scalar float code**, on by default: the SDK's memcpy, memmove and
+  memset work on the host memory in one call (`EDEN_NX2_SDK_HLE_DIRECT=0`: off), and scalar floats stay in
+  vector registers more often (`EDEN_NX2_JIT_XMM_SCALARS=0`: off).
+
+- New opt-in switches: `EDEN_NX2_JIT_CHECK_FLAGS=1` shortens the host code of CBZ/TBZ (no clear gain measured),
+  and `EDEN_NX2_SDK_HLE_TIMER=1` logs how much time the SDK functions take on each guest thread.
+
 ## Dozer 0.3.2 (`v0.3.2`)
 
 - **Orbitals** (base game and Deluxe Edition) runs. Its rows of the game table turn on

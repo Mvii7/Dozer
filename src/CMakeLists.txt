@@ -288,6 +288,11 @@ if (YUZU_TESTS)
     add_subdirectory(tests)
 endif()
 
+option(DOZER_JIT_BENCH "Build the dynarmic and ScarletNX benchmark (src/jit_bench)" OFF)
+if (DOZER_JIT_BENCH)
+    add_subdirectory(jit_bench)
+endif()
+
 if (YUZU_CMD)
     add_subdirectory(yuzu_cmd)
     set_target_properties(yuzu-cmd PROPERTIES OUTPUT_NAME "dozer-cli")
