@@ -40,6 +40,10 @@ enum class LoadCallbackStage {
 };
 using DiskResourceLoadCallback = std::function<void(LoadCallbackStage, std::size_t, std::size_t)>;
 
+/// Set while the query cache signals the fence that writes a fence-flagged report, so the fence
+/// manager makes that fence even when it is empty (FenceManager::SignalFence).
+inline thread_local bool g_signaling_query_report_fence = false;
+
 class RasterizerInterface {
 public:
     virtual ~RasterizerInterface() = default;
@@ -73,10 +77,8 @@ public:
     /// Signal disabling of a uniform buffer
     virtual void DisableGraphicsUniformBuffer(size_t stage, u32 index) = 0;
 
-    /// Signal a GPU based semaphore as a fence. With never_skip (the query cache's held
-    /// fence-flagged reports) it is never skipped as empty and runs its operation once the host
-    /// GPU is done, whatever the fence behaviour setting.
-    virtual void SignalFence(std::function<void()>&& func, bool never_skip = false) = 0;
+    /// Signal a GPU based semaphore as a fence
+    virtual void SignalFence(std::function<void()>&& func) = 0;
 
     /// SignalFence for a `func` that changes the word at `addr` in guest memory.
     virtual void SignalFenceWrite([[maybe_unused]] GPUVAddr addr, std::function<void()>&& func) {

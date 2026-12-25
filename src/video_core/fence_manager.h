@@ -96,16 +96,16 @@ public:
     /// not (CommitBufferStaged), and invalidates its caches itself; no query sync is pending. The
     /// buffer cache is left alone, its mutex is B's.
     void SignalFence(std::function<void()>&& func,
-                     std::optional<bool> buffer_committed = std::nullopt, bool never_skip = false) {
+                     std::optional<bool> buffer_committed = std::nullopt) {
         Nx2Profile::Scope profile_scope{Nx2Profile::Zone::Fence};
         // EDEN_NX2_REACTIVE_STATS: the fence's count and time, by part (common/nx2_reactive.h).
         const bool stats = Common::Nx2Reactive::StatsEnabled();
         const s64 start_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
-        // never_skip: a held fence-flagged query report, never skipped or run at once. It would
-        // land before the host GPU ran the work it follows, and the game reads a wrong report
-        // (The Duskbloods' black flashes, Lichii's white flashes in Ocarina of Time).
+        // A fence that writes a fence-flagged query report runs its write in fence order, after
+        // the downloads committed before it, as at high GPU accuracy: run at once, Orbitals' split
+        // screen draws with older or newer data. With nothing to download the fence stays stubbed.
         const bool delay_fence =
-            never_skip ||
+            VideoCore::g_signaling_query_report_fence ||
             (!buffer_committed &&
              (Settings::IsGPUFenceBehaviorDefault()
                   ? Settings::IsGPULevelHigh()

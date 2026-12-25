@@ -50,7 +50,7 @@ public:
                VideoCommon::QueryPropertiesFlags flags, u32 payload, u32 subreport) override;
     void BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr gpu_addr, u32 size) override;
     void DisableGraphicsUniformBuffer(size_t stage, u32 index) override;
-    void SignalFence(std::function<void()>&& func, bool never_skip = false) override;
+    void SignalFence(std::function<void()>&& func) override;
     void SignalFenceWrite(GPUVAddr addr, std::function<void()>&& func) override;
     void SyncOperation(std::function<void()>&& func) override;
     void SignalSyncPoint(u32 value) override;

@@ -1615,11 +1615,11 @@ void TextureCache<P>::UnmapGPUMemory(size_t as_id, GPUVAddr gpu_addr, size_t siz
 // A 2D-engine copy between two 3D surfaces names one depth slice by its address inside the
 // volume (The Duskbloods network test copies its 16x16x16 grading table slice by slice). Copy
 // that slice of the cached 3D images when both exist with the surface's size and format;
-// otherwise the generic path treats each slice as its own 2D image.
+// otherwise the 2D engine copies it in guest memory (Fermi2D::CopyVolumeSliceInMemory).
 template <class P>
-bool TextureCache<P>::CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& dst,
-                                      const Tegra::Engines::Fermi2D::Surface& src,
-                                      const Tegra::Engines::Fermi2D::Config& copy) {
+std::optional<bool> TextureCache<P>::CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& dst,
+                                                     const Tegra::Engines::Fermi2D::Surface& src,
+                                                     const Tegra::Engines::Fermi2D::Config& copy) {
     using Tegra::Engines::Fermi2D;
     const auto is_volume = [](const Fermi2D::Surface& surface) {
         return surface.depth > 1 && surface.linear == Fermi2D::MemoryLayout::BlockLinear &&
@@ -1632,7 +1632,7 @@ bool TextureCache<P>::CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& ds
                              copy.dst_y1 == static_cast<s32>(dst.height);
     if (!is_volume(src) || !is_volume(dst) || !whole_slice || src.format != dst.format ||
         src.width != dst.width || src.height != dst.height) {
-        return false;
+        return std::nullopt;
     }
     const auto format = VideoCore::Surface::PixelFormatFromRenderTargetFormat(src.format);
     struct Slice {
@@ -1714,7 +1714,7 @@ bool TextureCache<P>::CopyVolumeSlice(const Tegra::Engines::Fermi2D::Surface& ds
         if (reported++ < 16) {
             LOG_WARNING(HW_GPU,
                         "2D copy between 3D surfaces {:#x} -> {:#x} without cached volumes "
-                        "(source {}, destination {})",
+                        "(source {}, destination {}): copied in guest memory",
                         src.Address(), dst.Address(), src_slice ? "found" : "missing",
                         dst_slice ? "found" : "missing");
         }
@@ -1862,8 +1862,8 @@ bool TextureCache<P>::BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
                                 const Tegra::Engines::Fermi2D::Surface& src,
                                 const Tegra::Engines::Fermi2D::Config& copy) {
     // A slice of a 3D image (a grading table) is copied within the cached volumes.
-    if (CopyVolumeSlice(dst, src, copy)) {
-        return true;
+    if (const std::optional<bool> volume = CopyVolumeSlice(dst, src, copy)) {
+        return *volume;
     }
     // A deferred clear parked before this copy has to land before it: realizing it afterwards
     // starts its clear pass after the copy and wipes what the copy wrote. That is what made

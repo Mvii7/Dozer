@@ -17,6 +17,8 @@
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_reactive.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "video_core/nx2_high_parts.h"
@@ -184,10 +186,8 @@ QueryCacheBase<Traits>::QueryCacheBase(Tegra::GPU& gpu_,
                                        Tegra::MaxwellDeviceMemoryManager& device_memory_,
                                        RuntimeType& runtime_)
     : cached_queries{}, hold_fence_reports{[] {
-          if (const char* value = std::getenv("EDEN_NX2_QUERY_FENCE_HOLD")) {
-              return value[0] != '0';
-          }
-          return Settings::GetCurrentProgramID() == 0x0400D1D02399A000ULL;
+          const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_QUERY_FENCE_HOLD");
+          return value != nullptr && value[0] != '0';
       }()} {
     impl = std::make_unique<QueryCacheBase<Traits>::QueryCacheBaseImpl>(
         this, rasterizer_, device_memory_, runtime_, gpu_);
@@ -293,9 +293,15 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     };
     u8* pointer = impl->device_memory.template GetPointer<u8>(cpu_addr);
     u8* pointer_timestamp = impl->device_memory.template GetPointer<u8>(cpu_addr + 8);
-    // hold_fence_reports: otherwise the report can land before the host GPU ran the work it
-    // follows (The Duskbloods' black flashes, Lichii's white flashes in Ocarina of Time).
-    bool is_synced = !hold_fence_reports && (Settings::IsGPUFenceBehaviorDefault() ? !VideoCommon::HighPartOn(VideoCommon::HighPart::Queries) : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate()) && is_fence;
+    // Freed at once, its fence may run before the work it reports (EDEN_NX2_REPORT_WAIT). Held
+    // (EDEN_NX2_QUERY_FENCE_HOLD): otherwise the report can land before the host GPU ran the work
+    // it follows (The Duskbloods' black flashes, Lichii's white flashes in Ocarina of Time).
+    const bool report_wait = Common::Nx2SyncFixes::ReportWait();
+    const bool is_synced =
+        is_fence && !report_wait && !hold_fence_reports &&
+        (Settings::IsGPUFenceBehaviorDefault()
+             ? !VideoCommon::HighPartOn(VideoCommon::HighPart::Queries)
+             : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate());
     std::function<void()> operation([this, is_synced, streamer, query_base = query, query_location,
                                      pointer, pointer_timestamp, cpu_addr, addr, is_fence,
                                      diag_source, diag_issued] {
@@ -344,19 +350,29 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         // Written later, from the fence: remembered until then for GPU acquires (PendingRelease).
         {
             std::scoped_lock lock{pending_releases_mutex};
-            pending_releases.insert_or_assign(cpu_addr, payload);
+            auto& pending = pending_releases[cpu_addr];
+            pending.payload = payload;
+            ++pending.writes;
         }
-        operation = [this, cpu_addr, payload, write = std::move(operation)] {
+        operation = [this, cpu_addr, write = std::move(operation)] {
             write();
-            std::scoped_lock lock{pending_releases_mutex};
-            if (const auto it = pending_releases.find(cpu_addr);
-                it != pending_releases.end() && it->second == payload) {
-                pending_releases.erase(it);
-            }
+            FinishPendingWrite(cpu_addr);
         };
     }
+    // A result written later is only flushed by a read that reaches the rasterizer: under
+    // software read traps (reactive flushing) that needs the page armed. Not for a payload: its
+    // value is known already, and the flush would write it before its fence.
+    const auto arm_read_trap = [&] {
+        if (counter_type != QueryType::Payload) {
+            ArmReadTrap(cpu_addr, 2 * sizeof(u64));
+        }
+    };
     if (is_fence) {
-        impl->rasterizer.SignalFence(std::move(operation), hold_fence_reports);
+        arm_read_trap();
+        // Either way the fence is never skipped as empty (FenceManager::SignalFence).
+        VideoCore::g_signaling_query_report_fence = report_wait || hold_fence_reports;
+        impl->rasterizer.SignalFence(std::move(operation));
+        VideoCore::g_signaling_query_report_fence = false;
     } else {
         if (!VideoCommon::HighPartOn(VideoCommon::HighPart::Queries) && counter_type == QueryType::Payload) {
             const u64 timestamp = WritePayload(cpu_addr, has_timestamp, payload, false);
@@ -366,6 +382,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             streamer->Free(new_query_id);
             return;
         }
+        arm_read_trap();
         impl->rasterizer.SyncQueryOperation(FenceOperation::Report, std::move(operation));
     }
     if (is_synced) {
@@ -423,9 +440,33 @@ template <typename Traits>
 std::optional<u32> QueryCacheBase<Traits>::PendingRelease(DAddr cpu_addr) {
     std::scoped_lock lock{pending_releases_mutex};
     if (const auto it = pending_releases.find(cpu_addr); it != pending_releases.end()) {
-        return it->second;
+        return it->second.payload;
     }
     return std::nullopt;
+}
+
+template <typename Traits>
+bool QueryCacheBase<Traits>::OrderAfterPending(DAddr cpu_addr, std::function<void()>& write) {
+    std::scoped_lock lock{pending_releases_mutex};
+    const auto it = pending_releases.find(cpu_addr);
+    if (it == pending_releases.end()) {
+        return false;
+    }
+    ++it->second.writes;
+    write = [this, cpu_addr, inner = std::move(write)] {
+        inner();
+        FinishPendingWrite(cpu_addr);
+    };
+    return true;
+}
+
+template <typename Traits>
+void QueryCacheBase<Traits>::FinishPendingWrite(DAddr cpu_addr) {
+    std::scoped_lock lock{pending_releases_mutex};
+    if (const auto it = pending_releases.find(cpu_addr);
+        it != pending_releases.end() && --it->second.writes == 0) {
+        pending_releases.erase(it);
+    }
 }
 
 template <typename Traits>
@@ -697,6 +738,16 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
 template <typename Traits>
 void QueryCacheBase<Traits>::RequestGuestHostSync() {
     impl->rasterizer.ReleaseFences();
+}
+
+template <typename Traits>
+void QueryCacheBase<Traits>::ArmReadTrap(VAddr addr, std::size_t size) {
+    if (Common::Nx2SyncFixes::ReportWait() &&
+        Common::Nx2Reactive::SoftwareReadTrapsEnabled(
+            Settings::values.use_reactive_flushing.GetValue(),
+            Settings::values.cpu_backend.GetValue() == Settings::CpuBackend::Nce)) {
+        impl->device_memory.ArmSoftwareReadTraps(addr, size);
+    }
 }
 
 } // namespace VideoCommon

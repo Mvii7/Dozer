@@ -11,6 +11,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_sync_fixes.h"
 #include "core/core.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/control/scheduler.h"
@@ -309,9 +310,9 @@ void Nx2StageProxy::DisableGraphicsUniformBuffer(size_t stage, u32 index) {
 // the query cache's, the scheduler's flush) run in a join from B, C parked, B the record owner;
 // as SignalSyncPoint. K1 (BC): at once, as before. FencesToC: the rasterizer splits them itself.
 
-void Nx2StageProxy::SignalFence(std::function<void()>&& func, bool never_skip) {
+void Nx2StageProxy::SignalFence(std::function<void()>&& func) {
     if (!Forwarding()) {
-        return real.SignalFence(std::move(func), never_skip);
+        return real.SignalFence(std::move(func));
     }
     if (TryRunB([&] {
             JoinFromB([&] { OnBc("Nx2StageProxy::SignalFence").SignalFence(std::move(func)); });
@@ -319,9 +320,13 @@ void Nx2StageProxy::SignalFence(std::function<void()>&& func, bool never_skip) {
         return;
     }
     auto* const heap = new std::function<void()>(std::move(func));
-    Post(Ring::ToB, [heap, never_skip] {
-        JoinFromB([heap, never_skip] {
-            OnBc("Nx2StageProxy::SignalFence").SignalFence(std::move(*heap), never_skip);
+    // A query report's fence flag is per thread: carry it to the thread that signals.
+    const bool report_fence = VideoCore::g_signaling_query_report_fence;
+    Post(Ring::ToB, [heap, report_fence] {
+        JoinFromB([heap, report_fence] {
+            VideoCore::g_signaling_query_report_fence = report_fence;
+            OnBc("Nx2StageProxy::SignalFence").SignalFence(std::move(*heap));
+            VideoCore::g_signaling_query_report_fence = false;
         });
         delete heap;
     });
@@ -330,6 +335,15 @@ void Nx2StageProxy::SignalFence(std::function<void()>&& func, bool never_skip) {
 void Nx2StageProxy::SignalFenceWrite(GPUVAddr addr, std::function<void()>&& func) {
     if (!Forwarding()) {
         return real.SignalFenceWrite(addr, std::move(func));
+    }
+    if (Common::Nx2SyncFixes::ReportWait()) {
+        // With the address: the write may have to follow a release to it (real's body).
+        auto* const heap = new std::function<void()>(std::move(func));
+        Post(Ring::ToB, [addr, heap] {
+            OnBc("Nx2StageProxy::SignalFenceWrite").SignalFenceWrite(addr, std::move(*heap));
+            delete heap;
+        });
+        return;
     }
     SignalFence(std::move(func));
 }

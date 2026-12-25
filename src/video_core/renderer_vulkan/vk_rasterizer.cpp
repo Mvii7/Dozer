@@ -28,6 +28,7 @@
 #include "video_core/nx2_high_parts.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
+#include "common/nx2_sync_fixes.h"
 #include "common/assert.h"
 #include "common/cityhash.h"
 #include "video_core/renderer_vulkan/vertex_input_key.h"
@@ -2888,7 +2889,19 @@ void RasterizerVulkan::ResetCounter(VideoCommon::QueryType type) {
 
 void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
                              VideoCommon::QueryPropertiesFlags flags, u32 payload, u32 subreport) {
-    if (type == VideoCommon::QueryType::Payload && SplitsFencesNow()) {
+    if (type == VideoCommon::QueryType::Payload && !Settings::IsGPULevelHigh() &&
+        Common::Nx2SyncFixes::ReportWait()) {
+        // A release written at once would be overwritten by an older one still in a fence.
+        if (const auto cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
+            cpu_addr && query_cache.PendingRelease(*cpu_addr)) {
+            flags |= VideoCommon::QueryPropertiesFlags::IsAFence;
+        }
+    }
+    // EDEN_NX2_REPORT_WAIT: a release a fence carries goes through the query cache, whose fence
+    // waits for the host GPU. ReleasePayload's runs its write at once below High accuracy.
+    const bool through_cache = True(flags & VideoCommon::QueryPropertiesFlags::IsAFence) &&
+                               Common::Nx2SyncFixes::ReportWait();
+    if (type == VideoCommon::QueryType::Payload && !through_cache && SplitsFencesNow()) {
         NoteLightWork();
         if (const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr)) {
             ReleasePayload(*cpu_addr, True(flags & VideoCommon::QueryPropertiesFlags::HasTimeout),
@@ -3695,19 +3708,35 @@ void RasterizerVulkan::ModifyGPUMemory(size_t as_id, GPUVAddr addr, u64 size) {
     buffer_cache.UnmapGPUMemory(as_id, addr, size);
 }
 
-void RasterizerVulkan::SignalFence(std::function<void()>&& func, bool never_skip) {
+void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
     // The puller's deferred fences come here on B without the proxy (T9c, R2 F3): FenceJoinsB.
     if (SplitOnB() && FenceJoins(FenceCall::Signal, true)) [[unlikely]] {
-        JoinB([&] { SignalFence(std::move(func), never_skip); });
+        // A query report's fence flag is per thread: carry it to the thread that signals.
+        const bool report_fence = VideoCore::g_signaling_query_report_fence;
+        JoinB([&, report_fence] {
+            VideoCore::g_signaling_query_report_fence = report_fence;
+            SignalFence(std::move(func));
+            VideoCore::g_signaling_query_report_fence = false;
+        });
         return;
     }
     NoteLightWork();
     SyncPayloads(true);
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FencesSignaled, 1);
-    fence_manager.SignalFence(std::move(func), std::nullopt, never_skip);
+    fence_manager.SignalFence(std::move(func));
 }
 
 void RasterizerVulkan::SignalFenceWrite(GPUVAddr addr, std::function<void()>&& func) {
+    if (Common::Nx2SyncFixes::ReportWait()) {
+        // It reads the word: the releases still in fences land first.
+        if (const auto cpu_addr = gpu_memory->GpuToCpuAddress(addr);
+            cpu_addr && query_cache.OrderAfterPending(*cpu_addr, func)) {
+            VideoCore::g_signaling_query_report_fence = true;
+            SignalFence(std::move(func));
+            VideoCore::g_signaling_query_report_fence = false;
+            return;
+        }
+    }
     if (SplitOnB() && SplitsFencesNow()) [[unlikely]] {
         if (const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(addr)) {
             // Freed where it runs: a record's words are copied as they are.

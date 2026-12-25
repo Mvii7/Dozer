@@ -386,6 +386,11 @@
 # =2 compares anyway and logs "EDEN_NX2_UBO_KEEP: ... changed" for any range a keep would have
 # got wrong; the "Uniform buffer reuse" line counts kept, checked and changed binds.
 #EDEN_NX2_UBO_KEEP=0
+# UBO_STREAM: Switch 2 games always stream small uniform buffers. With =0 a check at the end of a
+# frame that bound none can switch them to the buffer cache, where they may stay: Donkey Kong
+# Bananza did ten times the render passes and lost up to 20 fps. The log says "Uniform buffers:
+# cache hits ... prefer ..." each time that check changes its mind.
+#EDEN_NX2_UBO_STREAM=0
 #EDEN_NX2_SSBO_FAST=0
 #EDEN_NX2_SSBO_MEMO=0
 # RANGE_RUNS: a storage range inside a mapping run an earlier walk found is taken as one segment
@@ -405,9 +410,9 @@
 # binding).
 #EDEN_NX2_SSBO_CBUF0_SIZE=0
 #EDEN_NX2_SSBO_NATIVE_BARE=0
-# QUERY_FENCE_HOLD (on for The Duskbloods network test when unset): a fence-flagged query report
-# waits for its fence, which is never skipped, as at fence behaviour Balanced. Off elsewhere: it
-# turns off the empty-fence skip and RX_COALESCE for every such report.
+# QUERY_FENCE_HOLD (on for The Duskbloods network test, core/nx2_game_defaults.h): a fence-flagged
+# query report waits for its fence, which is never skipped, as at fence behaviour Balanced. Off
+# elsewhere: it turns off the empty-fence skip and RX_COALESCE for every such report.
 #EDEN_NX2_QUERY_FENCE_HOLD=1
 #EDEN_NX2_SYNC_SETS=0
 #EDEN_NX2_SYNC_SKIP=0
@@ -863,3 +868,8 @@
 #EDEN_NX2_PROBE_FRONT_US=100
 # AUTO_INPUT_FILE=<file>: timed presses on a virtual pad. AUTO_EXIT=<s>[@boot|@present|@album]:
 # close the window that many seconds later (dozer-cli, for unattended measuring).
+
+# REPORT_WAIT: query reports a fence carries are written in fence order, after the downloads before
+# them, and a CPU read of a pending counter waits. With the split GPU thread each such report is a join. Off;
+# Orbitals' rows turn it on (see-through scenes, a freeze on load, split-screen flicker).
+#EDEN_NX2_REPORT_WAIT=1
