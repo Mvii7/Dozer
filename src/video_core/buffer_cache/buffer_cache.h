@@ -172,10 +172,21 @@ void BufferCache<P>::TickFrame() {
     channel_state->uniform_cache_hits[0] = 0;
     channel_state->uniform_cache_shots[0] = 0;
 
-    const bool skip_preferred = hits * 256 < shots * 251;
-    channel_state->uniform_buffer_skip_cache_size = skip_preferred ? DEFAULT_SKIP_CACHE_SIZE : 0;
-
     const bool native_tiling = gpu_memory != nullptr && gpu_memory->UsesNativeTiling();
+    const bool skip_preferred = hits * 256 < shots * 251;
+    const bool stream = skip_preferred || (native_tiling && Nx2UniformStream());
+    channel_state->uniform_buffer_skip_cache_size = stream ? DEFAULT_SKIP_CACHE_SIZE : 0;
+    if (native_tiling && skip_preferred != uniform_skip_preferred) {
+        uniform_skip_preferred = skip_preferred;
+        if (++uniform_skip_changes <= 64) {
+            LOG_INFO(HW_GPU,
+                     "Uniform buffers: cache hits {} of {} binds prefer {}; small ones are {} "
+                     "(EDEN_NX2_UBO_STREAM)",
+                     hits, shots, skip_preferred ? "streaming" : "the buffer cache",
+                     stream ? "streamed" : "bound from the buffer cache");
+        }
+    }
+
     // If we can obtain the memory info, use it instead of the estimate. Not with native tiling,
     // which collects by the buffers' own size below.
     if (!native_tiling && runtime.CanReportMemoryUsage()) {

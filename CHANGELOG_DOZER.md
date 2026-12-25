@@ -46,6 +46,9 @@ and `=0` brings back the 2.0.0 code path.
   builds them one at a time, and `EDEN_NX2_PIPELINE_NO_OPT=<shader hash>,...` builds chosen pipelines
   unoptimised. The switches are in `dist/nx2_switches.txt`.
 
+- **Fixed low fps that came and went with level loads** (up to 20 fps in Donkey Kong Bananza): shader
+  constants could get stuck on a slow path until a later load (`EDEN_NX2_UBO_STREAM=0`: as before).
+
 - All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
   MSVC and Linux GCC, macOS had no link-time optimization.
 
