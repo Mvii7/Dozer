@@ -1,2624 +1,1313 @@
-    hle/service/nx2_early_frame_wait.h
 # SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
-    hle/service/nx2_early_frame_wait.h
 # SPDX-License-Identifier: GPL-3.0-or-later
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 # SPDX-FileCopyrightText: 2018 yuzu Emulator Project
-    hle/service/nx2_early_frame_wait.h
 # SPDX-License-Identifier: GPL-2.0-or-later
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 add_library(core STATIC
-    hle/service/nx2_early_frame_wait.h
     arm/arm_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     arm/arm_interface.h
-    hle/service/nx2_early_frame_wait.h
     arm/debug.cpp
-    hle/service/nx2_early_frame_wait.h
     arm/debug.h
-    hle/service/nx2_early_frame_wait.h
     arm/exclusive_monitor.cpp
-    hle/service/nx2_early_frame_wait.h
     arm/exclusive_monitor.h
-    hle/service/nx2_early_frame_wait.h
     arm/symbols.cpp
-    hle/service/nx2_early_frame_wait.h
     arm/symbols.h
-    hle/service/nx2_early_frame_wait.h
     constants.cpp
-    hle/service/nx2_early_frame_wait.h
     constants.h
-    hle/service/nx2_early_frame_wait.h
     core.cpp
-    hle/service/nx2_early_frame_wait.h
     core.h
-    hle/service/nx2_early_frame_wait.h
     game_settings.cpp
-    hle/service/nx2_early_frame_wait.h
     game_settings.h
-    hle/service/nx2_early_frame_wait.h
     core_timing.cpp
-    hle/service/nx2_early_frame_wait.h
     core_timing.h
-    hle/service/nx2_early_frame_wait.h
     cpu_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     cpu_manager.h
-    hle/service/nx2_early_frame_wait.h
     launch_params.cpp
-    hle/service/nx2_early_frame_wait.h
     launch_params.h
-    hle/service/nx2_early_frame_wait.h
     crypto/aes_util.cpp
-    hle/service/nx2_early_frame_wait.h
     crypto/aes_util.h
-    hle/service/nx2_early_frame_wait.h
     crypto/ctr_encryption_layer.cpp
-    hle/service/nx2_early_frame_wait.h
     crypto/ctr_encryption_layer.h
-    hle/service/nx2_early_frame_wait.h
     crypto/encryption_layer.cpp
-    hle/service/nx2_early_frame_wait.h
     crypto/encryption_layer.h
-    hle/service/nx2_early_frame_wait.h
     crypto/key_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     crypto/key_manager.h
-    hle/service/nx2_early_frame_wait.h
     crypto/ncz_decompressor.cpp
-    hle/service/nx2_early_frame_wait.h
     crypto/ncz_decompressor.h
-    hle/service/nx2_early_frame_wait.h
     crypto/partition_data_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     crypto/partition_data_manager.h
-    hle/service/nx2_early_frame_wait.h
     crypto/xts_encryption_layer.cpp
-    hle/service/nx2_early_frame_wait.h
     crypto/xts_encryption_layer.h
-    hle/service/nx2_early_frame_wait.h
     debugger/debugger.cpp
-    hle/service/nx2_early_frame_wait.h
     debugger/debugger.h
-    hle/service/nx2_early_frame_wait.h
     debugger/debugger_interface.h
-    hle/service/nx2_early_frame_wait.h
     debugger/gdbstub.cpp
-    hle/service/nx2_early_frame_wait.h
     debugger/gdbstub.h
-    hle/service/nx2_early_frame_wait.h
     debugger/gdbstub_arch.cpp
-    hle/service/nx2_early_frame_wait.h
     debugger/gdbstub_arch.h
-    hle/service/nx2_early_frame_wait.h
     device_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     device_memory.h
-    hle/service/nx2_early_frame_wait.h
     device_memory_manager.h
-    hle/service/nx2_early_frame_wait.h
     device_memory_manager.inc
-    hle/service/nx2_early_frame_wait.h
     file_sys/bis_factory.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/bis_factory.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/card_image.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/card_image.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/common_funcs.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/content_archive.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/content_archive.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/control_metadata.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/control_metadata.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/decrypted_nca.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/decrypted_nca.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/errors.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fs_directory.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fs_file.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fs_filesystem.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fs_memory_management.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fs_operate_range.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fs_path.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fs_path_utility.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fs_save_data_types.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fs_string_util.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fsa/fs_i_directory.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fsa/fs_i_file.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fsa/fs_i_filesystem.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fsmitm_romfsbuild.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fsmitm_romfsbuild.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssrv/fssrv_sf_path.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fs_i_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fs_types.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_aes_ctr_counter_extended_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_aes_ctr_counter_extended_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_aes_ctr_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_aes_ctr_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_aes_xts_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_aes_xts_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_alignment_matching_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_alignment_matching_storage_impl.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_alignment_matching_storage_impl.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_bucket_tree.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_bucket_tree.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_bucket_tree_utils.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_compressed_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_compression_common.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_compression_configuration.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_compression_configuration.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_crypto_configuration.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_crypto_configuration.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_hierarchical_integrity_verification_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_hierarchical_integrity_verification_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_hierarchical_sha3_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_hierarchical_sha3_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_hierarchical_sha256_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_hierarchical_sha256_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_indirect_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_indirect_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_integrity_romfs_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_integrity_romfs_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_integrity_verification_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_integrity_verification_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_memory_resource_buffer_hold_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_nca_file_system_driver.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_nca_file_system_driver.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_nca_header.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_nca_header.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_nca_reader.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_sparse_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_sparse_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_switch_storage.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_utility.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/fssystem/fssystem_utility.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/ips_layer.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/ips_layer.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/kernel_executable.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/kernel_executable.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/nca_metadata.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/nca_metadata.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/partition_filesystem.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/partition_filesystem.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/patch_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/patch_manager.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/program_metadata.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/program_metadata.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/registered_cache.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/registered_cache.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/nup_container.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/nup_container.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/romfs.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/romfs.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/romfs_factory.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/romfs_factory.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/savedata_factory.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/savedata_factory.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/sdmc_factory.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/sdmc_factory.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/submission_package.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/submission_package.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/data/font_chinese_simplified.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/data/font_chinese_simplified.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/data/font_chinese_traditional.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/data/font_chinese_traditional.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/data/font_extended_chinese_simplified.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/data/font_extended_chinese_simplified.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/data/font_korean.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/data/font_korean.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/data/font_nintendo_extended.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/data/font_nintendo_extended.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/data/font_standard.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/data/font_standard.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/mii_model.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/mii_model.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/ng_word.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/ng_word.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/shared_font.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/shared_font.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/system_archive.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/system_archive.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/system_version.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/system_version.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/time_zone_binary.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/system_archive/time_zone_binary.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_cached.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_cached.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_concat.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_concat.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_layered.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_layered.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_offset.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_offset.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_real.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_real.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_static.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_types.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_vector.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/vfs/vfs_vector.h
-    hle/service/nx2_early_frame_wait.h
     file_sys/xts_archive.cpp
-    hle/service/nx2_early_frame_wait.h
     file_sys/xts_archive.h
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/cabinet.cpp
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/cabinet.h
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/controller.cpp
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/controller.h
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/error.cpp
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/error.h
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/general.cpp
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/general.h
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/mii_edit.cpp
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/mii_edit.h
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/net_connect.cpp
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/net_connect.h
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/profile_select.cpp
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/profile_select.h
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/software_keyboard.cpp
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/software_keyboard.h
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/web_browser.cpp
-    hle/service/nx2_early_frame_wait.h
     frontend/applets/web_browser.h
-    hle/service/nx2_early_frame_wait.h
     frontend/emu_window.cpp
-    hle/service/nx2_early_frame_wait.h
     frontend/emu_window.h
-    hle/service/nx2_early_frame_wait.h
     frontend/framebuffer_layout.cpp
-    hle/service/nx2_early_frame_wait.h
     frontend/framebuffer_layout.h
-    hle/service/nx2_early_frame_wait.h
     frontend/graphics_context.h
-    hle/service/nx2_early_frame_wait.h
     hle/api_version.h
-    hle/service/nx2_early_frame_wait.h
     hle/ipc.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/board/nintendo/nx/k_memory_layout.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/board/nintendo/nx/k_memory_layout.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/board/nintendo/nx/k_system_control.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/board/nintendo/nx/k_system_control.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/board/nintendo/nx/secure_monitor.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/code_set.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/code_set.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/global_scheduler_context.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/global_scheduler_context.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/init/init_slab_setup.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/init/init_slab_setup.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/initial_process.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_address_arbiter.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_address_arbiter.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_address_space_info.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_address_space_info.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_affinity_mask.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_auto_object.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_auto_object.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_auto_object_container.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_auto_object_container.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_capabilities.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_capabilities.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_class_token.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_class_token.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_client_port.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_client_port.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_client_session.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_client_session.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_code_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_code_memory.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_condition_variable.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_condition_variable.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_debug.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_device_address_space.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_device_address_space.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_dynamic_page_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_dynamic_resource_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_dynamic_slab_heap.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_event.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_event.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_event_info.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_handle_table.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_handle_table.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_hardware_timer.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_hardware_timer.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_hardware_timer_base.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_interrupt_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_interrupt_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_light_client_session.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_light_client_session.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_light_condition_variable.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_light_condition_variable.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_light_lock.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_light_lock.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_light_server_session.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_light_server_session.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_light_session.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_light_session.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_memory_block.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_memory_block_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_memory_block_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_memory_layout.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_memory_layout.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_memory_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_memory_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_memory_region.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_memory_region_type.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_object_name.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_object_name.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_page_bitmap.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_page_buffer.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_page_buffer.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_page_group.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_page_group.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_page_heap.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_page_heap.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_page_table.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_page_table_base.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_page_table_base.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_page_table_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_page_table_slab_heap.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_port.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_port.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_priority_queue.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_process.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_process.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_process_page_table.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_readable_event.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_readable_event.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_resource_limit.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_resource_limit.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_scheduler.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_scheduler.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_scheduler_lock.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_scoped_lock.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_scoped_resource_reservation.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_scoped_scheduler_lock_and_sleep.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_server_port.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_server_port.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_server_session.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_server_session.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_session.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_session.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_session_request.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_session_request.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_shared_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_shared_memory.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_shared_memory_info.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_slab_heap.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_spin_lock.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_spin_lock.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_synchronization_object.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_synchronization_object.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_system_control.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_system_resource.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_system_resource.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_thread.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_thread.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_thread_local_page.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_thread_local_page.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_thread_queue.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_thread_queue.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_timer_task.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_trace.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_transfer_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_transfer_memory.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_typed_address.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_worker_task.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_worker_task_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/k_worker_task_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/kernel.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/kernel.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/memory_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/message_buffer.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/nx2_event_diag.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/nx2_guest_profile.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/physical_core.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/physical_core.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/slab_helpers.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_activity.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_address_arbiter.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_address_translation.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_cache.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_code_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_condition_variable.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_debug.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_debug_string.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_device_address_space.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_event.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_exception.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_info.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_insecure_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_interrupt_event.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_io_pool.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_ipc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_kernel_debug.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_light_ipc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_lock.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_physical_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_port.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_power_management.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_process.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_process_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_processor.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_query_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_register.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_resource_limit.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_secure_monitor_call.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_session.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_shared_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_synchronization.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_thread.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_thread_profiler.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_tick.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc/svc_transfer_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc_common.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc_results.h
-    hle/service/nx2_early_frame_wait.h
     hle/kernel/svc_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/result.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/acc/acc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/acc/acc.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/acc/async_context.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/acc/async_context.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/acc/errors.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/acc/profile_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/acc/profile_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/am.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/am.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/am_results.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/am_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/applet.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/applet.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/applet_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/applet_data_broker.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/applet_data_broker.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/applet_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/button_poller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/button_poller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/display_layer_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/display_layer_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/event_observer.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/event_observer.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_cabinet.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_cabinet.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_error.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_error.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_general.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_general.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_mii_edit.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_mii_edit.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_mii_edit_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_net_connect.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_net_connect.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_profile_select.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_profile_select.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_software_keyboard.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_software_keyboard.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_software_keyboard_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_web_browser.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_web_browser.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applet_web_browser_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applets.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/frontend/applets.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/hid_registration.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/hid_registration.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/library_applet_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/library_applet_storage.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/lifecycle_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/lifecycle_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/process_creation.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/process_creation.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/process_holder.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/process_holder.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/all_system_applet_proxies_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/all_system_applet_proxies_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/applet_common_functions.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/applet_common_functions.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/application_accessor.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/application_accessor.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/application_creator.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/application_creator.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/application_functions.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/application_functions.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/application_proxy.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/graphics_scale_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/application_proxy.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/application_proxy_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/application_proxy_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/audio_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/audio_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/common_state_getter.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/common_state_getter.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/cradle_firmware_updater.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/cradle_firmware_updater.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/debug_functions.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/debug_functions.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/display_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/display_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/global_state_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/global_state_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/home_menu_functions.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/home_menu_functions.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/library_applet_accessor.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/library_applet_accessor.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/library_applet_creator.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/library_applet_creator.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/library_applet_proxy.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/library_applet_proxy.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/library_applet_self_accessor.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/library_applet_self_accessor.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/lock_accessor.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/lock_accessor.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/overlay_functions.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/overlay_functions.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/overlay_applet_proxy.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/overlay_applet_proxy.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/process_winding_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/process_winding_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/self_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/self_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/storage.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/storage.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/storage_accessor.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/storage_accessor.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/system_applet_proxy.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/system_applet_proxy.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/window_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/service/window_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/window_system.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/am/window_system.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/aoc/addon_content_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/aoc/addon_content_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/aoc/purchase_event_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/aoc/purchase_event_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/apm/apm.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/apm/apm.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/apm/apm_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/apm/apm_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/apm/apm_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/apm/apm_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_device.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_device.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_in_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_in_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_in.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_in.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_out_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_out_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_out.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_out.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_renderer_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_renderer_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/nx2_audio_device_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/nx2_sysmix_pcm.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/nx2_sysmix.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/nx2_sysmix.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/nx2_audio_user_client.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_renderer.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio_renderer.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/audio.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/errors.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/final_output_recorder_manager_for_applet.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/final_output_recorder_manager_for_applet.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/final_output_recorder_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/final_output_recorder_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/hardware_audio_codec.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/hardware_audio_codec.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/hardware_audio_codec_protocol.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/hardware_opus_decoder_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/hardware_opus_decoder_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/hardware_opus_decoder.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/audio/hardware_opus_decoder.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/backend/backend.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/backend/backend.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/bcat.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/bcat.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/bcat_result.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/bcat_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/bcat_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/bcat_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/bcat_util.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/delivery_cache_directory_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/delivery_cache_directory_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/delivery_cache_file_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/delivery_cache_file_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/delivery_cache_progress_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/delivery_cache_progress_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/delivery_cache_storage_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/delivery_cache_storage_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/newly_arrived_event_holder.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/newly_arrived_event_holder.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/msgpack.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/msgpack.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/news_data_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/news_data_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/builtin_news.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/builtin_news.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/news_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/news_storage.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/news_database_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/news_database_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/news_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/news_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/overwrite_event_holder.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/overwrite_event_holder.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/service_creator.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/news/service_creator.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/service_creator.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bcat/service_creator.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/bpc/bpc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/bpc/bpc.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/btdrv/btdrv.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/btdrv/btdrv.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/btm/btm.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/btm/btm.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/btm/btm_debug.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/btm/btm_debug.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/btm/btm_system.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/btm/btm_system.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/btm/btm_system_core.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/btm/btm_system_core.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/btm/btm_user.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/btm/btm_user.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/btm/btm_user_core.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/btm/btm_user_core.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_a.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_a.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_c.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_c.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_result.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_sc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_sc.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_ss.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_ss.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_su.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_su.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_u.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/caps/caps_u.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/cmif_serialization.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/cmif_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/erpt/erpt.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/erpt/erpt.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/es/es.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/es/es.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/eupld/eupld.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/eupld/eupld.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/fatal/fatal.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/fatal/fatal.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/fatal/fatal_p.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/fatal/fatal_p.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/fatal/fatal_u.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/fatal/fatal_u.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/fgm/fgm.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/fgm/fgm.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/filesystem.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/filesystem.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fs_i_directory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fs_i_directory.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fs_i_file.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fs_i_file.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fs_i_filesystem.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fs_i_filesystem.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fs_i_multi_commit_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fs_i_multi_commit_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fs_i_save_data_info_reader.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fs_i_save_data_info_reader.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fs_i_storage.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fs_i_storage.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fsp_ldr.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fsp_ldr.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fsp_pr.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fsp_pr.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fsp_srv.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fsp_srv.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/fsp_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/save_data_transfer_prohibiter.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/fsp/save_data_transfer_prohibiter.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/romfs_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/romfs_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/save_data_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/filesystem/save_data_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/friend/friend.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/friend/friend.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/friend/friend_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/friend/friend_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/arp.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/arp.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/bgtc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/bgtc.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/ectx.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/ectx.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/errors.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/glue.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/glue.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/glue_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/glue_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/notif.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/notif.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/alarm_worker.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/alarm_worker.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/file_timestamp_worker.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/file_timestamp_worker.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/pm_state_change_handler.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/pm_state_change_handler.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/standard_steady_clock_resource.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/standard_steady_clock_resource.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/static.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/static.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/time_zone.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/time_zone.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/time_zone_binary.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/time_zone_binary.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/worker.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/glue/time/worker.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/grc/grc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/grc/grc.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/active_vibration_device_list.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/active_vibration_device_list.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/applet_resource.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/applet_resource.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/hid.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/hid.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/hid_debug_server.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/hid_debug_server.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/hid_server.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/hid_server.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/hid_system_server.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/hid_system_server.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/hidbus.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/hidbus.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/irs.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/irs.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/xcd.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/hid/xcd.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/hle_ipc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/hle_ipc.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ipc_helpers.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/kernel_helpers.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/kernel_helpers.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/lbl/lbl.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/lbl/lbl.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/lan_discovery.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/lan_discovery.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/ldn.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/ldn.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/ldn_results.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/ldn_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/monitor_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/monitor_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/sf_monitor_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/sf_monitor_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/sf_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/sf_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/sf_service_monitor.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/sf_service_monitor.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/system_local_communication_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/system_local_communication_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/user_local_communication_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldn/user_local_communication_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldr/ldr.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ldr/ldr.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/lm/lm.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/lm/lm.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mig/mig.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/mig/mig.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/mii.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/mii.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/mii_database.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/mii_database.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/mii_database_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/mii_database_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/mii_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/mii_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/mii_result.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/mii_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/mii_util.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/types/char_info.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/types/char_info.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/types/core_data.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/types/core_data.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/types/raw_data.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/types/raw_data.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/types/store_data.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/types/store_data.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/types/ver3_store_data.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/mii/types/ver3_store_data.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mm/mm_u.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/mm/mm_u.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/mnpp/mnpp.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/mnpp/mnpp.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ncm/ncm.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ncm/ncm.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/common/amiibo_crypto.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/common/amiibo_crypto.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/common/device.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/common/device.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/common/device_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/common/device_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/mifare_result.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/mifare_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/nfc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/nfc.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/nfc_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/nfc_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/nfc_result.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfc/nfc_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfp/nfp.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfp/nfp.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfp/nfp_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfp/nfp_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfp/nfp_result.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nfp/nfp_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ngc/ngc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ngc/ngc.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nifm/nifm.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nifm/nifm.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nim/nim.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nim/nim.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/npns/npns.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/npns/npns.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/account_proxy_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/account_proxy_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/application_manager_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/application_manager_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/application_version_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/application_version_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/async_result.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/async_result.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/content_management_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/content_management_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/develop_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/develop_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/document_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/document_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/download_task_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/download_task_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/dynamic_rights_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/dynamic_rights_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/ecommerce_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/ecommerce_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/factory_reset_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/factory_reset_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/language.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/language.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/ns.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/ns.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/ns_results.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/ns_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/platform_service_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/platform_service_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/query_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/query_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/read_only_application_control_data_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/read_only_application_control_data_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/read_only_application_record_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/read_only_application_record_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/service_getter_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/service_getter_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/system_update_control.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/system_update_control.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/system_update_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ns/system_update_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/core/container.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/core/container.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/core/heap_mapper.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/core/heap_mapper.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/core/nvmap.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/core/nvmap.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/core/syncpoint_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/core/syncpoint_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvdevice.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvdisp_disp0.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvdisp_disp0.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_as_gpu.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_as_gpu.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_ctrl.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_ctrl.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_ctrl_gpu.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_ctrl_gpu.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_gpu.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_gpu.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_nvdec.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_nvdec.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_nvdec_common.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_nvdec_common.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_nvjpg.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_nvjpg.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_vic.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvhost_vic.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvmap.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nvmap.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/devices/nx2_stub_device.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/nvdata.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/nvdrv.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/nvdrv.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/nvdrv_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/nvdrv_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/nvmemp.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvdrv/nvmemp.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/binder.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/buffer_item.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/buffer_item_consumer.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/buffer_item_consumer.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/buffer_queue_consumer.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/buffer_queue_consumer.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/buffer_queue_core.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/buffer_queue_core.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/buffer_queue_defs.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/buffer_queue_producer.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/buffer_queue_producer.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/buffer_slot.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/buffer_transform_flags.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/consumer_base.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/consumer_base.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/consumer_listener.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/graphic_buffer_producer.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/graphic_buffer_producer.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/hardware_composer.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/hardware_composer.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/hos_binder_driver.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/hos_binder_driver.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/hos_binder_driver_server.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/hos_binder_driver_server.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/hwc_layer.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/nvnflinger.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/nvnflinger.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/parcel.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/pixel_format.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/producer_listener.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/status.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/surface_flinger.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/surface_flinger.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/ui/fence.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/ui/graphic_buffer.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/ui/graphic_buffer.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nvnflinger/window.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/daemon_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/daemon_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/native_handle_holder.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/native_handle_holder.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/olsc_service_for_application.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/olsc_service_for_application.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/olsc_service_for_system_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/olsc_service_for_system_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/olsc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/olsc.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/remote_storage_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/remote_storage_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/stopper_object.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/stopper_object.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/transfer_task_list_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/olsc/transfer_task_list_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/omm/omm.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/omm/omm.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/omm/operation_mode_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/omm/operation_mode_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/omm/policy_manager_system.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/omm/policy_manager_system.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/omm/power_state_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/omm/power_state_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/os/event.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/os/event.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/os/multi_wait.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/os/multi_wait.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/os/multi_wait_holder.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/os/multi_wait_holder.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/os/multi_wait_utils.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/os/mutex.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/os/mutex.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/os/process.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/os/process.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/pcie/pcie.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/pcie/pcie.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/pctl/parental_control_service_factory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/pctl/parental_control_service_factory.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/pctl/parental_control_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/pctl/parental_control_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/pctl/pctl.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/pctl/pctl.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/pctl/pctl_results.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/pctl/pctl_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/pcv/pcv.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/pcv/pcv.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/pm/pm.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/pm/pm.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/prepo/prepo.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/prepo/prepo.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/ovln/ovln_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/ovln/receiver_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/ovln/receiver_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/ovln/receiver.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/ovln/receiver.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/ovln/sender_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/ovln/sender_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/ovln/sender.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/ovln/sender.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/pm_control.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/pm_control.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/pm_module.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/pm_module.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/pm_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/pm_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/psc.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/psc.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/alarms.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/alarms.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/context_writers.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/context_writers.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/ephemeral_network_system_clock_core.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/standard_local_system_clock_core.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/standard_local_system_clock_core.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/standard_network_system_clock_core.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/standard_network_system_clock_core.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/standard_steady_clock_core.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/standard_steady_clock_core.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/standard_user_system_clock_core.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/standard_user_system_clock_core.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/steady_clock_core.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/system_clock_core.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/system_clock_core.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/tick_based_steady_clock_core.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/clocks/tick_based_steady_clock_core.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/common.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/common.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/errors.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/power_state_request_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/power_state_request_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/power_state_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/power_state_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/service_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/service_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/shared_memory.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/shared_memory.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/static.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/static.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/steady_clock.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/steady_clock.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/system_clock.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/system_clock.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/time_zone.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/time_zone.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/time_zone_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/psc/time/time_zone_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ptm/psm.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ptm/psm.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ptm/ptm.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ptm/ptm.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ptm/ts.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ptm/ts.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ro/ro.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ro/ro.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ro/ro_nro_utils.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ro/ro_nro_utils.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ro/ro_results.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ro/ro_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/server_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/server_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/service.h
     hle/service/nx2_early_frame_wait.h
     hle/service/nx2_stub_interface.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nx2_gsv.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nx2_ipc_trace.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/nx2_ipc_trace.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nx2_present.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nx2_present_queue.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nx2_present_rate.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/nx2_vi2_events.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/services.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/services.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/factory_settings_server.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/factory_settings_server.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/firmware_debug_settings_server.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/firmware_debug_settings_server.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/key_code_map.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/setting_formats/appln_settings.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/setting_formats/appln_settings.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/setting_formats/device_settings.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/setting_formats/device_settings.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/setting_formats/private_settings.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/setting_formats/private_settings.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/setting_formats/system_settings.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/setting_formats/system_settings.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/settings.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/settings.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/settings_server.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/settings_server.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/settings_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/system_settings_server.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/set/system_settings_server.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/sm/sm.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/sm/sm.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/sm/sm_controller.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/sm/sm_controller.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/sockets/bsd.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/sockets/bsd.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/sockets/nsd.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/sockets/nsd.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/sockets/sfdnsres.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/sockets/sfdnsres.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/sockets/sockets.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/sockets/sockets.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/sockets/sockets_translate.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/sockets/sockets_translate.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/spl/spl.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/spl/spl.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/spl/spl_module.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/spl/spl_module.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/spl/spl_results.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/spl/spl_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ssl/cert_store.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ssl/cert_store.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ssl/ssl.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/ssl/ssl.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ssl/ssl_backend.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/ssl/ssl_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/tma/tma.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/tma/tma.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/usb/usb.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/usb/usb.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/application_display_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/application_display_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/application_root_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/application_root_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/conductor.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/conductor.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/container.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/container.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/display.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/display_list.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/layer.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/layer_list.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/manager_display_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/manager_display_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/manager_root_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/manager_root_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/service_creator.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/service_creator.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/shared_buffer_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/shared_buffer_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/system_display_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/system_display_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/system_root_service.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/system_root_service.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/vi.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/vi.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/vi_results.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/vi_types.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/vsync_manager.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/vi/vsync_manager.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/gpio/gpio.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/gpio/gpio.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/i2c/i2c.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/i2c/i2c.h
-    hle/service/nx2_early_frame_wait.h
     hle/service/wlan/wlan.cpp
-    hle/service/nx2_early_frame_wait.h
     hle/service/wlan/wlan.h
-    hle/service/nx2_early_frame_wait.h
     internal_network/emu_net_state.cpp
-    hle/service/nx2_early_frame_wait.h
     internal_network/emu_net_state.h
-    hle/service/nx2_early_frame_wait.h
     internal_network/network.cpp
-    hle/service/nx2_early_frame_wait.h
     internal_network/network.h
-    hle/service/nx2_early_frame_wait.h
     internal_network/network_interface.cpp
-    hle/service/nx2_early_frame_wait.h
     internal_network/network_interface.h
-    hle/service/nx2_early_frame_wait.h
     internal_network/socket_proxy.cpp
-    hle/service/nx2_early_frame_wait.h
     internal_network/socket_proxy.h
-    hle/service/nx2_early_frame_wait.h
     internal_network/sockets.h
-    hle/service/nx2_early_frame_wait.h
     internal_network/wifi_scanner.h
-    hle/service/nx2_early_frame_wait.h
     launch_timestamp_cache.cpp
-    hle/service/nx2_early_frame_wait.h
     launch_timestamp_cache.h
-    hle/service/nx2_early_frame_wait.h
     loader/deconstructed_rom_directory.cpp
-    hle/service/nx2_early_frame_wait.h
     loader/deconstructed_rom_directory.h
-    hle/service/nx2_early_frame_wait.h
     loader/kip.cpp
-    hle/service/nx2_early_frame_wait.h
     loader/kip.h
-    hle/service/nx2_early_frame_wait.h
     loader/loader.cpp
-    hle/service/nx2_early_frame_wait.h
     loader/loader.h
-    hle/service/nx2_early_frame_wait.h
     loader/nax.cpp
-    hle/service/nx2_early_frame_wait.h
     loader/nax.h
-    hle/service/nx2_early_frame_wait.h
     loader/nca.cpp
-    hle/service/nx2_early_frame_wait.h
     loader/nca.h
-    hle/service/nx2_early_frame_wait.h
     loader/nro.cpp
-    hle/service/nx2_early_frame_wait.h
     loader/nro.h
-    hle/service/nx2_early_frame_wait.h
     loader/nso.cpp
-    hle/service/nx2_early_frame_wait.h
     loader/nso.h
-    hle/service/nx2_early_frame_wait.h
     loader/nsp.cpp
-    hle/service/nx2_early_frame_wait.h
     loader/nsp.h
-    hle/service/nx2_early_frame_wait.h
     loader/nup.cpp
-    hle/service/nx2_early_frame_wait.h
     loader/nup.h
-    hle/service/nx2_early_frame_wait.h
     loader/nx.cpp
-    hle/service/nx2_early_frame_wait.h
     loader/nx.h
-    hle/service/nx2_early_frame_wait.h
     loader/xci.cpp
-    hle/service/nx2_early_frame_wait.h
     loader/xci.h
-    hle/service/nx2_early_frame_wait.h
     memory.cpp
-    hle/service/nx2_early_frame_wait.h
     memory.h
-    hle/service/nx2_early_frame_wait.h
     memory/cheat_engine.cpp
-    hle/service/nx2_early_frame_wait.h
     memory/cheat_engine.h
-    hle/service/nx2_early_frame_wait.h
     memory/dmnt_cheat_types.h
-    hle/service/nx2_early_frame_wait.h
     memory/dmnt_cheat_vm.cpp
-    hle/service/nx2_early_frame_wait.h
     memory/dmnt_cheat_vm.h
-    hle/service/nx2_early_frame_wait.h
     memory/read_traps.h
-    hle/service/nx2_early_frame_wait.h
     nx2_game_defaults.cpp
-    hle/service/nx2_early_frame_wait.h
     nx2_game_defaults.h
-    hle/service/nx2_early_frame_wait.h
     nx2_perf_settings.h
-    hle/service/nx2_early_frame_wait.h
     perf_stats.cpp
-    hle/service/nx2_early_frame_wait.h
     perf_stats.h
-    hle/service/nx2_early_frame_wait.h
     reporter.cpp
-    hle/service/nx2_early_frame_wait.h
     reporter.h
-    hle/service/nx2_early_frame_wait.h
     tools/freezer.cpp
-    hle/service/nx2_early_frame_wait.h
     tools/freezer.h
-    hle/service/nx2_early_frame_wait.h
     tools/renderdoc.cpp
-    hle/service/nx2_early_frame_wait.h
     tools/renderdoc.h)
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 if (ENABLE_WIFI_SCAN)
-    hle/service/nx2_early_frame_wait.h
     target_sources(core PRIVATE internal_network/wifi_scanner.cpp)
-    hle/service/nx2_early_frame_wait.h
     if (LINUX)
-    hle/service/nx2_early_frame_wait.h
         target_link_libraries(core PRIVATE iw)
-    hle/service/nx2_early_frame_wait.h
     endif()
-    hle/service/nx2_early_frame_wait.h
 else()
-    hle/service/nx2_early_frame_wait.h
     target_sources(core PRIVATE internal_network/wifi_scanner_dummy.cpp)
-    hle/service/nx2_early_frame_wait.h
 endif()
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 if (WIN32)
-    hle/service/nx2_early_frame_wait.h
     target_compile_definitions(core PRIVATE _WIN32_WINNT=0x0A00 WINVER=0x0A00)
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
     if(TARGET iw)
-    hle/service/nx2_early_frame_wait.h
         target_link_libraries(core PRIVATE iw)
-    hle/service/nx2_early_frame_wait.h
         message(STATUS "Linking 'core' with iw on Linux.")
-    hle/service/nx2_early_frame_wait.h
     endif()
-    hle/service/nx2_early_frame_wait.h
 endif()
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 if (MSVC)
-    hle/service/nx2_early_frame_wait.h
     target_compile_options(core PRIVATE
-    hle/service/nx2_early_frame_wait.h
         /we4242 # 'identifier': conversion from 'type1' to 'type2', possible loss of data
-    hle/service/nx2_early_frame_wait.h
         /we4244 # 'conversion': conversion from 'type1' to 'type2', possible loss of data
-    hle/service/nx2_early_frame_wait.h
         /we4245 # 'conversion': conversion from 'type1' to 'type2', signed/unsigned mismatch
-    hle/service/nx2_early_frame_wait.h
         /we4254 # 'operator': conversion from 'type1:field_bits' to 'type2:field_bits', possible loss of data
-    hle/service/nx2_early_frame_wait.h
         /we4800 # Implicit conversion from 'type' to bool. Possible information loss
-    hle/service/nx2_early_frame_wait.h
     )
-    hle/service/nx2_early_frame_wait.h
 else()
-    hle/service/nx2_early_frame_wait.h
     target_compile_options(core PRIVATE
-    hle/service/nx2_early_frame_wait.h
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wconversion>
-    hle/service/nx2_early_frame_wait.h
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-sign-conversion>
-    hle/service/nx2_early_frame_wait.h
         $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-cast-function-type>
-    hle/service/nx2_early_frame_wait.h
         $<$<CXX_COMPILER_ID:Clang>:-fsized-deallocation>)
-    hle/service/nx2_early_frame_wait.h
     # pre-clang19 will spam with "OH DID YOU MEAN THIS?" otherwise...
-    hle/service/nx2_early_frame_wait.h
     if (CXX_CLANG AND CMAKE_CXX_COMPILER_VERSION VERSION_GREATER_EQUAL 20)
-    hle/service/nx2_early_frame_wait.h
         target_compile_options(core PRIVATE $<$<COMPILE_LANGUAGE:C,CXX>:-Wno-cast-function-type-mismatch>)
-    hle/service/nx2_early_frame_wait.h
     endif()
-    hle/service/nx2_early_frame_wait.h
 endif()
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 target_include_directories(core PRIVATE ${OPUS_INCLUDE_DIRS})
-    hle/service/nx2_early_frame_wait.h
 target_link_libraries(core PUBLIC common PRIVATE audio_core hid_core network video_core nx_tzdb tz)
-    hle/service/nx2_early_frame_wait.h
 if (MSVC)
-    hle/service/nx2_early_frame_wait.h
     target_link_libraries(core PRIVATE getopt)
-    hle/service/nx2_early_frame_wait.h
 endif()
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 if (BOOST_NO_HEADERS)
-    hle/service/nx2_early_frame_wait.h
     target_link_libraries(core PUBLIC Boost::container Boost::heap Boost::asio Boost::process Boost::crc)
-    hle/service/nx2_early_frame_wait.h
 else()
-    hle/service/nx2_early_frame_wait.h
     target_link_libraries(core PUBLIC Boost::headers)
-    hle/service/nx2_early_frame_wait.h
 endif()
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 target_link_libraries(core PRIVATE
-    hle/service/nx2_early_frame_wait.h
     OpenSSL::SSL
-    hle/service/nx2_early_frame_wait.h
     fmt::fmt
-    hle/service/nx2_early_frame_wait.h
     nlohmann_json::nlohmann_json
-    hle/service/nx2_early_frame_wait.h
     RenderDoc::API
-    hle/service/nx2_early_frame_wait.h
     ZLIB::ZLIB)
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 target_link_libraries(core PUBLIC httplib::httplib zstd::zstd nxformat_reader)
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 if (ENABLE_WEB_SERVICE)
-    hle/service/nx2_early_frame_wait.h
     target_compile_definitions(core PUBLIC ENABLE_WEB_SERVICE)
-    hle/service/nx2_early_frame_wait.h
     target_link_libraries(core PUBLIC web_service)
-    hle/service/nx2_early_frame_wait.h
 endif()
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 if (HAS_NCE)
-    hle/service/nx2_early_frame_wait.h
     enable_language(C ASM)
-    hle/service/nx2_early_frame_wait.h
     set(CMAKE_ASM_FLAGS "${CFLAGS} -x assembler-with-cpp")
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
     target_sources(core PRIVATE
-    hle/service/nx2_early_frame_wait.h
         arm/nce/arm_nce_asm_definitions.h
-    hle/service/nx2_early_frame_wait.h
         arm/nce/arm_nce.cpp
-    hle/service/nx2_early_frame_wait.h
         arm/nce/arm_nce.h
-    hle/service/nx2_early_frame_wait.h
         arm/nce/arm_nce.s
-    hle/service/nx2_early_frame_wait.h
         arm/nce/guest_context.h
-    hle/service/nx2_early_frame_wait.h
         arm/nce/instructions.h
-    hle/service/nx2_early_frame_wait.h
         arm/nce/interpreter_visitor.cpp
-    hle/service/nx2_early_frame_wait.h
         arm/nce/interpreter_visitor.h
-    hle/service/nx2_early_frame_wait.h
         arm/nce/patcher.cpp
-    hle/service/nx2_early_frame_wait.h
         arm/nce/patcher.h
-    hle/service/nx2_early_frame_wait.h
         arm/nce/visitor_base.h)
-    hle/service/nx2_early_frame_wait.h
     target_link_libraries(core PRIVATE merry::oaknut)
-    hle/service/nx2_early_frame_wait.h
 endif()
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 if (ARCHITECTURE_x86_64 OR ARCHITECTURE_arm64 OR ARCHITECTURE_riscv64 OR ARCHITECTURE_loongarch64)
-    hle/service/nx2_early_frame_wait.h
     target_sources(core PRIVATE
-    hle/service/nx2_early_frame_wait.h
         arm/dynarmic/arm_dynarmic.h
-    hle/service/nx2_early_frame_wait.h
         arm/dynarmic/arm_dynarmic_64.cpp
-    hle/service/nx2_early_frame_wait.h
         arm/dynarmic/arm_dynarmic_64.h
-    hle/service/nx2_early_frame_wait.h
         arm/dynarmic/arm_dynarmic_32.cpp
-    hle/service/nx2_early_frame_wait.h
         arm/dynarmic/arm_dynarmic_32.h
-    hle/service/nx2_early_frame_wait.h
         arm/dynarmic/dynarmic_cp15.cpp
-    hle/service/nx2_early_frame_wait.h
         arm/dynarmic/dynarmic_cp15.h
-    hle/service/nx2_early_frame_wait.h
         arm/dynarmic/dynarmic_exclusive_monitor.cpp
-    hle/service/nx2_early_frame_wait.h
         arm/dynarmic/dynarmic_exclusive_monitor.h
-    hle/service/nx2_early_frame_wait.h
         hle/service/jit/jit_code_memory.cpp
-    hle/service/nx2_early_frame_wait.h
         hle/service/jit/jit_code_memory.h
-    hle/service/nx2_early_frame_wait.h
         hle/service/jit/jit_context.cpp
-    hle/service/nx2_early_frame_wait.h
         hle/service/jit/jit_context.h
-    hle/service/nx2_early_frame_wait.h
         hle/service/jit/jit.cpp
-    hle/service/nx2_early_frame_wait.h
         hle/service/jit/jit.h)
-    hle/service/nx2_early_frame_wait.h
     target_link_libraries(core PRIVATE dynarmic::dynarmic)
-    hle/service/nx2_early_frame_wait.h
 endif()
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 if (TARGET OpenSSL::SSL)
-    hle/service/nx2_early_frame_wait.h
     target_sources(core PRIVATE hle/service/ssl/ssl_backend_openssl.cpp)
-    hle/service/nx2_early_frame_wait.h
     target_link_libraries(core PRIVATE OpenSSL::SSL OpenSSL::Crypto)
-    hle/service/nx2_early_frame_wait.h
 else()
-    hle/service/nx2_early_frame_wait.h
     target_sources(core PRIVATE hle/service/ssl/ssl_backend_none.cpp)
-    hle/service/nx2_early_frame_wait.h
 endif()
-    hle/service/nx2_early_frame_wait.h
 
-    hle/service/nx2_early_frame_wait.h
 create_target_directory_groups(core)
