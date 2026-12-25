@@ -148,6 +148,9 @@ private:
 
     [[nodiscard]] GraphicsPipeline* BuiltPipeline(GraphicsPipeline* pipeline);
 
+    /// Whether the current draw writes no color, depth or stencil.
+    [[nodiscard]] bool DrawsNothing() const noexcept;
+
     /// Whether the current draw may be skipped while its pipeline is being built.
     [[nodiscard]] bool CanSkipDraw() const noexcept;
 

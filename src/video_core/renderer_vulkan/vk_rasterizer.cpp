@@ -6523,10 +6523,21 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
         return pipeline_cache.CurrentGraphicsPipeline();
     }()};
     if (!pipeline) {
-        thread_local u32 logged{};
-        if (logged < 16) {
-            ++logged;
-            LOG_WARNING(HW_GPU, "Draw skipped (no pipeline) on the memory stage");
+        const auto& regs = mb.regs;
+        const auto program = [&regs](size_t index) {
+            return (u64{regs.pipelines[index].reserved[0] & 0xff} << 32) |
+                   regs.pipelines[index].reserved[1];
+        };
+        thread_local std::set<std::pair<u64, u64>> logged;
+        if (logged.size() < 64 && logged.emplace(program(1), program(5)).second) {
+            LOG_WARNING(HW_GPU,
+                        "Draw skipped (no pipeline) on the memory stage: vs={:#x} ps={:#x} "
+                        "rasterize={} targets={} color_mask0={:#x} zeta={} depth test={} write={} "
+                        "vertices={} indices={} indirect={}",
+                        program(1), program(5), regs.rasterize_enable, regs.rt_control.count.Value(),
+                        regs.color_mask[0].raw, regs.zeta_enable, regs.depth_test_enable,
+                        regs.depth_write_enabled, mb.draw_manager.draw_state.vertex_buffer.count,
+                        mb.draw_manager.draw_state.index_buffer.count, indirect);
         }
         // The barrier taken is recorded all the same, as DrawIndirect records it before
         // PrepareDraw (esdeger-4).

@@ -1343,7 +1343,33 @@ bool PipelineCache::CanSkipNativeDraw() {
     return writes_color;
 }
 
+bool PipelineCache::DrawsNothing() const noexcept {
+    const auto& regs = maxwell3d->regs;
+    if (regs.rasterize_enable == 0) {
+        return true;
+    }
+    if (regs.zeta_enable != 0 &&
+        ((regs.depth_test_enable != 0 && regs.depth_write_enabled != 0) ||
+         regs.stencil_enable != 0)) {
+        return false;
+    }
+    const u32 count = std::min<u32>(regs.rt_control.count, Maxwell::NumRenderTargets);
+    for (u32 i = 0; i < count; ++i) {
+        const u32 rt_index = regs.rt_control.Map(i);
+        if (regs.rt[rt_index].format != Tegra::RenderTargetFormat::NONE &&
+            regs.color_mask[regs.color_mask_common ? 0 : rt_index].raw != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool PipelineCache::CanSkipDraw() const noexcept {
+    // Such a draw is there for what its shaders store, which later work reads (culling results,
+    // indirect draw records). It is no scenery that pops in a frame later.
+    if (maxwell3d->GetNativeMacroEngine().native_turing && DrawsNothing()) {
+        return false;
+    }
     // If something is using depth, we can assume that games are not rendering anything which
     // will be used one time.
     if (maxwell3d->regs.zeta_enable) {
