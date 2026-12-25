@@ -25,6 +25,7 @@
 #include "common/nx2_slow_frame.h"
 #include "common/settings.h"
 
+#include "video_core/nx2_bug_probe.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/nx2.h"
 #include "video_core/gpu_logging/gpu_logging.h"
@@ -1686,6 +1687,62 @@ void TextureCacheRuntime::ReinterpretImage(Image& dst, Image& src,
     });
 }
 
+// EDEN_NX2_BUG_PROBE: eight rows of the frame, read back without waiting for them.
+void TextureCacheRuntime::SampleBrightness(ImageView& color, std::array<u32, 2> size) {
+    while (!brightness_samples.empty() && scheduler.IsFree(brightness_samples.front().tick)) {
+        BrightnessSample& sample = brightness_samples.front();
+        const std::span texels{reinterpret_cast<const u32*>(sample.staging.mapped_span.data()),
+                               sample.texels};
+        VideoCommon::Nx2BugProbe::NoteBrightness(
+            sample.frame, VideoCommon::Nx2BugProbe::MeanBrightness(texels));
+        staging_buffer_pool.FreeDeferred(sample.staging);
+        brightness_samples.pop_front();
+    }
+    const u64 frame = VideoCommon::Nx2BugProbe::EndFrame();
+    if (MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, false, color.format).format !=
+            VK_FORMAT_B10G11R11_UFLOAT_PACK32 ||
+        size[0] == 0 || size[1] < 8 || brightness_samples.size() >= 16) {
+        return;
+    }
+    constexpr u32 rows = 8;
+    const size_t texels = size_t{size[0]} * rows;
+    const auto staging =
+        staging_buffer_pool.Request(texels * sizeof(u32), MemoryUsage::Download, true);
+    std::array<VkBufferImageCopy, rows> copies;
+    for (u32 row = 0; row < rows; ++row) {
+        copies[row] = VkBufferImageCopy{
+            .bufferOffset = staging.offset + u64{row} * size[0] * sizeof(u32),
+            .bufferRowLength = 0,
+            .bufferImageHeight = 0,
+            .imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+            .imageOffset = {0, static_cast<s32>((row * 2 + 1) * size[1] / (rows * 2)), 0},
+            .imageExtent = {size[0], 1, 1},
+        };
+    }
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.Record([image = color.ImageHandle(), buffer = staging.buffer,
+                      copies](vk::CommandBuffer cmdbuf) {
+        constexpr VkMemoryBarrier drawn{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT,
+        };
+        constexpr VkMemoryBarrier copied{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+            .dstAccessMask = VK_ACCESS_HOST_READ_BIT,
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               0, drawn);
+        cmdbuf.CopyImageToBuffer(image, VK_IMAGE_LAYOUT_GENERAL, buffer, copies);
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_HOST_BIT, 0,
+                               copied);
+    });
+    brightness_samples.push_back({staging, scheduler.CurrentTick(), frame, texels});
+}
+
 bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageView& dst,
                                           ImageView& input_color, ImageView& motion_vectors,
                                           std::array<u32, 2> render_size,
@@ -1888,6 +1945,9 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
     static const f32 clip_width = tuned("EDEN_NX2_TEMPORAL_CLIP", 1.5f);
     static const f32 clip_motion = tuned("EDEN_NX2_TEMPORAL_CLIP_MOTION", 1.0f);
     static const f32 kernel_motion = tuned("EDEN_NX2_TEMPORAL_KERNEL_MOTION", 1.0f);
+    if (VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
+        SampleBrightness(input_color, render_size);
+    }
     blit_image_helper.TemporalUpscale(dst_framebuffer, input_color, motion_vectors,
                                       *temporal_history.views[read_index],
                                       *temporal_history.views[write_index], dst_region, jitter,

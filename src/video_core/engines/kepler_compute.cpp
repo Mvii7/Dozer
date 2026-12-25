@@ -23,6 +23,7 @@
 #include <unordered_set>
 #include <utility>
 #include <vector>
+#include <boost/container/static_vector.hpp>
 #include "common/assert.h"
 #include "common/cityhash.h"
 #include "common/scope_exit.h"
@@ -49,6 +50,7 @@
 #include "video_core/rasterizer_interface.h"
 #include "video_core/surface.h"
 #include "video_core/nx2_async_readback.h"
+#include "video_core/nx2_bug_probe.h"
 #include "video_core/nx2_resident_grid.h"
 #include "video_core/textures/decoders.h"
 
@@ -1114,6 +1116,18 @@ const std::pair<std::vector<u32>, std::vector<u32>>& KeplerCompute::NativeImageH
 // (R16G16 float, on the colour's pixel grid) at +0x290 and this frame's camera jitter (x, y; input
 // pixels) at +0x1b0. The output pass's stand-in accumulates the jittered frames with them.
 void KeplerCompute::NoteNativeProgram(u64 native_key) {
+    if (VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
+        boost::container::static_vector<VideoCommon::Nx2BugProbe::Constants, NumConstBuffers>
+            constants;
+        for (u32 slot = 0; slot < NumConstBuffers; ++slot) {
+            const auto& cbuf = launch_description.const_buffer_config[slot];
+            if (((launch_description.const_buffer_enable_mask >> slot) & 1) != 0) {
+                constants.push_back({slot, cbuf.Address(), cbuf.size.Value()});
+            }
+        }
+        VideoCommon::Nx2BugProbe::NoteDispatch(native_key, constants, regs.tic.Address(),
+                                               regs.tic.limit, memory_manager);
+    }
     constexpr u64 DuskbloodsPrepassKey = 0xe5efe04581720f15ULL;
     if (native_key != DuskbloodsPrepassKey) {
         return;

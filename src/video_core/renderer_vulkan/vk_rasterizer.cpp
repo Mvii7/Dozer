@@ -25,6 +25,7 @@
 
 #include <fmt/format.h>
 
+#include "video_core/nx2_bug_probe.h"
 #include "video_core/nx2_high_parts.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
@@ -498,6 +499,9 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
             LOG_DEBUG(HW_GPU, "Native graphics draw failed; refusing submission completion");
         }
     };
+    if (is_indexed && !indirect && VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
+        VideoCommon::Nx2BugProbe::NoteDraw(*maxwell3d, *gpu_memory);
+    }
     namespace Profile = VideoCommon::Nx2Profile;
     bool invalidated;
     {
@@ -6697,6 +6701,9 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
     using LightChange = Tegra::Engines::Maxwell3D::LightChange;
     Tegra::Engines::Maxwell3D& mb = EngineB();
     params.topology = static_cast<u8>(mb.draw_manager.draw_state.topology);
+    if (is_indexed && !indirect && VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
+        VideoCommon::Nx2BugProbe::NoteDraw(mb, *gpu_memory);
+    }
     bool invalidated;
     {
         Profile::Scope scope{Profile::Zone::FlushWork};

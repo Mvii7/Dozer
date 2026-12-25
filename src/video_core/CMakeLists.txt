@@ -138,6 +138,8 @@ add_library(video_core STATIC
     nx2_hle_direct.h
     nx2_list_read.h
     nx2_macro_dump.h
+    nx2_bug_probe.cpp
+    nx2_bug_probe.h
     nx2_pass_dump.cpp
     nx2_pass_dump.h
     nx2_draw_options.h

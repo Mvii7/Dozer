@@ -184,6 +184,14 @@ public:
     Scheduler& scheduler;
     MemoryAllocator& memory_allocator;
     StagingBufferPool& staging_buffer_pool;
+    struct BrightnessSample {
+        StagingBufferRef staging;
+        u64 tick;
+        u64 frame;
+        size_t texels;
+    };
+    std::deque<BrightnessSample> brightness_samples; ///< EDEN_NX2_BUG_PROBE
+    void SampleBrightness(ImageView& color, std::array<u32, 2> size);
     BlitImageHelper& blit_image_helper;
     RenderPassCache& render_pass_cache;
     std::optional<ASTCDecoderPass> astc_decoder_pass;
