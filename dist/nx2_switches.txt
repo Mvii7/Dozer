@@ -322,6 +322,9 @@
 # vertex streams) in C++ instead of the macro JIT. =2 checks the C++ against the macro on one call
 # in 8 (logs mismatches; the JIT still runs them all). Off by default while it is tested.
 #EDEN_NX2_HLE_DIRECT=1
+# HLE_BINDS=1: also run NVN's shader and constant buffer bind macros in C++ (most macro calls in
+# Mario Kart World). HLE_DIRECT=2 checks these too. Off by default while it is tested.
+#EDEN_NX2_HLE_BINDS=1
 # INDIRECT_BATCH=0: one host draw per call of NVN's multi-draw macro (default: calls whose
 # records follow each other share one host draw).
 #EDEN_NX2_INDIRECT_BATCH=0
