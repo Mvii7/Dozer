@@ -32,6 +32,7 @@
 #include "common/div_ceil.h"
 #include "common/memory_detect.h"
 #include "common/nx2_cpu_load.h"
+#include "common/nx2_frame_timeline.h"
 #include "common/nx2_slow_frame.h"
 #include "common/nx2_switch.h"
 #include "common/nx2_sync_diag.h"
@@ -69,6 +70,7 @@
 #include "video_core/nx2.h"
 #include "video_core/textures/decoders.h"
 #include "video_core/nx2_busy_clock.h"
+#include "video_core/nx2_even_present.h"
 #include "video_core/nx2_mode_diag.h"
 #include "video_core/nx2_mode_gov.h"
 #include "video_core/nx2_mode_pace.h"
@@ -278,6 +280,8 @@ private:
         // already reached.
         // EDEN_NX2_SYNC_DIAG: the wait's request, for its time and what it waited for.
         const s64 diag_request = Common::Nx2SyncDiag::On() ? Common::Nx2SyncDiag::NowNs() : 0;
+        const s64 timeline_request =
+            Common::Nx2FrameTimeline::On() ? Common::Nx2SlowFrame::NowNs() : 0;
         const u32 diag_current = diag_request != 0 ? manager.GetGuestSyncpointValue(syncpoint) : 0;
         const bool recorded = Common::Nx2VdecRecorder::Watches(syncpoint);
         if (recorded) {
@@ -289,11 +293,17 @@ private:
         request.handle = manager.RegisterGuestAction(
             syncpoint, static_cast<u32>(value),
             [shared = m_shared, &kernel = system.Kernel(), &request, event, diag_request,
-             diag_current, recorded, slot, syncpoint, target = static_cast<u32>(value)] {
+             timeline_request, diag_current, recorded, slot, syncpoint,
+             target = static_cast<u32>(value)] {
                 if (diag_request != 0) {
                     Common::Nx2SyncDiag::Syncpoints::Get().NoteWait(
                         syncpoint, target, diag_current, diag_request,
                         Common::Nx2SyncDiag::NowNs());
+                }
+                if (timeline_request != 0) {
+                    Common::Nx2FrameTimeline::Add(Common::Nx2FrameTimeline::Kind::GameWaits,
+                                                  timeline_request,
+                                                  Common::Nx2SlowFrame::NowNs());
                 }
                 if (recorded) {
                     Common::Nx2VdecRecorder::Record("syncpt slot {:#x}: syncpoint {} reached {}",
@@ -1832,6 +1842,10 @@ private:
             }
         }
         const auto paced = std::chrono::steady_clock::now();
+        if (Common::Nx2FrameTimeline::On()) [[unlikely]] {
+            Common::Nx2FrameTimeline::Add(Common::Nx2FrameTimeline::Kind::GamePaced,
+                                          SteadyNs(composited), SteadyNs(paced));
+        }
         // Word 18 is only part of the request if its data size reaches it.
         if (const u32 recorder = (w[1] & 0x3ff) + 2 > 18 ? w[18] & 0xf : 0; recorder != 0) {
             // A buffer paced by its release fence counts as shown at its deadline.
@@ -1884,7 +1898,8 @@ private:
                 m_stats.max_frame_us = (std::max)(m_stats.max_frame_us, frame);
                 m_stats.hitches += frame > 100'000 ? 1 : 0;
                 if (Common::Nx2SlowFrame::Enabled()) [[unlikely]] {
-                    LogSlowFrame(frame, to_us(waited - entered), to_us(composited - waited));
+                    LogSlowFrame(frame, to_us(waited - entered), to_us(composited - waited),
+                                 SteadyNs(m_stats.last_present));
                 }
                 if (pace_one && m_dk_dyn_applied) {
                     m_stats.dyn_step.Add(frame);
@@ -2125,7 +2140,9 @@ private:
 
     // `rate`: PresentRate's, 0 for 60 Hz vblanks.
     void PaceToVblank(u32 vblanks, u32 rate) {
+        auto& even_period = VideoCommon::Nx2EvenPresent::g_period_ns;
         if (!Settings::values.use_speed_limit.GetValue() || Settings::SpeedLimit() == 0) {
+            even_period.store(0, std::memory_order_relaxed);
             return;
         }
         if (PresentRateOn()) [[unlikely]] {
@@ -2139,6 +2156,7 @@ private:
             m_rate = rate;
         }
         const long long period = Nx2PresentRate::VblankNs(rate, Settings::SpeedLimit());
+        even_period.store(static_cast<s64>(period * vblanks), std::memory_order_relaxed);
         // The grid reads CoreTiming's clock, the wall clock only with multicore (single core: the
         // guest's ticks, which a sleep here does not advance): otherwise the pacing below.
         if (VblankGridMode() != 0 && Settings::values.use_multi_core.GetValue()) {
@@ -2413,9 +2431,18 @@ private:
                  m_diag.requests.size() == 256 ? " (further new requests not logged)" : "");
     }
 
+    static s64 SteadyNs(std::chrono::steady_clock::time_point time) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count();
+    }
+
     // EDEN_NX2_SLOW_FRAME_MS: what happened since the previous present, when it came late.
-    void LogSlowFrame(long long frame_us, long long fence_us, long long composite_us) {
+    void LogSlowFrame(long long frame_us, long long fence_us, long long composite_us,
+                      s64 frame_start) {
         namespace Slow = Common::Nx2SlowFrame;
+        const std::string timeline =
+            Common::Nx2FrameTimeline::On()
+                ? Common::Nx2FrameTimeline::Take(frame_start, frame_start + frame_us * 1000)
+                : std::string{};
         const auto [c, gpu_waits] = Slow::Take();
         const auto by_format = Slow::TakeCpuUnswizzleByFormat();
         const auto cpu = Common::Nx2CpuLoad::Take();
@@ -2523,6 +2550,10 @@ private:
                  get(Slow::Counter::DecodeImages), ms(Slow::Counter::DecodeImageNs),
                  get(Slow::Counter::StagingMade), ms(Slow::Counter::StagingMadeNs),
                  cpu.front_core_other_ms, cpu.back_core_other_ms);
+        if (!timeline.empty()) {
+            LOG_INFO(Service, "nx2 slow frame timeline (present #{}, ms after the previous one): {}",
+                     m_presents, timeline);
+        }
     }
 
     void DiagPresent(const u32* w, std::chrono::steady_clock::time_point entered,

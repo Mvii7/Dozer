@@ -55,6 +55,11 @@ public:
     void Add(AddressType base_address, size_t size);
     void Subtract(AddressType base_address, size_t size);
 
+    /// Add for `count` ranges, get(i) giving the address and size of each. Ascending ones go on
+    /// from the one before instead of searching the whole set.
+    template <typename Get>
+    void AddMany(size_t count, Get&& get);
+
     template <typename Func>
     void Subtract(AddressType base_address, size_t size, Func&& on_delete);
 

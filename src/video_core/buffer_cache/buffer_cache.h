@@ -1888,7 +1888,6 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                 }
                 Nx2Profile::Add(Nx2Profile::Counter::DownloadBytesOnDmaPages, on_dma_pages);
             }
-            async_downloads.Add(orig_device_addr, copy.size);
             rewritten_downloads.Subtract(orig_device_addr, copy.size);
             buffer.MarkUsage(copy.src_offset, copy.size);
             batch_copies.push_back(copy);
@@ -1898,6 +1897,10 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
         runtime.CopyBuffer(download_staging.buffer, buffer, batch_copies, false);
     }
     runtime.PostCopyBarrier();
+    async_downloads.AddMany(normalized_copies.size(), [&normalized_copies](size_t i) {
+        const BufferCopy& copy = normalized_copies[i];
+        return std::pair<DAddr, size_t>{static_cast<DAddr>(copy.src_offset), copy.size};
+    });
     pending_downloads.emplace_back(std::move(normalized_copies));
     pending_download_read_seqs.push_back(read_download_seq);
     async_buffers.emplace_back(download_staging);
