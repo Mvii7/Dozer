@@ -1694,7 +1694,7 @@ void TextureCacheRuntime::SampleBrightness(ImageView& color, std::array<u32, 2> 
         const std::span texels{reinterpret_cast<const u32*>(sample.staging.mapped_span.data()),
                                sample.texels};
         VideoCommon::Nx2BugProbe::NoteBrightness(
-            sample.frame, VideoCommon::Nx2BugProbe::MeanBrightness(texels));
+            sample.frame, VideoCommon::Nx2BugProbe::TileBrightness(texels));
         staging_buffer_pool.FreeDeferred(sample.staging);
         brightness_samples.pop_front();
     }

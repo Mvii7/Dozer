@@ -51,11 +51,12 @@ void NoteDispatch(u64 native_key, std::span<const Constants> constants, GPUVAddr
 /// The end of a frame's scene: returns the frame's number, for NoteBrightness
 u64 EndFrame();
 
-/// A frame's mean brightness, once its samples are back from the GPU (in order of the frames)
-void NoteBrightness(u64 frame, float brightness);
+/// A frame's brightness, once its samples are back from the GPU (in order of the frames)
+using Tiles = std::array<float, 64>;
+void NoteBrightness(u64 frame, const Tiles& tiles);
 
-/// Mean brightness of B10G11R11 texels
-[[nodiscard]] float MeanBrightness(std::span<const u32> texels);
+/// Mean brightness of an 8x8 grid from eight rows of B10G11R11 texels
+[[nodiscard]] Tiles TileBrightness(std::span<const u32> texels);
 
 /// Whether a vertex program skins as The Duskbloods' do: matrices behind c4[8] (and c4[0x40]),
 /// records behind c4[0], instances through the table behind c5[0]

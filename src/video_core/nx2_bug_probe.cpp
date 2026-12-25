@@ -53,7 +53,8 @@ struct Dispatch {
 
 struct Frame {
     u64 number;
-    float brightness{-1.0f};
+    float brightness{-1.0f}; ///< The mean of the tiles
+    Tiles tiles{};
     std::vector<Dispatch> dispatches;
 };
 
@@ -150,10 +151,40 @@ void Judge() {
             flashes.push_back(i);
         }
     }
-    if (reports >= 16 || !IsRegular(flashes)) {
+    // Part of the picture: a few tiles that brighten in the same frames, not more often than every
+    // third as fire does
+    std::array<u32, 64> tile_flashes{};
+    static u32 partial_reports{};
+    const bool whole = IsRegular(flashes);
+    if (!whole && partial_reports < 8) {
+        flashes.clear();
+        for (size_t i = 1; i + 1 < judged.size(); ++i) {
+            std::array<bool, 64> bright{};
+            for (size_t tile = 0; tile < bright.size(); ++tile) {
+                const f32 around =
+                    (std::max)(judged[i - 1]->tiles[tile], judged[i + 1]->tiles[tile]);
+                bright[tile] = judged[i]->tiles[tile] > around * 1.03f;
+            }
+            if (std::ranges::count(bright, true) >= 4) {
+                flashes.push_back(i);
+                for (size_t tile = 0; tile < bright.size(); ++tile) {
+                    tile_flashes[tile] += bright[tile] ? 1 : 0;
+                }
+            }
+        }
+    }
+    if (reports >= 24 || (!whole && flashes.size() * 5 > judged.size() * 2) ||
+        !IsRegular(flashes)) {
         return;
     }
     ++reports;
+    if (!whole) {
+        ++partial_reports;
+        LOG_WARNING(HW_GPU,
+                    "Fog probe: part of the picture flashes; flashes by tile, 8 a row from the "
+                    "top: {}",
+                    fmt::join(tile_flashes, " "));
+    }
     std::string series;
     for (const Frame* const frame : judged) {
         series += fmt::format(" {:.4g}", frame->brightness);
@@ -313,7 +344,8 @@ SkinResult Skin(const BoneCheck& check, std::span<const std::span<const u8>> dat
         const auto position = Load<Vector>(data[1], vertex);
         const auto bones = Load<std::array<u8, 4>>(data[2], vertex);
         const auto weights = Load<std::array<u8, 4>>(data[3], vertex);
-        if (u32{weights[0]} + weights[1] + weights[2] + weights[3] == 4 * 255) {
+        const u32 sum = u32{weights[0]} + weights[1] + weights[2] + weights[3];
+        if (sum == 0 || sum == 4 * 255) {
             continue;
         }
         Vector point{};
@@ -324,7 +356,7 @@ SkinResult Skin(const BoneCheck& check, std::span<const std::span<const u8>> dat
             const auto matrix = Load<Matrix>(data[pose], bones[i]);
             for (size_t axis = 0; axis < 3; ++axis) {
                 const f32* const row = matrix.data() + axis * 4;
-                point[axis] += static_cast<f32>(weights[i]) / 255.0f *
+                point[axis] += static_cast<f32>(weights[i]) / static_cast<f32>(sum) *
                                (row[0] * position[0] + row[1] * position[1] +
                                 row[2] * position[2] + row[3]);
             }
@@ -470,18 +502,22 @@ u64 EndFrame() {
     return number;
 }
 
-void NoteBrightness(u64 number, float brightness) {
+void NoteBrightness(u64 number, const Tiles& tiles) {
     std::scoped_lock lock{mutex};
     for (Frame& frame : frames) {
         if (frame.number == number) {
-            frame.brightness = brightness;
+            frame.tiles = tiles;
+            frame.brightness = 0.0f;
+            for (const f32 tile : tiles) {
+                frame.brightness += tile / static_cast<f32>(tiles.size());
+            }
             break;
         }
     }
     Judge();
 }
 
-float MeanBrightness(std::span<const u32> texels) {
+Tiles TileBrightness(std::span<const u32> texels) {
     const auto unpack = [](u32 value, u32 mantissa_bits) {
         const u32 mantissa = value & ((1U << mantissa_bits) - 1);
         const u32 exponent = (value >> mantissa_bits) & 0x1f;
@@ -489,15 +525,21 @@ float MeanBrightness(std::span<const u32> texels) {
         return exponent == 0 ? std::ldexp(fraction, -14)
                              : std::ldexp(1.0f + fraction, static_cast<int>(exponent) - 15);
     };
-    f64 sum = 0.0;
-    for (const u32 texel : texels) {
+    Tiles tiles{};
+    const size_t width = texels.size() / 8;
+    if (width < 8) {
+        return tiles;
+    }
+    for (size_t i = 0; i < width * 8; ++i) {
+        const u32 texel = texels[i];
         // Bounded: a few very bright pixels must not hide a change of the whole picture
         const f32 value = 0.2126f * unpack(texel & 0x7ff, 6) +
                           0.7152f * unpack((texel >> 11) & 0x7ff, 6) +
                           0.0722f * unpack(texel >> 22, 5);
-        sum += value / (1.0f + value);
+        tiles[i / width * 8 + (std::min<size_t>)((i % width) * 8 / width, 7)] +=
+            value / (1.0f + value) * 8.0f / static_cast<f32>(width);
     }
-    return texels.empty() ? 0.0f : static_cast<float>(sum / static_cast<f64>(texels.size()));
+    return tiles;
 }
 
 void NoteVertexProgram(GPUVAddr program, bool skins, bool two_poses) {
@@ -627,6 +669,18 @@ std::optional<BoneCheck> PlanBones(const Tegra::Engines::Maxwell3D& maxwell3d,
         !add("weights", streams[4].Address() + static_cast<u64>(first) * 4, count * 4)) {
         return std::nullopt;
     }
+    // Other vertex formats keep something else in these streams: not checked again
+    size_t weighted = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto weights = Load<std::array<u8, 4>>(check.ranges[3].before, i);
+        const u32 sum = u32{weights[0]} + weights[1] + weights[2] + weights[3];
+        weighted += (sum >= 248 && sum <= 258) || sum == 4 * 255 ? 1 : 0;
+    }
+    if (weighted * 10 < count * 9) {
+        turn.next = now + 3600;
+        next_check = 0;
+        return std::nullopt;
+    }
     // Every bone an index can name: a damaged index must not read past the copy
     for (size_t pose = 0; pose < (program.two_poses ? 2 : 1); ++pose) {
         if (!add(pose == 0 ? "matrices c4+0x8" : "matrices c4+0x40",
@@ -639,6 +693,12 @@ std::optional<BoneCheck> PlanBones(const Tegra::Engines::Maxwell3D& maxwell3d,
 
 void CheckBones(const BoneCheck& check, std::span<const u8> gpu, Tegra::MemoryManager& memory) {
     ++bones_checked;
+    static std::unordered_map<u64, bool> known;
+    if (known.size() < 256 &&
+        known.try_emplace(check.program ^ (u64{check.index_count} << 40), true).second) {
+        LOG_INFO(HW_GPU, "Bone probe: watching vs {:#x} with {} indices", check.program,
+                 check.index_count);
+    }
     std::vector<std::span<const u8>> drawn;
     std::vector<std::span<const u8>> before;
     std::vector<std::vector<u8>> now(check.ranges.size());
