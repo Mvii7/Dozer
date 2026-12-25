@@ -693,6 +693,9 @@ void DeviceMemoryManager<Traits>::UpdatePagesCachedCountNoLock(DAddr addr, size_
     u64 cache_bytes = 0;
     const auto MarkRegionCaching = &DeviceMemoryManager<Traits>::DeviceMethods::MarkRegionCaching;
 
+    if (delta > 0) {
+        Common::Nx2SyncFixes::NoteBytesTaken();
+    }
     const bool multi_watch = Common::Nx2SyncFixes::MultiWatch();
     std::unique_lock multi_watch_lock{multi_watch_guard, std::defer_lock};
     if (multi_watch) {

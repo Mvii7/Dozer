@@ -1118,15 +1118,16 @@ struct Memory::Impl {
     inline void Write(Common::ProcessAddress vaddr, const T data) noexcept requires(std::is_trivially_copyable_v<T>) {
         const u64 addr = GetInteger(vaddr);
         bool told = false;
+        u64 taken = 0;
         if (auto const ptr = GetPointerImpl(addr, [addr, data]() {
             LOG_ERROR(HW_Memory, "Unmapped Write{} @ {:#016x} = {:#016x}", sizeof(T) * 8, addr, u64(data));
         }, [&]() {
-            HandleRasterizerWrite(addr, sizeof(T));
+            taken = HandleCachedBefore(addr, sizeof(T));
             told = true;
         }); ptr) [[likely]] {
             std::memcpy(ptr, &data, sizeof(T));
             if (told || Common::Nx2SyncFixes::StoreAfter()) {
-                HandleCachedAgain(addr, sizeof(T));
+                HandleCachedAgain(addr, sizeof(T), taken);
             }
         }
     }
@@ -1134,6 +1135,7 @@ struct Memory::Impl {
     template <typename T>
     bool WriteExclusive(Common::ProcessAddress vaddr, const T data, const T expected) {
         bool told = false;
+        u64 taken = 0;
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
@@ -1141,14 +1143,14 @@ struct Memory::Impl {
                           sizeof(T) * 8, GetInteger(vaddr), static_cast<u64>(data));
             },
             [&]() {
-                HandleRasterizerWrite(GetInteger(vaddr), sizeof(T));
+                taken = HandleCachedBefore(GetInteger(vaddr), sizeof(T));
                 told = true;
             });
         if (ptr) {
             const bool stored =
                 Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
             if (stored && (told || Common::Nx2SyncFixes::StoreAfter())) {
-                HandleCachedAgain(GetInteger(vaddr), sizeof(T));
+                HandleCachedAgain(GetInteger(vaddr), sizeof(T), taken);
             }
             return stored;
         }
@@ -1157,6 +1159,7 @@ struct Memory::Impl {
 
     bool WriteExclusive128(Common::ProcessAddress vaddr, const u128 data, const u128 expected) {
         bool told = false;
+        u64 taken = 0;
         u8* const ptr = GetPointerImpl(
             GetInteger(vaddr),
             [vaddr, data]() {
@@ -1164,14 +1167,14 @@ struct Memory::Impl {
                           GetInteger(vaddr), static_cast<u64>(data[1]), static_cast<u64>(data[0]));
             },
             [&]() {
-                HandleRasterizerWrite(GetInteger(vaddr), sizeof(u128));
+                taken = HandleCachedBefore(GetInteger(vaddr), sizeof(u128));
                 told = true;
             });
         if (ptr) {
             const bool stored =
                 Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
             if (stored && (told || Common::Nx2SyncFixes::StoreAfter())) {
-                HandleCachedAgain(GetInteger(vaddr), sizeof(u128));
+                HandleCachedAgain(GetInteger(vaddr), sizeof(u128), taken);
             }
             return stored;
         }
@@ -1313,13 +1316,27 @@ struct Memory::Impl {
         }
     }
 
+    /// Tells the GPU of a single write before its bytes are stored. Returns what HandleCachedAgain
+    /// compares: read before telling, so bytes taken after it are noticed; 0 to always look again.
+    u64 HandleCachedBefore(u64 vaddr, size_t size) {
+        const u64 taken = Common::Nx2SyncFixes::TellOnce()
+                              ? Common::Nx2SyncFixes::g_bytes_taken.load(std::memory_order_seq_cst)
+                              : 0;
+        return HandleRasterizerWrite(vaddr, size) ? 0 : taken;
+    }
+
     /// A single write that told the GPU has stored its bytes: the same window as a block write's
     /// (BlockWriteAfter). Told again only if the page is tracked: one with newer GPU data, or one
     /// the GPU thread tracked again meanwhile. Also after a write to a page that was not tracked
     /// when it started (EDEN_NX2_STORE_AFTER=0: not then).
-    void HandleCachedAgain(u64 vaddr, size_t size) {
+    /// EDEN_NX2_TELL_ONCE: not if no cache took any bytes since HandleCachedBefore (`taken`).
+    void HandleCachedAgain(u64 vaddr, size_t size, u64 taken) {
         vaddr &= 0xffffffffffffULL;
         std::atomic_thread_fence(std::memory_order_seq_cst);
+        if (taken != 0 &&
+            taken == Common::Nx2SyncFixes::g_bytes_taken.load(std::memory_order_seq_cst)) {
+            return;
+        }
         if (BlockWriteAfter() &&
             std::as_const(current_page_table->entries)[vaddr >> YUZU_PAGEBITS].Type() ==
                 Common::PageType::RasterizerCachedMemory) {

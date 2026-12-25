@@ -322,6 +322,9 @@
 # STORE_AFTER: a single store to a page the GPU did not watch looks at it again once its bytes
 # landed, as BLOCK_WRITE_AFTER does for block writes: the GPU may have copied the old ones by then.
 #EDEN_NX2_STORE_AFTER=0
+# TELL_ONCE=1 (off): a guest write that trapped tells the GPU again after its bytes landed only if
+# the GPU side copied guest memory since it was told first (default: whenever the page is watched).
+#EDEN_NX2_TELL_ONCE=1
 # SHARED_PAGE_TRACK: a write to part of a page keeps watching the page for CPU writes while it has
 # GPU-written bytes left, so a later CPU write to those is not lost.
 #EDEN_NX2_SHARED_PAGE_TRACK=0

@@ -3,6 +3,9 @@
 
 #pragma once
 
+#include <atomic>
+
+#include "common/common_types.h"
 #include "common/nx2_switch.h"
 
 /// Fixes that keep guest and GPU memory in step, one switch each (dist/nx2_switches.txt): on
@@ -22,6 +25,24 @@ namespace Common::Nx2SyncFixes {
 [[nodiscard]] inline bool StoreAfter() noexcept {
     static Nx2Switch::Cache<bool> cache;
     return IsOn(cache, "EDEN_NX2_STORE_AFTER");
+}
+
+/// A guest store that trapped tells the GPU again once its bytes landed only if a cache took guest
+/// memory's bytes since it was told first (g_bytes_taken). Off by default.
+[[nodiscard]] inline bool TellOnce() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_TELL_ONCE", false);
+}
+
+/// TellOnce: counts how often the caches took guest bytes to upload.
+inline std::atomic<u64> g_bytes_taken{1};
+
+/// Called under the cache's lock, before the bytes are read.
+inline void NoteBytesTaken() noexcept {
+    if (TellOnce()) {
+        g_bytes_taken.fetch_add(1, std::memory_order_seq_cst);
+        std::atomic_thread_fence(std::memory_order_seq_cst);
+    }
 }
 
 /// Copies back keep pending guest writes and what the GPU wrote again since.

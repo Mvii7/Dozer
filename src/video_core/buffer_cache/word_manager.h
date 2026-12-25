@@ -20,6 +20,7 @@
 #include "common/div_ceil.h"
 #include "common/logging.h"
 #include "common/nx2_switch.h"
+#include "common/nx2_sync_fixes.h"
 #include "video_core/buffer_cache/write_runs.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 
@@ -407,6 +408,10 @@ struct WordManager {
                 mask &= ~untracked_words[index];
             const u64 word = state_words[index] & mask;
             if (clear) {
+                // Pages that stayed tracked change no watch count, which would note it.
+                if (type == Type::CPU && word != 0) {
+                    Common::Nx2SyncFixes::NoteBytesTaken();
+                }
                 if (type == Type::CPU || type == Type::CachedCPU) {
                     CollectChangedRanges(true, index, untracked_words[index], mask, ranges);
                 }

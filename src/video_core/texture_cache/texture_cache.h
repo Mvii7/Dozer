@@ -43,6 +43,7 @@
 #include "video_core/nx2_draw_options.h"
 #include "video_core/nx2_profile.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_sync_fixes.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/nx2_mode_diag.h"
 #include "video_core/texture_cache/formatter.h"
@@ -2189,6 +2190,7 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
         // Only upload modified images
         return;
     }
+    Common::Nx2SyncFixes::NoteBytesTaken();
     if (image.guest_size_bytes >= 0x80000 && Tegra::Nx2HonorsGobHint() && Core::Nx2Vp9Playing()) {
         // Which order a movie's frames are read in, to set beside the copies' (gob_order.h).
         static u32 logged{};
