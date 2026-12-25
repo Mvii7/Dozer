@@ -25,9 +25,6 @@ and `=0` brings back the 2.0.0 code path.
 - **Fewer fps drops in Mario Kart World**: when the game's GPU culling decides what to draw, the GPU thread
   no longer waits for the result; the graphics card reads it itself (`EDEN_NX2_HLE_MULTI_DRAW=0`: as before).
 
-- `EDEN_NX2_HLE_BINDS=1` (test switch, off): the game's shader and constant buffer binds run in C++ instead
-  of the macro JIT.
-
 - **Fixed Kirby and the Forgotten Land (Switch 2 Edition)** (`#307`): the picture was shown upside down
   (the game's present flag for a flip was ignored), and the video went black after the menu because a
   vertex shader and some compute shaders were rejected, so their draws were skipped.
