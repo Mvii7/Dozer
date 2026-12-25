@@ -1284,6 +1284,46 @@ u32 StoreStride(IR::Inst& inst, const IR::Inst* pointer) {
     return *stride;
 }
 
+/// The widest stride a store's address is made with, on any way to it
+u32 WidestStride(IR::Inst& inst) {
+    const std::optional<LowAddrInfo> address{TrackLowAddress(&inst)};
+    if (!address) {
+        return 0;
+    }
+    u32 stride{};
+    std::unordered_set<const IR::Inst*> visited;
+    std::vector<IR::Value> pending{address->value};
+    while (!pending.empty()) {
+        const IR::Value term{pending.back()};
+        pending.pop_back();
+        if (term.IsImmediate() || !visited.insert(term.InstRecursive()).second) {
+            continue;
+        }
+        const IR::Inst* const value{term.InstRecursive()};
+        switch (value->GetOpcode()) {
+        case IR::Opcode::IAdd32:
+        case IR::Opcode::Phi:
+            for (size_t arg = 0; arg < value->NumArgs(); ++arg) {
+                pending.push_back(value->Arg(arg));
+            }
+            break;
+        case IR::Opcode::ShiftLeftLogical32:
+            if (value->Arg(1).IsImmediate() && value->Arg(1).U32() < 12) {
+                stride = std::max(stride, 1U << value->Arg(1).U32());
+            }
+            break;
+        case IR::Opcode::IMul32:
+            if (value->Arg(1).IsImmediate() && value->Arg(1).U32() < 4096) {
+                stride = std::max(stride, value->Arg(1).U32());
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    return stride;
+}
+
 /// Counts the comparisons of a byte offset / 4 with the word 8 bytes into the record that holds a
 /// written buffer's pointer: the size in words of a view {address, size}, which The Duskbloods'
 /// compute programs check each store against and skip those past it.
@@ -1451,33 +1491,50 @@ void Replace(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
     }
 }
 
-/// An indirect storage buffer's base pointer as a value the access can use. The base can be
-/// loaded in a branch the access is not dominated by, when the address reaches it through a phi
-/// (an address chosen in one `if` and read in another on the same condition): used as it is, the
-/// SPIR-V breaks dominance and the driver's result is undefined. It is then carried to the access
-/// by phis, undefined on the paths that don't pass its definition.
-class DominatingBase {
+/// The low word of a table buffer's pointer, as a value an access can use. The address can reach the
+/// access from several loads of the pointer, one per branch, and only one of them is known here. If
+/// that one does not run before every way to the access, the pointer is read again at the access.
+/// Carried there by phis it was undefined on the other ways: The Duskbloods' particle emitter
+/// (0b85f31a561df11a) then added to random words up to 8 MiB past its 1 KiB of random number state,
+/// among them hair vertices.
+class TablePointer {
 public:
-    explicit DominatingBase(IR::Program& program_) : program{program_} {}
+    TablePointer(IR::Program& program_, const StorageBufferSet& set_, u32 alignment_)
+        : program{program_}, set{set_}, alignment{alignment_} {}
 
-    IR::Value At(const IR::Value& base, IR::Block& access_block) {
-        if (base.IsImmediate()) {
+    IR::Value At(const StorageInst& access) {
+        const IR::Value& base{access.indirect_base};
+        if (base.IsImmediate() || Dominates(base.InstRecursive(), access.block)) {
             return base;
         }
-        IR::Inst* const base_inst{base.InstRecursive()};
-        IR::Block* const base_block{BlockOf(base_inst)};
-        if (!base_block || base_block == &access_block) {
-            return base;
+        // From the constant buffer word through one or two tables
+        const StorageBufferAddr& buffer{access.storage_buffer};
+        IR::IREmitter ir{*access.block, IR::Block::InstructionList::s_iterator_to(*access.inst)};
+        IR::U32 pointer{ir.GetCbuf(ir.Imm32(buffer.index), ir.Imm32(buffer.offset))};
+        StorageBufferAddr table{.index = buffer.index, .offset = buffer.offset};
+        for (const u32 entry : {buffer.indirect, buffer.indirect2}) {
+            if (entry == ~0U) {
+                break;
+            }
+            const auto it{set.find(table)};
+            if (it == set.end()) {
+                throw NotImplementedException("Table of a storage buffer is not bound");
+            }
+            const IR::U32 aligned{ir.BitwiseAnd(pointer, ir.Imm32(~(alignment - 1U)))};
+            const IR::U32 offset{ir.ISub(ir.IAdd(pointer, ir.Imm32(entry)), aligned)};
+            const IR::U32 binding{ir.Imm32(static_cast<u32>(set.index_of(it)))};
+            const IR::Value loaded{&*access.block->PrependNewInst(
+                IR::Block::InstructionList::s_iterator_to(*access.inst),
+                IR::Opcode::LoadStorage64, {binding, offset})};
+            pointer = IR::U32{ir.CompositeExtract(loaded, 0)};
+            (table.indirect == ~0U ? table.indirect : table.indirect2) = entry;
         }
-        def_block = base_block;
-        def_value = IR::Value{base_inst};
-        values.clear();
-        dominated.clear();
-        return Read(&access_block);
+        return pointer;
     }
 
 private:
-    IR::Block* BlockOf(const IR::Inst* inst) {
+    /// Whether an instruction runs before every way from the entry to another block's access
+    bool Dominates(const IR::Inst* inst, IR::Block* access_block) {
         if (inst_blocks.empty()) {
             for (IR::Block* const block : program.blocks) {
                 for (const IR::Inst& block_inst : block->Instructions()) {
@@ -1485,19 +1542,21 @@ private:
                 }
             }
         }
-        const auto it{inst_blocks.find(inst)};
-        return it != inst_blocks.end() ? it->second : nullptr;
-    }
-
-    /// Whether every path from the entry to `block` passes the base's block
-    bool Dominated(IR::Block* block) {
-        if (const auto it{dominated.find(block)}; it != dominated.end()) {
-            return it->second;
+        const auto found{inst_blocks.find(inst)};
+        if (found == inst_blocks.end()) {
+            return true; // Made for another access of its block: not a tracked load
         }
-        bool result{true};
-        std::unordered_set<IR::Block*> visited{block};
-        std::vector<IR::Block*> pending{block};
-        while (result && !pending.empty()) {
+        IR::Block* const def_block{found->second};
+        if (def_block == access_block) {
+            return true;
+        }
+        const auto [known, inserted]{dominated.try_emplace(std::pair{def_block, access_block}, true)};
+        if (!inserted) {
+            return known->second;
+        }
+        std::unordered_set<IR::Block*> visited{access_block};
+        std::vector<IR::Block*> pending{access_block};
+        while (!pending.empty()) {
             IR::Block* const current{pending.back()};
             pending.pop_back();
             if (current == def_block) {
@@ -1505,7 +1564,7 @@ private:
             }
             const std::span preds{current->ImmPredecessors()};
             if (preds.empty()) {
-                result = false;
+                known->second = false;
                 break;
             }
             for (IR::Block* const pred : preds) {
@@ -1514,52 +1573,14 @@ private:
                 }
             }
         }
-        dominated.emplace(block, result);
-        return result;
-    }
-
-    IR::Value Undef() {
-        if (!undef) {
-            IR::Block* const entry{program.blocks.front()};
-            undef = IR::Value{&*entry->PrependNewInst(entry->begin(), IR::Opcode::UndefU32)};
-        }
-        return *undef;
-    }
-
-    /// The base at the end of `block` (at its start for the access block, which is not the
-    /// base's): the base where its block dominates, else a phi of the predecessors' values
-    IR::Value Read(IR::Block* block) {
-        if (const auto it{values.find(block)}; it != values.end()) {
-            return it->second;
-        }
-        if (Dominated(block)) {
-            return def_value;
-        }
-        const std::span preds{block->ImmPredecessors()};
-        if (preds.empty()) {
-            return Undef();
-        }
-        if (preds.size() == 1) {
-            const IR::Value value{Read(preds.front())};
-            values.emplace(block, value);
-            return value;
-        }
-        IR::Inst* const phi{&*block->PrependNewInst(block->begin(), IR::Opcode::Phi)};
-        phi->SetFlags(IR::Type::U32);
-        values.emplace(block, IR::Value{phi});
-        for (IR::Block* const pred : preds) {
-            phi->AddPhiOperand(pred, Read(pred));
-        }
-        return IR::Value{phi};
+        return known->second;
     }
 
     IR::Program& program;
+    const StorageBufferSet& set;
+    u32 alignment;
     std::unordered_map<const IR::Inst*, IR::Block*> inst_blocks;
-    std::unordered_map<IR::Block*, IR::Value> values;
-    std::unordered_map<IR::Block*, bool> dominated;
-    std::optional<IR::Value> undef;
-    IR::Block* def_block{};
-    IR::Value def_value{};
+    std::map<std::pair<IR::Block*, IR::Block*>, bool> dominated;
 };
 
 /// Replaces a load whose address sums several pointers with a load from each of their buffers,
@@ -1649,6 +1670,7 @@ void GlobalMemoryToStorageBufferPassTables(IR::Program& program,
     std::map<StorageBufferAddr, StorageWriteExtent> extents;
     std::map<StorageBufferAddr, size_t> store_counts;
     std::map<StorageBufferAddr, u32> strides;
+    std::map<StorageBufferAddr, u32> widest_strides;
     if (stores == static_cast<size_t>(std::ranges::count_if(
                       info.to_replace, [](const StorageInst& storage_inst) {
                           return IsGlobalMemoryWrite(*storage_inst.inst);
@@ -1679,6 +1701,10 @@ void GlobalMemoryToStorageBufferPassTables(IR::Program& program,
             if (!first_store && shared->second != stride) {
                 shared->second = 0;
             }
+            if (storage_buffer.indirect2 == 0) {
+                u32& widest{widest_strides[storage_buffer]};
+                widest = std::max(widest, WidestStride(*storage_inst.inst));
+            }
         }
     }
     const std::map<StorageBufferAddr, size_t> size_checks{ViewSizeChecks(program, store_counts)};
@@ -1689,6 +1715,9 @@ void GlobalMemoryToStorageBufferPassTables(IR::Program& program,
         u32 view_stride{stride != strides.end() ? stride->second : 0U};
         if (checks != size_checks.end() && checks->second >= store_counts.at(storage_buffer)) {
             view_stride = sizeof(u32);
+        } else if (view_stride == 0) {
+            const auto widest{widest_strides.find(storage_buffer)};
+            view_stride = widest != widest_strides.end() ? widest->second : 0U;
         }
         program.info.storage_buffers_descriptors.push_back({
             .cbuf_index = storage_buffer.index,
@@ -1701,7 +1730,7 @@ void GlobalMemoryToStorageBufferPassTables(IR::Program& program,
             .view_stride = view_stride,
         });
     }
-    DominatingBase dominating_base{program};
+    TablePointer table_pointer{program, info.set, u32(host_info.min_ssbo_alignment)};
     for (const StorageInst& storage_inst : info.to_replace) {
         const StorageBufferAddr storage_buffer{storage_inst.storage_buffer};
         const auto it{info.set.find(storage_inst.storage_buffer)};
@@ -1714,7 +1743,7 @@ void GlobalMemoryToStorageBufferPassTables(IR::Program& program,
             continue;
         }
         const IR::Value indirect_base{storage_buffer.indirect != ~0U
-                                          ? dominating_base.At(storage_inst.indirect_base, *block)
+                                          ? table_pointer.At(storage_inst)
                                           : storage_inst.indirect_base};
         const IR::U32 offset{StorageOffset(*block, *inst, storage_buffer,
                                            u32(host_info.min_ssbo_alignment), indirect_base)};
