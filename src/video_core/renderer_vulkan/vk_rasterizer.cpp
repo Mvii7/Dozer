@@ -2664,7 +2664,15 @@ void RasterizerVulkan::ResetCounter(VideoCommon::QueryType type) {
 
 void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
                              VideoCommon::QueryPropertiesFlags flags, u32 payload, u32 subreport) {
-    if (type == VideoCommon::QueryType::Payload && SplitsFencesNow()) {
+    // EDEN_NX2_FENCE_REPORTS_JOIN=1: a payload release a fence carries takes the query cache's
+    // path (written only once the fence's work is done) instead of FENCES_TO_C's, whose fence
+    // runs its write at once below High accuracy (Orbitals' split-screen flicker).
+    static Common::Nx2Switch::Cache<bool> fence_reports_join;
+    const bool fence_report_joins =
+        True(flags & VideoCommon::QueryPropertiesFlags::IsAFence) &&
+        fence_reports_join.Get(
+            [] { return Common::Nx2SwitchMode("EDEN_NX2_FENCE_REPORTS_JOIN", 0) != 0; });
+    if (type == VideoCommon::QueryType::Payload && !fence_report_joins && SplitsFencesNow()) {
         NoteLightWork();
         if (const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr)) {
             ReleasePayload(*cpu_addr, True(flags & VideoCommon::QueryPropertiesFlags::HasTimeout),

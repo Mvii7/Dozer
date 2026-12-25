@@ -12,6 +12,8 @@ and `=0` brings back the 2.0.0 code path.
   game's read of it waits for the result instead of reading the old value (Orbitals see-through scenes
   and its load freeze). A read that finds the result still pending arms the page again, so the next
   read flushes too (Orbitals' split-screen flicker at GPU accuracy Low).
+  With the split GPU thread, a payload release a fence carries skipped this and was written at once:
+  `EDEN_NX2_FENCE_REPORTS_JOIN=1` (Orbitals' game row) sends it through the query cache again.
 
 - **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while
   driving): the graphics service could hold a lock the GPU thread needs while it waited for the emulated

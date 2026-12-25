@@ -83,7 +83,11 @@ inline constexpr auto Table = std::to_array<Row>({
      "converts ticks at 19.2 MHz (older SDK): 1.63x too fast otherwise"},
 
     {Orbitals, "EDEN_NX2_GPU_SM_INFO", "0", "its gameplay hangs the GPU with the SM mapping"},
+    {Orbitals, "EDEN_NX2_FENCE_REPORTS_JOIN", "1",
+     "split-screen flickers below High GPU accuracy: fence reports are written too early"},
     {OrbitalsDeluxe, "EDEN_NX2_GPU_SM_INFO", "0", "its gameplay hangs the GPU with the SM mapping"},
+    {OrbitalsDeluxe, "EDEN_NX2_FENCE_REPORTS_JOIN", "1",
+     "split-screen flickers below High GPU accuracy: fence reports are written too early"},
 
     {Pokopia, "EDEN_NX2_BUFFER_DOWNLOADS", "1", "the sky is black or flickers"},
 

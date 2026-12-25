@@ -863,6 +863,11 @@
 # turns it off: its gameplay hangs the GPU with them.
 #EDEN_NX2_GPU_SM_INFO=1
 
+# A payload release a fence carries takes the query cache's path (a join on the split GPU thread),
+# written once the fence's work is done, instead of EDEN_NX2_FENCES_TO_C's. Off unless =1;
+# Orbitals' row turns it on (split-screen flicker below High GPU accuracy).
+#EDEN_NX2_FENCE_REPORTS_JOIN=1
+
 # Orbitals freeze bisect: 1 drain and play sysmix audio (default), 2 drain silently, 0 never drain.
 # EDEN_NX2_SYSMIX_MODE=1
 
