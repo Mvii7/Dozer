@@ -15,6 +15,7 @@
 #include <string>
 #include <tuple>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include <fmt/format.h>
@@ -531,15 +532,30 @@ std::optional<BoneCheck> PlanBones(const Tegra::Engines::Maxwell3D& maxwell3d,
     }
     // One mesh every other frame (many in one frame made it late), each again only once all others
     // had their turn: the first drawn would keep the last from ever being checked
-    static std::unordered_map<u64, u64> checked;
+    struct Turn {
+        u64 next{};
+        u64 window{};
+    };
+    static std::unordered_map<u64, Turn> turns;
     static u64 next_check{};
+    static u64 window{};       ///< Of 32 frames, from 1
+    static size_t in_window{}; ///< Meshes drawn in it so far
+    static size_t in_view{};   ///< and in the one before
+    if (now / 32 + 1 != window) {
+        window = now / 32 + 1;
+        in_view = std::exchange(in_window, 0);
+    }
     const GPUVAddr start = index.StartAddress() + u64{index.first} * sizeof(u16);
-    u64& next = checked[start ^ (u64{index.count} << 44) ^ (u64{program.two_poses} << 43)];
-    if (now < next_check || now < next) {
+    Turn& turn = turns[start ^ (u64{index.count} << 44) ^ (u64{program.two_poses} << 43)];
+    if (turn.window != window) {
+        turn.window = window;
+        ++in_window;
+    }
+    if (now < next_check || now < turn.next) {
         return std::nullopt;
     }
     next_check = now + 2;
-    next = now + 2 * checked.size() + 20;
+    turn.next = now + 2 * (std::max)(in_view, in_window) + 20;
 
     const auto& cbufs = maxwell3d.state.shader_stages[0].const_buffers;
     const auto read = [&](GPUVAddr address, auto& value) {
