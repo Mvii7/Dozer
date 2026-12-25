@@ -73,6 +73,7 @@
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_read_budget.h"
+#include "video_core/nx2_record_diag.h"
 #include "video_core/nx2_uniform_census.h"
 #include "video_core/nx2_stage_api.h"
 #include "video_core/renderer_vulkan/nx2_record_list.h"
@@ -6529,7 +6530,7 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
                    regs.pipelines[index].reserved[1];
         };
         thread_local std::set<std::pair<u64, u64>> logged;
-        if (logged.size() < 64 && logged.emplace(program(1), program(5)).second) {
+        if (logged.size() < 256 && logged.emplace(program(1), program(5)).second) {
             LOG_WARNING(HW_GPU,
                         "Draw skipped (no pipeline) on the memory stage: vs={:#x} ps={:#x} "
                         "rasterize={} targets={} color_mask0={:#x} zeta={} depth test={} write={} "
@@ -6761,6 +6762,9 @@ void RasterizerVulkan::StageResetStores(Tegra::Engines::Maxwell3D& mb) {
         if (disjoint) {
             records = std::move(ordered);
         }
+    }
+    if (VideoCommon::Nx2RecordDiag::On()) [[unlikely]] {
+        VideoCommon::Nx2RecordDiag::GetResets().Note(records);
     }
     std::vector<std::pair<GPUVAddr, u32>> runs;
     runs.reserve(records.size());

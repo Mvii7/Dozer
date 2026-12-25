@@ -36,6 +36,7 @@
 #include "video_core/nx2.h"
 #include "video_core/nx2_front_diag_hooks.h"
 #include "video_core/nx2_gpu_pages.h"
+#include "video_core/nx2_record_diag.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/nx2_stage_proxy.h"
 #include "video_core/rasterizer_interface.h"
@@ -527,6 +528,10 @@ bool DmaPusher::Step() {
                     // GPU-written once the back ran it.
                     VideoCommon::Nx2FrontDiag::CountDrain(
                         split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
+                }
+                if (macro_payload && words == 5 && dma_state.method_count == 5 &&
+                    VideoCommon::Nx2RecordDiag::On()) [[unlikely]] {
+                    static_cast<Engines::Maxwell3D*>(engine_state)->NoteFrontRecord(address);
                 }
                 // NVN's indexed indirect draw macro, continued by a record the GPU wrote: the
                 // host GPU reads the record itself (Maxwell3D::FrontTakeIndirectRecord).

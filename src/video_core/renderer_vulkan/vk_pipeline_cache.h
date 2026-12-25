@@ -148,14 +148,17 @@ private:
 
     [[nodiscard]] GraphicsPipeline* BuiltPipeline(GraphicsPipeline* pipeline);
 
-    /// Whether the current draw writes no color, depth or stencil.
-    [[nodiscard]] bool DrawsNothing() const noexcept;
-
     /// Whether the current draw may be skipped while its pipeline is being built.
     [[nodiscard]] bool CanSkipDraw() const noexcept;
 
     /// The stricter test for native draws once they have waited their budget.
     [[nodiscard]] bool CanSkipNativeDraw();
+
+    /// Whether the current draw is of a kind that waits for its pipeline instead of being skipped.
+    [[nodiscard]] bool WaitsForNativeDraw();
+
+    /// Why the current draw may not be skipped (a WaitKind), 0 when it may.
+    [[nodiscard]] u32 UnskippableKind();
 
     void ChargeNativeDrawWait(std::chrono::steady_clock::duration waited) noexcept;
 

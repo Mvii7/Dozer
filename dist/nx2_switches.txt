@@ -439,6 +439,11 @@
 # (before 0.1.7; freezes on new scenery), =1 skips at once (more pop-in).
 #EDEN_NX2_ASYNC_SKIP=0
 #EDEN_NX2_ASYNC_DRAW_WAIT_MS=8
+# ASYNC_WAIT_KINDS: a sum of the kinds of draws that wait for their pipeline all the same: 1 without
+# a depth test, 2 into a color target first written this frame, 4 depth only. For tests.
+#EDEN_NX2_ASYNC_WAIT_KINDS=0
+# RECORD_DIAG=1 logs indirect draw records read as garbage (log only).
+#EDEN_NX2_RECORD_DIAG=1
 # ASTC_BC1=1|0: re-compressed ASTC images with no alpha go to BC1 (half the memory of BC3), found by
 # reading every block of each new image on the GPU thread (hitches when many textures stream in).
 # Unset: on only when the driver's memory budget is under 12 GiB.
