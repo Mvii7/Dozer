@@ -3457,6 +3457,7 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
             words[i] = memory_manager.Read<u32>(address + u64{i} * sizeof(u32));
         }
     };
+    std::array<std::optional<u32>, Hle::ReadWords> queued{};
     bool gpu_dirty = false;
     const auto read = [&] {
         gpu_dirty = memory_manager.IsMemoryDirty(address, bytes,
@@ -3494,15 +3495,22 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
                                   Stages::GpuPages().Holds(*device, bytes) &&
                                   !(ahead && rasterizer->RecordsSpareMemory(*device, bytes));
                 const bool retired = held && Stages::FusedRetired();
-                clean = mapped && (!held || retired) &&
+                // EDEN_NX2_COND_KNOWN=1: nor for a semaphore release AB sent, whose payload it knows.
+                static const bool known = Common::Nx2SwitchMode("EDEN_NX2_COND_KNOWN", 0) != 0;
+                const bool forwarded = known && ahead && held && !retired &&
+                                       rasterizer->QueuedReleaseWords(*device, queued);
+                clean = mapped && (!held || retired || forwarded) &&
                         rasterizer->BufferDefinitelyClean(*device, bytes);
                 if (profile) {
-                    stats.downstream += held && !retired;
+                    stats.downstream += held && !retired && !forwarded;
                     stats.retired += retired && clean;
-                    stats.buffer_unknown += mapped && (!held || retired) && !clean;
+                    stats.buffer_unknown += mapped && (!held || retired || forwarded) && !clean;
                 }
                 if (clean) {
                     load_words();
+                    for (u32 i = 0; i < Hle::ReadWords; ++i) {
+                        words[i] = queued[i].value_or(words[i]);
+                    }
                 }
                 if (profile) {
                     ++(clean ? stats.clean : stats.unknown);
@@ -3528,7 +3536,10 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
             }
             if (clean) {
                 ++stats.checked;
-                if ((gpu_dirty || candidate != words) && ++stats.mismatches <= 4) {
+                // The mode alone: a queued release's timestamp is not known.
+                if ((gpu_dirty ||
+                     Hle::ModeFor(parameter, candidate) != Hle::ModeFor(parameter, words)) &&
+                    ++stats.mismatches <= 4) {
                     LOG_ERROR(HW_GPU, "Stage A render read at {:#x} disagreed with BC (dirty {})",
                               address, gpu_dirty);
                 }

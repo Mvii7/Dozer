@@ -254,6 +254,9 @@
 # STAGE_A_READ=2 with it checks every read against the old way and logs those that differ.
 # "nx2 cond ahead" in the log counts the reads and why the others waited.
 #EDEN_NX2_COND_AHEAD=0
+# COND_KNOWN=1 (off, not tested yet): nor for a semaphore release still queued there: the back thread
+# sent it and takes the value from there. STAGE_A_READ=2 checks these too.
+#EDEN_NX2_COND_KNOWN=1
 # WRITE_RUNS=0: buffer pages are opened and uploaded one by one. Default: the game's first write to a
 # protected page opens the pages it rewrote together with that one last time, and an upload takes the
 # rest of such a run along. Each saves a fault or a page protection change, which stop every core for

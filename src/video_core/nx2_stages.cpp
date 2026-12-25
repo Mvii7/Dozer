@@ -21,6 +21,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_slow_frame.h"
 #include "common/nx2_switch.h"
 #include "common/thread.h"
 #include "core/core.h"
@@ -238,6 +239,15 @@ struct JoinDiag {
     u64 second_presents{};
 };
 JoinDiag g_join_stats;
+
+/// EDEN_NX2_SLOW_FRAME_MS: AB's wait for C since `start_ns`.
+s64 JoinWaitStart() {
+    return Common::Nx2SlowFrame::Enabled() ? Common::Nx2SlowFrame::NowNs() : 0;
+}
+void NoteJoinWait(s64 start_ns) {
+    using Slow = Common::Nx2SlowFrame::Counter;
+    Common::Nx2SlowFrame::AddWait(Slow::BackJoins, Slow::BackJoinNs, Slow::BackJoinMaxNs, start_ns);
+}
 
 u64 DiagNowNs() {
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -662,7 +672,9 @@ void JoinFromA(JoinReason reason, FunctionRef op) {
         g_check ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
     const bool profile = Nx2Profile::Enabled();
     const u64 begin = profile && !local ? Nx2Profile::Now() : 0;
+    const s64 wait_start = local ? 0 : JoinWaitStart();
     const u32 join = g_pipeline.JoinABegin();
+    NoteJoinWait(wait_start);
     if (profile && !local) {
         const u64 elapsed = Nx2Profile::Now() - begin;
         const auto index = static_cast<size_t>(reason);
@@ -702,7 +714,9 @@ void JoinFromB(FunctionRef op, std::source_location site) {
     Nx2Profile::Add(Counter::JoinsB, 1);
     const u64 asked = g_join_diag ? DiagNowNs() : 0;
     u64 entered = 0;
+    const s64 wait_start = JoinWaitStart();
     const bool borrowed = g_pipeline.JoinFromB([&] {
+        NoteJoinWait(wait_start);
         if (g_join_diag) {
             entered = DiagNowNs();
         }
@@ -731,7 +745,9 @@ void JoinFromBLocked(FunctionRef op, std::source_location site) {
     t_locked_join = true;
     const u64 asked = g_join_diag ? DiagNowNs() : 0;
     u64 entered = 0;
+    const s64 wait_start = JoinWaitStart();
     g_pipeline.JoinFromBLocked([&] {
+        NoteJoinWait(wait_start);
         if (g_join_diag) {
             entered = DiagNowNs();
         }
