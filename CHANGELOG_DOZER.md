@@ -8,6 +8,16 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Dozer 0.3.2 (`v0.3.2`)
 
+- **Orbitals** (base game and Deluxe Edition) runs. Its rows of the game table turn on
+  `EDEN_NX2_REPORT_WAIT`: query reports are written in order, after the GPU data before them, and the
+  game's reads of pending counters wait (see-through scenes, a freeze on load, split-screen flicker). For every game:
+  - More Switch 2 shader forms are lowered (from Lichii and Orchid): TXD with a uniform handle, SURED with
+    a register handle, IMAD with a negated addend and IADD3.X with a second carry. Texture operands
+    that would overlap the registers the lowering reserves are rejected.
+  - 2D-engine copies between 3D surfaces copy the addressed slice.
+  - Vertex and index buffers are bound again when a submission lands before the draw, and the query sum
+    shader keeps its last batch.
+
 - **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while
   driving): the graphics service could hold a lock the GPU thread needs while it waited for the emulated
   kernel, and the GPU thread waited for the kernel itself when it gave a region memory. Blocks are now

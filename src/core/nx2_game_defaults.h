@@ -46,6 +46,8 @@ inline constexpr Game BreathOfTheWild{0x04007EF00011E001ULL, "Breath of the Wild
 inline constexpr Game Duskbloods{0x0400D1D02399A000ULL, "The Duskbloods network test"};
 inline constexpr Game MarioKartWorld{0x0400C3F00006E000ULL, "Mario Kart World"};
 inline constexpr Game MarioWonder{0x040015100B514000ULL, "Super Mario Bros. Wonder"};
+inline constexpr Game Orbitals{0x040004F027560000ULL, "Orbitals"};
+inline constexpr Game OrbitalsDeluxe{0x040032B023CA4000ULL, "Orbitals Deluxe Edition"};
 inline constexpr Game Pokopia{0x0400A3A01EE4C000ULL, "Pokemon Pokopia"};
 inline constexpr Game TearsOfTheKingdom{0x0400F2C0115B6001ULL, "Tears of the Kingdom"};
 inline constexpr Game Yoshi{0x0400245021D2C000ULL, "Yoshi and the Mysterious Book"};
@@ -79,6 +81,11 @@ inline constexpr auto Table = std::to_array<Row>({
 
     {MarioWonder, "EDEN_NX2_CNTFRQ", "19200000",
      "converts ticks at 19.2 MHz (older SDK): 1.63x too fast otherwise"},
+
+    {Orbitals, "EDEN_NX2_REPORT_WAIT", "1",
+     "see-through scenes, a freeze on load and split-screen flicker"},
+    {OrbitalsDeluxe, "EDEN_NX2_REPORT_WAIT", "1",
+     "see-through scenes, a freeze on load and split-screen flicker"},
 
     {Pokopia, "EDEN_NX2_BUFFER_DOWNLOADS", "1", "the sky is black or flickers"},
 

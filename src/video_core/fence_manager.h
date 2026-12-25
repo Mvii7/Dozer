@@ -101,11 +101,15 @@ public:
         // EDEN_NX2_REACTIVE_STATS: the fence's count and time, by part (common/nx2_reactive.h).
         const bool stats = Common::Nx2Reactive::StatsEnabled();
         const s64 start_ns = stats ? Common::Nx2Reactive::NowNs() : 0;
+        // A fence that writes a fence-flagged query report runs its write in fence order, after
+        // the downloads committed before it, as at high GPU accuracy: run at once, Orbitals' split
+        // screen draws with older or newer data. With nothing to download the fence stays stubbed.
         const bool delay_fence =
-            !buffer_committed &&
-            (Settings::IsGPUFenceBehaviorDefault()
-                 ? Settings::IsGPULevelHigh()
-                 : Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate());
+            VideoCore::g_signaling_query_report_fence ||
+            (!buffer_committed &&
+             (Settings::IsGPUFenceBehaviorDefault()
+                  ? Settings::IsGPULevelHigh()
+                  : Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate()));
         if constexpr (!can_async_check) {
             TryReleasePendingFences<false>();
         }

@@ -530,6 +530,9 @@ public:
 
     void BindHostGeometryBuffers(bool is_indexed);
 
+    /// Binds them again when a submission since `bound_tick` dropped them.
+    void RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 bound_tick);
+
     void BindHostStageBuffers(size_t stage);
 
     void BindHostComputeBuffers();
