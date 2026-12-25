@@ -154,12 +154,6 @@ private:
     /// The stricter test for native draws once they have waited their budget.
     [[nodiscard]] bool CanSkipNativeDraw();
 
-    /// Whether the current draw is of a kind that waits for its pipeline instead of being skipped.
-    [[nodiscard]] bool WaitsForNativeDraw();
-
-    /// Why the current draw may not be skipped (a WaitKind), 0 when it may.
-    [[nodiscard]] u32 UnskippableKind();
-
     void ChargeNativeDrawWait(std::chrono::steady_clock::duration waited) noexcept;
 
     /// Builds the pipeline of graphics_key, which is not in graphics_cache. Returns false when it

@@ -36,7 +36,6 @@
 #include "video_core/nx2.h"
 #include "video_core/nx2_front_diag_hooks.h"
 #include "video_core/nx2_gpu_pages.h"
-#include "video_core/nx2_record_diag.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/nx2_stage_proxy.h"
 #include "video_core/rasterizer_interface.h"
@@ -529,19 +528,34 @@ bool DmaPusher::Step() {
                     VideoCommon::Nx2FrontDiag::CountDrain(
                         split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
                 }
-                if (macro_payload && words == 5 && dma_state.method_count == 5 &&
-                    VideoCommon::Nx2RecordDiag::On()) [[unlikely]] {
-                    static_cast<Engines::Maxwell3D*>(engine_state)->NoteFrontRecord(address);
-                }
                 // NVN's indexed indirect draw macro, continued by a record the GPU wrote: the
                 // host GPU reads the record itself (Maxwell3D::FrontTakeIndirectRecord).
-                if (macro_payload && words == 5 && dma_state.method_count == 5 &&
-                    header.size == 5 && VideoCommon::GpuSplit::Get().Active() &&
-                    IsGpuWrittenRange(address, bytes)) {
-                    indirect_record =
-                        static_cast<Engines::Maxwell3D*>(engine_state)
-                            ->FrontTakeIndirectRecord(system, VideoCommon::GpuSplit::Get(),
-                                                      dma_state.method, address);
+                // So it does while the dispatch that writes the record may still be queued. Its
+                // page is not known as GPU-written yet, and the front would draw with whatever
+                // was there before (Donkey Kong Bananza, loading a level with shaders to build:
+                // draws of up to a million instances, until the host GPU timed out).
+                if (auto& split = VideoCommon::GpuSplit::Get();
+                    macro_payload && words == 5 && dma_state.method_count == 5 &&
+                    header.size == 5 && split.Active()) {
+                    auto* const maxwell3d = static_cast<Engines::Maxwell3D*>(engine_state);
+                    const bool written = IsGpuWrittenRange(address, bytes);
+                    static Common::Nx2Switch::Cache<bool> record_order_cache;
+                    const bool queued =
+                        !written &&
+                        Common::Nx2Switch::DefaultOnCached(record_order_cache,
+                                                           "EDEN_NX2_RECORD_ORDER") &&
+                        FrontQmd::Get().HasQueuedDispatch(split);
+                    if (written || queued) {
+                        indirect_record = maxwell3d->FrontTakeIndirectRecord(
+                            system, split, dma_state.method, address);
+                    }
+                    if (queued && indirect_record) {
+                        maxwell3d->FrontNoteQueuedRecord(address);
+                    } else if (queued) {
+                        // A macro not known as that draw reads the words here, in order.
+                        VideoCommon::Nx2FrontDiag::CountDrain(
+                            split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
+                    }
                 }
                 if (flush_parameters && words <= 64 && !indirect_record) {
                     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterBlocks, 1);

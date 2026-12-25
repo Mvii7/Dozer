@@ -527,23 +527,6 @@ bool WaitsForUnskippablePipelines() {
     });
 }
 
-// EDEN_NX2_ASYNC_WAIT_KINDS=<sum>: which draws CanSkipNativeDraw rejects wait for their pipeline,
-// to find the ones a game cannot do without. Default 0; EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1 is 7.
-constexpr u32 WaitKindNoDepthTest = 1;
-constexpr u32 WaitKindNewTarget = 2; ///< Draws into a color target first written this frame
-constexpr u32 WaitKindDepthOnly = 4;
-
-u32 WaitKinds() {
-    static Common::Nx2Switch::Cache<u32> cache;
-    return cache.Get([] {
-        if (WaitsForUnskippablePipelines()) {
-            return WaitKindNoDepthTest | WaitKindNewTarget | WaitKindDepthOnly;
-        }
-        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_ASYNC_WAIT_KINDS");
-        return value != nullptr ? static_cast<u32>(std::strtoul(value, nullptr, 10)) & 7U : 0U;
-    });
-}
-
 // EDEN_NX2_TENSOR_SKIP_UNBUILT=1 (off by default; =2, for Tears of the Kingdom: not when native
 // draws wait in full for their pipelines): dispatches of a tensor (HMMA) program are skipped while
 // the driver compiles it, instead of waiting. That compile took 37 s for Tears of the Kingdom's
@@ -653,9 +636,6 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
     case NativeDrawWait::Skip:
         LOG_INFO(Render_Vulkan, "Native draws with a pipeline still compiling are skipped");
         break;
-    }
-    if (const u32 kinds = WaitKinds(); kinds != 0) {
-        LOG_INFO(Render_Vulkan, "Native draws of kinds {} wait for their pipeline", kinds);
     }
     LOG_INFO(Render_Vulkan, "Graphics pipelines {} the shaders of earlier pipelines that fit them",
              use_shader_reuse ? "reuse" : "do not reuse (EDEN_NX2_SHADER_REUSE=0)");
@@ -1207,7 +1187,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
             // Its translation is still running on a worker thread. With
             // EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1 a draw that may build a texture used later waits
             // for it (see BuildNewGraphicsPipeline).
-            if (!WaitsForNativeDraw()) {
+            if (!WaitsForUnskippablePipelines() || CanSkipNativeDraw()) {
                 return nullptr;
             }
             const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds{5};
@@ -1336,21 +1316,12 @@ void PipelineCache::ChargeNativeDrawWait(std::chrono::steady_clock::duration wai
 }
 
 bool PipelineCache::CanSkipNativeDraw() {
-    return UnskippableKind() == 0;
-}
-
-bool PipelineCache::WaitsForNativeDraw() {
-    const u32 kinds = WaitKinds();
-    return kinds != 0 && (UnskippableKind() & kinds) != 0;
-}
-
-u32 PipelineCache::UnskippableKind() {
     // Depth-tested draws into color targets drawn in earlier frames are scene geometry, redrawn
     // every frame. Others can build a texture used later: Mario Kart World bakes its terrain once
     // with depth-tested draws (Lichii b7980efd7), so a target first written this frame waits.
     const auto& regs = maxwell3d->regs;
     if (regs.zeta_enable == 0 || regs.depth_test_enable == 0) {
-        return WaitKindNoDepthTest;
+        return false;
     }
     const u32 count = std::min<u32>(regs.rt_control.count, Maxwell::NumRenderTargets);
     std::unique_lock lock{texture_cache.mutex, std::defer_lock};
@@ -1365,11 +1336,11 @@ u32 PipelineCache::UnskippableKind() {
             lock.lock();
         }
         if (!texture_cache.ColorTargetWrittenBeforeThisFrame(rt_index)) {
-            return WaitKindNewTarget;
+            return false;
         }
         writes_color = true;
     }
-    return writes_color ? 0 : WaitKindDepthOnly;
+    return writes_color;
 }
 
 bool PipelineCache::CanSkipDraw() const noexcept {
@@ -1404,7 +1375,7 @@ bool PipelineCache::BuildNewGraphicsPipeline() {
             // draw with a depth buffer bound can bake a texture the frame reads later, which left
             // skipped may be garbage: with EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1 it waits for its
             // pipeline.
-            if (!WaitsForNativeDraw()) {
+            if (!WaitsForUnskippablePipelines() || CanSkipNativeDraw()) {
                 return false;
             }
             if (done->wait_for(std::chrono::seconds{5}) != std::future_status::ready) {

@@ -36,7 +36,6 @@
 #include "video_core/nx2_indirect_diag.h"
 #include "video_core/nx2_mode_diag.h"
 #include "video_core/nx2_profile.h"
-#include "video_core/nx2_record_diag.h"
 #include "video_core/nx2_gpu_pages.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/nx2_uniform_census.h"
@@ -2596,7 +2595,6 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
     }
     const u32 method = fs.executing_macro;
     fs.executing_macro = 0;
-    const GPUVAddr parameter_record = std::exchange(front_record, GPUVAddr{0});
     auto& engine = GetNativeMacroEngine();
     const auto positions = GetNativeMacroPositions();
     const u32 start = positions[((method - MacroRegistersStart) >> 1) % positions.size()];
@@ -2921,9 +2919,6 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
             engine.native_execution_failed = true;
             LOG_ERROR(HW_GPU, "Native MME (JIT, split front) failed: start={:#x}, consumed={}/{}, error={}",
                       start, result.consumed, parameter_count, result.error);
-            if (parameter_record != 0 && fs.parameters.size() == 6) {
-                FrontLogBadRecord(split, fs.parameters, parameter_record);
-            }
         }
         if (check != nullptr) {
             const auto expected = IndirectDrawWrites(fs.parameters);
@@ -3114,31 +3109,32 @@ void Maxwell3D::FrontVerify(VideoCommon::GpuSplit& split, FrontState& fs) {
     }
 }
 
-void Maxwell3D::FrontLogBadRecord(VideoCommon::GpuSplit& split, std::span<const u32> parameters,
-                                  GPUVAddr record) {
-    static u32 logs{};
-    if (logs >= 24) {
+void Maxwell3D::FrontNoteQueuedRecord(GPUVAddr record) {
+    static const bool enabled = [] {
+        const char* const value = std::getenv("EDEN_NX2_RECORD_DIAG");
+        return value != nullptr && value[0] == '1';
+    }();
+    if (!enabled) [[likely]] {
         return;
     }
-    ++logs;
-    constexpr size_t RecordBytes = 5 * sizeof(u32);
-    const auto device = memory_manager.GpuToCpuAddress(record);
-    const bool written = device && Tegra::Nx2IsGpuWritten(*device);
-    std::array<u32, 5> now{};
-    memory_manager.ReadBlockUnsafe(record, now.data(), RecordBytes);
-    // The back's queued work may still write the record.
-    VideoCommon::Nx2FrontDiag::CountDrain(split, VideoCommon::Nx2Profile::DrainSite::FrontDmaRead);
-    std::array<u32, 5> idle{};
-    memory_manager.ReadBlockUnsafe(record, idle.data(), RecordBytes);
-    const bool written_idle = device && Tegra::Nx2IsGpuWritten(*device);
-    const bool newer =
-        memory_manager.IsMemoryDirty(record, RecordBytes, VideoCommon::CacheType::BufferCache);
-    LOG_WARNING(HW_GPU,
-                "Bad indirect record {:#x} (device {:#x}): read as {:08x}, now {:08x}, with the "
-                "back idle {:08x}; page GPU-written {} then {}, newer in the buffer cache {}; {}",
-                record, device.value_or(0), fmt::join(parameters.subspan(1), " "),
-                fmt::join(now, " "), fmt::join(idle, " "), written, written_idle, newer,
-                VideoCommon::Nx2RecordDiag::GetResets().Describe(record));
+    static u64 records{};
+    static u64 garbage{};
+    std::array<u32, 5> words{};
+    memory_manager.ReadBlockUnsafe(record, words.data(), sizeof(words));
+    ++records;
+    // No draw has this many instances: the words are other data.
+    if (words[1] > 0x10000 && ++garbage <= 32) {
+        LOG_WARNING(HW_GPU,
+                    "Indirect draw record {:#x} left to the GPU, a dispatch is queued: the front "
+                    "would have read {:08x} {:08x} {:08x} {:08x} {:08x}",
+                    record, words[0], words[1], words[2], words[3], words[4]);
+    }
+    if ((records & (records - 1)) == 0) {
+        LOG_INFO(HW_GPU,
+                 "Indirect draw records left to the GPU for a queued dispatch: {}, garbage on the "
+                 "front: {}",
+                 records, garbage);
+    }
 }
 
 bool Maxwell3D::FrontTakeIndirectRecord(Core::System& system, VideoCommon::GpuSplit& split,

@@ -3252,10 +3252,9 @@ public:
     /// the GPU reads the record itself (BackDrawIndexedIndirect) and nothing waits for it.
     [[nodiscard]] bool FrontTakeIndirectRecord(Core::System& system, VideoCommon::GpuSplit& split,
                                                u32 method, GPUVAddr record);
-    /// DmaPusher, with EDEN_NX2_RECORD_DIAG=1: where the current macro call's last five words are.
-    void NoteFrontRecord(GPUVAddr record) {
-        front_record = record;
-    }
+    /// EDEN_NX2_RECORD_DIAG=1 (log only): `record` was left to the GPU because a dispatch is
+    /// queued; logs what the front would have read there if that is garbage.
+    void FrontNoteQueuedRecord(GPUVAddr record);
 
     bool ShouldExecute() const {
         return execute_on;
@@ -3638,10 +3637,6 @@ private:
     /// NVN's render enable macro's read and mode (EDEN_NX2_HLE_RENDER_ENABLE); `expected` the
     /// macro's mode to compare with (=2), ~0 to set it.
     void BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr address, u32 expected);
-    /// EDEN_NX2_RECORD_DIAG=1: logs a record the front read as garbage. Changes no draw.
-    void FrontLogBadRecord(VideoCommon::GpuSplit& split, std::span<const u32> parameters,
-                           GPUVAddr record);
-    GPUVAddr front_record{}; ///< NoteFrontRecord, for the next macro run
     void FrontIndirectDraw(Core::System& system, VideoCommon::GpuSplit& split, FrontState& state,
                            GPUVAddr record);
     /// `count` records `stride` bytes apart from `record` (FrontIndirectDraw merges calls).
