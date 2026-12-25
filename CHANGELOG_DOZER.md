@@ -9,8 +9,8 @@ and `=0` brings back the 2.0.0 code path.
 ## Dozer 0.3.2 (`v0.3.2`)
 
 - **Orbitals** (base game and Deluxe Edition) runs. Its rows of the game table turn on
-  `EDEN_NX2_REPORT_WAIT`: query reports are written once the GPU did the work before them, and the
-  game's reads of them wait (see-through scenes, a freeze on load, split-screen flicker). For every game:
+  `EDEN_NX2_REPORT_WAIT`: query reports are written in order, after the GPU data before them, and the
+  game's reads of pending counters wait (see-through scenes, a freeze on load, split-screen flicker). For every game:
   - More Switch 2 shader forms are lowered (from Lichii and Orchid): TXD with a uniform handle, SURED with
     a register handle, IMAD with a negated addend and IADD3.X with a second carry. Texture operands
     that would overlap the registers the lowering reserves are rejected.

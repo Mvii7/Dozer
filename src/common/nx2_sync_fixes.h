@@ -48,8 +48,8 @@ namespace Common::Nx2SyncFixes {
     return IsOn(cache, "EDEN_NX2_COMPUTE_ARGS", false);
 }
 
-/// Fence-flagged query reports are written once the host GPU did the work before them, and a CPU
-/// read of a report still pending waits for it.
+/// Fence-flagged query reports are written in fence order, after the downloads before them, and a
+/// CPU read of a counter still pending waits for it.
 [[nodiscard]] inline bool ReportWait() noexcept {
     static Nx2Switch::Cache<bool> cache;
     return IsOn(cache, "EDEN_NX2_REPORT_WAIT", false);

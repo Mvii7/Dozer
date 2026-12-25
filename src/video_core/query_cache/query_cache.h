@@ -344,20 +344,23 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         // Written later, from the fence: remembered until then for GPU acquires (PendingRelease).
         {
             std::scoped_lock lock{pending_releases_mutex};
-            pending_releases.insert_or_assign(cpu_addr, payload);
+            auto& pending = pending_releases[cpu_addr];
+            pending.payload = payload;
+            ++pending.writes;
         }
-        operation = [this, cpu_addr, payload, write = std::move(operation)] {
+        operation = [this, cpu_addr, write = std::move(operation)] {
             write();
-            std::scoped_lock lock{pending_releases_mutex};
-            if (const auto it = pending_releases.find(cpu_addr);
-                it != pending_releases.end() && it->second == payload) {
-                pending_releases.erase(it);
-            }
+            FinishPendingWrite(cpu_addr);
         };
     }
     // A result written later is only flushed by a read that reaches the rasterizer: under
-    // software read traps (reactive flushing) that needs the page armed.
-    const auto arm_read_trap = [&] { ArmReadTrap(cpu_addr, 2 * sizeof(u64)); };
+    // software read traps (reactive flushing) that needs the page armed. Not for a payload: its
+    // value is known already, and the flush would write it before its fence.
+    const auto arm_read_trap = [&] {
+        if (counter_type != QueryType::Payload) {
+            ArmReadTrap(cpu_addr, 2 * sizeof(u64));
+        }
+    };
     if (is_fence) {
         arm_read_trap();
         VideoCore::g_signaling_query_report_fence = report_wait;
@@ -430,9 +433,33 @@ template <typename Traits>
 std::optional<u32> QueryCacheBase<Traits>::PendingRelease(DAddr cpu_addr) {
     std::scoped_lock lock{pending_releases_mutex};
     if (const auto it = pending_releases.find(cpu_addr); it != pending_releases.end()) {
-        return it->second;
+        return it->second.payload;
     }
     return std::nullopt;
+}
+
+template <typename Traits>
+bool QueryCacheBase<Traits>::OrderAfterPending(DAddr cpu_addr, std::function<void()>& write) {
+    std::scoped_lock lock{pending_releases_mutex};
+    const auto it = pending_releases.find(cpu_addr);
+    if (it == pending_releases.end()) {
+        return false;
+    }
+    ++it->second.writes;
+    write = [this, cpu_addr, inner = std::move(write)] {
+        inner();
+        FinishPendingWrite(cpu_addr);
+    };
+    return true;
+}
+
+template <typename Traits>
+void QueryCacheBase<Traits>::FinishPendingWrite(DAddr cpu_addr) {
+    std::scoped_lock lock{pending_releases_mutex};
+    if (const auto it = pending_releases.find(cpu_addr);
+        it != pending_releases.end() && --it->second.writes == 0) {
+        pending_releases.erase(it);
+    }
 }
 
 template <typename Traits>

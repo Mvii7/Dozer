@@ -2545,6 +2545,14 @@ void RasterizerVulkan::ResetCounter(VideoCommon::QueryType type) {
 
 void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
                              VideoCommon::QueryPropertiesFlags flags, u32 payload, u32 subreport) {
+    if (type == VideoCommon::QueryType::Payload && !Settings::IsGPULevelHigh() &&
+        Common::Nx2SyncFixes::ReportWait()) {
+        // A release written at once would be overwritten by an older one still in a fence.
+        if (const auto cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
+            cpu_addr && query_cache.PendingRelease(*cpu_addr)) {
+            flags |= VideoCommon::QueryPropertiesFlags::IsAFence;
+        }
+    }
     // EDEN_NX2_REPORT_WAIT: a release a fence carries goes through the query cache, whose fence
     // waits for the host GPU. ReleasePayload's runs its write at once below High accuracy.
     const bool through_cache = True(flags & VideoCommon::QueryPropertiesFlags::IsAFence) &&
@@ -3375,6 +3383,16 @@ void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
 }
 
 void RasterizerVulkan::SignalFenceWrite(GPUVAddr addr, std::function<void()>&& func) {
+    if (Common::Nx2SyncFixes::ReportWait()) {
+        // It reads the word: the releases still in fences land first.
+        if (const auto cpu_addr = gpu_memory->GpuToCpuAddress(addr);
+            cpu_addr && query_cache.OrderAfterPending(*cpu_addr, func)) {
+            VideoCore::g_signaling_query_report_fence = true;
+            SignalFence(std::move(func));
+            VideoCore::g_signaling_query_report_fence = false;
+            return;
+        }
+    }
     if (SplitOnB() && SplitsFencesNow()) [[unlikely]] {
         if (const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(addr)) {
             // Freed where it runs: a record's words are copied as they are.
