@@ -547,6 +547,10 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         Profile::Scope scope{Profile::Zone::PipelineLookup};
         return pipeline_cache.CurrentGraphicsPipeline();
     }()};
+    if (!pipeline) {
+        report_failure("no pipeline");
+        return;
+    }
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     // Donkey Kong Bananza's terrain: a GPU program run over points resets each rock/dirt piece's
     // 5-word indirect draw record ({triangles 0, copies 1, 0, 0, 0}) through the pointers in a list
@@ -759,11 +763,6 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
             submitted = true;
             return;
         }
-    }
-    // After the reset above, which needs no pipeline (PrepareDrawB).
-    if (!pipeline) {
-        report_failure("no pipeline");
-        return;
     }
     if (Profile::Enabled() && LightDrawEnabled()) {
         NoteLightPipeline(*pipeline, is_indexed, indirect, invalidated);
@@ -6523,10 +6522,7 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
         Profile::Scope scope{Profile::Zone::PipelineLookup};
         return pipeline_cache.CurrentGraphicsPipeline();
     }()};
-    // Asked first: a reset is done here and needs no pipeline. Skipped while its pipeline was still
-    // compiling, the records keep other data and their draws can hang the GPU.
-    const bool is_reset = StageResetProgram(mb, is_indexed);
-    if (!pipeline && !is_reset) {
+    if (!pipeline) {
         thread_local u32 logged{};
         if (logged < 16) {
             ++logged;
@@ -6540,14 +6536,7 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
         FlushStageCWork();
         return;
     }
-    if (is_reset) {
-        if (!pipeline) {
-            thread_local u32 logged{};
-            if (logged < 16) {
-                ++logged;
-                LOG_INFO(HW_GPU, "Indirect draw reset done without its pipeline (B)");
-            }
-        }
+    if (StageResetProgram(mb, is_indexed)) {
         if (indirect_barrier) {
             StageBufferWork(record_indirect_barrier);
         }
