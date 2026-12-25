@@ -212,7 +212,26 @@ void EmitX64::EmitVectorGetElement16(EmitContext& ctx, IR::Inst* inst) {
     ctx.reg_alloc.DefineValue(code, inst, dest);
 }
 
+/// The element in the lowest bits of a vector register, with anything above it.
+static void EmitVectorGetElementInXmm(BlockOfCode& code, EmitContext& ctx, IR::Inst* inst, u8 index, u8 shuffle) {
+    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    if (index == 0) {
+        ctx.reg_alloc.DefineValue(code, inst, ctx.reg_alloc.UseScratchXmm(code, args[0]));
+        return;
+    }
+    const Xbyak::Xmm source = ctx.reg_alloc.UseXmm(code, args[0]);
+    const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm(code);
+    code.pshufd(result, source, shuffle);
+    ctx.reg_alloc.DefineValue(code, inst, result);
+}
+
 void EmitX64::EmitVectorGetElement32(EmitContext& ctx, IR::Inst* inst) {
+    if (code.StaysInXmm(inst)) {
+        const u8 index = inst->GetArg(1).GetU8();
+        EmitVectorGetElementInXmm(code, ctx, inst, index, index);
+        return;
+    }
+
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
@@ -234,6 +253,11 @@ void EmitX64::EmitVectorGetElement32(EmitContext& ctx, IR::Inst* inst) {
 }
 
 void EmitX64::EmitVectorGetElement64(EmitContext& ctx, IR::Inst* inst) {
+    if (code.StaysInXmm(inst)) {
+        EmitVectorGetElementInXmm(code, ctx, inst, inst->GetArg(1).GetU8(), 0b11101110);
+        return;
+    }
+
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();

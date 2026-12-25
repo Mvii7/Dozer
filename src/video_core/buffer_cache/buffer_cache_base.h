@@ -110,6 +110,14 @@ inline int Nx2UniformKeep() {
     static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_UBO_KEEP");
 }
+/// EDEN_NX2_UBO_STREAM: Switch 2 titles always stream small uniform buffers the GPU has not
+/// written. =0: TickFrame binds them from the buffer cache while at least 98% of a channel's
+/// binds hit it, which no binds at all counts as. It rarely sees the channel that draws, so a
+/// wrong choice can last: each guest write to one uploads its pages and tracks them again.
+inline bool Nx2UniformStream() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_UBO_STREAM");
+}
 inline int Nx2UniformSyncSkip() {
     static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_UNIFORM_SYNC_SKIP");
@@ -522,6 +530,9 @@ public:
 
     void BindHostGeometryBuffers(bool is_indexed);
 
+    /// Binds them again when a submission since `bound_tick` dropped them.
+    void RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 bound_tick);
+
     void BindHostStageBuffers(size_t stage);
 
     void BindHostComputeBuffers();
@@ -760,6 +771,8 @@ public:
     u64 uniform_keeps = 0;           ///< Binds EDEN_NX2_UBO_KEEP made without reading
     u64 uniform_keep_checks = 0;     ///< =2: keeps compared with guest memory instead
     u64 uniform_keep_mismatches = 0; ///< =2: of them, ranges that had changed
+    bool uniform_skip_preferred = true; ///< TickFrame's last choice (EDEN_NX2_UBO_STREAM)
+    u32 uniform_skip_changes = 0;       ///< How often it changed
     void NoteUniformWrite(DAddr device_addr, u64 size) {
         UniformWriteLog& log = uniform_write_log;
         log.ranges[log.count % UniformWriteLog::SIZE] = {device_addr, device_addr + size};
@@ -986,6 +999,19 @@ private:
 
     void ClearDownload(DAddr base_addr, u64 size);
 
+    /// Guest CPU writes to [begin, end) collected and not applied yet: a download landing there
+    /// keeps their bytes. Asked inside the landing's DownloadLanding.
+    [[nodiscard]] static Common::RangeSet<DAddr> PendingCpuWrites(DAddr begin, DAddr end);
+
+    /// Calls func(start, end) for the parts of [start, end) outside `excluded`.
+    template <typename Func>
+    static void ForEachOutside(const Common::RangeSet<DAddr>& excluded, DAddr start, DAddr end,
+                               Func&& func);
+
+    /// Writes downloaded bytes to [start, end), but not over `cpu_written`.
+    void LandBytes(const Common::RangeSet<DAddr>& cpu_written, DAddr start, DAddr end,
+                   const u8* bytes);
+
     void InlineMemoryImplementation(DAddr dest_address, size_t copy_size,
                                     std::span<const u8> inlined_buffer);
 
@@ -1138,18 +1164,19 @@ private:
     /// dispatch, the fencing thread holding the buffer cache while it wrote them), while its CPU
     /// read GPU-written memory at most 64 times in 200 s (counted with reactive flushing) and
     /// the native MME's DMA reads never touched those pages. Without them a fence costs ~1 us
-    /// instead of ~5 and draw setup ~7% less. The titles that do read those pages back are listed
-    /// in Nx2NeedsBufferDownloads (nx2.h). EDEN_NX2_BUFFER_DOWNLOADS=0/1 overrides both.
+    /// instead of ~5 and draw setup ~7% less. EDEN_NX2_BUFFER_DOWNLOADS=0/1 overrides this; Pokemon
+    /// Pokopia reads those pages back on a path the buffer cache does not see and has it at 1
+    /// (core/nx2_game_defaults.h). Open work: find what reads them.
     bool AsyncBufferDownloads() const {
-        static const int forced = [] {
-            const char* value = std::getenv("EDEN_NX2_BUFFER_DOWNLOADS");
+        static Common::Nx2Switch::Cache<int> cache;
+        const int forced = cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_BUFFER_DOWNLOADS");
             return value == nullptr ? -1 : (value[0] == '0' ? 0 : 1);
-        }();
+        });
         if (forced >= 0) {
             return forced == 1;
         }
-        return gpu_memory == nullptr || !gpu_memory->UsesNativeTiling() ||
-               Tegra::Nx2NeedsBufferDownloads();
+        return gpu_memory == nullptr || !gpu_memory->UsesNativeTiling();
     }
     SummarizedRangeSet<true> gpu_modified_ranges;
     std::deque<SummarizedRangeSet<false>> committed_gpu_modified_ranges;
@@ -1387,6 +1414,9 @@ private:
 
     // Async Buffers
     Common::OverlapRangeSet<DAddr> async_downloads;
+    /// Bytes of async_downloads the GPU wrote again after their newest copy was recorded: they
+    /// stay GPU-modified when it lands, or the newer data would never reach guest memory.
+    Common::RangeSet<DAddr> rewritten_downloads;
     std::deque<std::optional<Async_Buffer>> async_buffers;
     std::deque<boost::container::small_vector<BufferCopy, 16>> pending_downloads;
     std::optional<Async_Buffer> current_buffer;

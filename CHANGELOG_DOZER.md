@@ -8,6 +8,34 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
+- **Fewer frame rate drops in Mario Kart World**, both on by default for every Switch 2 game: the back thread
+  no longer waits for the recording thread to write a value it sent there itself
+  (`EDEN_NX2_COND_KNOWN=0`: off), and the game's presents, which wait for the vblank, no longer hold up its
+  other graphics service calls (`EDEN_NX2_PRESENT_THREAD=0`: off).
+
+- **Donkey Kong Bananza's dynamic frame rate now goes below 40 fps**: the game dropped to 30 whenever it could
+  not hold 40; it now runs at what it can reach, down to 25 (`EDEN_NX2_DK_DYN_MIN_FPS`; `=40`: as before).
+  Setting that switch lower had no such effect before, because the game checks for 40 fps in a second place.
+
+- **Less CPU time for memory copies and scalar float code**, on by default: the SDK's memcpy, memmove and
+  memset work on the host memory in one call (`EDEN_NX2_SDK_HLE_DIRECT=0`: off), and scalar floats stay in
+  vector registers more often (`EDEN_NX2_JIT_XMM_SCALARS=0`: off).
+
+- New opt-in switches: `EDEN_NX2_JIT_CHECK_FLAGS=1` shortens the host code of CBZ/TBZ (no clear gain measured),
+  and `EDEN_NX2_SDK_HLE_TIMER=1` logs how much time the SDK functions take on each guest thread.
+
+## Dozer 0.3.2 (`v0.3.2`)
+
+- **Orbitals** (base game and Deluxe Edition) runs. Its rows of the game table turn on
+  `EDEN_NX2_REPORT_WAIT`: query reports are written in order, after the GPU data before them, and the
+  game's reads of pending counters wait (see-through scenes, a freeze on load, split-screen flicker). For every game:
+  - More Switch 2 shader forms are lowered (from Lichii and Orchid): TXD with a uniform handle, SURED with
+    a register handle, IMAD with a negated addend and IADD3.X with a second carry. Texture operands
+    that would overlap the registers the lowering reserves are rejected.
+  - 2D-engine copies between 3D surfaces copy the addressed slice.
+  - Vertex and index buffers are bound again when a submission lands before the draw, and the query sum
+    shader keeps its last batch.
+
 - **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while
   driving): the graphics service could hold a lock the GPU thread needs while it waited for the emulated
   kernel, and the GPU thread waited for the kernel itself when it gave a region memory. Blocks are now
@@ -18,8 +46,42 @@ and `=0` brings back the 2.0.0 code path.
   next write there, which could show as misplaced or badly animated models. It is now told again afterwards,
   as block writes already do (`EDEN_NX2_BLOCK_WRITE_AFTER=0`: as before).
 
+- **Fixed an invalid shader that could crash NVIDIA's driver** while Mario Kart World's saved shaders load
+  (`nvgpucomp64.dll`): for a storage buffer whose address may come from a table in memory, unrelated data
+  from another branch of the shader could be taken for the address, and used where it was never set.
+
+- **Fewer fps drops in Mario Kart World**: when the game's GPU culling decides what to draw, the GPU thread
+  no longer waits for the result; the graphics card reads it itself (`EDEN_NX2_HLE_MULTI_DRAW=0`: as before).
+
+- **Fixed Kirby and the Forgotten Land (Switch 2 Edition)** (`#307`): the picture was shown upside down
+  (the game's present flag for a flip was ignored), and the video went black after the menu because a
+  vertex shader and some compute shaders were rejected, so their draws were skipped.
+
+- **Fixed crashes, garbled graphics, speed and movies in Zelda: Tears of the Kingdom (Switch 2 Edition)**
+  (`#309`): hinted textures are read and written in the Switch 1 block order, a texture-sample operand
+  that was read wrongly (the 3D block compression shader read one texel 16 times) is fixed, the movie
+  network and skipped draws are lowered, and presents are paced by the buffers' release fences. Its
+  tensor programs that the driver has not built yet are skipped by default, so the first movie no
+  longer stands still. For the driver crash in `nvgpucomp64.dll` while pipelines build, there are new
+  diagnostics: `EDEN_NX2_PIPELINE_BUILD_TRACE=<file>` logs each driver build, `EDEN_NX2_PIPELINE_BUILD_SERIAL=1`
+  builds them one at a time, and `EDEN_NX2_PIPELINE_NO_OPT=<shader hash>,...` builds chosen pipelines
+  unoptimised. The switches are in `dist/nx2_switches.txt`.
+
+- **Fixed low fps that came and went with level loads** (up to 20 fps in Donkey Kong Bananza): shader
+  constants could get stuck on a slow path until a later load (`EDEN_NX2_UBO_STREAM=0`: as before).
+
 - All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
   MSVC and Linux GCC, macOS had no link-time optimization.
+
+- The busiest GPU thread runs on the third CPU core and the next busiest on the second, the other way
+  around than before: other programs use the second core more, which slowed it down
+  (`EDEN_NX2_BACK_CORE`, `EDEN_NX2_FRONT_CORE`).
+
+- `EDEN_NX2_EVEN_PRESENT=<ms>` (off by default): an image that comes early after a late one is held up to
+  that long, so images reach the screen evenly.
+
+- `EDEN_NX2_FRAME_TIMELINE=1` (with `EDEN_NX2_SLOW_FRAME_MS`) logs when the game and the GPU threads waited
+  in each slow frame.
 
 ## Dozer 0.3.1 (`v0.3.1`)
 

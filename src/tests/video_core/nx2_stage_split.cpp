@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <array>
+#include <optional>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -143,6 +145,42 @@ TEST_CASE("Nx2StageSplit: a write over a report C has not run waits for it", "[v
     // C ran the packet after it: done.
     REQUIRE(!writes.Overlaps(X, X + 16, 5));
     REQUIRE(writes.Size() == 0);
+}
+
+TEST_CASE("Nx2StageSplit: B knows the payload of a release C has not written yet", "[video_core]") {
+    using Words = std::array<std::optional<u32>, 6>;
+    constexpr u64 X = 0x10000;
+    InFlightRanges writes;
+    writes.Note(X, X + 16, 5, 3);
+    Words words{};
+    // Something else's write there.
+    REQUIRE(!writes.ReleaseWords(X, words, 4, 0));
+    writes.SetRelease(X, 7, 8, 1);
+    writes.Note(X + 16, X + 32, 5, 3);
+    writes.SetRelease(X + 16, 9, 4, 2);
+    REQUIRE(writes.ReleaseWords(X, words, 4, 0));
+    REQUIRE(words == Words{7U, 0U, std::nullopt, std::nullopt, 9U, std::nullopt});
+    // C wrote the first one: guest memory has it, or what the game wrote since.
+    words = {};
+    REQUIRE(writes.ReleaseWords(X, words, 4, 1));
+    REQUIRE(!words[0].has_value());
+    REQUIRE(words[4] == 9U);
+    // Its timestamp would land in the words asked for.
+    words = {};
+    REQUIRE(!writes.ReleaseWords(X + 8, words, 4, 0));
+    // The last value counts; a short one's upper half is not known.
+    writes.Note(X, X + 16, 6, 3);
+    writes.SetRelease(X, 8, 8, 3);
+    words = {};
+    REQUIRE(writes.ReleaseWords(X, words, 4, 2));
+    REQUIRE(words[0] == 8U);
+    writes.Note(X, X + 16, 7, 3);
+    writes.SetRelease(X, 8, 4, 4);
+    words = {};
+    REQUIRE(!writes.ReleaseWords(X, words, 4, 2));
+    // C ran past all of them.
+    REQUIRE(writes.ReleaseWords(X, words, 7, 0));
+    REQUIRE(words == Words{});
 }
 
 TEST_CASE("Nx2StageSplit: a counter C writes from a later fence waits until cancelled",

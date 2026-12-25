@@ -27,6 +27,7 @@
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
 #include "common/nx2_switch.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/page_table.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
@@ -416,6 +417,63 @@ struct Memory::Impl {
                 HandleRasterizerWrite(GetInteger(current_vaddr), copy_amount);
             }
         });
+    }
+
+    /// The host bytes of a guest range the host can access in one go: every page is ordinary
+    /// memory and they are contiguous in the host. For reading, a page the GPU caches will do too
+    /// unless the GPU may hold newer bytes of it. Otherwise nullptr.
+    u8* DirectSpan(u64 addr, std::size_t size, bool reading) {
+        if (size == 0 || !AddressSpaceContains(*current_page_table, addr, size)) {
+            return nullptr;
+        }
+        auto& entries = current_page_table->entries;
+        const u64 first = addr >> YUZU_PAGEBITS;
+        const u64 last = (addr + size - 1) >> YUZU_PAGEBITS;
+        entries.CommitRegion(first, last + 1);
+        const uintptr_t base = entries.GetUnchecked(first).Pointer(true);
+        for (u64 page = first; page <= last; ++page) {
+            const auto [pointer, type, _] = entries.GetUnchecked(page).PointerTypeBlock(true);
+            const bool readable = reading && type == Common::PageType::RasterizerCachedMemory &&
+                                  SoftwareReadTrapsEnabled() &&
+                                  !SoftwareReadTrapArmed(page << YUZU_PAGEBITS, YUZU_PAGESIZE);
+            if (pointer != base || (type != Common::PageType::Memory && !readable)) {
+                return nullptr;
+            }
+        }
+        return reinterpret_cast<u8*>(base + addr);
+    }
+
+    /// After a write through DirectSpan: as WriteBlockImpl does after each page.
+    void NoteDirectWrite(u64 addr, std::size_t size) {
+        if (!BlockWriteAfter()) {
+            return;
+        }
+        for (const u64 end = addr + size; addr < end;) {
+            const u64 next = (std::min)(end, (addr | YUZU_PAGEMASK) + 1);
+            HandleCachedDuringWrite(addr, next - addr);
+            addr = next;
+        }
+    }
+
+    bool MoveDirect(u64 dest, u64 src, std::size_t size) {
+        u8* const to = DirectSpan(dest, size, false);
+        const u8* const from = to != nullptr ? DirectSpan(src, size, true) : nullptr;
+        if (from == nullptr) {
+            return false;
+        }
+        std::memmove(to, from, size);
+        NoteDirectWrite(dest, size);
+        return true;
+    }
+
+    bool FillDirect(u64 dest, u8 value, std::size_t size) {
+        u8* const to = DirectSpan(dest, size, false);
+        if (to == nullptr) {
+            return false;
+        }
+        std::memset(to, value, size);
+        NoteDirectWrite(dest, size);
+        return true;
     }
 
     bool CopyBlock(Common::ProcessAddress dest_addr, Common::ProcessAddress src_addr, const std::size_t size) {
@@ -1124,7 +1182,7 @@ struct Memory::Impl {
             told = true;
         }); ptr) [[likely]] {
             std::memcpy(ptr, &data, sizeof(T));
-            if (told) {
+            if (told || Common::Nx2SyncFixes::StoreAfter()) {
                 HandleCachedAgain(addr, sizeof(T));
             }
         }
@@ -1146,7 +1204,7 @@ struct Memory::Impl {
         if (ptr) {
             const bool stored =
                 Common::AtomicCompareAndSwap(reinterpret_cast<T*>(ptr), data, expected);
-            if (told && stored) {
+            if (stored && (told || Common::Nx2SyncFixes::StoreAfter())) {
                 HandleCachedAgain(GetInteger(vaddr), sizeof(T));
             }
             return stored;
@@ -1169,7 +1227,7 @@ struct Memory::Impl {
         if (ptr) {
             const bool stored =
                 Common::AtomicCompareAndSwap(reinterpret_cast<u64*>(ptr), data, expected);
-            if (told && stored) {
+            if (stored && (told || Common::Nx2SyncFixes::StoreAfter())) {
                 HandleCachedAgain(GetInteger(vaddr), sizeof(u128));
             }
             return stored;
@@ -1314,7 +1372,8 @@ struct Memory::Impl {
 
     /// A single write that told the GPU has stored its bytes: the same window as a block write's
     /// (BlockWriteAfter). Told again only if the page is tracked: one with newer GPU data, or one
-    /// the GPU thread tracked again meanwhile.
+    /// the GPU thread tracked again meanwhile. Also after a write to a page that was not tracked
+    /// when it started (EDEN_NX2_STORE_AFTER=0: not then).
     void HandleCachedAgain(u64 vaddr, size_t size) {
         vaddr &= 0xffffffffffffULL;
         std::atomic_thread_fence(std::memory_order_seq_cst);
@@ -1562,6 +1621,14 @@ bool Memory::WriteBlockUnsafe(const Common::ProcessAddress dest_addr, const void
 bool Memory::CopyBlock(Common::ProcessAddress dest_addr, Common::ProcessAddress src_addr,
                        const std::size_t size) {
     return impl->CopyBlock(dest_addr, src_addr, size);
+}
+
+bool Memory::MoveDirect(u64 dest_addr, u64 src_addr, std::size_t size) {
+    return impl->MoveDirect(dest_addr, src_addr, size);
+}
+
+bool Memory::FillDirect(u64 dest_addr, u8 value, std::size_t size) {
+    return impl->FillDirect(dest_addr, value, size);
 }
 
 bool Memory::ZeroBlock(Common::ProcessAddress dest_addr, const std::size_t size) {

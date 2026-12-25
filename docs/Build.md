@@ -1,5 +1,8 @@
 # Building Eden
 
+> [!NOTE]
+> This is Eden's build guide. Dozer's build commands are in [`BUILDING_DOZER.md`](../BUILDING_DOZER.md).
+
 > [!WARNING]
 > This guide is intended for developers ONLY. If you are not a developer or packager, you are unlikely to receive support.
 

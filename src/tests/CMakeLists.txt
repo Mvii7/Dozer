@@ -35,6 +35,7 @@ add_executable(tests
     core/nx2_dk_foliage.cpp
     core/nx2_dk_reflections.cpp
     core/nx2_dk_shadow.cpp
+    core/nx2_game_defaults.cpp
     core/nx2_mkw_dynamic_fps.cpp
     core/nx2_ipc_trace.cpp
     core/nx2_osd_speed.cpp
@@ -66,6 +67,7 @@ add_executable(tests
     video_core/nx2_mode_gov.cpp
     video_core/nx2_mode_pace.cpp
     video_core/nx2_mode_pace21.cpp
+    video_core/nx2_even_present.cpp
     video_core/nx2_front_same.cpp
     video_core/nx2_hle_direct.cpp
     video_core/nx2_macro_jit.cpp
@@ -113,6 +115,11 @@ if (TARGET dynarmic::dynarmic)
         # instrumented too), then build and run jit_shared_cache_tests.
         add_executable(jit_shared_cache_tests EXCLUDE_FROM_ALL core/jit_shared_cache.cpp)
         target_link_libraries(jit_shared_cache_tests PRIVATE common dynarmic::dynarmic
+            Catch2::Catch2WithMain Threads::Threads)
+
+        # The JIT's tests on their own (.github/workflows/jit-bench.yml).
+        add_executable(jit_tests EXCLUDE_FROM_ALL core/jit_codegen_options.cpp core/jit_shared_cache.cpp)
+        target_link_libraries(jit_tests PRIVATE common dynarmic::dynarmic
             Catch2::Catch2WithMain Threads::Threads)
     endif()
 endif()

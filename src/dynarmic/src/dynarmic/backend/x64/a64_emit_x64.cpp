@@ -137,12 +137,15 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
         }
     }
 
+    FindXmmScalars(block);
+    IR::Inst* const check_bit_source = FindCheckBitSource(block);
+
     // Start emitting.
     code.align();
     const auto* const entrypoint = code.getCurr();
     code.nzcv_flags_pos = nullptr;
     code.nzcv_live_pos = nullptr;
-    check_bit_in_zf = false;
+    check_bit_flag = CheckBitFlag::None;
     call_return_target.reset();
     emitting_block = true;
     pending_exit_stubs.clear();
@@ -174,6 +177,12 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
     };
 
     for (auto& inst : block.instructions) {
+        if (&inst == check_bit_source) {
+            // Covers the SetCheckBit after it, the block's last instruction, too.
+            EmitCheckBitFlag(ctx, &inst);
+            ctx.reg_alloc.EndOfAllocScope();
+            break;
+        }
         auto const opcode = inst.GetOpcode();
         // Call the relevant Emit* member function.
         switch (opcode) {
@@ -223,9 +232,10 @@ finish_this_inst:
     call_return_target.reset();
     EmitTerminal(block.terminal, ctx.Location().SetSingleStepping(false), ctx.IsSingleStep());
     code.folded_address_adds.clear();
+    code.xmm_scalars.clear();
     code.nzcv_flags_pos = nullptr;
     code.nzcv_live_pos = nullptr;
-    check_bit_in_zf = false;
+    check_bit_flag = CheckBitFlag::None;
     code.int3();
     const bool far_code = code.HasFarCode();
     if (far_code) {
@@ -383,6 +393,133 @@ void A64EmitX64::EmitPushRSB(EmitContext& ctx, IR::Inst* inst) {
     EmitX64::EmitPushRSB(ctx, inst);
 }
 
+IR::Inst* A64EmitX64::FindCheckBitSource(IR::Block& block) const {
+    if (!conf.check_bit_host_flags || !conf.reuse_host_flags || conf.enable_cycle_counting ||
+        !std::holds_alternative<IR::Term::CheckBit>(block.GetTerminal())) {
+        return nullptr;
+    }
+    const auto last = block.instructions.rbegin();
+    if (last == block.instructions.rend() || last->GetOpcode() != IR::Opcode::A64SetCheckBit || last->GetArg(0).IsImmediate()) {
+        return nullptr;
+    }
+    IR::Inst* const source = last->GetArg(0).GetInst();  // so there is one before it
+    if (&*std::next(last) != source || source->UseCount() != 1 || source->GetArg(0).IsImmediate()) {
+        return nullptr;
+    }
+    switch (source->GetOpcode()) {
+    case IR::Opcode::IsZero32:
+    case IR::Opcode::IsZero64:
+    case IR::Opcode::TestBit:
+        return source;
+    default:
+        return nullptr;
+    }
+}
+
+void A64EmitX64::EmitCheckBitFlag(A64EmitContext& ctx, IR::Inst* source) {
+    auto args = ctx.reg_alloc.GetArgumentInfo(source);
+    const Xbyak::Reg64 value = ctx.reg_alloc.UseGpr(code, args[0]);
+    if (source->GetOpcode() == IR::Opcode::TestBit) {
+        code.bt(value, args[1].GetImmediateU8());
+        check_bit_flag = CheckBitFlag::Carry;
+        return;
+    }
+    if (source->GetOpcode() == IR::Opcode::IsZero32) {
+        code.test(value.cvt32(), value.cvt32());
+    } else {
+        code.test(value, value);
+    }
+    check_bit_flag = CheckBitFlag::ZeroIfSet;
+}
+
+/// Whether the instruction takes its scalar operands in vector registers and ignores what is above
+/// them there.
+static bool TakesScalarInXmm(IR::Opcode opcode) {
+    switch (opcode) {
+    case IR::Opcode::A64SetS:
+    case IR::Opcode::A64SetD:
+    case IR::Opcode::ZeroExtendLongToQuad:
+    case IR::Opcode::FPAbs32:
+    case IR::Opcode::FPAbs64:
+    case IR::Opcode::FPAdd32:
+    case IR::Opcode::FPAdd64:
+    case IR::Opcode::FPCompare32:
+    case IR::Opcode::FPCompare64:
+    case IR::Opcode::FPDiv32:
+    case IR::Opcode::FPDiv64:
+    case IR::Opcode::FPMax32:
+    case IR::Opcode::FPMax64:
+    case IR::Opcode::FPMaxNumeric32:
+    case IR::Opcode::FPMaxNumeric64:
+    case IR::Opcode::FPMin32:
+    case IR::Opcode::FPMin64:
+    case IR::Opcode::FPMinNumeric32:
+    case IR::Opcode::FPMinNumeric64:
+    case IR::Opcode::FPMul32:
+    case IR::Opcode::FPMul64:
+    case IR::Opcode::FPMulAdd32:
+    case IR::Opcode::FPMulAdd64:
+    case IR::Opcode::FPMulSub32:
+    case IR::Opcode::FPMulSub64:
+    case IR::Opcode::FPMulX32:
+    case IR::Opcode::FPMulX64:
+    case IR::Opcode::FPNeg32:
+    case IR::Opcode::FPNeg64:
+    case IR::Opcode::FPRecipStepFused32:
+    case IR::Opcode::FPRecipStepFused64:
+    case IR::Opcode::FPRSqrtStepFused32:
+    case IR::Opcode::FPRSqrtStepFused64:
+    case IR::Opcode::FPSqrt32:
+    case IR::Opcode::FPSqrt64:
+    case IR::Opcode::FPSub32:
+    case IR::Opcode::FPSub64:
+    case IR::Opcode::FPSingleToDouble:
+    case IR::Opcode::FPDoubleToSingle:
+    case IR::Opcode::FPDoubleToFixedS32:
+    case IR::Opcode::FPDoubleToFixedS64:
+    case IR::Opcode::FPDoubleToFixedU32:
+    case IR::Opcode::FPDoubleToFixedU64:
+    case IR::Opcode::FPSingleToFixedS32:
+    case IR::Opcode::FPSingleToFixedS64:
+    case IR::Opcode::FPSingleToFixedU32:
+    case IR::Opcode::FPSingleToFixedU64:
+        return true;
+    default:
+        return false;
+    }
+}
+
+void A64EmitX64::FindXmmScalars(IR::Block& block) {
+    code.xmm_scalars.clear();
+    if (!conf.scalars_in_xmm) {
+        return;
+    }
+    const auto can_stay = [](IR::Opcode opcode) {
+        return opcode == IR::Opcode::VectorGetElement32 || opcode == IR::Opcode::VectorGetElement64 ||
+               opcode == IR::Opcode::ZeroExtendWordToLong;
+    };
+    // Backwards, so an instruction comes after all its uses.
+    std::vector<const IR::Inst*> used_in_gpr;
+    for (auto it = block.instructions.rbegin(); it != block.instructions.rend(); ++it) {
+        const IR::Inst& inst = *it;
+        bool takes_xmm = TakesScalarInXmm(inst.GetOpcode());
+        if (can_stay(inst.GetOpcode()) &&
+            std::find(used_in_gpr.begin(), used_in_gpr.end(), &inst) == used_in_gpr.end()) {
+            code.xmm_scalars.push_back(&inst);
+            takes_xmm = true;
+        }
+        if (takes_xmm) {
+            continue;
+        }
+        for (size_t i = 0; i < inst.NumArgs(); ++i) {
+            const IR::Value arg = inst.GetArg(i);
+            if (!arg.IsEmpty() && !arg.IsImmediate() && can_stay(arg.GetInst()->GetOpcode())) {
+                used_in_gpr.push_back(arg.GetInst());
+            }
+        }
+    }
+}
+
 void A64EmitX64::EmitA64SetCheckBit(A64EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     const Xbyak::Reg8 to_store = ctx.reg_alloc.UseGpr(code, args[0]).cvt8();
@@ -391,7 +528,7 @@ void A64EmitX64::EmitA64SetCheckBit(A64EmitContext& ctx, IR::Inst* inst) {
     if (conf.reuse_host_flags && !conf.enable_cycle_counting && &*ctx.block.instructions.rbegin() == inst &&
         std::holds_alternative<IR::Term::CheckBit>(ctx.block.GetTerminal())) {
         code.test(to_store, to_store);
-        check_bit_in_zf = true;
+        check_bit_flag = CheckBitFlag::ZeroIfClear;
         return;
     }
     code.mov(CheckBitAddress(), to_store);
@@ -934,13 +1071,22 @@ bool EmitTerminalImpl(A64EmitX64& e, IR::Term::If terminal, IR::LocationDescript
 
 bool EmitTerminalImpl(A64EmitX64& e, IR::Term::CheckBit terminal, IR::LocationDescriptor initial_location, bool is_single_step) {
     Xbyak::Label fail;
-    if (e.check_bit_in_zf) {
-        // EmitA64SetCheckBit left `test bit, bit`: ZF set means the bit is clear.
-        e.check_bit_in_zf = false;
-    } else {
+    using Flag = A64EmitX64::CheckBitFlag;
+    switch (std::exchange(e.check_bit_flag, Flag::None)) {
+    case Flag::None:
         e.code.cmp(e.CheckBitAddress(), u8(0));
+        e.code.jz(fail);
+        break;
+    case Flag::ZeroIfClear:
+        e.code.jz(fail);
+        break;
+    case Flag::ZeroIfSet:
+        e.code.jnz(fail);
+        break;
+    case Flag::Carry:
+        e.code.jnc(fail);
+        break;
     }
-    e.code.jz(fail);
     e.EmitLeafTerminal(terminal.then_, initial_location, is_single_step);
     e.code.L(fail);
     e.EmitLeafTerminal(terminal.else_, initial_location, is_single_step);

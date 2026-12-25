@@ -124,11 +124,11 @@ namespace VideoCommon::Nx2AsyncReadback {
 /// Learn pages from ordered GPFIFO reads independently of guest CPU read prediction. Off with
 /// deferred grids: nobody waits for those copies, so guessing them early only adds submits.
 [[nodiscard]] inline bool ListPrefetch() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_LIST_PREFETCH");
         return Enabled() && (value && *value ? value[0] == '1' : !DeferredGrid());
-    }();
-    return enabled;
+    });
 }
 
 [[nodiscard]] inline bool RxReadback() noexcept {

@@ -25,6 +25,7 @@
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/settings.h"
 #include <ranges>
 #include "shader_recompiler/environment.h"
@@ -594,9 +595,10 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
     }
     // Yoshi and the Mysterious Book's upscaler network smears with the HMMA emulation, and after a
     // pause one of its pipelines never finished building (black screen). Take the upscale
-    // stand-in as with EDEN_NX2_TENSOR=off; setting EDEN_NX2_TENSOR runs the network.
+    // stand-in as with EDEN_NX2_TENSOR=off (EDEN_NX2_TENSOR_STANDIN=1); setting EDEN_NX2_TENSOR runs
+    // the network.
     if (lowered.matrix_multiply && std::getenv("EDEN_NX2_TENSOR") == nullptr &&
-        Settings::GetCurrentProgramID() == Settings::YoshiMysteriousBookProgramID) {
+        Common::Nx2SwitchMode("EDEN_NX2_TENSOR_STANDIN", 0) != 0) {
         throw Shader::RuntimeError("Native shader at {:#x}: native matrix multiply (upscale stand-in "
                                    "for this title)",
                                    program_base);
@@ -708,7 +710,7 @@ GraphicsEnvironment::GraphicsEnvironment(Tegra::Engines::Maxwell3D& maxwell3d_,
     local_memory_size = static_cast<u32>(local_size) + sph.common3.shader_local_memory_crs_size;
     is_proprietary_driver = maxwell3d->GetNativeMacroEngine().native_turing || texture_bound == 2;
     has_hle_engine_state =
-        maxwell3d->engine_state == Tegra::Engines::Maxwell3D::EngineHint::OnHLEMacro;
+        maxwell3d->engine_state != Tegra::Engines::Maxwell3D::EngineHint::None;
 }
 
 u32 GraphicsEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {

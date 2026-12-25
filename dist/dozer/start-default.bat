@@ -1,6 +1,6 @@
 @echo off
 setlocal DisableDelayedExpansion
-rem Dozer - DEFAULT: the fastest settings, read traps on, reactive flushing off. Bananza: low foliage.
+rem Dozer - DEFAULT: the fastest settings, read traps and reactive flushing on. Bananza: low foliage.
 rem Dozer launcher for dozer-cli.exe (Dozer's program without menus).
 rem Put this file next to dozer-cli.exe.
 rem Start: put your game (.nsp .xci .nsz .xcz .nup .nx) in the Games folder next to this file and double-click
@@ -42,6 +42,10 @@ goto configdone
 :userconfig
 if not exist "%CONFIG%" goto noconfig
 :configdone
+rem Some games have switches of their own (GUIDE_DOZER.md, "Main switches"): they win over this
+rem file's, but not over variables you had set before it ran, which are kept here.
+for /f "tokens=1* delims==" %%V in ('set EDEN_NX2_ 2^>nul') do set "DOZER_USER_%%V=%%W"
+set EDEN_NX2_LAUNCHER=1
 rem Opt-in switches this launcher does not use: cleared.
 set EDEN_NX2_PRESENT_INTERVAL=
 set EDEN_NX2_MODE_GOV=

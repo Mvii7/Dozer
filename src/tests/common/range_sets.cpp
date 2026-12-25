@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <random>
 #include <tuple>
 #include <utility>
 #include <vector>
@@ -110,4 +111,39 @@ TEST_CASE("OverlapRangeSet: ForEachInRangeAndSubtract matches ForEachInRange + S
     check_case({{0x2000, 0x1000}}, 0x2000, 0);
     check_case({{0x2000, 0x1000}}, 0x2000, ~u64{0});
     check_case({{0x2000, 0x1000}}, 0x5000, 0x1000);
+}
+
+TEST_CASE("OverlapRangeSet: AddMany matches Add for each range", "[common]") {
+    using Range = std::pair<u64, size_t>;
+    const auto dump = [](const Common::OverlapRangeSet<u64>& set) {
+        std::vector<std::tuple<u64, u64, s32>> out;
+        set.ForEach([&](u64 l, u64 u, s32 c) { out.emplace_back(l, u, c); });
+        return out;
+    };
+    std::mt19937_64 rng{42};
+    for (u32 round = 0; round < 50; ++round) {
+        Common::OverlapRangeSet<u64> one_by_one;
+        Common::OverlapRangeSet<u64> many;
+        std::vector<Range> ranges;
+        for (u32 batch = 0; batch < 8; ++batch) {
+            // Every other batch repeats the one before, as a copy back of the same buffers.
+            if (batch % 2 == 0) {
+                ranges.clear();
+                for (u32 i = 0; i < 40; ++i) {
+                    ranges.emplace_back(0x1000 + rng() % 0x4000, rng() % 0x80);
+                }
+                if (rng() % 4 != 0) {
+                    std::sort(ranges.begin(), ranges.end());
+                }
+            }
+            for (const auto& [address, size] : ranges) {
+                one_by_one.Add(address, size);
+            }
+            many.AddMany(ranges.size(), [&](size_t i) { return ranges[i]; });
+            REQUIRE(dump(many) == dump(one_by_one));
+            const u64 address = 0x1000 + rng() % 0x4000;
+            one_by_one.Subtract(address, 0x800);
+            many.Subtract(address, 0x800);
+        }
+    }
 }

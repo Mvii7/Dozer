@@ -32,7 +32,9 @@
 #include "common/div_ceil.h"
 #include "common/memory_detect.h"
 #include "common/nx2_cpu_load.h"
+#include "common/nx2_frame_timeline.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_sync_diag.h"
 #include "common/nx2_vdec_recorder.h"
 #include "common/settings.h"
@@ -68,6 +70,7 @@
 #include "video_core/nx2.h"
 #include "video_core/textures/decoders.h"
 #include "video_core/nx2_busy_clock.h"
+#include "video_core/nx2_even_present.h"
 #include "video_core/nx2_mode_diag.h"
 #include "video_core/nx2_mode_gov.h"
 #include "video_core/nx2_mode_pace.h"
@@ -105,7 +108,7 @@ namespace Service {
 // Creates a session served by `iface` and returns its client end. Unlike PushIpcInterface this
 // works from a domain too, for callers that want a raw session handle.
 template <class T>
-inline Kernel::KClientSession* CreateRawSession(Core::System& system, HLERequestContext& ctx,
+inline Kernel::KClientSession* CreateRawSession(Core::System& system, ServerManager& server,
                                                 std::shared_ptr<T> iface) {
     auto& kernel = system.Kernel();
     ASSERT(Kernel::GetCurrentProcess(kernel).GetResourceLimit()->Reserve(
@@ -115,10 +118,9 @@ inline Kernel::KClientSession* CreateRawSession(Core::System& system, HLERequest
     session->Initialize(kernel, nullptr, 0);
     Kernel::KSession::Register(kernel, session);
 
-    auto manager =
-        std::make_shared<SessionRequestManager>(kernel, ctx.GetManager()->GetServerManager());
+    auto manager = std::make_shared<SessionRequestManager>(kernel, server);
     manager->SetSessionHandler(std::move(iface));
-    ctx.GetManager()->GetServerManager().RegisterSession(&session->GetServerSession(), manager);
+    server.RegisterSession(&session->GetServerSession(), manager);
     return &session->GetClientSession();
 }
 
@@ -137,13 +139,20 @@ inline void TipcReplyWords(HLERequestContext& ctx, std::initializer_list<u32> wo
     TipcReplyWords(ctx, std::span<const u32>{words.begin(), words.size()});
 }
 
-// Replies with success and a copied handle to a new session served by `iface`.
+// Replies with success and a copied handle to a new session served by `iface`, on the thread of
+// `server`.
 template <class T>
-inline void ReturnRawSession(Core::System& system, HLERequestContext& ctx, std::shared_ptr<T> iface) {
-    auto* client = CreateRawSession(system, ctx, std::move(iface));
+inline void ReturnRawSession(Core::System& system, HLERequestContext& ctx, std::shared_ptr<T> iface,
+                             ServerManager& server) {
+    auto* client = CreateRawSession(system, server, std::move(iface));
     IPC::ResponseBuilder rb{ctx, 2, 1, 0};
     rb.Push(ResultSuccess);
     rb.PushCopyObjects(ctx, *client);
+}
+
+template <class T>
+inline void ReturnRawSession(Core::System& system, HLERequestContext& ctx, std::shared_ptr<T> iface) {
+    ReturnRawSession(system, ctx, std::move(iface), ctx.GetManager()->GetServerManager());
 }
 
 // Placeholder for the Switch 2 NVIDIA driver server (nn::nvsrv). It has no handlers, so every
@@ -277,6 +286,8 @@ private:
         // already reached.
         // EDEN_NX2_SYNC_DIAG: the wait's request, for its time and what it waited for.
         const s64 diag_request = Common::Nx2SyncDiag::On() ? Common::Nx2SyncDiag::NowNs() : 0;
+        const s64 timeline_request =
+            Common::Nx2FrameTimeline::On() ? Common::Nx2SlowFrame::NowNs() : 0;
         const u32 diag_current = diag_request != 0 ? manager.GetGuestSyncpointValue(syncpoint) : 0;
         const bool recorded = Common::Nx2VdecRecorder::Watches(syncpoint);
         if (recorded) {
@@ -288,11 +299,17 @@ private:
         request.handle = manager.RegisterGuestAction(
             syncpoint, static_cast<u32>(value),
             [shared = m_shared, &kernel = system.Kernel(), &request, event, diag_request,
-             diag_current, recorded, slot, syncpoint, target = static_cast<u32>(value)] {
+             timeline_request, diag_current, recorded, slot, syncpoint,
+             target = static_cast<u32>(value)] {
                 if (diag_request != 0) {
                     Common::Nx2SyncDiag::Syncpoints::Get().NoteWait(
                         syncpoint, target, diag_current, diag_request,
                         Common::Nx2SyncDiag::NowNs());
+                }
+                if (timeline_request != 0) {
+                    Common::Nx2FrameTimeline::Add(Common::Nx2FrameTimeline::Kind::GameWaits,
+                                                  timeline_request,
+                                                  Common::Nx2SlowFrame::NowNs());
                 }
                 if (recorded) {
                     Common::Nx2VdecRecorder::Record("syncpt slot {:#x}: syncpoint {} reached {}",
@@ -1230,11 +1247,11 @@ private:
         return enabled;
     }
 
-    // The Duskbloods network test binds constant buffers in GPU-only regions and writes them from
-    // the CPU, so unbacked blocks would read as zero and draw nothing.
-    bool KeepsConstantsInGpuOnlyRegions() const {
-        const auto* const process = system.ApplicationProcess();
-        return process != nullptr && process->GetProgramId() == 0x0400D1D02399A000ULL;
+    // EDEN_NX2_GPU_ONLY_BACKED=1: The Duskbloods network test binds constant buffers in GPU-only
+    // regions and writes them from the CPU, so unbacked blocks would read as zero and draw nothing.
+    static bool KeepsConstantsInGpuOnlyRegions() {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_GPU_ONLY_BACKED");
+        return value != nullptr && value[0] == '1';
     }
 
     // EDEN_NX2_GPU_ONLY_LAZY=0 backs non-sparse GPU-only regions (sub 214) whole at creation.
@@ -1831,6 +1848,10 @@ private:
             }
         }
         const auto paced = std::chrono::steady_clock::now();
+        if (Common::Nx2FrameTimeline::On()) [[unlikely]] {
+            Common::Nx2FrameTimeline::Add(Common::Nx2FrameTimeline::Kind::GamePaced,
+                                          SteadyNs(composited), SteadyNs(paced));
+        }
         // Word 18 is only part of the request if its data size reaches it.
         if (const u32 recorder = (w[1] & 0x3ff) + 2 > 18 ? w[18] & 0xf : 0; recorder != 0) {
             // A buffer paced by its release fence counts as shown at its deadline.
@@ -1883,7 +1904,8 @@ private:
                 m_stats.max_frame_us = (std::max)(m_stats.max_frame_us, frame);
                 m_stats.hitches += frame > 100'000 ? 1 : 0;
                 if (Common::Nx2SlowFrame::Enabled()) [[unlikely]] {
-                    LogSlowFrame(frame, to_us(waited - entered), to_us(composited - waited));
+                    LogSlowFrame(frame, to_us(waited - entered), to_us(composited - waited),
+                                 SteadyNs(m_stats.last_present));
                 }
                 if (pace_one && m_dk_dyn_applied) {
                     m_stats.dyn_step.Add(frame);
@@ -1973,8 +1995,8 @@ private:
                              queued ? ~m_release_syncpoint : 0U, 0, queued ? queued->value : 0U, 0});
     }
 
-    // EDEN_NX2_RELEASE_PACE=1/0 (unset: only Tears of the Kingdom): pace the game by its buffers'
-    // release fences instead of holding the present call. The present returns at once; its buffer's fence is reached at the
+    // EDEN_NX2_RELEASE_PACE=1 (off by default, on for Tears of the Kingdom): pace the game by its
+    // buffers' release fences instead of holding the present call. The present returns at once; its buffer's fence is reached at the
     // time the present would have returned (PaceToVblank's), once the renderer composited it. A game
     // that times its frames by the present call sees how long the frame really took: Tears of the
     // Kingdom measured 33 ms while held, and so never left 30 fps (found by Lichii).
@@ -1986,14 +2008,11 @@ private:
     };
 
     static bool ReleasePaceEnabled() {
-        static const int setting = [] {
-            const char* text = std::getenv("EDEN_NX2_RELEASE_PACE");
-            return text == nullptr || text[0] == '\0' ? -1 : text[0] == '1' ? 1 : 0;
-        }();
-        if (setting >= 0) {
-            return setting != 0;
-        }
-        return Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == 0x0400F2C0115B6001ULL;
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_RELEASE_PACE");
+            return text != nullptr && text[0] == '1';
+        });
     }
 
     // Nothing: the present is paced (or not) in the call, as without the switch. CoreTiming's clock
@@ -2026,6 +2045,7 @@ private:
             return std::nullopt;
         }
         m_next_vblank = base + interval;
+        VideoCommon::Nx2EvenPresent::g_period_ns.store(interval.count(), std::memory_order_relaxed);
         ++m_stats.released;
         // A game that does not wait for its fences must not run away: at most four frames ahead.
         const auto hold = (std::max)(wait - 4 * interval, std::chrono::nanoseconds{0});
@@ -2067,19 +2087,16 @@ private:
     // next vblank instead (title 4 ran at up to 160 fps, its timing and audio with it).
     std::chrono::steady_clock::time_point m_next_vblank{};
 
-    // EDEN_NX2_PACE_GUEST_SLEEP: the pacing's sleeps in the guest kernel. This session is served by
-    // AM's server thread (ISelfController 2000 -> gsv -> 305 register it with AM's ServerManager),
-    // a guest thread on emulated core 3 (RunOnGuestCoreProcess): a host sleep keeps that core
-    // running it, so the game's threads there wait out every pacing sleep.
+    // EDEN_NX2_PACE_GUEST_SLEEP: the pacing's sleeps in the guest kernel. With
+    // EDEN_NX2_PRESENT_THREAD=0 this session is served by AM's server thread (ISelfController 2000
+    // -> gsv -> 305 register it with AM's ServerManager), a guest thread on emulated core 3
+    // (RunOnGuestCoreProcess): a host sleep keeps that core running it, so the game's threads
+    // there wait out every pacing sleep.
     static void SleepOnGuestCore(void* context, std::chrono::nanoseconds duration) {
         auto& kernel = static_cast<Core::System*>(context)->Kernel();
         Kernel::KThread* thread = Kernel::GetCurrentThreadPointer(kernel);
         if (thread == nullptr || thread->IsDummyThread()) {
-            static std::once_flag once;
-            std::call_once(once, [] {
-                LOG_WARNING(Service, "EDEN_NX2_PACE_GUEST_SLEEP: the vi2 session is not served on "
-                                     "a guest core, the pacing sleeps on the host");
-            });
+            // EDEN_NX2_PRESENT_THREAD: a host thread, which holds no emulated core.
             std::this_thread::sleep_for(duration);
             return;
         }
@@ -2127,7 +2144,9 @@ private:
 
     // `rate`: PresentRate's, 0 for 60 Hz vblanks.
     void PaceToVblank(u32 vblanks, u32 rate) {
+        auto& even_period = VideoCommon::Nx2EvenPresent::g_period_ns;
         if (!Settings::values.use_speed_limit.GetValue() || Settings::SpeedLimit() == 0) {
+            even_period.store(0, std::memory_order_relaxed);
             return;
         }
         if (PresentRateOn()) [[unlikely]] {
@@ -2141,6 +2160,7 @@ private:
             m_rate = rate;
         }
         const long long period = Nx2PresentRate::VblankNs(rate, Settings::SpeedLimit());
+        even_period.store(static_cast<s64>(period * vblanks), std::memory_order_relaxed);
         // The grid reads CoreTiming's clock, the wall clock only with multicore (single core: the
         // guest's ticks, which a sleep here does not advance): otherwise the pacing below.
         if (VblankGridMode() != 0 && Settings::values.use_multi_core.GetValue()) {
@@ -2177,7 +2197,6 @@ private:
         u32 word{}; // 0: none
         u32 shift{};
         u32 mask{};
-        bool word_set{}; // EDEN_NX2_PRESENT_INTERVAL_WORD given: no per-title default
     };
 
     static const IntervalSource& PresentIntervalSource() {
@@ -2193,8 +2212,7 @@ private:
                     s.minimum =
                         static_cast<u32>(std::clamp(std::strtol(text, nullptr, 10), 1L, 4L));
                 }
-                if (const char* text = std::getenv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
-                    s.word_set = true;
+                if (const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
                     char* end{};
                     const unsigned long word = std::strtoul(text, &end, 10);
                     unsigned long shift = 0;
@@ -2230,7 +2248,8 @@ private:
     // interval in the high half (12:16:4); off with EDEN_NX2_VBLANK_GRID (a 60 Hz grid, the vsync
     // events' too) and EDEN_NX2_MODE_PACE (its holds and thresholds are 60 Hz vblanks).
     static bool PresentRateOn() {
-        static const bool on = [] {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
             const char* text = std::getenv("EDEN_NX2_PRESENT_RATE");
             if (text == nullptr || text[0] == '0') {
                 return false;
@@ -2256,8 +2275,7 @@ private:
                               "vblanks at that rate",
                      source.word);
             return true;
-        }();
-        return on;
+        });
     }
 
     // The refresh rate EDEN_NX2_PRESENT_RATE paces at, 0: 60 Hz.
@@ -2268,16 +2286,21 @@ private:
     // The swap interval the present asks for, 0 when nothing says which word holds it. Tears of the
     // Kingdom steps its world by this interval (word 12's high half): paced to every vblank
     // regardless, it ran at twice the speed whenever it asked for two.
-    // EDEN_NX2_PRESENT_INTERVAL_WORD=0 turns that default off.
     static u32 RequestedInterval(const u32* w) {
         const IntervalSource& source = PresentIntervalSource();
         if (source.word != 0) {
             return std::clamp((w[source.word] >> source.shift) & source.mask, 1U, 4U);
         }
-        if (!source.word_set && Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == 0x0400F2C0115B6001ULL) {
-            return std::clamp((w[12] >> 16) & 0xf, 1U, 4U);
-        }
         return 0;
+    }
+
+    // EDEN_NX2_PRESENT_CORNER=1 (off by default, on for Mario Kart World): see the crop in the present.
+    static bool DrawsIntoPresentCorner() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_PRESENT_CORNER");
+            return value != nullptr && value[0] == '1';
+        });
     }
 
     static u32 PresentInterval(const u32* w) {
@@ -2412,9 +2435,18 @@ private:
                  m_diag.requests.size() == 256 ? " (further new requests not logged)" : "");
     }
 
+    static s64 SteadyNs(std::chrono::steady_clock::time_point time) {
+        return std::chrono::duration_cast<std::chrono::nanoseconds>(time.time_since_epoch()).count();
+    }
+
     // EDEN_NX2_SLOW_FRAME_MS: what happened since the previous present, when it came late.
-    void LogSlowFrame(long long frame_us, long long fence_us, long long composite_us) {
+    void LogSlowFrame(long long frame_us, long long fence_us, long long composite_us,
+                      s64 frame_start) {
         namespace Slow = Common::Nx2SlowFrame;
+        const std::string timeline =
+            Common::Nx2FrameTimeline::On()
+                ? Common::Nx2FrameTimeline::Take(frame_start, frame_start + frame_us * 1000)
+                : std::string{};
         const auto [c, gpu_waits] = Slow::Take();
         const auto by_format = Slow::TakeCpuUnswizzleByFormat();
         const auto cpu = Common::Nx2CpuLoad::Take();
@@ -2480,7 +2512,8 @@ private:
                  "back {:.1f} (slept {:.1f} for the front); clock probe {:.2f} us, cache probe "
                  "{:.2f} us | write traps set {} {:.2f} ms, taken off {} {:.2f} ms"
                  " | made {} decode images {:.2f} ms, {} staging buffers {:.2f} ms"
-                 " | others on the front's core {:.1f} ms, on the back's {:.1f} ms",
+                 " | others on the front's core {:.1f} ms, on the back's {:.1f} ms"
+                 " | back waits for GPURender {} {:.1f} ms (max {:.1f})",
                  static_cast<double>(frame_us) / 1e3, m_presents,
                  static_cast<double>(fence_us) / 1e3, static_cast<double>(composite_us) / 1e3,
                  get(Slow::Counter::ImagesCreated), ms(Slow::Counter::ImageCreateNs),
@@ -2521,7 +2554,12 @@ private:
                  get(Slow::Counter::ProtectOpen), ms(Slow::Counter::ProtectOpenNs),
                  get(Slow::Counter::DecodeImages), ms(Slow::Counter::DecodeImageNs),
                  get(Slow::Counter::StagingMade), ms(Slow::Counter::StagingMadeNs),
-                 cpu.front_core_other_ms, cpu.back_core_other_ms);
+                 cpu.front_core_other_ms, cpu.back_core_other_ms, get(Slow::Counter::BackJoins),
+                 ms(Slow::Counter::BackJoinNs), ms(Slow::Counter::BackJoinMaxNs));
+        if (!timeline.empty()) {
+            LOG_INFO(Service, "nx2 slow frame timeline (present #{}, ms after the previous one): {}",
+                     m_presents, timeline);
+        }
     }
 
     void DiagPresent(const u32* w, std::chrono::steady_clock::time_point entered,
@@ -2779,7 +2817,7 @@ private:
         // (in 3840x2160 images), 1920x1080 handheld. It keeps its docked images after a switch to
         // handheld, and showing all of them put the frame in a corner with stale docked frames
         // around it.
-        if (!has_present_crop && system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL) {
+        if (!has_present_crop && DrawsIntoPresentCorner()) {
             if (!Settings::IsDockedMode()) {
                 crop_width = (std::min)(crop_width, 1920U);
                 crop_height = (std::min)(crop_height, 1080U);
@@ -4540,13 +4578,13 @@ private:
         }
     }
 
-    // EDEN_NX2_VDEC_EOS_DRAIN=0 turns the end-of-stream drain off.
-    bool DrainsEndOfStream() const {
-        static const bool enabled = [] {
-            const char* value = std::getenv("EDEN_NX2_VDEC_EOS_DRAIN");
-            return value == nullptr || value[0] != '0';
-        }();
-        return enabled && system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL;
+    // EDEN_NX2_VDEC_EOS_DRAIN=1 (off by default, on for Mario Kart World): the end-of-stream drain.
+    static bool DrainsEndOfStream() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_VDEC_EOS_DRAIN");
+            return value != nullptr && value[0] != '0';
+        });
     }
 
     // Hands every free image out as an end-of-stream frame (m_mutex held); returns the syncpoint.
@@ -5137,13 +5175,13 @@ private:
 
     // 115(u64 requested feature flags): the subset that is granted. A zeroed reply denies every
     // feature (the Duskbloods network test asks for 0x2 and tears its GPU context down without
-    // it), so that title gets all it asks for. Other titles keep the zeroed reply, the
-    // nvdrv-compatible path, until their features are implemented.
+    // it), so EDEN_NX2_GRANT_FEATURES=1 grants all it asks for. Other titles keep the zeroed reply,
+    // the nvdrv-compatible path, until their features are implemented.
     void QueryGrantedFeatures(HLERequestContext& ctx) {
-        constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
         const auto* w = ctx.CommandBuffer();
         LOG_INFO(Service, "nx2:gsv TIPC 115 features {:#x}", u64{w[2]} | (u64{w[3]} << 32));
-        if (Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == DuskbloodsNetworkTestProgramId) {
+        if (const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_GRANT_FEATURES");
+            value != nullptr && value[0] == '1') {
             TipcReplyWords(ctx, {w[2], w[3]});
         } else {
             TipcReplyWords(ctx, {0, 0});
@@ -5485,7 +5523,27 @@ private:
         const size_t data = TipcDataOffset(cmd_buf);
         LOG_WARNING(Service, "(STUBBED) nx2:gsv TIPC 305 arg={:#x}, returning a nx2:vi2 session",
                     u64{cmd_buf[data]} | (u64{cmd_buf[data + 1]} << 32));
-        ReturnRawSession(system, ctx, std::make_shared<INx2Vi2Session>(system, m_objects));
+        auto vi2 = std::make_shared<INx2Vi2Session>(system, m_objects);
+        // Serve this session on a thread of its own (EDEN_NX2_PRESENT_THREAD=0: on AM's).
+        // PresentClientBuffer waits for the vblank, and every other session of the graphics
+        // service (nvsrv, syncpt, gpu, video) shares AM's one server thread: a request made
+        // meanwhile waited for the present to return, a few ms of each Mario Kart World frame.
+        if (Common::Nx2SwitchMode("EDEN_NX2_PRESENT_THREAD", 1) == 0) {
+            ReturnRawSession(system, ctx, std::move(vi2));
+            return;
+        }
+        LOG_INFO(Service, "nx2:vi2 session on its own thread (EDEN_NX2_PRESENT_THREAD)");
+        auto server = std::make_unique<ServerManager>(system);
+        ReturnRawSession(system, ctx, std::move(vi2), *server);
+        // The kernel owns the server from RunServer on and stops it with the other services.
+        system.Kernel()
+            .RunOnHostCoreThread("nx2:vi2",
+                                 [raw = server.release()] {
+                                     Common::SetCurrentThreadPriority(
+                                         Common::ThreadPriority::VeryHigh);
+                                     ServerManager::RunServer(std::unique_ptr<ServerManager>{raw});
+                                 })
+            .detach();
     }
 
     void OpenGpuSession(HLERequestContext& ctx) {

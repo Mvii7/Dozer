@@ -163,6 +163,8 @@ A64::UserConfig Config(Env& env, ExclusiveMonitor& monitor, std::shared_ptr<A64:
     config.reuse_host_flags = true;
     config.halt_check_on_back_edges = true;
     config.host_call_return = true;
+    config.check_bit_host_flags = true;
+    config.scalars_in_xmm = true;
     return config;
 }
 

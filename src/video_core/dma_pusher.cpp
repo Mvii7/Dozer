@@ -15,10 +15,12 @@
 
 #include "common/nx2_reactive.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/memory.h"
 #include "video_core/nx2_list_read.h"
+#include "video_core/nx2_macro_dump.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_resident_grid.h"
@@ -242,6 +244,15 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
         kind = triple ? Read::ComputeTriple : Read::ComputeMacro;
     } else if (!lists) {
         return false;
+    }
+
+    if (VideoCommon::Nx2MacroDump::On() &&
+        (kind == Read::PartialMaxwell || kind == Read::OwnerMaxwell)) {
+        static std::atomic<u32> reported{};
+        if (reported.fetch_add(1, std::memory_order_relaxed) < 64) {
+            LOG_INFO(HW_GPU, "Macro dump: method {:#x} waits for {} of {} words at {:#x}",
+                     dma_state.method, size / sizeof(u32), dma_state.method_count, address);
+        }
     }
 
     auto read = std::make_shared<PendingList>();
@@ -477,11 +488,20 @@ bool DmaPusher::Step() {
     } else if (header.size > 0) {
         u64 read_entry_id = 0;
         bool indirect_record = false; ///< The GPU reads this entry itself (see below)
+        bool record_entry = false;    ///< An indirect draw's record (EDEN_NX2_RECORD_ORDER)
         if (subchannels[dma_state.subchannel] && dma_state.method_count) {
             const auto engine = subchannel_type[dma_state.subchannel];
             const bool kepler_payload = engine == Engines::EngineTypes::KeplerCompute && dma_state.method == ComputeInline && dma_state.non_incrementing;
             const bool macro_payload = engine == Engines::EngineTypes::Maxwell3D && dma_state.method >= MacroRegistersStart;
-            if (kepler_payload || macro_payload) {
+            // A block of its own that continues any other compute method, e.g. a macro's
+            // parameters: an indirect dispatch's grid. Without the wait here it ran from the words
+            // as submitted, before the GPU wrote them, until its page was known as GPU-written.
+            // Only with EDEN_NX2_COMPUTE_ARGS=1.
+            const bool wait_arguments = Common::Nx2SyncFixes::ComputeArgs();
+            const bool compute_arguments =
+                wait_arguments && engine == Engines::EngineTypes::KeplerCompute &&
+                !kepler_payload && header.size <= 64 && header.addr != split_method_end;
+            if (kepler_payload || macro_payload || compute_arguments) {
                 const size_t words = std::min<size_t>(dma_state.method_count, header.size);
                 auto* const engine_state = subchannels[dma_state.subchannel];
                 // Parameters continued in an entry of their own can be arguments the GPU wrote
@@ -509,16 +529,69 @@ bool DmaPusher::Step() {
                     FrontQmd::Get().NeedsFirstReadDrain(split, memory_manager, address, bytes)) {
                     CheckGpuRead(address, bytes, header.size, ReadSite::FirstParameter, true,
                                  read_entry_id);
+                } else if (wait_arguments && split.Active() && words <= 64 &&
+                           address != split_method_end &&
+                           !IsGpuWrittenRange(address, bytes) &&
+                           FrontQmd::Get().NeedsArgumentDrain(split, memory_manager, address,
+                                                              bytes)) {
+                    // What writes these arguments may still be queued: the page is only known as
+                    // GPU-written once the back ran it.
+                    VideoCommon::Nx2FrontDiag::CountDrain(
+                        split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
                 }
                 // NVN's indexed indirect draw macro, continued by a record the GPU wrote: the
                 // host GPU reads the record itself (Maxwell3D::FrontTakeIndirectRecord).
+                // EDEN_NX2_RECORD_ORDER: also if its page is not known as GPU-written. The draw
+                // that clears Donkey Kong Bananza's records is done on the CPU (StageResetStores),
+                // which marks no page, and the words as submitted are from before that clear: old
+                // vertex data, drawn with up to a million instances until the host GPU hung. Not
+                // for every game: the CPU may refill a record it wrote itself after the submit.
                 if (macro_payload && words == 5 && dma_state.method_count == 5 &&
-                    header.size == 5 && VideoCommon::GpuSplit::Get().Active() &&
-                    IsGpuWrittenRange(address, bytes)) {
-                    indirect_record =
-                        static_cast<Engines::Maxwell3D*>(engine_state)
-                            ->FrontTakeIndirectRecord(system, VideoCommon::GpuSplit::Get(),
-                                                      dma_state.method, address);
+                    header.size == 5 && VideoCommon::GpuSplit::Get().Active()) {
+                    auto& split = VideoCommon::GpuSplit::Get();
+                    auto* const maxwell3d = static_cast<Engines::Maxwell3D*>(engine_state);
+                    record_entry = Common::Nx2SyncFixes::RecordOrder() &&
+                                   address != split_method_end &&
+                                   maxwell3d->FrontIsIndirectDraw(system, split, dma_state.method);
+                    const bool written = IsGpuWrittenRange(address, bytes);
+                    if (written || record_entry) {
+                        indirect_record = maxwell3d->FrontTakeIndirectRecord(
+                            system, split, dma_state.method, address);
+                        if (record_entry && !indirect_record && !written) {
+                            // The front reads it below: the clear may still be queued.
+                            VideoCommon::Nx2FrontDiag::CountDrain(
+                                split, VideoCommon::Nx2Profile::DrainSite::PusherParameters);
+                        }
+                        if (indirect_record && !written &&
+                            dma_pushbuffer_subindex < command_list.submitted_offsets.size()) {
+                            const u32 offset =
+                                command_list.submitted_offsets[dma_pushbuffer_subindex];
+                            if (offset != CommandList::UnsnapshottedOffset) {
+                                maxwell3d->FrontNoteStaleRecord(
+                                    address, &command_list.submitted_words[offset].argument);
+                            }
+                        }
+                    }
+                }
+                // NVN's multi-draw with a count: the count's entry, then the records' (the same
+                // way, Maxwell3D::FrontTakeMultiDraw).
+                if (macro_payload && multi_draw_records != 0) {
+                    indirect_record = std::exchange(multi_draw_records, GPUVAddr{0}) == address;
+                } else if (macro_payload && header.size == 1 && dma_state.method_count > 5 &&
+                           dma_pushbuffer_subindex + 1 < command_list_size &&
+                           VideoCommon::GpuSplit::Get().Active() &&
+                           IsGpuWrittenRange(address, bytes)) {
+                    const CommandListHeader& next =
+                        command_list.command_lists[dma_pushbuffer_subindex + 1];
+                    const GPUVAddr records = next.addr;
+                    const u32 record_words = dma_state.method_count - 1;
+                    if (next.size == record_words) {
+                        indirect_record = static_cast<Engines::Maxwell3D*>(engine_state)
+                                              ->FrontTakeMultiDraw(
+                                                  system, VideoCommon::GpuSplit::Get(),
+                                                  dma_state.method, address, records, record_words);
+                        multi_draw_records = indirect_record ? records : 0;
+                    }
                 }
                 if (flush_parameters && words <= 64 && !indirect_record) {
                     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ParameterBlocks, 1);
@@ -540,8 +613,8 @@ bool DmaPusher::Step() {
                         }
                     }
                 }
-                if (indirect_record) {
-                    // Only macros running on the back read current_dirty.
+                if (indirect_record || compute_arguments) {
+                    // Only macros running on the back and compute uploads read current_dirty.
                 } else if (flushed_parameters) {
                     engine_state->current_dirty = false;
                 } else if (back_idle) {
@@ -630,10 +703,10 @@ bool DmaPusher::Step() {
         const bool use_safe = !VideoCommon::GpuSplit::Get().Active() &&
                               (Settings::IsDMALevelDefault() ? Settings::IsGPULevelHigh() : Settings::IsDMALevelSafe());
         // The words as submitted, unless this is a resumed entry, the GPU wrote the entry's pages
-        // (culling fills in dispatch grids after the submit), or the GPU has newer ones the
-        // safe read below would flush (with the split, the front can't tell: it reads memory
-        // unflushed anyway).
-        const bool submitted = command_resume_offset == 0 &&
+        // (culling fills in dispatch grids after the submit), it is an indirect draw's record
+        // (above), or the GPU has newer ones the safe read below would flush (with the split, the
+        // front can't tell: it reads memory unflushed anyway).
+        const bool submitted = command_resume_offset == 0 && !record_entry &&
                                dma_pushbuffer_subindex < command_list.submitted_offsets.size() &&
                                command_list.submitted_offsets[dma_pushbuffer_subindex] !=
                                    CommandList::UnsnapshottedOffset &&
