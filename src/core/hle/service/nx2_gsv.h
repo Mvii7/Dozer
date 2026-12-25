@@ -2039,6 +2039,7 @@ private:
             return std::nullopt;
         }
         m_next_vblank = base + interval;
+        VideoCommon::Nx2EvenPresent::g_period_ns.store(interval.count(), std::memory_order_relaxed);
         ++m_stats.released;
         // A game that does not wait for its fences must not run away: at most four frames ahead.
         const auto hold = (std::max)(wait - 4 * interval, std::chrono::nanoseconds{0});
