@@ -511,7 +511,7 @@ private:
                          bool light, bool followed, const SplitCheckBase& base);
 
     void RecordDispatch(ComputePipeline* pipeline, const ComputePipeline::BindState& bind_state,
-                        const std::array<u32, 3>& dim);
+                        const std::array<u32, 3>& dim, u32 crumb = 0);
 
     /// `ends_pass`: this call is a compute dispatch, which closes the graphics pass.
     void FlushWork(bool ends_pass = false);

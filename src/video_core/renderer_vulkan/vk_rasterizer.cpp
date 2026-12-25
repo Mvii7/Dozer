@@ -2581,13 +2581,19 @@ void RasterizerVulkan::DispatchCompute() {
     if (dim[0] > max_dim[0] || dim[1] > max_dim[1] || dim[2] > max_dim[2]) {
         return;
     }
-    RecordDispatch(pipeline, bind_state, dim);
+    u32 crumb = 0;
+    if (Breadcrumbs::Enabled()) {
+        const auto [grid, cbuf] = DispatchCrumbDetails(*kepler_compute, *gpu_memory);
+        crumb = Breadcrumbs::Note("dispatch", program_address, native_key, scheduler.CurrentTick(),
+                                  grid, cbuf);
+    }
+    RecordDispatch(pipeline, bind_state, dim, crumb);
     publish_collision_map();
 }
 
 void RasterizerVulkan::RecordDispatch(ComputePipeline* pipeline,
                                       const ComputePipeline::BindState& bind_state,
-                                      const std::array<u32, 3>& dim) {
+                                      const std::array<u32, 3>& dim, u32 crumb) {
     scheduler.RequestOutsideRenderPassOperationContext();
     if (OrderComputeForDraws(device)) {
         scheduler.NoteComputeWrites();
@@ -2595,12 +2601,6 @@ void RasterizerVulkan::RecordDispatch(ComputePipeline* pipeline,
     const bool bind_descriptor_buffer =
         pipeline->UsesDescriptorBuffer() &&
         scheduler.UpdateDescriptorBufferChunk(bind_state.header.descriptor_buffer_chunk);
-    u32 crumb = 0;
-    if (Breadcrumbs::Enabled()) {
-        const auto [grid, cbuf] = DispatchCrumbDetails(*kepler_compute, *gpu_memory);
-        crumb = Breadcrumbs::Note("dispatch", program_address, native_key, scheduler.CurrentTick(),
-                                  grid, cbuf);
-    }
     if (bind_state.header.is_rescaling) {
         scheduler.Record(
             [pipeline, bind_state, bind_descriptor_buffer, dim, crumb](vk::CommandBuffer cmdbuf) {

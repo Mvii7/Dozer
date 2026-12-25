@@ -95,7 +95,7 @@ inline int Nx2SsboFast() {
 /// EDEN_NX2_NATIVE_SSBO_SIZE=0: a native compute program's storage pointer takes the word after it
 /// as its size, as an NVN descriptor's (StorageBufferBindingAt).
 inline bool Nx2NativeSsboSize() {
-    static std::atomic<s8> mode{-1};
+    static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_NATIVE_SSBO_SIZE") != 0;
 }
 /// EDEN_NX2_GPU_WRITTEN_FILTER: the GPU-written ranges and the download range sets answer queries
