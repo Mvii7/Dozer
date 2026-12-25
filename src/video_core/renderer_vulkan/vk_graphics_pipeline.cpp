@@ -1005,6 +1005,7 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
     }
     {
         Profile::Scope scope{Profile::Zone::RenderTargets};
+        const u64 view_epoch = texture_cache.ImageViewEpoch();
         texture_cache.UpdateRenderTargets(false);
         texture_cache.CheckFeedbackLoop(
             std::span<const VideoCommon::ImageViewInOut>{views.data(), views.size()},
@@ -1014,6 +1015,8 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
                 std::span<const VideoCommon::ImageViewInOut>{views.data(), views.size()},
                 first_fragment_view, fragment_entry);
         }
+        CheckKeptPass(std::span<const VideoCommon::ImageViewInOut>{views.data(), views.size()},
+                      view_epoch);
     }
     if (IsBuilt() && !pipeline) {
         return false;
@@ -1514,6 +1517,7 @@ bool GraphicsPipeline::ConfigureTexturesImpl(const StageDrawReader& in,
     }
     {
         Profile::Scope scope{Profile::Zone::RenderTargets};
+        const u64 view_epoch = texture_cache.ImageViewEpoch();
         texture_cache.UpdateRenderTargets(false);
         texture_cache.CheckFeedbackLoop(
             std::span<const VideoCommon::ImageViewInOut>{views.data(), views.size()},
@@ -1523,6 +1527,8 @@ bool GraphicsPipeline::ConfigureTexturesImpl(const StageDrawReader& in,
                 std::span<const VideoCommon::ImageViewInOut>{views.data(), views.size()},
                 first_fragment_view, fragment_entry);
         }
+        CheckKeptPass(std::span<const VideoCommon::ImageViewInOut>{views.data(), views.size()},
+                      view_epoch);
     }
     if (IsBuilt() && !pipeline) {
         return false;
@@ -2023,6 +2029,18 @@ void GraphicsPipeline::PushStageImageDescriptors(size_t stage, RescalingPushCons
     memo.valid = true;
 }
 
+void GraphicsPipeline::CheckKeptPass(std::span<const VideoCommon::ImageViewInOut> views,
+                                     u64 view_epoch) {
+    // Earlier draws of the pass wrote only its attachments (RasterizerVulkan::KeepPass), so the
+    // barrier matters to a draw that reads one of those, or writes what they read. If views were
+    // freed since, the ids may name others.
+    if (scheduler.PassBarrierPending() &&
+        (writes_memory || texture_cache.ImageViewEpoch() != view_epoch ||
+         texture_cache.SamplesRenderTarget(views))) {
+        scheduler.EndPassForBarrier();
+    }
+}
+
 void GraphicsPipeline::CheckColorFeedbackLoop(std::span<const VideoCommon::ImageViewInOut> views,
                                               size_t first_fragment_view, size_t fragment_entry) {
     if (writes_storage_images) {
@@ -2240,6 +2258,9 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         });
     }
     scheduler.RequestRenderpass(texture_cache.GetFramebuffer());
+    if (writes_memory) {
+        scheduler.NoteGraphicsWrites();
+    }
     if (texture_cache.Nx2InPassFeedback()) [[unlikely]] {
         // EDEN_NX2_RX_RT_FIT=3: this draw samples a color target's image (CheckFeedbackLoop).
         RecordInPassFeedbackBarrier(scheduler, false);

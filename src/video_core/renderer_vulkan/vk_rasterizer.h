@@ -533,6 +533,10 @@ private:
 
     void HandleTransformFeedback();
 
+    /// EDEN_NX2_KEEP_PASS=1: whether the guest barrier now may leave the active render pass open
+    /// (Scheduler::KeepPassForBarrier). Recording thread.
+    [[nodiscard]] bool KeepPass();
+
     void UpdateViewportsState(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateScissorsState(Tegra::Engines::Maxwell3D::Regs& regs);
     void UpdateDepthBias(Tegra::Engines::Maxwell3D::Regs& regs);
@@ -652,6 +656,8 @@ private:
 
     // Back stages, cut c (T7).
     bool unified_caches{}; ///< Fused AB owns recording and all three caches.
+    u64 barriers_kept{};   ///< KeepPass: barriers that left the render pass open
+    u64 barriers_ending{}; ///< KeepPass: barriers that ended it (shader writes to order)
     bool split_draws{}; ///< Set once (constructor): EDEN_NX2_BACK_STAGES with cut c
     bool b_in_join{};   ///< B runs a join of its own (JoinB, the record owner hook)
     /// B: a Query / ResetCounter went to C since the last WaitForIdle made in a join (F3): the

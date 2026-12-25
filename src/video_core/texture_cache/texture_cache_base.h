@@ -310,6 +310,9 @@ public:
     /// inside the render pass).
     void CheckFeedbackLoop(std::span<const ImageViewInOut> views, size_t first_fragment_view);
 
+    /// Whether one of `views` is of an image bound as a render target (UpdateRenderTargets).
+    [[nodiscard]] bool SamplesRenderTarget(std::span<const ImageViewInOut> views) const;
+
     /// Get the sampler from the graphics/compute descriptor table in the specified index
     Sampler* GetSampler(u32 index, bool compute);
 
