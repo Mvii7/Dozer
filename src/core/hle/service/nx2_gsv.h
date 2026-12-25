@@ -108,7 +108,7 @@ namespace Service {
 // Creates a session served by `iface` and returns its client end. Unlike PushIpcInterface this
 // works from a domain too, for callers that want a raw session handle.
 template <class T>
-inline Kernel::KClientSession* CreateRawSession(Core::System& system, HLERequestContext& ctx,
+inline Kernel::KClientSession* CreateRawSession(Core::System& system, ServerManager& server,
                                                 std::shared_ptr<T> iface) {
     auto& kernel = system.Kernel();
     ASSERT(Kernel::GetCurrentProcess(kernel).GetResourceLimit()->Reserve(
@@ -118,10 +118,9 @@ inline Kernel::KClientSession* CreateRawSession(Core::System& system, HLERequest
     session->Initialize(kernel, nullptr, 0);
     Kernel::KSession::Register(kernel, session);
 
-    auto manager =
-        std::make_shared<SessionRequestManager>(kernel, ctx.GetManager()->GetServerManager());
+    auto manager = std::make_shared<SessionRequestManager>(kernel, server);
     manager->SetSessionHandler(std::move(iface));
-    ctx.GetManager()->GetServerManager().RegisterSession(&session->GetServerSession(), manager);
+    server.RegisterSession(&session->GetServerSession(), manager);
     return &session->GetClientSession();
 }
 
@@ -140,13 +139,20 @@ inline void TipcReplyWords(HLERequestContext& ctx, std::initializer_list<u32> wo
     TipcReplyWords(ctx, std::span<const u32>{words.begin(), words.size()});
 }
 
-// Replies with success and a copied handle to a new session served by `iface`.
+// Replies with success and a copied handle to a new session served by `iface`, on the thread of
+// `server`.
 template <class T>
-inline void ReturnRawSession(Core::System& system, HLERequestContext& ctx, std::shared_ptr<T> iface) {
-    auto* client = CreateRawSession(system, ctx, std::move(iface));
+inline void ReturnRawSession(Core::System& system, HLERequestContext& ctx, std::shared_ptr<T> iface,
+                             ServerManager& server) {
+    auto* client = CreateRawSession(system, server, std::move(iface));
     IPC::ResponseBuilder rb{ctx, 2, 1, 0};
     rb.Push(ResultSuccess);
     rb.PushCopyObjects(ctx, *client);
+}
+
+template <class T>
+inline void ReturnRawSession(Core::System& system, HLERequestContext& ctx, std::shared_ptr<T> iface) {
+    ReturnRawSession(system, ctx, std::move(iface), ctx.GetManager()->GetServerManager());
 }
 
 // Placeholder for the Switch 2 NVIDIA driver server (nn::nvsrv). It has no handlers, so every
@@ -2081,19 +2087,16 @@ private:
     // next vblank instead (title 4 ran at up to 160 fps, its timing and audio with it).
     std::chrono::steady_clock::time_point m_next_vblank{};
 
-    // EDEN_NX2_PACE_GUEST_SLEEP: the pacing's sleeps in the guest kernel. This session is served by
-    // AM's server thread (ISelfController 2000 -> gsv -> 305 register it with AM's ServerManager),
-    // a guest thread on emulated core 3 (RunOnGuestCoreProcess): a host sleep keeps that core
-    // running it, so the game's threads there wait out every pacing sleep.
+    // EDEN_NX2_PACE_GUEST_SLEEP: the pacing's sleeps in the guest kernel. With
+    // EDEN_NX2_PRESENT_THREAD=0 this session is served by AM's server thread (ISelfController 2000
+    // -> gsv -> 305 register it with AM's ServerManager), a guest thread on emulated core 3
+    // (RunOnGuestCoreProcess): a host sleep keeps that core running it, so the game's threads
+    // there wait out every pacing sleep.
     static void SleepOnGuestCore(void* context, std::chrono::nanoseconds duration) {
         auto& kernel = static_cast<Core::System*>(context)->Kernel();
         Kernel::KThread* thread = Kernel::GetCurrentThreadPointer(kernel);
         if (thread == nullptr || thread->IsDummyThread()) {
-            static std::once_flag once;
-            std::call_once(once, [] {
-                LOG_WARNING(Service, "EDEN_NX2_PACE_GUEST_SLEEP: the vi2 session is not served on "
-                                     "a guest core, the pacing sleeps on the host");
-            });
+            // EDEN_NX2_PRESENT_THREAD: a host thread, which holds no emulated core.
             std::this_thread::sleep_for(duration);
             return;
         }
@@ -2509,7 +2512,8 @@ private:
                  "back {:.1f} (slept {:.1f} for the front); clock probe {:.2f} us, cache probe "
                  "{:.2f} us | write traps set {} {:.2f} ms, taken off {} {:.2f} ms"
                  " | made {} decode images {:.2f} ms, {} staging buffers {:.2f} ms"
-                 " | others on the front's core {:.1f} ms, on the back's {:.1f} ms",
+                 " | others on the front's core {:.1f} ms, on the back's {:.1f} ms"
+                 " | back waits for GPURender {} {:.1f} ms (max {:.1f})",
                  static_cast<double>(frame_us) / 1e3, m_presents,
                  static_cast<double>(fence_us) / 1e3, static_cast<double>(composite_us) / 1e3,
                  get(Slow::Counter::ImagesCreated), ms(Slow::Counter::ImageCreateNs),
@@ -2550,7 +2554,8 @@ private:
                  get(Slow::Counter::ProtectOpen), ms(Slow::Counter::ProtectOpenNs),
                  get(Slow::Counter::DecodeImages), ms(Slow::Counter::DecodeImageNs),
                  get(Slow::Counter::StagingMade), ms(Slow::Counter::StagingMadeNs),
-                 cpu.front_core_other_ms, cpu.back_core_other_ms);
+                 cpu.front_core_other_ms, cpu.back_core_other_ms, get(Slow::Counter::BackJoins),
+                 ms(Slow::Counter::BackJoinNs), ms(Slow::Counter::BackJoinMaxNs));
         if (!timeline.empty()) {
             LOG_INFO(Service, "nx2 slow frame timeline (present #{}, ms after the previous one): {}",
                      m_presents, timeline);
@@ -5518,7 +5523,27 @@ private:
         const size_t data = TipcDataOffset(cmd_buf);
         LOG_WARNING(Service, "(STUBBED) nx2:gsv TIPC 305 arg={:#x}, returning a nx2:vi2 session",
                     u64{cmd_buf[data]} | (u64{cmd_buf[data + 1]} << 32));
-        ReturnRawSession(system, ctx, std::make_shared<INx2Vi2Session>(system, m_objects));
+        auto vi2 = std::make_shared<INx2Vi2Session>(system, m_objects);
+        // Serve this session on a thread of its own (EDEN_NX2_PRESENT_THREAD=0: on AM's).
+        // PresentClientBuffer waits for the vblank, and every other session of the graphics
+        // service (nvsrv, syncpt, gpu, video) shares AM's one server thread: a request made
+        // meanwhile waited for the present to return, a few ms of each Mario Kart World frame.
+        if (Common::Nx2SwitchMode("EDEN_NX2_PRESENT_THREAD", 1) == 0) {
+            ReturnRawSession(system, ctx, std::move(vi2));
+            return;
+        }
+        LOG_INFO(Service, "nx2:vi2 session on its own thread (EDEN_NX2_PRESENT_THREAD)");
+        auto server = std::make_unique<ServerManager>(system);
+        ReturnRawSession(system, ctx, std::move(vi2), *server);
+        // The kernel owns the server from RunServer on and stops it with the other services.
+        system.Kernel()
+            .RunOnHostCoreThread("nx2:vi2",
+                                 [raw = server.release()] {
+                                     Common::SetCurrentThreadPriority(
+                                         Common::ThreadPriority::VeryHigh);
+                                     ServerManager::RunServer(std::unique_ptr<ServerManager>{raw});
+                                 })
+            .detach();
     }
 
     void OpenGpuSession(HLERequestContext& ctx) {

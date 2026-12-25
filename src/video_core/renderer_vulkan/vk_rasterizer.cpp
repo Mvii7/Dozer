@@ -5529,10 +5529,24 @@ bool RasterizerVulkan::RecordsSpareMemory(DAddr addr, u64 size) {
     cond_counters += counter;
     if (++cond_asked % 16384 == 1) {
         LOG_INFO(Render_Vulkan,
-                 "nx2 cond ahead: {} of {} reads without a join (image {}, release {}, counter {})",
-                 cond_spared, cond_asked, cond_images, cond_releases, cond_counters);
+                 "nx2 cond ahead: {} of {} reads without a join (image {}, release {}, counter "
+                 "{}), {} with a queued release's payload",
+                 cond_spared, cond_asked, cond_images, cond_releases, cond_counters, cond_known);
     }
     return spared;
+}
+
+bool RasterizerVulkan::QueuedReleaseWords(DAddr addr, std::span<std::optional<u32>> words) {
+    const VideoCommon::Nx2Stages::Nx2GpuPages& gpu_pages = VideoCommon::Nx2Stages::GpuPages();
+    const u64 size = words.size() * sizeof(u32);
+    const u64 written = releases_ran.load(std::memory_order_acquire);
+    if (!split_draws || gpu_pages.HoldsPlaced(addr, size) ||
+        stage_query_later.Overlaps(addr, addr + size, 0) ||
+        !stage_query_writes.ReleaseWords(addr, words, gpu_pages.RanSeq(), written)) {
+        return false;
+    }
+    ++cond_known;
+    return true;
 }
 
 void RasterizerVulkan::GuardQueryWritesB(std::optional<DAddr> addr, u64 size, bool cancels) {
@@ -5721,11 +5735,13 @@ void RasterizerVulkan::ReleasePayload(DAddr addr, bool has_timestamp, bool is_fe
     } else {
         stage_payloads.push_back({.address = addr, .value = payload, .size = size});
     }
-    const auto write_value = [this, addr, has_timestamp, is_fence, payload] {
+    const u64 ticket = ++releases_sent;
+    const auto write_value = [this, addr, has_timestamp, is_fence, payload, ticket] {
         if (Stages::GpuPages().Checking()) [[unlikely]] {
             Stages::GpuPages().NoteUntracked(addr, 16);
         }
         query_cache.WritePayload(addr, has_timestamp, payload, is_fence);
+        releases_ran.store(ticket, std::memory_order_release);
     };
     if (!SplitOnB()) {
         // In a join.
@@ -5742,9 +5758,11 @@ void RasterizerVulkan::ReleasePayload(DAddr addr, bool has_timestamp, bool is_fe
                        fence_manager.SignalFence(write_value, committed);
                    },
                    addr);
+        stage_query_writes.SetRelease(addr, payload, size, ticket);
         return;
     }
     stage_query_writes.Note(addr, addr + 16, NextStageSeq(), Stages::GpuPages().RanSeq());
+    stage_query_writes.SetRelease(addr, payload, size, ticket);
     StageToC(write_value);
 }
 

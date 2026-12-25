@@ -65,6 +65,9 @@ public:
     bool RecordsSpareMemory(DAddr addr, u64 size) override {
         return real.RecordsSpareMemory(addr, size);
     }
+    bool QueuedReleaseWords(DAddr addr, std::span<std::optional<u32>> words) override {
+        return real.QueuedReleaseWords(addr, words);
+    }
     bool MustFlushRegion(DAddr addr, u64 size,
                          VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     bool HoldsGpuWrittenData(DAddr addr, u64 size) override;

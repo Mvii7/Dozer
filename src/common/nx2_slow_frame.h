@@ -74,6 +74,9 @@ enum class Counter : size_t {
     ReflexNs,    ///< The driver's Reflex sleep, on the back
     LimiterNs,   ///< The FPS limit's sleep, on the back
     BackSleepNs, ///< Of BackIdleNs: blocked in the OS
+    BackJoins,   ///< Back stages: the back (AB) waits until GPURender (C) caught up
+    BackJoinNs,
+    BackJoinMaxNs,
     ProtectClose,   ///< Page protection calls that take write access away (the GPU caches pages)
     ProtectCloseNs,
     ProtectOpen,    ///< Ones that give it back (mostly the game's first write to such a page)

@@ -8,6 +8,11 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
+- **Fewer frame rate drops in Mario Kart World**, both on by default for every Switch 2 game: the back thread
+  no longer waits for the recording thread to write a value it sent there itself
+  (`EDEN_NX2_COND_KNOWN=0`: off), and the game's presents, which wait for the vblank, no longer hold up its
+  other graphics service calls (`EDEN_NX2_PRESENT_THREAD=0`: off).
+
 - **Donkey Kong Bananza's dynamic frame rate now goes below 40 fps**: the game dropped to 30 whenever it could
   not hold 40; it now runs at what it can reach, down to 25 (`EDEN_NX2_DK_DYN_MIN_FPS`; `=40`: as before).
   Setting that switch lower had no such effect before, because the game checks for 40 fps in a second place.
