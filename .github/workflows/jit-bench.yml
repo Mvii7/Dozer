@@ -1,0 +1,97 @@
+name: jit-bench
+
+# Runs the same AArch64 programs on Dozer's dynarmic and on ScarletNX (src/jit_bench), on one
+# machine, and prints the table. An experiment: nothing in Dozer uses ScarletNX.
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - src/jit_bench/**
+      - .github/workflows/jit-bench.yml
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      # The pair Eglantine ships: its ScarletNX pin and its patches at that commit.
+      SCARLETNX_COMMIT: e6ab9ea239be4070a7871ece3c77d02e238c6ca5
+      SCARLETNX_SHA512: fd5be217be4cfc2f6c52c75b6cf9c2b66088d0ccd54a63cf5c1aa5ff63577affce2abf679856229743bd82f8453d34090cba38256c8fb671df0dfe58934a173d
+      EGLANTINE_COMMIT: e86619f0df020ddaf33cc7ebf64498fe44177571
+      LLVM_BIN: /usr/lib/llvm-22/bin
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          key="$RUNNER_TEMP/llvm.asc"
+          curl -fsSL --retry 3 -o "$key" https://apt.llvm.org/llvm-snapshot.gpg.key
+          echo "8b2a587ffd672c4687e7581dad4b2f6c1bb2ad6b480cd9771ba2ff48e0b8c75d  $key" | sha256sum -c -
+          sudo install -m 644 "$key" /etc/apt/keyrings/llvm.asc
+          echo "deb [signed-by=/etc/apt/keyrings/llvm.asc] https://apt.llvm.org/noble/ llvm-toolchain-noble-22 main" \
+            | sudo tee /etc/apt/sources.list.d/llvm.list
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends clang-22 lld-22 llvm-22 \
+            autoconf cmake g++ git glslang-tools libglu1-mesa-dev libpulse-dev libtool libudev-dev \
+            mesa-common-dev nasm ninja-build libavfilter-dev libavcodec-dev libswscale-dev pkg-config \
+            zlib1g-dev libva-dev libvdpau-dev spirv-tools spirv-headers libusb-1.0-0-dev libboost-dev \
+            libboost-fiber-dev libboost-context-dev libopus-dev libasound2-dev
+
+      - name: Cache CPM downloads
+        uses: actions/cache@v4
+        with:
+          path: .cache/cpm
+          key: cpm-${{ runner.os }}-${{ hashFiles('cpmfile.json', 'CMakeLists.txt', 'src/**/CMakeLists.txt') }}
+          restore-keys: |
+            cpm-${{ runner.os }}-
+
+      - name: Build ScarletNX's recompiler
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/scarletnx"
+          mkdir -p "$work/source" "$work/patches"
+          curl -fsSL --retry 3 -o "$work/source.tar.gz" "https://codeload.github.com/scarletnx/ScarletNX/tar.gz/$SCARLETNX_COMMIT"
+          echo "$SCARLETNX_SHA512  $work/source.tar.gz" | sha512sum -c -
+          tar -xzf "$work/source.tar.gz" -C "$work/source" --strip-components=1
+          for patch in recompiler-only sail-build sail-fastmem sail-loader sail-prune-helpers sail-unit-cache sail-local-links; do
+            curl -fsSL --retry 3 -o "$work/patches/$patch.patch" \
+              "https://raw.githubusercontent.com/Eglantine-Community/Eglantine/$EGLANTINE_COMMIT/externals/scarletnx/$patch.patch"
+            patch --batch --forward --fuzz=0 -p1 -d "$work/source" -i "$work/patches/$patch.patch"
+          done
+          cmake -S "$work/source" -B "$work/build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$LLVM_BIN/clang" -DCMAKE_CXX_COMPILER="$LLVM_BIN/clang++" \
+            -DSNX_BUILD_NX=OFF -DSNX_BUILD_GNUABI=OFF -DSNX_BUILD_3DS=OFF -DSNX_BUILD_VITA=OFF \
+            -DSNX_BUILD_AGB=OFF -DSNX_BUILD_NDS=OFF -DSNX_BUILD_ANDROID=OFF -DSNX_BUILD_GUI=OFF \
+            -DSNX_BUILD_TESTING=OFF -DSNX_DEPLOY=OFF
+          cmake --build "$work/build" --target scarletnx-recompiler --parallel
+
+      - name: Build the benchmark
+        run: |
+          set -euo pipefail
+          work="$RUNNER_TEMP/scarletnx"
+          mkdir -p "$RUNNER_TEMP/guest"
+          src/jit_bench/build_guest.sh "$LLVM_BIN" "$RUNNER_TEMP/guest"
+          cmake -S . -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$LLVM_BIN/clang" -DCMAKE_CXX_COMPILER="$LLVM_BIN/clang++" \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF -DENABLE_QT=OFF \
+            -DYUZU_CMD=OFF -DYUZU_ROOM=OFF -DYUZU_ROOM_STANDALONE=OFF -DYUZU_USE_BUNDLED_SDL3=ON \
+            -DVulkanHeaders_FORCE_BUNDLED=ON -DVulkanUtilityLibraries_FORCE_BUNDLED=ON \
+            -DDOZER_JIT_BENCH=ON -DJIT_BENCH_HOST_OBJECT="$RUNNER_TEMP/guest/host.o" \
+            -DJIT_BENCH_SCARLETNX_LIBRARY="$work/build/recompiler/libscarletnx-recompiler.a" \
+            "-DJIT_BENCH_SCARLETNX_INCLUDE_DIRS=$work/build/recompiler/include;$work/source/src"
+          cmake --build build/bench --target jit_bench --parallel
+
+      - name: Run
+        run: |
+          set -euo pipefail
+          bench=$(find build/bench -name jit_bench -type f -perm -u+x | head -1)
+          grep -m1 'model name' /proc/cpuinfo
+          for run in 1 2 3; do
+            echo "Run $run"
+            "$bench" "$RUNNER_TEMP/guest/guest.bin" "$RUNNER_TEMP/guest/guest.sym"
+          done | tee "$RUNNER_TEMP/result.md"
+          cat "$RUNNER_TEMP/result.md" >> "$GITHUB_STEP_SUMMARY"
