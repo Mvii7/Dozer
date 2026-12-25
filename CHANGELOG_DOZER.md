@@ -52,6 +52,9 @@ and `=0` brings back the 2.0.0 code path.
 - `EDEN_NX2_QUIET_CORE=1` (off by default, Windows): the two busiest GPU threads move to another core
   while other programs use the one they run on.
 
+- `EDEN_NX2_EARLY_FRAME_WAIT=1` (test switch, off): the game finishes its next frame while the GPU threads
+  are still on the last one.
+
 - `EDEN_NX2_EVEN_PRESENT=<ms>` (off by default): an image that comes early after a late one is held up to
   that long, so images reach the screen evenly.
 

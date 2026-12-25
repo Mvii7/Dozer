@@ -86,6 +86,7 @@
 #include "core/hle/kernel/k_scheduler.h"
 #include "core/hle/kernel/nx2_event_diag.h"
 #include "core/hle/service/nx2_dk_dyn_pace.h"
+#include "core/hle/service/nx2_early_frame_wait.h"
 #include "core/hle/service/nx2_osd_speed.h"
 #include "core/hle/service/nx2_present.h"
 #include "core/hle/service/nx2_frame_stats.h"
@@ -170,6 +171,7 @@ class INx2SyncptSession final : public ServiceFramework<INx2SyncptSession> {
 public:
     explicit INx2SyncptSession(Core::System& system_)
         : ServiceFramework{system_, "nx2:syncpt"}, m_context{system_, "nx2:syncpt"} {
+        Nx2EarlyFrameWait::Reset();
         RegisterHandlersTipc({
             {0, &INx2SyncptSession::Handshake, "Handshake"},
             {1, &INx2SyncptSession::GetCount, "GetCount (guessed)"},
@@ -211,9 +213,12 @@ private:
     // From changes.patch: the counter is the bitwise NOT of the host1x syncpoint id.
     void QueryCounter(HLERequestContext& ctx) {
         const u32 syncpoint = ~ctx.CommandBuffer()[2];
-        const u64 value = syncpoint < HostSyncpoints
-                              ? system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(syncpoint)
-                              : 0;
+        const u64 value =
+            syncpoint < HostSyncpoints
+                ? Nx2EarlyFrameWait::Seen(
+                      syncpoint,
+                      system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(syncpoint))
+                : 0;
         LOG_DEBUG(Service, "nx2:syncpt 103 syncpoint={} value={:#x}", syncpoint, value);
         if (Common::Nx2VdecRecorder::Watches(syncpoint)) {
             Common::Nx2VdecRecorder::Record("t{} syncpt 103 syncpoint {} = {}",
@@ -273,9 +278,15 @@ private:
         // movie player got slot 0 after NVN's fence waits had left it signalled, took that as a
         // decoded frame and aborted when the decoder had none.
         event->Clear(system.Kernel());
+        auto& manager = system.Host1x().GetSyncpointManager();
+        if (!manager.IsReadyGuest(syncpoint, static_cast<u32>(value)) &&
+            Nx2EarlyFrameWait::Grant(syncpoint, static_cast<u32>(value))) {
+            event->Signal(system.Kernel());
+            TipcReplyWords(ctx, {});
+            return;
+        }
         request.syncpoint = syncpoint;
         request.pending = true;
-        auto& manager = system.Host1x().GetSyncpointManager();
         // The action runs on the GPU thread under the manager's lock, or inline if the value is
         // already reached.
         // EDEN_NX2_SYNC_DIAG: the wait's request, for its time and what it waited for.
@@ -1793,6 +1804,9 @@ private:
         } else {
             WaitForFrame(~w[22], w[24]);
         }
+        if (frames_ahead) { // the next present waits for this frame
+            Nx2EarlyFrameWait::g_presented = Nx2EarlyFrameWait::Fence{~w[22], w[24]};
+        }
         const auto waited = std::chrono::steady_clock::now();
         const auto queued = QueueRelease(w);
         if (!Composite(w[5], ~w[22], w[24], w[6], w[7], w[8],
@@ -1981,6 +1995,11 @@ private:
                          m_stats.fence_us / 600, m_stats.max_fence_us, m_stats.composite_us / 600,
                          m_stats.pace_us / 600, extra);
                 m_stats = {.last_present = entered, .output_frames = output_frames};
+                const std::string waits = Nx2EarlyFrameWait::TakeStats();
+                if (Nx2EarlyFrameWait::Mode() != 0 || Common::Nx2SlowFrame::Enabled()) {
+                    LOG_INFO(Service, "nx2 early frame wait (mode {}): waits {}",
+                             Nx2EarlyFrameWait::Mode(), waits);
+                }
             }
         }
         constexpr u64 AvailableSlots = 0x7fff;
