@@ -43,6 +43,7 @@ struct Game {
 };
 
 inline constexpr Game BreathOfTheWild{0x04007EF00011E001ULL, "Breath of the Wild"};
+inline constexpr Game DonkeyKongBananza{0x040074A01BF12000ULL, "Donkey Kong Bananza"};
 inline constexpr Game Duskbloods{0x0400D1D02399A000ULL, "The Duskbloods network test"};
 inline constexpr Game MarioKartWorld{0x0400C3F00006E000ULL, "Mario Kart World"};
 inline constexpr Game MarioWonder{0x040015100B514000ULL, "Super Mario Bros. Wonder"};
@@ -65,6 +66,9 @@ inline constexpr auto Table = std::to_array<Row>({
     {BreathOfTheWild, "EDEN_NX2_RELEASE_PACE", "1", "runs at twice the speed"},
     {BreathOfTheWild, "EDEN_NX2_PRESENT_INTERVAL_WORD", "12:16:4",
      "may run a bit fast: presents ignore the swap interval it asks for"},
+
+    {DonkeyKongBananza, "EDEN_NX2_RECORD_ORDER", "1",
+     "can hang the GPU loading a level: draws from records as they were before it cleared them"},
 
     {Duskbloods, "EDEN_NX2_REMOTE_MEMORY", "1",
      "its heap asks for more than the 12 GB layout leaves, and it asks for remote memory"},
