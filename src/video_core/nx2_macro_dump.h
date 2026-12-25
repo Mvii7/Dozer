@@ -19,9 +19,9 @@
 #include "common/logging.h"
 #include "video_core/macro_turing.h"
 
-// EDEN_NX2_MACRO_DUMP=<n> (Maxwell3D's split front, FrontRunMacro): for the macros called most,
-// log their code once and <n> of their calls (default 16, spread over the run), each run again
-// on a copy of the data RAM: parameters, data RAM reads and writes, register reads and the writes
+// EDEN_NX2_MACRO_DUMP=<n> (Maxwell3D's split front, FrontRunMacro): for the macros called most
+// and those with more than 64 parameters, log their code once and <n> of their calls (default 16,
+// spread over the run), each run again on a copy of the data RAM: parameters, data RAM reads and writes, register reads and the writes
 // it makes, marked where the value differs from the front's register. Every 64th call of those
 // macros is also counted that way, and a summary of how many writes change a register is logged
 // per macro. Logging only: the real call runs as without it. For writing hand-made versions of
@@ -61,7 +61,10 @@ public:
         }
         Entry& entry = entries[start];
         ++entry.calls;
-        if (entry.calls < HotCalls) {
+        // A long parameter list (a multi draw's records) is worth its code at any call rate.
+        const bool large = parameters.size() > LargeParameters;
+        const u64 first_call = large ? 1 : HotCalls;
+        if (entry.calls < first_call) {
             return;
         }
         if (!entry.code_logged) {
@@ -76,7 +79,8 @@ public:
             LogCode(code, start);
         }
         const bool log_call =
-            entry.logged < CallsToLog() && (entry.calls - HotCalls) % LogEvery == 0;
+            entry.logged < CallsToLog() &&
+            (entry.calls - first_call) % (large ? LogLargeEvery : LogEvery) == 0;
         if (!log_call && (entry.calls & 63) != 0) {
             return;
         }
@@ -103,6 +107,8 @@ public:
 private:
     static constexpr u64 HotCalls = 20000;
     static constexpr u64 LogEvery = 40000;
+    static constexpr size_t LargeParameters = 64;
+    static constexpr u64 LogLargeEvery = 200;
     static constexpr u32 MaxStarts = 64;
 
     struct Write {

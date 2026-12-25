@@ -19,6 +19,7 @@
 #include "core/core.h"
 #include "core/memory.h"
 #include "video_core/nx2_list_read.h"
+#include "video_core/nx2_macro_dump.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_resident_grid.h"
@@ -242,6 +243,15 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
         kind = triple ? Read::ComputeTriple : Read::ComputeMacro;
     } else if (!lists) {
         return false;
+    }
+
+    if (VideoCommon::Nx2MacroDump::On() &&
+        (kind == Read::PartialMaxwell || kind == Read::OwnerMaxwell)) {
+        static std::atomic<u32> reported{};
+        if (reported.fetch_add(1, std::memory_order_relaxed) < 64) {
+            LOG_INFO(HW_GPU, "Macro dump: method {:#x} waits for {} of {} words at {:#x}",
+                     dma_state.method, size / sizeof(u32), dma_state.method_count, address);
+        }
     }
 
     auto read = std::make_shared<PendingList>();
