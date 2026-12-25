@@ -6,7 +6,7 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
-## Unreleased
+## Dozer 0.3.2 (`v0.3.2`)
 
 - **Fixed a possible freeze when a game creates or destroys GPU memory regions** (Mario Kart World while
   driving): the graphics service could hold a lock the GPU thread needs while it waited for the emulated
@@ -27,6 +27,20 @@ and `=0` brings back the 2.0.0 code path.
 
 - `EDEN_NX2_HLE_BINDS=1` (test switch, off): the game's shader and constant buffer binds run in C++ instead
   of the macro JIT.
+
+- **Fixed Kirby and the Forgotten Land (Switch 2 Edition)** (`#307`): the picture was shown upside down
+  (the game's present flag for a flip was ignored), and the video went black after the menu because a
+  vertex shader and some compute shaders were rejected, so their draws were skipped.
+
+- **Fixed crashes, garbled graphics, speed and movies in Zelda: Tears of the Kingdom (Switch 2 Edition)**
+  (`#309`): hinted textures are read and written in the Switch 1 block order, a texture-sample operand
+  that was read wrongly (the 3D block compression shader read one texel 16 times) is fixed, the movie
+  network and skipped draws are lowered, and presents are paced by the buffers' release fences. Its
+  tensor programs that the driver has not built yet are skipped by default, so the first movie no
+  longer stands still. For the driver crash in `nvgpucomp64.dll` while pipelines build, there are new
+  diagnostics: `EDEN_NX2_PIPELINE_BUILD_TRACE=<file>` logs each driver build, `EDEN_NX2_PIPELINE_BUILD_SERIAL=1`
+  builds them one at a time, and `EDEN_NX2_PIPELINE_NO_OPT=<shader hash>,...` builds chosen pipelines
+  unoptimised. The switches are in `dist/nx2_switches.txt`.
 
 - **Fixed low fps that came and went with level loads** (up to 20 fps in Donkey Kong Bananza): shader
   constants could get stuck on a slow path until a later load (`EDEN_NX2_UBO_STREAM=0`: as before).

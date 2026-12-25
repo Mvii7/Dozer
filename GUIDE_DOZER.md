@@ -6,63 +6,15 @@
   <br>
 </h1>
 
-<h4 align="center">Nintendo Switch 2 emulator tuned for Donkey Kong Bananza with support
-for other games.</h4>
+<h4 align="center">High-performance Nintendo Switch 1 &amp; 2 emulator for Windows, Linux and macOS</h4>
 
 <p align="center">Not affiliated with Nintendo or the Eglantine project; please report problems in this
 repository's Issues, not to them.</p>
 
-## Supported games
+## Supported Nintendo Switch 2 games
 
-<table align="center">
-<thead>
-<tr>
-<th align="left" width="260">Game</th>
-<th align="left" width="80" nowrap>FPS</th>
-<th align="left">Notes</th>
-</tr>
-</thead>
-<tbody>
-<tr>
-<td>Donkey Kong Bananza</td>
-<td>60</td>
-<td>Performance preset. May dip to 40, or even 30 in heavier scenes such as the Void Kong battle in The Junction.</td>
-</tr>
-<tr>
-<td>Mario Kart World</td>
-<td>60</td>
-<td>May dip to 50 in heavier scenes. Multiplayer via rooms is working.</td>
-</tr>
-<tr>
-<td>Splatoon Raiders</td>
-<td>60</td>
-<td>Multiplayer via rooms is working.</td>
-</tr>
-<tr>
-<td>Pokémon Pokopia</td>
-<td>60</td>
-<td></td>
-</tr>
-<tr>
-<td>Super Mario Bros. Wonder</td>
-<td>60</td>
-<td>Nintendo Switch 2 Edition</td>
-</tr>
-<tr>
-<td>Yoshi and the Mysterious Book</td>
-<td>60</td>
-<td></td>
-</tr>
-<tr>
-<td>Nintendo Switch Sports Resort</td>
-<td>60</td>
-<td></td>
-</tr>
-</tbody>
-</table>
-
-FPS is based on a Ryzen 7 5700X3D, 32 GB RAM, and an RTX 5070 Ti. More games may be
-added later.
+The list of supported games, with their frame rates and known problems, is in the
+[README](README.md#supported-nintendo-switch-2-games).
 
 ## At a glance
 
@@ -73,7 +25,7 @@ Dozer runs on its own: unzip it into a new, empty folder (see "Install"). It shi
 - **`dozer-cli.exe`**, the program without menus (SDL), with launchers (`start-*.bat`) that start
   it with the same settings.
 
-- This is a preview release (0.3.1). The program does not show the version number: the commit is
+- This is a preview release (0.3.2). The program does not show the version number: the commit is
   in the window title and the log.
 - Source: https://github.com/Mvii7/Dozer (GPLv3, see "License").
 - Changes: `CHANGELOG_DOZER.md`. Every switch: `dist/nx2_switches.txt`. Building from source:
@@ -84,9 +36,9 @@ Dozer runs on its own: unzip it into a new, empty folder (see "Install"). It shi
 - Windows 10 or 11, 64-bit (this guide is written for it). Releases also have a Linux x86-64 AppImage and an experimental macOS arm64 build (never run); the launchers are Windows-only.
 - Your own **keys, firmware and game dumps**. Dozer provides none of these and never will; only
   use what you legally own.
-- Nothing else to install: the zip carries the Qt 6.8.3 DLLs and plugins `dozer.exe` needs and
-  the Microsoft Visual C++ runtime DLLs. (Should Windows still report a missing
-  `VCRUNTIME140.dll` or `MSVCP140.dll`, install the Microsoft Visual C++ 2015-2022 x64 runtime.)
+- The Microsoft Visual C++ 2015-2022 x64 runtime, which most PCs already have. If Windows reports a
+  missing `VCRUNTIME140.dll` or `MSVCP140.dll`, run `vc_redist.x64.exe` from the zip. The Qt 6.8.3
+  DLLs and plugins `dozer.exe` needs are in the zip.
 - A GPU with a current **Vulkan** driver. Only NVIDIA GPUs were tried (an RTX 4060 Ti and an
   RTX 5070 Ti).
 - An x86-64 CPU. The build asks for no AVX2 (the only AVX2 code is in the Opus audio codec,
@@ -115,7 +67,7 @@ Then add your game folder to the game list ("Add New Game Directory") and start 
 types Dozer opens are listed under "Game files".
 
 The zip holds `dozer.exe`, `dozer-cli.exe`, the Qt DLLs and plugins `dozer.exe` needs, the Visual
-C++ runtime DLLs, the launchers and an empty `user\` folder. Because of that `user\` folder Dozer
+C++ runtime installer, the launchers, `nx2_switches.txt` and a `user\` folder. Because of that `user\` folder Dozer
 starts in portable mode: it keeps its settings (`user\config\qt-config.ini`), keys, firmware,
 saves (`user\nand`), shader caches and log (`user\log\eden_log.txt`) in it, and does not use
 `%APPDATA%\eden` or another emulator's folder (the one exception: `dozer.exe` also reads a
@@ -197,16 +149,18 @@ here and every game that did not change it loses the overlay too. **Donkey Kong 
 Quality) that sets its foliage, reflection updates and shadow quality; Performance is what it runs
 with unless the shortcuts here are off (Safe), when it is Quality. The tab shows Custom once you
 set one of the three by hand.
+Some games also have switches of their own, which win over the boxes; their tab names them (see
+"Main switches").
 Bananza and Mario Kart World also have a **Dynamic frame
 rate** box, only in their own Properties (on by default, no cross: it has no global setting). A game with changes starts with
-them, and Dozer asks to restart when the session's first game used others. Mario Kart World needs
+them, also when another game ran before it. Mario Kart World needs
 read traps on, which Default has (Safe does not).
 
 Below are the nine settings:
 
 | Setting | Switches it sets (`EDEN_NX2_...`) | Group |
 |---|---|---|
-| Read traps | On with Default (the first start's), off with Safe: `READ_TRAPS=0`. With Reactive Flushing off as well, foliage is not rendered. On: left unset. In Donkey Kong Bananza with foliage off, on is faster than off. Does nothing while Reactive Flushing is on (as Default has it) | All games |
+| Read traps | On with Default (the first start's), off with Safe: `READ_TRAPS=0`. On: left unset. While Reactive Flushing is on (as Default has it) they are software read traps, which need no page faults. With both off, Bananza's foliage is not rendered | All games |
 | Split GPU thread | `BACK_STAGES=1`, `BACK_CUTS=a` | All games |
 | Acquire peek | `ACQUIRE_PEEK=1` | All games |
 | Same-value filter in the macro JIT | `JIT_SAME=1` | All games |
@@ -238,25 +192,20 @@ High reflection updates, Very high shadows), which is also what the shortcuts of
 quality" and "... reflections" below. The log says which were set ("Dozer settings for <title id>
 ...").
 
-**When a change takes effect.** The switches are read once per session. The settings take effect
-at the first game you start, so before the first game there is no question: they simply apply to
-it. If you change them with **OK** or **Apply** after a game was already started in this
-session, Dozer asks "Restart Dozer now to apply?": **Restart Now** closes Dozer and opens it again,
-with the running game if one is running (unsaved game progress is lost), otherwise with the same
-command line; **Later** keeps the session's switches. When you start a game that needs other
-switches than the session's first game (a game with other tuning settings after another game,
-or the other way round),
-Dozer asks: **Restart** (opens again with that game), **Start Anyway** (keeps the session's
-switches) or **Cancel**.
+**When a change takes effect.** The settings are read when a game starts. You can stop a game and
+start another without restarting Dozer: each game gets its own settings. If you change them with
+**OK** or **Apply** while a game runs, Dozer asks "Restart now to apply?": **Restart Now** closes
+Dozer and opens it again with the running game (unsaved game progress is lost); **Later** keeps the
+running game as it is, and the change applies to the next game you start. A few switches, mostly
+diagnostics set outside the program, are read only once and need a restart of Dozer.
 
-**Graphics settings while a game runs.** Reactive Flushing (changed through a preset) and Frame
-generation are graphics settings, and those cannot change in a running game. If you change them
-while a game runs, Dozer keeps the change and applies it when you press **Restart Now**, or when
+**Graphics settings while a game runs.** Reactive Flushing and Barrier Feedback Loops, which a
+preset sets, cannot change in a running game. If you pick a preset while a game runs, Dozer keeps the change and applies it when you press **Restart Now**, or when
 the game stops if you chose **Later**; the tab says so.
 
 **Switches set outside the program.** A switch set outside the program (in your environment, in a `.bat`
 of your own that starts `dozer.exe`, or in a `nx2_switches.txt` next to `dozer.exe` or in
-`%APPDATA%\eden`) is never changed by Dozer. A box whose switches are all set outside is greyed
+`%APPDATA%\eden`, on Linux `~/.config/eden`) is never changed by Dozer. A box whose switches are all set outside is greyed
 out; when only some are (one of the three frame pacing ones, say), the box sets the rest. The
 tooltip names the variables set outside, with their values.
 
@@ -322,8 +271,7 @@ error. Take the launchers from the release zip: they need Windows line endings (
   (`FG_TIMED=1`, only does something with frame generation on); the RTSS display (`OSD`, off here: set it to `1`). The
   Bananza-specific lines are marked; for other games use the safe launcher, or remove them. It
   turns reactive flushing and barrier feedback loops on in an `sdl2-config.ini` it makes,
-  and never changes an existing one. The launcher clears `EDEN_NX2_READ_TRAPS` (unset means on;
-  they do nothing while reactive flushing is on). For Bananza, low foliage,
+  and never changes an existing one. The launcher clears `EDEN_NX2_READ_TRAPS` (unset means on). For Bananza, low foliage,
   very low reflection updates and medium shadows (`DK_FOLIAGE_DENSITY=10`,
   `DK_FOLIAGE_THORN_DENSITY=50`, `DK_FOLIAGE_DISTANCE=200`, `DK_CUBEMAP_INTERVAL=240`,
   `DK_SHADOW_CASCADES=2`).
@@ -335,19 +283,23 @@ error. Take the launchers from the release zip: they need Windows line endings (
   changelog) stay in. Read traps are off (`EDEN_NX2_READ_TRAPS=0`).
 
 dozer-cli reads the switches only from its environment (the launchers); it does not read the
-Tuning tab. `nx2_switches_DOZER.txt` lists every switch with its default and what it does. Under
-that name no program reads it: `dozer.exe` (not dozer-cli) reads a `nx2_switches.txt` next to it
-and one in `%APPDATA%\eden`, so copy the lines you want into a `nx2_switches.txt` of your own.
+Tuning tab. `nx2_switches.txt`, next to the programs, lists the switches with what they do.
+`dozer.exe` (not dozer-cli) reads it, but every line in it is commented out. Copy the lines you want
+into a `nx2_switches.txt` of your own in `%APPDATA%\eden`: it wins over the one in the Dozer folder,
+which the next release replaces.
 
 ## Main switches
 
-All are environment variables named `EDEN_NX2_<NAME>`. The full list (about 230 new names, most
-of them diagnostics or tuning knobs) is in `nx2_switches_DOZER.txt`. "Default" is dozer-cli
+All are environment variables named `EDEN_NX2_<NAME>`. The full list (about 250 names, most
+of them diagnostics or tuning knobs) is in `nx2_switches.txt` (`dist/nx2_switches.txt` in the source). "Default" is dozer-cli
 without a launcher; the menu program sets the recommended ones from its Tuning tab.
+
+Some games have switches of their own. They win over the Tuning tab and over `start-default.bat`
+and `start-safe.bat`; your own environment variables and `nx2_switches.txt` win over them.
 
 | Switch | Default | What it does |
 |---|---|---|
-| `READ_TRAPS=0` | **on** (unset; `0` from the Safe preset and `start-safe.bat`) | read traps: a buffer page the GPU writes stays protected until the game's first read. Foliage is rendered at a performance cost. `=0` turns them off; with reactive flushing off as well, foliage is not rendered. With reactive flushing on they do nothing. Default leaves this unset; Safe sets `0` |
+| `READ_TRAPS=0` | **on** (unset; `0` from the Safe preset and `start-safe.bat`) | read traps: the game's first read of a buffer page the GPU wrote fetches the new data. With reactive flushing on they are done in software, without page faults; with it off the page is protected, at a performance cost. `=0` turns them off; with reactive flushing off as well, Bananza's foliage is not rendered. Default leaves this unset; Safe sets `0` |
 | `BACK_STAGES=1`, `BACK_CUTS=a` | off | the split GPU thread's back runs as a pipeline of stages |
 | `ACQUIRE_PEEK=1` | off | a GPU semaphore wait already met goes on without draining the back |
 | `JIT_SAME=1`, `FRONT_MACRO_LEAN=1` | off | the front's macro JIT drops writes that change nothing |
@@ -363,7 +315,9 @@ without a launcher; the menu program sets the recommended ones from its Tuning t
 | `LIGHT_DRAW`, `LIGHT_UNIFORM`, `UBO_*`, `SYNC_*`, `VERTEX_*`, `RESET_*`, ... (about 60) | **on** | per-draw shortcuts on the GPU thread; `=0` is the 2.0.0 code path, many accept `=2` to check themselves and log |
 | `HLE_INDIRECT`, `INDIRECT_BATCH`, `PBFLUSH_WINDOW_KIB` | **on** | Bananza's terrain: indirect draws on the host GPU, merged; GPU-written parameters flushed in 256 KiB windows |
 | `RX_RT_FIT=3` | off (on with the Default preset and `start-default.bat`) | Bananza's opening renders into one image instead of copying it per draw, ordered by a barrier inside the render pass (experimental; `=1` ends the render pass instead, slower; both need `barrier_feedback_loops=true`: with it off the fit stays off) |
-| `FLUSH_FIRST_READ`, `READ_LATCH_AGE`, `RX_ONE_SUBMIT`, `RX_COALESCE`, `RX_PITCH_FORCED` | off | reactive flushing experiments; no gain measured, not recommended |
+| `RX_PITCH_FORCED=0` | **on** for Switch 2 games | with reactive flushing on, linear images are still downloaded at every bind; it fixes the Lakitu lap and countdown signs in Mario Kart World |
+| `RX_ONE_SUBMIT=0`, `RX_COALESCE=0` | **on** | fewer GPU submissions at fences; `RX_COALESCE` adapts per game when unset |
+| `FLUSH_FIRST_READ`, `READ_LATCH_AGE` | off | reactive flushing experiments; no gain measured, not recommended |
 | `RX_MASKED_TARGETS` | off | **known defect, do not turn on** |
 | `RX_COALESCE_LOOSE` | off | diagnostic only (it weakens the ordering reactive flushing gives): not for play |
 

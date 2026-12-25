@@ -138,6 +138,14 @@ public:
     // New batch API to update multiple ranges with a single lock acquisition.
     void UpdatePagesCachedBatch(std::span<const std::pair<DAddr, size_t>> ranges, s32 delta);
 
+    /// How many times the GPU's caches watch the page of `addr` for guest writes.
+    [[nodiscard]] u32 WatchCount(DAddr addr) const {
+        const size_t page = addr >> page_bits;
+        return cached_pages->at(page >> subentries_shift)
+            .Count(page)
+            .load(std::memory_order_relaxed);
+    }
+
     /// Held by a thread from before it drops the lock it untracked pages under until it has
     /// applied their count changes (RasterizerVulkan::OnCPUWrite). Unmap waits for every holder
     /// after invalidating the range: a change applied once the page has no backing is lost, and
@@ -203,6 +211,10 @@ private:
     // With `collect`, pages to mark cached are left there for the caller's MarkRunsCached.
     void UpdatePagesCachedCountNoLock(DAddr addr, size_t size, s32 delta,
                                       CachedRuns* collect = nullptr);
+
+    /// Whether another device page mapping the same guest page is still watched
+    /// (multi_watch_guard held).
+    [[nodiscard]] bool WatchedByOtherMapping(size_t page);
 
 private:
     static constexpr size_t device_virtual_bits = Traits::device_virtual_bits;
@@ -307,6 +319,7 @@ private:
     using CachedPages = std::array<CounterEntry, num_counter_entries>;
     std::unique_ptr<CachedPages> cached_pages;
     Common::RangeMutex counter_guard;
+    std::mutex multi_watch_guard; ///< MULTI_WATCH: counter_guard doesn't cover other mappings
     std::mutex mapping_guard;
     std::atomic<u32> deferred_cached_updates{};
 

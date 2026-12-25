@@ -27,12 +27,12 @@ public:
     // GPU-only regions while cutting upfront Windows commit from 20 GiB to 16 GiB.
     static constexpr size_t Nx2GraphicsServerMemorySize = 4ULL * 1024 * 1024 * 1024; // 4_GiB
 
-    // Switch 2 "remote memory" (svcGetInfo types 31 and 32), for The Duskbloods network test. The
+    // Switch 2 "remote memory" (svcGetInfo types 31 and 32, EDEN_NX2_REMOTE_MEMORY=1). The
     // application pool grows by this much, and the memory totals the game reads leave it out.
     static size_t Nx2RemoteMemorySize();
 
-    /// The Switch 2 application the kernel is about to be set up for (0 for any other program).
-    static void SetApplicationProgramId(u64 program_id);
+    /// Whether the program the kernel is about to be set up for gets remote memory.
+    static void SetRemoteMemoryEnabled(bool enabled);
 
 public:
     class Init {

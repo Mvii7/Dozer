@@ -6,18 +6,17 @@
   <br>
 </h1>
 
-<h4 align="center">Nintendo Switch 2 emulator tuned for Donkey Kong Bananza with support
-for other games.</h4>
+<h4 align="center">High-performance Nintendo Switch 1 &amp; 2 emulator for Windows, Linux and macOS</h4>
 
 <p align="center">Not affiliated with Nintendo or the Eglantine project; please report problems in this
 repository's Issues, not to them.</p>
 
-## Supported games
+## Supported Nintendo Switch 2 games
 
 <table align="center">
 <thead>
 <tr>
-<th align="left" width="260">Game</th>
+<th align="left" width="300">Game</th>
 <th align="left" width="80" nowrap>FPS</th>
 <th align="left">Notes</th>
 </tr>
@@ -44,11 +43,6 @@ repository's Issues, not to them.</p>
 <td></td>
 </tr>
 <tr>
-<td>Super Mario Bros. Wonder</td>
-<td>60</td>
-<td>Nintendo Switch 2 Edition</td>
-</tr>
-<tr>
 <td>Yoshi and the Mysterious Book</td>
 <td>60</td>
 <td>Breaks after some time. Fix is being worked on.</td>
@@ -58,11 +52,29 @@ repository's Issues, not to them.</p>
 <td>60</td>
 <td></td>
 </tr>
+<tr>
+<td>Super Mario Bros. Wonder (Nintendo Switch 2 Edition)</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Kirby and the Forgotten Land (Nintendo Switch 2 Edition)</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>The Legend of Zelda: Tears of the Kingdom (Nintendo Switch 2 Edition)</td>
+<td>60</td>
+<td></td>
+</tr>
 </tbody>
 </table>
 
 FPS is based on a Ryzen 7 5700X3D, 32 GB RAM, and an RTX 5070 Ti. More games may be
 added later.
+
+**Switch 1 games** can be played as well, but Dozer's work and testing go into Switch 2 games - some may
+not run or may have problems.
 
 ## Quick start
 
@@ -97,8 +109,9 @@ the Tuning tab, `dozer-cli.exe` and the launchers, the main switches, the Bananz
 World options, and frame generation.
 
 - Changes: [`CHANGELOG_DOZER.md`](CHANGELOG_DOZER.md). Every switch: `dist/nx2_switches.txt`.
-- Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md).
-- This is an experimental preview release (0.3.1) with no warranty. The commit is in the window
+- Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md). Contributing:
+  [`CONTRIBUTING.md`](CONTRIBUTING.md).
+- This is an experimental preview release (0.3.2) with no warranty. The commit is in the window
   title and the log.
 
 ## AI disclosure
