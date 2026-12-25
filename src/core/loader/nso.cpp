@@ -185,14 +185,16 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
     // EDEN_NX2_DK_DYN=1 (off by default): Donkey Kong Bananza's dynamic frame rate
     // (nx2_dk_dynamic_fps.h). Off, no module is touched.
     const char* const dk_dyn_switch = std::getenv("EDEN_NX2_DK_DYN");
-    // EDEN_NX2_DK_DYN_MIN_FPS=<1-60> (unset: the game's 40): below it the whole interval.
+    // EDEN_NX2_DK_DYN_MIN_FPS=<1-60> (unset: 25; the game's: 40): below it the whole interval.
     const Nx2DkDynamicFps::MinFps dk_dyn_min_fps = [] {
         const char* value = std::getenv("EDEN_NX2_DK_DYN_MIN_FPS");
-        const auto parsed = Nx2DkDynamicFps::ParseMinFps(value);
+        auto parsed = Nx2DkDynamicFps::ParseMinFps(value);
         if (parsed.refused) {
             LOG_WARNING(Loader, "EDEN_NX2_DK_DYN_MIN_FPS=\"{}\": not a whole number of 1-60, the "
                                 "game's 40 kept",
                         value);
+        } else if (parsed.fps == 0) {
+            parsed.fps = Nx2DkDynamicFps::MinFpsDefault;
         }
         return parsed;
     }();

@@ -516,10 +516,10 @@ std::optional<Function> Identify(Core::Memory::Memory& memory, u64 pc, u32 word)
     return std::nullopt;
 }
 
-// EDEN_NX2_SDK_HLE_DIRECT=1: memmove / memset straight on the host memory where all of both ranges
+// EDEN_NX2_SDK_HLE_DIRECT (on; =0 off): memmove / memset straight on the host memory where all of both ranges
 // is ordinary memory, instead of through a 4 KiB buffer and two page walks per chunk.
 bool Direct() {
-    static const bool enabled = Common::Nx2SwitchMode("EDEN_NX2_SDK_HLE_DIRECT", 0) == 1;
+    static const bool enabled = Common::Nx2SwitchMode("EDEN_NX2_SDK_HLE_DIRECT", 1) != 0;
     return enabled;
 }
 
@@ -1238,9 +1238,9 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // EDEN_NX2_JIT_CHECK_FLAGS=1: CBZ/CBNZ/TBZ/TBNZ branch on the flags of one TEST or BT
         // instead of making a byte of them and testing that.
         config.check_bit_host_flags = Common::Nx2SwitchMode("EDEN_NX2_JIT_CHECK_FLAGS", 0) == 1;
-        // EDEN_NX2_JIT_XMM_SCALARS=1: a scalar float read from a vector register, or written back
+        // EDEN_NX2_JIT_XMM_SCALARS (on; =0 off): a scalar float read from a vector register, or written back
         // to one, does not go through a GPR.
-        config.scalars_in_xmm = Common::Nx2SwitchMode("EDEN_NX2_JIT_XMM_SCALARS", 0) == 1;
+        config.scalars_in_xmm = Common::Nx2SwitchMode("EDEN_NX2_JIT_XMM_SCALARS", 1) != 0;
         static std::once_flag jit_switches_logged;
         std::call_once(jit_switches_logged, [&] {
             LOG_INFO(Core_ARM,

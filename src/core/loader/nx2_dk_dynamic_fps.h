@@ -29,7 +29,7 @@ constexpr bool Enabled(const char* value) {
 /// Words of free space the patch needs past the end of the text segment.
 constexpr size_t CaveWords = 19;
 
-// EDEN_NX2_DK_DYN_MIN_FPS=<n> (unset: the game's 40): below 40 fps the game leaves its variable
+// EDEN_NX2_DK_DYN_MIN_FPS=<n> (unset: 25; 40: the game's own): below 40 fps the game leaves its variable
 // rate for whole intervals (30, 20 fps). The function that sets a new target (w19) decides it,
 // 200 words after the controller:
 //   + 200: cmp w19, #40; cset w9, lt; strb w9, [x0, #0x1cb]   ; whole intervals
@@ -52,6 +52,7 @@ constexpr std::array<u32, 4> SwapIntervalWords{0xB900E013U, 0xF940C000U, 0x52800
 constexpr size_t MinFpsCaveWords = 4; // after the patch's CaveWords
 constexpr u32 MinFpsLowest = 1;
 constexpr u32 MinFpsHighest = 60;
+constexpr u32 MinFpsDefault = 25;
 
 /// `movz w14, #fps`.
 constexpr u32 LowTargetMovz(u32 fps) {
@@ -64,7 +65,7 @@ constexpr u32 TargetCmp(u32 fps) {
 }
 
 struct MinFps {
-    u32 fps{};      // 0: unset or refused, the game's 40
+    u32 fps{};      // 0: unset (the loader takes MinFpsDefault) or refused (the game's 40)
     bool refused{}; // set but not a whole number of 1-60
 };
 

@@ -307,7 +307,7 @@ and `start-safe.bat`; your own environment variables and `nx2_switches.txt` win 
 | `PACE_SPIN_US=1500` | off | pacing sleeps wake early and yield to the target |
 | `MODE_PACE=2` | off | steers Bananza's 60/30/20 fps mode by holding presents (experimental) |
 | `DK_DYN=1` | off | Bananza dynamic frame rate patch, in memory (below) |
-| `DK_DYN_MIN_FPS=<n>` | 40 | the patch's lower limit: below it the game holds 30 fps (untested below 40) |
+| `DK_DYN_MIN_FPS=<n>` | 25 | the patch's lower limit; `40` is the game's own, below which it holds 30 fps |
 | `DK_DYN_NOWAIT=0` | on | with `DK_DYN`, keep the vsync function's wait (skipped by default, as Mario Kart World's patch does) |
 | `REFLEX=0/1/2` | setting (On) | overrides the **NVIDIA Reflex** setting (Graphics, Advanced): `1` On, `2` On + Boost; NVIDIA only |
 | `FG_TIMED=1` | off | Optical Flow generated frames blended for the time they are shown |
@@ -325,12 +325,12 @@ and `start-safe.bat`; your own environment variables and `nx2_switches.txt` win 
 
 `EDEN_NX2_DK_DYN=1` applies a game-specific patch: when Bananza's main module is loaded, a few
 instructions of the game's frame rate controller are rewritten **in memory** so that the game
-may run at any rate from 40 to 60 fps instead of dropping to 30, with its clock stepped by the
+may run at any rate from 25 to 60 fps instead of dropping to 30, with its clock stepped by the
 real frame time (the game's speed stays right down to 24 fps). It is a port of the
 `dk_dynamic_fps` patch of the ZendNevs fork (v2.0.5). Nothing is written to disk, no game file is
 changed, and with the switch unset no module is touched. It only applies to Bananza (title
 040074A01BF12000) and only if the expected instructions are found. `DK_DYN_MIN_FPS=<1-60>`
-moves the 40 fps limit.
+moves the lower limit (`40`: the game's own, with 30 fps held below it).
 
 It is off by default in dozer-cli; `start-default.bat` turns it on (`DK_DYN=1` at the top), and so does the menu
 program's Tuning tab (the Dynamic frame rate box in Bananza's Properties, on until unticked, no
