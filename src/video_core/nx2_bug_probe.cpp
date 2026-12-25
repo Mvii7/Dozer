@@ -529,21 +529,16 @@ std::optional<BoneCheck> PlanBones(const Tegra::Engines::Maxwell3D& maxwell3d,
         std::scoped_lock lock{mutex};
         now = frames.back().number;
     }
-    // Each mesh now and then, so the reads stay few
+    // One mesh every other frame, each at most every 90 frames: many in one frame made it late
     static std::unordered_map<u64, u64> checked;
-    static u64 frame{};
-    static u32 in_frame{};
-    if (now != frame) {
-        frame = now;
-        in_frame = 0;
-    }
+    static u64 next_check{};
     const GPUVAddr start = index.StartAddress() + u64{index.first} * sizeof(u16);
     u64& next = checked[start ^ (u64{index.count} << 44) ^ (u64{program.two_poses} << 43)];
-    if (in_frame >= 3 || now < next) {
+    if (now < next_check || now < next) {
         return std::nullopt;
     }
-    ++in_frame;
-    next = now + 20;
+    next_check = now + 2;
+    next = now + 90;
 
     const auto& cbufs = maxwell3d.state.shader_stages[0].const_buffers;
     const auto read = [&](GPUVAddr address, auto& value) {
