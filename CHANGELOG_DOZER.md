@@ -19,9 +19,9 @@ and `=0` brings back the 2.0.0 code path.
   draws only if visible could drop out for a frame. A candidate for the same flicker in Tears of the
   Kingdom, not yet confirmed (`EDEN_NX2_QUERY_CARRY=0`: as before; the fix is Lichii's).
 
-- **Tears of the Kingdom waits for the visibility counts it decides its draws with**, instead of using
-  an earlier frame's when the GPU has not written them yet. Another candidate for the flicker, not yet
-  confirmed (`EDEN_NX2_COND_WAIT=0`: as before, `=1`: in every game; Lichii fixed the same in Ocarina of Time).
+- **A switch to wait for the visibility counts a game decides its draws with**, instead of using an
+  earlier frame's when the GPU has not written them yet (`EDEN_NX2_COND_WAIT=1`; off, not yet tested;
+  Lichii fixed the same in Ocarina of Time).
 
 ## Dozer 0.3.2 (`v0.3.2`)
 

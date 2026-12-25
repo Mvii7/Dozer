@@ -8,9 +8,11 @@
 
 #include <atomic>
 #include <limits>
+#include <vector>
 
 #include <boost/container/small_vector.hpp>
 
+#include "common/container/unordered_map.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/buffer_cache/memory_tracker_base.h"
 #include "video_core/buffer_cache/usage_tracker.h"
@@ -102,18 +104,28 @@ public:
     }
 
 private:
-    struct BufferView {
+    struct ViewKey {
         u32 offset;
         u32 size;
         VideoCore::Surface::PixelFormat format;
-        vk::BufferView handle;
+
+        bool operator==(const ViewKey&) const noexcept = default;
+    };
+    struct ViewKeyHash {
+        size_t operator()(const ViewKey& key) const noexcept {
+            u64 value = (u64{key.offset} << 32) | key.size;
+            value ^= static_cast<u64>(key.format) << 24;
+            value *= 0x9e3779b97f4a7c15ULL;
+            return static_cast<size_t>(value ^ (value >> 32));
+        }
     };
 
     const Device* device{};
     Scheduler* scheduler{};
     BufferCacheRuntime* owner{};
     vk::Buffer buffer;
-    std::vector<BufferView> views;
+    /// A game that streams texture buffers adds views for as long as the buffer lives.
+    Common::unordered_map<ViewKey, vk::BufferView, ViewKeyHash> views;
     VideoCommon::UsageWindows tracker;
     VkDeviceAddress device_address{};
     u64 last_usage_tick{};

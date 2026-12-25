@@ -90,6 +90,7 @@ add_library(
     nx2_slow_frame.h
     nx2_switch.h
     nx2_sync_diag.h
+    nx2_sync_fixes.h
     nx2_sync_serial.h
     nx2_vdec_recorder.h
     nx2_zero_check.h

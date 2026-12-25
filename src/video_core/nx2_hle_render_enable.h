@@ -4,14 +4,13 @@
 #pragma once
 
 #include <array>
-#include <atomic>
 #include <cstddef>
 #include <cstdlib>
 #include <span>
 
 #include "common/cityhash.h"
 #include "common/common_types.h"
-#include "video_core/nx2.h"
+#include "common/nx2_switch.h"
 
 // EDEN_NX2_HLE_RENDER_ENABLE (Maxwell3D's split front, FrontRunMacro): NVN's render enable
 // macro, {parameter, address high, address low}, reads a ReportSemaphore::Compare at the address
@@ -55,17 +54,15 @@ inline constexpr u32 ModeFor(u32 parameter, const std::array<u32, ReadWords>& wo
     return differ ? parameter ^ 1 : parameter;
 }
 
-/// EDEN_NX2_COND_WAIT=1/0 (unset: only Tears of the Kingdom): counters still on the host GPU are
-/// waited for before the macro's words are read, as the console's GPU has them there. Without it
-/// the mode follows the values an earlier frame left.
+/// EDEN_NX2_COND_WAIT=1 (off by default): counters still on the host GPU are waited for before the
+/// macro's words are read, as the console's GPU has them there. Without it the mode follows the
+/// values an earlier frame left.
 inline bool WaitsForCounters() {
-    static const int setting = [] {
-        const char* value = std::getenv("EDEN_NX2_COND_WAIT");
-        return value == nullptr || value[0] == '\0' ? -1 : value[0] == '0' ? 0 : 1;
-    }();
-    return setting >= 0 ? setting != 0
-                        : Tegra::g_nx2_program_id.load(std::memory_order_relaxed) ==
-                              0x0400F2C0115B6001ULL;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_COND_WAIT");
+        return value != nullptr && value[0] != '\0' && value[0] != '0';
+    });
 }
 
 } // namespace VideoCommon::Nx2HleRenderEnable
