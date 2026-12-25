@@ -882,6 +882,17 @@ void JoinStorageInfo(Info& base, Info& source) {
                    desc.indirect_offset2 == existing.indirect_offset2;
         })};
         if (it != descriptors.end()) {
+            if (desc.is_written) {
+                if (it->is_written) {
+                    MergeStorageWriteExtent(it->write_extent, desc.write_extent);
+                    it->view_stride = it->view_stride != 0 && desc.view_stride != 0
+                                          ? std::max(it->view_stride, desc.view_stride)
+                                          : 0;
+                } else {
+                    it->write_extent = desc.write_extent;
+                    it->view_stride = desc.view_stride;
+                }
+            }
             it->is_written |= desc.is_written;
             continue;
         }

@@ -400,6 +400,12 @@
 # and texture handles are tracked as Lichii does, through two levels of tables and handles read
 # from memory. Off elsewhere: other games keep main's tracking.
 #EDEN_NX2_TABLE_TRACKING=1
+# WRITE_MARK: with TABLE_TRACKING, a dispatch marks only the bytes its program can store to as
+# GPU-written. =0 marks the whole binding again (up to 8 MiB of the CPU's own data).
+#EDEN_NX2_WRITE_MARK=0
+# BUG_PROBE=<directory> (or 1, log only): looks for The Duskbloods network test's fog flicker and
+# damaged meshes while it runs, and logs what differs ("Fog probe", "Mesh probe").
+#EDEN_NX2_BUG_PROBE=1
 # TABLE_REACH: with TABLE_TRACKING, a read-only storage pointer read from a table is bound to the
 # end of its device range (at most ~1 GiB), as Lichii does. =0 caps it at 8 MiB as other bindings.
 #EDEN_NX2_TABLE_REACH=0

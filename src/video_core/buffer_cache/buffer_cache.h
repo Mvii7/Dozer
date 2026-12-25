@@ -1680,9 +1680,12 @@ void BufferCache<P>::BindComputeStorageBuffers(
             for (const auto& desc : descriptors) {
                 const auto& cbuf = launch.const_buffer_config[desc.cbuf_index];
                 const GPUVAddr ssbo_addr = cbuf.Address() + desc.cbuf_offset;
-                channel_state->compute_storage_buffers[slot++] = ResolveStorageBinding(
-                    ssbo_addr, desc.cbuf_index, desc.is_written, desc.indirect_offset,
-                    desc.indirect_offset2, sizing, true, nullptr);
+                Binding& binding = channel_state->compute_storage_buffers[slot];
+                binding = ResolveStorageBinding(ssbo_addr, desc.cbuf_index, desc.is_written,
+                                                desc.indirect_offset, desc.indirect_offset2,
+                                                sizing, true, nullptr);
+                channel_state->compute_storage_write_marks[slot++] =
+                    StorageWriteMark(desc, ssbo_addr, binding);
             }
             Nx2Profile::Add(Nx2Profile::Counter::ComputeLayouts, 1);
             return;
@@ -1692,8 +1695,16 @@ void BufferCache<P>::BindComputeStorageBuffers(
     size_t slot = 0;
     for (const auto& desc : descriptors) {
         ASSERT(desc.count == 1);
-        BindComputeStorageBuffer(slot++, desc.cbuf_index, desc.cbuf_offset, desc.is_written,
+        BindComputeStorageBuffer(slot, desc.cbuf_index, desc.cbuf_offset, desc.is_written,
                                  desc.indirect_offset, desc.indirect_offset2);
+        const auto& launch = kepler_compute->launch_description;
+        if (slot < channel_state->compute_storage_buffers.size() &&
+            desc.cbuf_index < launch.const_buffer_config.size()) {
+            channel_state->compute_storage_write_marks[slot] = StorageWriteMark(
+                desc, launch.const_buffer_config[desc.cbuf_index].Address() + desc.cbuf_offset,
+                channel_state->compute_storage_buffers[slot]);
+        }
+        ++slot;
     }
 }
 
@@ -1748,6 +1759,7 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
     }
     ASSERT(((launch_desc.const_buffer_enable_mask >> cbuf_index) & 1) != 0);
 
+    channel_state->compute_storage_write_marks[ssbo_index] = ~u32{0};
     const auto& cbufs = launch_desc.const_buffer_config;
     const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
     const u32 sizing = STORAGE_COMPUTE | (kepler_compute->IsNativeMode() ? STORAGE_NATIVE : 0U);
@@ -2976,7 +2988,8 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
 
 template <class P>
 bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_written,
-                                           std::span<const MultiRangeSegment> pool) {
+                                           std::span<const MultiRangeSegment> pool,
+                                           u32 write_mark) {
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
         if (binding.segment_count < 2) {
             return false;
@@ -2996,8 +3009,13 @@ bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_writt
                 runtime.InvalidateMultiRange(key);
             }
             buffer.MarkUsage(buffer.Offset(segment.data_addr), segment.data_size);
-            if (is_written) {
-                MarkWrittenBuffer(segment.buffer_id, segment.data_addr, segment.data_size);
+            if (is_written && write_mark != 0) {
+                // The mark spread over the segments in order
+                const u32 mark = (std::min)(segment.data_size, write_mark);
+                MarkWrittenBuffer(segment.buffer_id, segment.data_addr, mark);
+                if (write_mark != ~u32{0}) {
+                    write_mark -= mark;
+                }
             }
             runtime.PushMultiRangeSource(buffer, buffer.Offset(segment.device_addr), segment.size);
         }
@@ -3223,7 +3241,8 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         const Binding& binding = channel_state->compute_storage_buffers[index];
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;
-        if (BindMultiRangeStorage(binding, is_written, compute_segments)) {
+        const u32 write_mark = channel_state->compute_storage_write_marks[index];
+        if (BindMultiRangeStorage(binding, is_written, compute_segments, write_mark)) {
             return;
         }
         Buffer& buffer = slot_buffers[binding.buffer_id];
@@ -3236,7 +3255,8 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         }
 
         if (is_written) {
-            MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size, true);
+            MarkWrittenBuffer(binding.buffer_id, binding.device_addr, (std::min)(size, write_mark),
+                              true);
         }
 
         if constexpr (NEEDS_BIND_STORAGE_INDEX) {
@@ -4893,6 +4913,51 @@ GPUVAddr BufferCache<P>::StorageDescriptorAddress(GPUVAddr cbuf_addr, u32 indire
         address = table + offset;
     }
     return address;
+}
+
+template <class P>
+u32 BufferCache<P>::StorageWriteMark(const Shader::StorageBufferDescriptor& desc,
+                                     GPUVAddr ssbo_addr, const Binding& binding) const {
+    if (!desc.is_written || binding.size == 0 ||
+        !Shader::Optimization::TableTrackingEnabled() || !Nx2WriteMark()) {
+        return ~u32{0};
+    }
+    const GPUVAddr descriptor =
+        StorageDescriptorAddress(ssbo_addr, desc.indirect_offset, desc.indirect_offset2);
+    if (descriptor == 0) {
+        return ~u32{0};
+    }
+    const auto& qmd = kepler_compute->launch_description;
+    const std::array<u32, 3> block{qmd.block_dim_x.Value(), qmd.block_dim_y.Value(),
+                                   qmd.block_dim_z.Value()};
+    std::optional<std::array<u32, 3>> grid;
+    if (!kepler_compute->GetIndirectComputeAddress() && !kepler_compute->DeferredGridDispatch()) {
+        grid = {qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z};
+    }
+    std::optional<u64> written = Shader::ResolveStorageWriteExtent(desc.write_extent, block, grid);
+    if (!written && desc.view_stride != 0) {
+        if (const u32 elements = gpu_memory->Read<u32>(descriptor + sizeof(u64)); elements != 0) {
+            written = u64{elements} * desc.view_stride;
+        }
+    }
+    if (!written) {
+        return ~u32{0};
+    }
+    // The extent counts from the pointer, the binding from the pointer aligned down.
+    const GPUVAddr pointer = gpu_memory->Read<u64>(descriptor);
+    const u64 pad = pointer >= binding.gpu_addr ? pointer - binding.gpu_addr : 0;
+    const u32 mark = static_cast<u32>((std::min<u64>)(binding.size, pad + *written));
+    static std::unordered_set<u64> reported;
+    const u64 site = (u64{desc.cbuf_offset} << 48) ^ (u64{desc.indirect_offset} << 40) ^
+                     qmd.program_start ^ (u64{std::bit_width(mark)} << 34);
+    if (reported.size() < 64 && reported.insert(site).second) {
+        LOG_INFO(HW_GPU,
+                 "Compute program {:#x} writes {:#x} of its {:#x} bytes bound at {:#x} "
+                 "(c{}+{:#x}, stride {})",
+                 qmd.program_start, mark, binding.size, binding.gpu_addr, desc.cbuf_index,
+                 desc.cbuf_offset, desc.view_stride);
+    }
+    return mark;
 }
 
 template <class P>

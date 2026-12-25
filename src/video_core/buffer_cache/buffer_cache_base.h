@@ -110,6 +110,12 @@ inline bool Nx2SsboNativeBare() {
         return value != nullptr && value[0] != '0';
     });
 }
+/// EDEN_NX2_WRITE_MARK=0: with EDEN_NX2_TABLE_TRACKING, a dispatch marks each storage buffer it
+/// writes GPU-written in full again, not only what its stores can reach (StorageWriteMark).
+inline bool Nx2WriteMark() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_WRITE_MARK");
+}
 /// EDEN_NX2_TABLE_REACH=0: a read-only pointer read from a table (EDEN_NX2_TABLE_TRACKING) is
 /// capped as other bindings instead of bound to the end of its device range.
 inline bool Nx2TableReach() {
@@ -302,6 +308,8 @@ public:
 
     std::array<Binding, NUM_COMPUTE_UNIFORM_BUFFERS> compute_uniform_buffers;
     std::array<Binding, NUM_STORAGE_BUFFERS> compute_storage_buffers;
+    /// How much of each binding, from its start, the dispatch marks GPU-written (StorageWriteMark)
+    std::array<u32, NUM_STORAGE_BUFFERS> compute_storage_write_marks{};
     std::array<TextureBufferBinding, NUM_TEXTURE_BUFFERS> compute_texture_buffers;
 
     std::array<u32, NUM_STAGES> enabled_uniform_buffer_masks{};
@@ -414,7 +422,8 @@ public:
     }
 
     bool BindMultiRangeStorage(const Binding& binding, bool is_written,
-                               std::span<const MultiRangeSegment> pool);
+                               std::span<const MultiRangeSegment> pool,
+                               u32 write_mark = ~u32{0});
 
     void ResolveMultiRangeStorage(Binding& binding, bool is_written,
                                   std::vector<MultiRangeSegment>& pool);
@@ -1020,6 +1029,13 @@ private:
     [[nodiscard]] Binding ResolveStorageBinding(GPUVAddr ssbo_addr, u32 cbuf_index, bool is_written,
                                                 u32 indirect_offset, u32 indirect_offset2,
                                                 u32 sizing, bool compute, u32* capture);
+
+    /// How many bytes of a compute binding the program can write, from the binding's start. A
+    /// native pointer has no size, so its binding reaches up to 8 MiB past it: marked GPU-written
+    /// in full, the CPU's own data there was held back and overwritten by older copies of the
+    /// buffer (The Duskbloods' streamed meshes). From Lichii, extended to view records.
+    [[nodiscard]] u32 StorageWriteMark(const Shader::StorageBufferDescriptor& desc,
+                                       GPUVAddr ssbo_addr, const Binding& binding) const;
 
     /// How StorageBufferBindingAt sizes a binding, besides main's rule. Only the Duskbloods
     /// switches (Nx2SsboCbuf0Size, Nx2SsboNativeBare) and table tracking set any (StorageRules).

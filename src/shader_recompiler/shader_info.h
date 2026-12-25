@@ -15,6 +15,7 @@
 
 #include "common/common_types.h"
 #include "shader_recompiler/frontend/ir/type.h"
+#include "shader_recompiler/storage_write_extent.h"
 #include "shader_recompiler/varying_state.h"
 
 #include <boost/container/small_vector.hpp>
@@ -181,6 +182,11 @@ struct StorageBufferDescriptor {
     /// Not ~0U: the address found there is itself a table, and the buffer's address is this far
     /// into it (EDEN_NX2_TABLE_TRACKING)
     u32 indirect_offset2{~0U};
+    /// How far the program's stores reach past the pointer (EDEN_NX2_TABLE_TRACKING)
+    StorageWriteExtent write_extent{};
+    /// Not 0: the pointer is in a view record {address, element count} and the program stores to
+    /// elements of this many bytes (EDEN_NX2_TABLE_TRACKING)
+    u32 view_stride{};
 
     auto operator<=>(const StorageBufferDescriptor&) const = default;
 };
