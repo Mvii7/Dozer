@@ -1915,6 +1915,7 @@ private:
                     LogSlowFrame(frame, to_us(waited - entered), to_us(composited - waited),
                                  SteadyNs(m_stats.last_present));
                 }
+                Nx2EarlyFrameWait::NoteFrame(frame);
                 if (pace_one && m_dk_dyn_applied) {
                     m_stats.dyn_step.Add(frame);
                 }
@@ -1999,6 +2000,10 @@ private:
                 if (Nx2EarlyFrameWait::Mode() != 0 || Common::Nx2SlowFrame::Enabled()) {
                     LOG_INFO(Service, "nx2 early frame wait (mode {}): waits {}",
                              Nx2EarlyFrameWait::Mode(), waits);
+                }
+                if (Nx2EarlyFrameWait::Testing()) {
+                    LOG_INFO(Service, "nx2 early frame wait test: {}",
+                             Nx2EarlyFrameWait::TestResult());
                 }
             }
         }

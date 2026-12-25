@@ -149,6 +149,7 @@
 # EARLY_FRAME_WAIT=1 (test, off by default): a game that waits for the GPU to finish the frame it
 # presented last goes on at once, and its next present waits for that frame instead. =2: also waits
 # for earlier work. The game may touch memory the GPU threads still read: look for glitches.
+# =test: 2 and off in turns of 120 frames; the log compares them ("nx2 early frame wait test").
 #EDEN_NX2_EARLY_FRAME_WAIT=1
 # TC_EXPECTED_MIB / TC_CRITICAL_MIB: collector lines, in MiB. Without these the expected line
 # follows the device budget but stops at 5/8 of it. Costly images unused for TC_STALE_COSTLY
