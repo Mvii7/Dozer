@@ -110,6 +110,22 @@ bool Close(u32 lhs, u32 rhs) {
            std::abs(a - b) <= 0.02f * (std::max)(std::abs(a), std::abs(b));
 }
 
+/// Whether flashes keep a rhythm, as the fog's do (every 4th frame): fires and camera cuts do not
+bool IsRegular(std::span<const size_t> flashes) {
+    if (flashes.size() < 6) {
+        return false;
+    }
+    std::array<size_t, FramesJudged> gaps{};
+    for (size_t i = 1; i < flashes.size(); ++i) {
+        ++gaps[flashes[i] - flashes[i - 1]];
+    }
+    size_t regular = 0;
+    for (size_t gap = 1; gap < 8; ++gap) {
+        regular = (std::max)(regular, gaps[gap] + gaps[gap + 1]); // a skipped frame moves one
+    }
+    return regular * 4 >= (flashes.size() - 1) * 3;
+}
+
 /// Words that the two frames around a flash agree on and the flash does not
 void Judge() {
     std::vector<const Frame*> kept;
@@ -126,11 +142,11 @@ void Judge() {
     std::vector<size_t> flashes;
     for (size_t i = 1; i + 1 < judged.size(); ++i) {
         const f32 around = (std::max)(judged[i - 1]->brightness, judged[i + 1]->brightness);
-        if (judged[i]->brightness > around * 1.015f) {
+        if (judged[i]->brightness > around * 1.03f) {
             flashes.push_back(i);
         }
     }
-    if (flashes.size() < 6 || reports >= 16) {
+    if (reports >= 16 || !IsRegular(flashes)) {
         return;
     }
     ++reports;
