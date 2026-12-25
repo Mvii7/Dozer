@@ -307,7 +307,7 @@ and `start-safe.bat`; your own environment variables and `nx2_switches.txt` win 
 | `PACE_SPIN_US=1500` | off | pacing sleeps wake early and yield to the target |
 | `MODE_PACE=2` | off | steers Bananza's 60/30/20 fps mode by holding presents (experimental) |
 | `DK_DYN=1` | off | Bananza dynamic frame rate patch, in memory (below) |
-| `DK_DYN_MIN_FPS=<n>` | 40 | the patch's lower limit |
+| `DK_DYN_MIN_FPS=<n>` | 40 | the patch's lower limit: below it the game holds 30 fps (untested below 40) |
 | `DK_DYN_NOWAIT=0` | on | with `DK_DYN`, keep the vsync function's wait (skipped by default, as Mario Kart World's patch does) |
 | `REFLEX=0/1/2` | setting (On) | overrides the **NVIDIA Reflex** setting (Graphics, Advanced): `1` On, `2` On + Boost; NVIDIA only |
 | `FG_TIMED=1` | off | Optical Flow generated frames blended for the time they are shown |

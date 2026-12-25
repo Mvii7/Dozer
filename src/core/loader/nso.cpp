@@ -8,13 +8,8 @@
 #include <cinttypes>
 #include <cstdlib>
 #include <cstring>
-#include <initializer_list>
-#include <set>
 #include <span>
-#include <string>
 #include <vector>
-
-#include <fmt/format.h>
 
 #include "common/common_funcs.h"
 #include "common/hex_util.h"
@@ -43,34 +38,6 @@
 
 namespace Loader {
 namespace {
-/// Logs the instruction words of `text` around each of `sites` (word indices), 32 to a line.
-void LogCode(std::span<const u8> text, u32 location, std::initializer_list<size_t> sites) {
-    constexpr size_t PerLine = 32;
-    constexpr size_t LinesAround = 12;
-    std::set<size_t> lines;
-    for (const size_t site : sites) {
-        const size_t line = site / PerLine;
-        for (size_t i = line - (std::min)(line, LinesAround); i <= line + LinesAround; ++i) {
-            lines.insert(i);
-        }
-    }
-    for (const size_t line : lines) {
-        std::string words;
-        for (size_t i = line * PerLine; i < (line + 1) * PerLine; ++i) {
-            if ((i + 1) * sizeof(u32) > text.size()) {
-                break;
-            }
-            u32 word;
-            std::memcpy(&word, text.data() + i * sizeof(u32), sizeof(word));
-            words += fmt::format(" {:08x}", word);
-        }
-        if (!words.empty()) {
-            LOG_INFO(Loader, "Code at main+{:#x}:{}", location + line * PerLine * sizeof(u32),
-                     words);
-        }
-    }
-}
-
 struct MODHeader {
     u32_le magic;
     u32_le dynamic_offset;
@@ -246,12 +213,6 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
                          text.location + dk_dyn->controller * sizeof(u32),
                          text.location + dk_dyn->sleep * sizeof(u32),
                          text.location + dk_dyn->step * sizeof(u32));
-                // EDEN_NX2_DK_DYN_DUMP=1: log the patched code around the three sites.
-                const char* const dump = std::getenv("EDEN_NX2_DK_DYN_DUMP");
-                if (dump != nullptr && dump[0] == '1') {
-                    LogCode(image.subspan(text_start, text.size), text.location,
-                            {dk_dyn->controller, dk_dyn->sleep, dk_dyn->step});
-                }
                 if (dk_dyn->min_fps != 0) {
                     LOG_INFO(Loader,
                              "Donkey Kong Bananza: the whole interval below {} fps instead of 40 "
@@ -262,7 +223,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
                                      sizeof(u32));
                 } else if (dk_dyn->min_fps_missed) {
                     LOG_WARNING(Loader, "Donkey Kong Bananza: EDEN_NX2_DK_DYN_MIN_FPS not "
-                                        "applied: the 40 fps check is not where expected");
+                                        "applied: the 40 fps checks are not where expected");
                 }
                 // EDEN_NX2_DK_DYN_NOWAIT=0 keeps the vsync function's wait, which Mario Kart
                 // World's patch skips too (nx2_mkw_dynamic_fps.h); on by default.

@@ -12,6 +12,8 @@ and `=0` brings back the 2.0.0 code path.
   fills guest memory in one host call for the SDK's memcpy, memmove and memset,
   `EDEN_NX2_JIT_CHECK_FLAGS=1` and `EDEN_NX2_JIT_XMM_SCALARS=1` shorten the host code of CBZ/TBZ and of scalar
   float code. `EDEN_NX2_SDK_HLE_TIMER=1` logs how much time the SDK functions take on each guest thread.
+- `EDEN_NX2_DK_DYN_MIN_FPS` now does what it says: Donkey Kong Bananza can run between it and 40 fps instead
+  of being held at 30. It only moved a delay before, because the game checks for 40 fps in a second place.
 
 ## Dozer 0.3.2 (`v0.3.2`)
 

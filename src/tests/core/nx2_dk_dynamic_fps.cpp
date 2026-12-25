@@ -3,6 +3,7 @@
 
 #include <cstdio>
 #include <cstring>
+#include <initializer_list>
 #include <span>
 #include <string_view>
 #include <vector>
@@ -82,6 +83,14 @@ struct Text {
     void PutLowTarget(size_t controller) {
         words[controller + 59] = 0x5280050E;
         words[controller + 60] = 0x7A4E0020;
+        words[controller + 200] = 0x7100A27F; // cmp w19, #40
+        words[controller + 201] = 0x1A9FA7E9; // cset w9, lt
+        words[controller + 202] = 0x39072C09; // strb w9, [x0, #0x1cb]
+        words[controller + 203] = 0x71009E7F; // cmp w19, #39
+        words[controller + 206] = 0xB900E013; // str w19, [x0, #0xe0]
+        words[controller + 207] = 0xF940C000; // ldr x0, [x0, #0x180]
+        words[controller + 208] = 0x52800021; // mov w1, #1
+        words[controller + 209] = 0x2A1303E2; // mov w2, w19
     }
 };
 
@@ -346,7 +355,7 @@ TEST_CASE("Nx2DkDynamicFps: EDEN_NX2_DK_DYN_MIN_FPS's value", "[core]") {
     }
 }
 
-TEST_CASE("Nx2DkDynamicFps: EDEN_NX2_DK_DYN_MIN_FPS: one word, nothing else", "[core]") {
+TEST_CASE("Nx2DkDynamicFps: EDEN_NX2_DK_DYN_MIN_FPS: the 40 fps checks, nothing else", "[core]") {
     // Unset (0): the text exactly as before the switch existed (the 40 kept).
     Text plain;
     plain.PutAll();
@@ -368,11 +377,20 @@ TEST_CASE("Nx2DkDynamicFps: EDEN_NX2_DK_DYN_MIN_FPS: one word, nothing else", "[
         REQUIRE(result.min_fps == value);
         REQUIRE(!result.min_fps_missed);
         REQUIRE(text.words[Controller + 59] == LowTargetMovz(value));
-        for (size_t i = 0; i < text.words.size(); ++i) {
-            if (i != Controller + 59) {
-                CHECK(text.words[i] == plain.words[i]);
-            }
+        std::vector<u32> expected = plain.words;
+        expected[Controller + 59] = LowTargetMovz(value);
+        expected[Controller + 200] = 0x7100027F | (value << 10);       // cmp w19, #value
+        expected[Controller + 203] = 0x7100027F | ((value - 1) << 10); // cmp w19, #value - 1
+        expected[Controller + 209] = 0x14000906; // b 0xbd7 (from 0x2d1)
+        expected[Cave + 19] = 0x7100A27F;        // cmp w19, #40
+        expected[Cave + 20] = 0x52800502;        // mov w2, #40
+        expected[Cave + 21] = 0x1A82C262;        // csel w2, w19, w2, gt
+        expected[Cave + 22] = 0x17FFF6F8;        // b 0x2d2 (from 0xbda)
+        for (size_t i = 0; i < expected.size(); ++i) {
+            CHECK(text.words[i] == expected[i]);
         }
+        REQUIRE(BranchTarget(Controller + 209, text.words[Controller + 209]) == Cave + 19);
+        REQUIRE(BranchTarget(Cave + 22, text.words[Cave + 22]) == Controller + 210);
     }
     REQUIRE(LowTargetMovz(30) == 0x528003CE);
     REQUIRE(LowTargetMovz(25) == 0x5280032E);
@@ -410,6 +428,20 @@ TEST_CASE("Nx2DkDynamicFps: EDEN_NX2_DK_DYN_MIN_FPS where the words differ", "[c
     missed([](Text& t) { t.words[Controller + 59] = 0x5280050D; }); // another register
     missed([](Text& t) { t.words[Controller + 60] = 0x7A4E0021; }); // another ccmp
     missed([](Text& t) { t.words[Controller + 60] = Filler; });
+    for (const size_t offset : std::initializer_list<size_t>{200, 201, 202, 203, 206, 207, 208, 209}) {
+        missed([offset](Text& t) { t.words[Controller + offset] = Filler; });
+    }
+    // No room left for the extra cave words: the patch itself still fits.
+    {
+        Text text{0x2fb0};
+        text.PutAll();
+        text.PutLowTarget(Controller);
+        const Result result = Apply(text.Bytes(), 0x2fb0, AlignedSize, 30);
+        REQUIRE(result.applied);
+        REQUIRE(result.min_fps_missed);
+        REQUIRE(text.words[Controller + 200] == 0x7100A27F);
+        REQUIRE(text.words[0xbff] == 0);
+    }
     // Past the end of the text (the controller near its end): refused, no read past it.
     {
         Text text;

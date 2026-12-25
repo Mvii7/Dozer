@@ -3,6 +3,7 @@
 
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <optional>
@@ -28,26 +29,38 @@ constexpr bool Enabled(const char* value) {
 /// Words of free space the patch needs past the end of the text segment.
 constexpr size_t CaveWords = 19;
 
-// EDEN_NX2_DK_DYN_MIN_FPS=<n> (unset: the game's 40): the controller drops to a whole interval
-// when its new target is below 40 fps (patched, always interval 2 in the logs: word 12 0x2003c,
-// never 0x3003c; its free targets come in steps of 2, 0x10028-0x1003c):
+// EDEN_NX2_DK_DYN_MIN_FPS=<n> (unset: the game's 40): below 40 fps the game leaves its variable
+// rate for whole intervals (30, 20 fps). The function that sets a new target (w19) decides it,
+// 200 words after the controller:
+//   + 200: cmp w19, #40; cset w9, lt; strb w9, [x0, #0x1cb]   ; whole intervals
+//   + 203: cmp w19, #39; b.le <whole intervals>
+//   + 206: str; ldr x0, layer; mov w1, #1; mov w2, w19; bl nn::vi::SetLayerExtendedSwapInterval
+// With the switch 40 becomes n there, and in the controller, which holds a target below it back
+// for 5 frames:
 //   controller + 59: movz w14, #40
 //   controller + 60: ccmp w1, w14, #0, eq   ; w1 the new target, eq: [fw+0x1cb] clear
-//   controller + 61: movz w14, #5
-//   controller + 62: csel w14, w14, wzr, lt
-// With the switch, 40 becomes n: targets n-40 run free like those above 40, sleeping to the
-// target instead of to 30 fps; below n the whole interval as before. Both step the clock by the
-// frame up to 2.5 vblanks (24 fps), so the game's speed is the same; what changes is a frame
-// rate of 30-40 no longer held at 30.
+// The SDK is never asked for less than the 40 it gets from the unpatched game. The clock steps by
+// the frame either way, up to 2.5 vblanks (24 fps).
 constexpr size_t LowTargetOffset = 59;
 constexpr u32 LowTargetWord = 0x5280050EU;  // movz w14, #40
 constexpr u32 LowTargetCheck = 0x7A4E0020U; // ccmp w1, w14, #0, eq
+constexpr size_t SetTargetOffset = 200;
+constexpr size_t SwapIntervalOffset = SetTargetOffset + 9; // mov w2, w19
+constexpr std::array<u32, 3> SetTargetWords{0x7100A27FU, 0x1A9FA7E9U, 0x39072C09U};
+constexpr u32 SetTargetBelowWord = 0x71009E7FU; // cmp w19, #39
+constexpr std::array<u32, 4> SwapIntervalWords{0xB900E013U, 0xF940C000U, 0x52800021U, 0x2A1303E2U};
+constexpr size_t MinFpsCaveWords = 4; // after the patch's CaveWords
 constexpr u32 MinFpsLowest = 1;
 constexpr u32 MinFpsHighest = 60;
 
 /// `movz w14, #fps`.
 constexpr u32 LowTargetMovz(u32 fps) {
     return 0x5280000EU | (fps << 5);
+}
+
+/// `cmp w19, #fps`.
+constexpr u32 TargetCmp(u32 fps) {
+    return 0x7100027FU | (fps << 10);
 }
 
 struct MinFps {
@@ -83,7 +96,7 @@ struct Result {
     size_t sleep_matches{};
     size_t step_matches{};
     u32 min_fps{};       // EDEN_NX2_DK_DYN_MIN_FPS put in (0: the game's 40 kept)
-    bool min_fps_missed{}; // asked for, but controller + 59 / + 60 were not the words above
+    bool min_fps_missed{}; // asked for, but the words above differ or the cave is full
 };
 
 // Donkey Kong Bananza picks its frame rate target from the time of a frame: above 40 fps it
@@ -103,8 +116,8 @@ struct Result {
 // `text` starts at the text segment and holds at least `aligned_size` bytes, the segment's size
 // rounded up to whole pages (the free space at its end is the cave); `text_size` is its size in
 // the NSO header. Changes nothing unless all three patterns match once and the checks hold.
-// `min_fps` (1-60, ParseMinFps; 0: none) replaces the 40 at controller + 59 when the patch
-// applies and the two words there are as expected; otherwise that word is left alone.
+// `min_fps` (1-60, ParseMinFps; 0: none) replaces the 40s when the patch applies and all their
+// words are as expected; otherwise they are all left alone.
 inline Result Apply(std::span<u8> text, u32 text_size, u32 aligned_size, u32 min_fps = 0) {
     Result result{};
     if (text.size() < aligned_size || aligned_size < text_size) {
@@ -189,9 +202,29 @@ inline Result Apply(std::span<u8> text, u32 text_size, u32 aligned_size, u32 min
     result.applied = true;
     if (min_fps >= MinFpsLowest && min_fps <= MinFpsHighest) {
         const size_t low_target = controller + LowTargetOffset;
-        if (low_target + 1 < count && word(low_target) == LowTargetWord &&
-            word(low_target + 1) == LowTargetCheck) {
+        const size_t set_target = controller + SetTargetOffset;
+        const size_t interval = controller + SwapIntervalOffset;
+        const size_t extra = cave + CaveWords;
+        const auto matches = [&word](size_t index, std::span<const u32> expected) {
+            for (size_t i = 0; i < expected.size(); ++i) {
+                if (word(index + i) != expected[i]) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        if (interval + 1 < count && (extra + MinFpsCaveWords) * sizeof(u32) <= aligned_size &&
+            word(low_target) == LowTargetWord && word(low_target + 1) == LowTargetCheck &&
+            matches(set_target, SetTargetWords) && word(set_target + 3) == SetTargetBelowWord &&
+            matches(interval - 3, SwapIntervalWords)) {
             put(low_target, LowTargetMovz(min_fps));
+            put(set_target, TargetCmp(min_fps));
+            put(set_target + 3, TargetCmp(min_fps - 1));
+            put(extra, TargetCmp(40));
+            put(extra + 1, 0x52800502); // mov w2, #40
+            put(extra + 2, 0x1A82C262); // csel w2, w19, w2, gt
+            put(extra + 3, branch(extra + 3, interval + 1));
+            put(interval, branch(interval, extra));
             result.min_fps = min_fps;
         } else {
             result.min_fps_missed = true;
