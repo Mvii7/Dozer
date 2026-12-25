@@ -22,6 +22,12 @@ and `=0` brings back the 2.0.0 code path.
   (`nvgpucomp64.dll`): for a storage buffer whose address may come from a table in memory, unrelated data
   from another branch of the shader could be taken for the address, and used where it was never set.
 
+- **Fewer fps drops in Mario Kart World**: when the game's GPU culling decides what to draw, the GPU thread
+  no longer waits for the result; the graphics card reads it itself (`EDEN_NX2_HLE_MULTI_DRAW=0`: as before).
+
+- `EDEN_NX2_HLE_BINDS=1` (test switch, off): the game's shader and constant buffer binds run in C++ instead
+  of the macro JIT.
+
 - All builds, releases included, are made with Clang and link-time optimization (ThinLTO). Windows used
   MSVC and Linux GCC, macOS had no link-time optimization.
 

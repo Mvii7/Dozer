@@ -11,17 +11,17 @@
 
 #include "common/common_types.h"
 
-// EDEN_NX2_HLE_MULTI_DRAW=1 (Maxwell3D's split front): NVN's indexed multi-draw with a count,
+// EDEN_NX2_HLE_MULTI_DRAW (Maxwell3D's split front, on unless =0): NVN's indexed multi-draw with a count,
 // {first draw, end draw, topology, padding words, count, then a 5-word record (and the padding)
 // per draw}. Mario Kart World's culling writes the count and the records on the GPU, so running
-// the macro on the front meant waiting until the back had caught up and read them back. With the
-// switch the host GPU reads both (vkCmdDrawIndexedIndirectCount) and the front goes on.
+// the macro on the front meant waiting until the back had caught up and read them back. Here
+// the host GPU reads both (vkCmdDrawIndexedIndirectCount) and the front goes on.
 namespace VideoCommon::Nx2HleMultiDraw {
 
 inline bool Enabled() {
     static const bool enabled = [] {
         const char* value = std::getenv("EDEN_NX2_HLE_MULTI_DRAW");
-        return value != nullptr && value[0] == '1';
+        return value == nullptr || value[0] != '0';
     }();
     return enabled;
 }

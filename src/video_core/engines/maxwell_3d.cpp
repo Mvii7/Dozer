@@ -3286,7 +3286,7 @@ bool Maxwell3D::FrontTakeMultiDraw(Core::System& system, VideoCommon::GpuSplit& 
         if (fs.multi_draw && !known) {
             LOG_INFO(HW_GPU,
                      "Macro at {:#x} is NVN's multi-draw with a count: the GPU reads the count "
-                     "and up to {} records (EDEN_NX2_HLE_MULTI_DRAW=1)",
+                     "and up to {} records (EDEN_NX2_HLE_MULTI_DRAW=0: off)",
                      start, draws);
         }
     }

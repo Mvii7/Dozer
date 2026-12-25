@@ -314,10 +314,9 @@
 # HLE_INDIRECT=0: run NVN's indexed indirect draw macro as it is, reading its records on the
 # CPU (default: one host indirect draw from the GPU-written records).
 #EDEN_NX2_HLE_INDIRECT=0
-# HLE_MULTI_DRAW=1: NVN's multi-draw with a count, whose count and records the GPU wrote (Mario
-# Kart World), as one host draw that reads both on the GPU, so the front does not wait for them.
-# Off by default while it is tested.
-#EDEN_NX2_HLE_MULTI_DRAW=1
+# HLE_MULTI_DRAW=0: run NVN's multi-draw with a count as it is, waiting for the count and records
+# the GPU wrote (default: one host draw that reads both on the GPU; Mario Kart World).
+#EDEN_NX2_HLE_MULTI_DRAW=0
 # HLE_DIRECT=1: run NVN's direct draw macros (index buffer and draw, vertex attribute formats,
 # vertex streams) in C++ instead of the macro JIT. =2 checks the C++ against the macro on one call
 # in 8 (logs mismatches; the JIT still runs them all). Off by default while it is tested.
