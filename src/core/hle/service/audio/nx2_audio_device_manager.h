@@ -425,7 +425,7 @@ private:
         auto& memory = system.ApplicationMemory();
         if (!Sysmix::ReadRing(raw, read, count, capacity, frame_bytes,
                              [&](u64 offset, std::span<u8> out) {
-                                 return memory.ReadBlock(stream.buffer + PayloadOffset + offset,
+                                 return memory.ReadBlockUnsafe(stream.buffer + PayloadOffset + offset,
                                                          out.data(), out.size());
                              })) {
             return;
@@ -443,8 +443,10 @@ private:
                 continue;
             }
             const u32 capacity = stream->frames + 1;
-            const u32 write = memory.Read32(stream->buffer + WriteIndexOffset);
-            const u32 read = memory.Read32(stream->buffer + ReadIndexOffset);
+            // Unsafe accessors: the drain runs on the timing thread and must not sync with the GPU.
+            u32 write{}, read{};
+            memory.ReadBlockUnsafe(stream->buffer + WriteIndexOffset, &write, sizeof(write));
+            memory.ReadBlockUnsafe(stream->buffer + ReadIndexOffset, &read, sizeof(read));
             if (write >= capacity || read >= capacity) {
                 continue;
             }
@@ -462,7 +464,8 @@ private:
                     if (stream->host) {
                         PlayFrames(system, *stream, read, taken, capacity);
                     }
-                    memory.Write32(stream->buffer + ReadIndexOffset, (read + taken) % capacity);
+                    const u32 next = (read + taken) % capacity;
+                    memory.WriteBlockUnsafe(stream->buffer + ReadIndexOffset, &next, sizeof(next));
                     filled -= taken;
                 }
             }

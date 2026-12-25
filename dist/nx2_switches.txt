@@ -391,6 +391,11 @@
 # =2 compares anyway and logs "EDEN_NX2_UBO_KEEP: ... changed" for any range a keep would have
 # got wrong; the "Uniform buffer reuse" line counts kept, checked and changed binds.
 #EDEN_NX2_UBO_KEEP=0
+# UBO_STREAM: Switch 2 games always stream small uniform buffers. With =0 a check at the end of a
+# frame that bound none can switch them to the buffer cache, where they may stay: Donkey Kong
+# Bananza did ten times the render passes and lost up to 20 fps. The log says "Uniform buffers:
+# cache hits ... prefer ..." each time that check changes its mind.
+#EDEN_NX2_UBO_STREAM=0
 #EDEN_NX2_SSBO_FAST=0
 #EDEN_NX2_SSBO_MEMO=0
 #EDEN_NX2_SYNC_SETS=0
@@ -847,3 +852,8 @@
 #EDEN_NX2_PROBE_FRONT_US=100
 # AUTO_INPUT_FILE=<file>: timed presses on a virtual pad. AUTO_EXIT=<s>[@boot|@present|@album]:
 # close the window that many seconds later (dozer-cli, for unattended measuring).
+
+# REPORT_WAIT: query reports a fence carries are written in fence order, after the downloads before
+# them, and a CPU read of a pending counter waits. With the split GPU thread each such report is a join. Off;
+# Orbitals' rows turn it on (see-through scenes, a freeze on load, split-screen flicker).
+#EDEN_NX2_REPORT_WAIT=1
