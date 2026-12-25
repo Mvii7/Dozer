@@ -110,6 +110,14 @@ inline int Nx2UniformKeep() {
     static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_UBO_KEEP");
 }
+/// EDEN_NX2_UBO_STREAM=1: Switch 2 titles always stream small uniform buffers the GPU has not
+/// written. Otherwise TickFrame binds them from the buffer cache while at least 98% of the binds
+/// hit it, which frames without any bind (a level load) count as, and that then lasts: each
+/// guest write to one uploads its pages and tracks them again.
+inline bool Nx2UniformStream() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return Common::Nx2SwitchMode("EDEN_NX2_UBO_STREAM", 0) != 0; });
+}
 inline int Nx2UniformSyncSkip() {
     static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_UNIFORM_SYNC_SKIP");
@@ -760,6 +768,8 @@ public:
     u64 uniform_keeps = 0;           ///< Binds EDEN_NX2_UBO_KEEP made without reading
     u64 uniform_keep_checks = 0;     ///< =2: keeps compared with guest memory instead
     u64 uniform_keep_mismatches = 0; ///< =2: of them, ranges that had changed
+    bool uniform_skip_preferred = true; ///< TickFrame's last choice (EDEN_NX2_UBO_STREAM)
+    u32 uniform_skip_changes = 0;       ///< How often it changed
     void NoteUniformWrite(DAddr device_addr, u64 size) {
         UniformWriteLog& log = uniform_write_log;
         log.ranges[log.count % UniformWriteLog::SIZE] = {device_addr, device_addr + size};
