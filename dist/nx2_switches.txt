@@ -8,10 +8,16 @@
 # A switch set here or in the environment wins over dozer.exe's Tuning tab, which never changes
 # it (its box is greyed out, its tooltip names the value).
 #
+# Some games start with a few switches of their own (core/nx2_game_defaults.h in the source). What
+# is set here or in the environment wins over those too, and they win over the Tuning tab and over
+# start-default.bat and start-safe.bat; the log's "Game switches" lines show what is used.
+#
 # Restart the emulator after editing. The file is loaded before anything reads a switch, so
 # every switch can be set here.
 
 # --- workarounds / behaviour ---
+# BUFFER_DOWNLOADS: copy GPU-written buffers back at every fence. On for Pokemon Pokopia only, whose
+# sky is black or flickers without it; =1 on for every title, =0 off.
 #EDEN_NX2_BUFFER_DOWNLOADS=1
 #EDEN_NX2_SPLIT=1
 #EDEN_NX2_MME_JIT=0
@@ -25,24 +31,34 @@
 # ORDERED_READS: a guest CPU read flushes only after the GPU work queued before it. On for Yoshi
 # and the Mysterious Book only; =1 on for every title, =0 off.
 #EDEN_NX2_ORDERED_READS=0
-# SYNC_MOVIE_SUBMITS (on; =0 off): while a video plays, Yoshi and the Mysterious Book's GPU
-# submissions run synchronously (Eglantine #976).
+# SYNC_MOVIE_SUBMITS: while a video plays, GPU submissions run synchronously (Eglantine #976). On
+# for Yoshi and the Mysterious Book only; =1 on for every title, =0 off.
 #EDEN_NX2_SYNC_MOVIE_SUBMITS=0
 # TENSOR: unset, Yoshi and the Mysterious Book takes the upscale stand-in for its tensor (HMMA)
-# programs, which smeared when emulated, and other titles emulate them. =off (or =0) takes the
-# stand-in in every title; =stub and =unguarded are the lowering's other modes; any other value
+# programs, which smeared when emulated (TENSOR_STANDIN=1), and other titles emulate them. =off (or
+# =0) takes the stand-in in every title; =stub and =unguarded are the lowering's other modes; any other value
 # emulates them in Yoshi too.
 #EDEN_NX2_TENSOR=off
+# TENSOR_SKIP_UNBUILT: skip a tensor program while the driver still compiles it instead of waiting.
+# On for Tears of the Kingdom, whose first movie otherwise stands still for up to 40 s while its
+# sound goes on, unless asynchronous shaders are off or ASYNC_SKIP=0; =1 on for every title,
+# =2 as in Tears of the Kingdom, =0 off.
+#EDEN_NX2_TENSOR_SKIP_UNBUILT=0
 # REJECT_RECHECK (on; =0 off): a rejected native shader is looked at again when its bytes change
 # (Yoshi binds programs before it has finished writing them).
 #EDEN_NX2_REJECT_RECHECK=0
 # PB_SNAPSHOT (on; =0 off): command lists run from the words as submitted, not from memory the
 # game may already be refilling.
 #EDEN_NX2_PB_SNAPSHOT=0
+# For The Duskbloods network test, on for that game only: SPARSE_REMAP (the driver may remap sparse
+# memory), GRANT_FEATURES (the graphics server grants every feature asked for), GPU_ONLY_BACKED
+# (GPU-only memory gets real memory at once), REMOTE_MEMORY (a larger heap and remote memory).
+#EDEN_NX2_SPARSE_REMAP=0
+#EDEN_NX2_GRANT_FEATURES=0
+#EDEN_NX2_GPU_ONLY_BACKED=0
+#EDEN_NX2_REMOTE_MEMORY=0
 # FLUSH_COALESCE (on; =0 off): adjacent device pages of a GPU range are flushed together.
 #EDEN_NX2_FLUSH_COALESCE=0
-# HOISTED_CALL=1 (off): the shader lowering looks further back for a CALL's return-address move.
-#EDEN_NX2_HOISTED_CALL=1
 # Diagnostics. SYNC_DISPATCH=1: each compute dispatch is submitted on its own GPU tick.
 # WORK_RING=1: the last draws and dispatches are recorded, and a stalled GPU tick or a device
 # loss logs them.
@@ -62,16 +78,33 @@
 # terrain is backed, the writes that keep landing in the span were taking those locks to find
 # nothing to allocate. =0 takes the locks on every write inside the sparse span.
 #EDEN_NX2_SPARSE_FAST=0
+# SPARSE_TILES (on): nx2:gpu 216 inside a sparse region points that tile at the game's own memory
+# and the region stops taking 4 MiB blocks (Mario Kart World maps its terrain this way). =0 leaves
+# those requests as a no-op and keeps backing a block on the first GPU write.
+#EDEN_NX2_SPARSE_TILES=0
+# GPU_ONLY_LAZY (on): non-sparse nx2:gpu 214 GPU-only regions (e.g. Donkey Kong Bananza's 1.2 GiB
+# of render-target pools) are backed lazily per 4 MiB block on first GPU write instead of whole at
+# creation. =0 backs them whole.
+#EDEN_NX2_GPU_ONLY_LAZY=0
+# PUNCH_HOLE (on, Linux only): HostMemory::ClearBackingRegion punches holes in whole zeroed
+# granules so the kernel frees their RAM instead of zero-filling them. =0 uses memset instead.
+#EDEN_PUNCH_HOLE=0
+# JIT_SHARED_CACHE (on on x64, multicore only; =0 off): all 6 cores share a single 1 GiB
+# Dynarmic x64 code cache (committed as used) instead of 6 separate 512 MiB per-core caches,
+# cutting ~72-74% of duplicated JIT code and metadata. =0 restores per-core code caches.
+#EDEN_NX2_JIT_SHARED_CACHE=0
 # JIT_BLOCK_LIST (on; =0 off): the CPU JIT's compiled blocks are saved per game
 # (<cache>/nx2_jit/<title id>.bin, every 30 s and when emulation stops, as offsets from where the
-# game's code loaded), and after the game loads, before it runs, every core compiles the saved
-# ones in parallel. Code reached in an earlier session is then not compiled in the frame that
-# first runs it, once by each core (x64 only). Boot takes a few seconds longer. A game update
-# starts a new list; the newest blocks that fit in 3/4 of a core's code cache are kept.
+# game's code loaded), and after the game loads, before it runs, the saved blocks are compiled in
+# parallel (partitioned across worker threads into the shared cache when JIT_SHARED_CACHE is on,
+# or on every core when it is off). Code reached in an earlier session is then not compiled in
+# the frame that first runs it (x64 only). Boot takes a few seconds longer. A game update starts
+# a new list; the newest blocks that fit in 3/4 of the code cache are kept.
 #EDEN_NX2_JIT_BLOCK_LIST=0
-# JIT_IDLE_COMPILE (on with JIT_BLOCK_LIST; =0 off): a block one core compiles for the first time
-# is compiled by the other cores while they have nothing to run, instead of by each one in the
-# frame it first runs it (x64 only).
+# JIT_IDLE_COMPILE (on with JIT_BLOCK_LIST when per-core caches are used; =0 off): a block one
+# core compiles for the first time is compiled by the other cores while they have nothing to run,
+# instead of by each one in the frame it first runs it (x64 only). Skipped automatically when
+# JIT_SHARED_CACHE is active, since all cores already share compiled blocks.
 #EDEN_NX2_JIT_IDLE_COMPILE=0
 # JIT_SCALAR_FWD (on; =0 off): scalar float values stay in host vector registers between
 # instructions instead of going through the guest state and a GPR (x64 only).
@@ -86,10 +119,10 @@
 # MEMCPY_HLE (on with the x64 JIT; =0 off): the same for the SDK's memcpy and memmove (a memcpy
 # with overlapping ranges still runs the guest code). =2 only finds them and logs the calls.
 #EDEN_NX2_MEMCPY_HLE=0
-# BLOCK_WRITE_AFTER=0: block writes (WriteBlock, ZeroBlock, so memset and memcpy as host code)
-# tell the GPU about rasterizer-cached pages only before the write, as before. Default: again
-# once the bytes land, whatever their size, and also for pages the GPU started caching during
-# the write.
+# BLOCK_WRITE_AFTER=0: guest writes that trapped and block writes (WriteBlock, ZeroBlock, so memset
+# and memcpy as host code) tell the GPU about rasterizer-cached pages only before the write, as
+# before. Default: again once the bytes land, whatever their size, if the page is (still or again)
+# cached then.
 #EDEN_NX2_BLOCK_WRITE_AFTER=0
 
 # --- GPU thread shortcuts (on by default; =0 as before; added by Dozer) ---
@@ -130,6 +163,10 @@
 #EDEN_NX2_TC_EXPECTED_MIB=21322
 #EDEN_NX2_TC_CRITICAL_MIB=22346
 #EDEN_NX2_TC_STALE_COSTLY=150
+# TRANSCODE_REUSE=0 (on by default): ASTC textures recompressed on the GPU go through temporary
+# images a size class larger, which any texture that fits reuses, instead of one image per exact
+# size. A course that streams in makes far fewer of them. The slow frame line counts them.
+#EDEN_NX2_TRANSCODE_REUSE=0
 
 # --- on by default (=0 turns off; multicore) ---
 # PACE_GUEST_SLEEP: the vblank pacing sleeps in the guest kernel; the host sleep held emulated
@@ -142,6 +179,11 @@
 #EDEN_NX2_VI2_REPLY=104:1,0,0
 # pace by the swap interval word's refresh rate too (needs EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4)
 #EDEN_NX2_PRESENT_RATE=1
+# the word itself is followed by default in Tears of the Kingdom's Switch 2 Edition only (=0: not)
+#EDEN_NX2_PRESENT_INTERVAL_WORD=0
+# textures whose header asks for the Switch 1 block order: read that way by default in the Zelda
+# Switch 2 Editions; 0 = never, 1 = every Switch 2 title
+#EDEN_NX2_GOB_HINT=0
 # the vi2 session's vblank rate in Hz (the vsync events; the pacing grid stays at 60 Hz): by default 60, or
 # the FPS Limit setting when it is 20-60 with NVIDIA Reflex running; read again on every tick
 #EDEN_NX2_VSYNC_HZ=57
@@ -164,7 +206,8 @@
 # BACK_STAGES: the split back as a pipeline of stages. 0 off (default), 1 on, 2 verify
 # (lockstep, replicas compared; slow), 3 pass-through. Recommended: 1 with BACK_CUTS=a.
 #EDEN_NX2_BACK_STAGES=1
-# BACK_CUTS: which cuts with BACK_STAGES. a: A | BC (the default with stages on);
+# BACK_CUTS: which cuts with BACK_STAGES. a: AB | C (the default with stages on; A | BC with
+# STAGE_A_BUFFERS=0);
 # c: A | B | C (experimental, not for play or measuring).
 #EDEN_NX2_BACK_CUTS=a
 # BACK_STAGES_EVERY=<n>: with BACK_STAGES=2, compare every n-th record (default 1).
@@ -173,15 +216,43 @@
 #EDEN_NX2_STAGE_CHECK=1
 # BACK_STAGES_LIGHT=0: with cut c every draw is set up in full (default: light decision on B).
 #EDEN_NX2_BACK_STAGES_LIGHT=0
+# AB_CACHES=1: the back thread owns every cache. Default with BACK_STAGES=1: AB | C, the recording
+# thread owns the texture cache, descriptors and render targets, the back thread only the buffer
+# cache and pipeline lookup. The four below need the default.
+# AB_PRIMARY=0: B on a copy of the 3D registers (default: the engine's own).
+#EDEN_NX2_AB_CACHES=1
+#EDEN_NX2_AB_PRIMARY=0
+# FENCES_TO_C=0: the back thread waits for the recording thread at fences, semaphore releases,
+# syncpoints and the end of a frame (its image, the texture cache's upkeep). Default: they go to the
+# recording thread in order, the back thread does only the buffer cache's part.
+# Not with high GPU accuracy or a GPU fence behaviour other than Default. "nx2 fences to C" in the
+# log counts them.
+#EDEN_NX2_FENCES_TO_C=0
+# COMPUTE_TO_C=0: compute stops the recording thread. Default (not with FENCES_TO_C=0 or
+# AB_PRIMARY=0): the back thread runs the compute engine and sends it each dispatch as a record.
+# Indirect dispatches, texel buffers and pipelines still compiling stop it as before. "nx2 compute
+# to C" in the log counts both.
+#EDEN_NX2_COMPUTE_TO_C=0
+# COND_AHEAD=0: a render enable that reads memory waits for all the recording thread was sent
+# (default: only when that still has a write of those words to make).
+# STAGE_A_READ=2 with it checks every read against the old way and logs those that differ.
+# "nx2 cond ahead" in the log counts the reads and why the others waited.
+#EDEN_NX2_COND_AHEAD=0
+# WRITE_RUNS=0: buffer pages are opened and uploaded one by one. Default: the game's first write to a
+# protected page opens the pages it rewrote together with that one last time, and an upload takes the
+# rest of such a run along. Each saves a fault or a page protection change, which stop every core for
+# a moment. =2 only opens them. "nx2 write runs" in the log counts them every 600 frames, the slow
+# frame lines the changes left.
+#EDEN_NX2_WRITE_RUNS=0
 # GEOMETRY_MIRROR=0: with cut c, B does not mirror vertex and index binds to C (default on).
 #EDEN_NX2_GEOMETRY_MIRROR=0
 # BACK_CPU: the split back, and with the back stages the front, each on a physical core of
 # its own (Windows CPU Sets), so a guest core does not share that core. Unset: on with at least
 # 8 cores. 0 off, 1 on from 4 cores (the front from 6), 2 as 1 and logged, 3 not pinned, logged. BACK_CORE / FRONT_CORE=<n> pick the cores by Windows'
-# CoreIndex (default: the second core of group 0 / the next one).
+# CoreIndex (default: the third / the second core of group 0).
 #EDEN_NX2_BACK_CPU=0
-#EDEN_NX2_BACK_CORE=2
-#EDEN_NX2_FRONT_CORE=4
+#EDEN_NX2_BACK_CORE=4
+#EDEN_NX2_FRONT_CORE=2
 # WRITE_BATCH=0: every macro write is a ring entry of its own (default: batched).
 #EDEN_NX2_WRITE_BATCH=0
 # BATCH_DIRECT=0: a batch entry's writes reach the engine one virtual call each (default:
@@ -236,11 +307,31 @@
 # INDIRECT_BATCH=0: one host draw per call of NVN's multi-draw macro (default: calls whose
 # records follow each other share one host draw).
 #EDEN_NX2_INDIRECT_BATCH=0
+# STATE_RUNS=0: every state register write goes through all of a method call's steps (default: the
+# ones that only set a register are stored in one loop).
+#EDEN_NX2_STATE_RUNS=0
 # LAYOUT_MEMO=0: look the layout size up every time (default: remembered).
 #EDEN_NX2_LAYOUT_MEMO=0
 # SAME_SKIP=0: constant buffer writes of bytes memory already holds are still made (default:
 # skipped).
 #EDEN_NX2_SAME_SKIP=0
+# The next four keep the game's memory and the GPU's copies of it in step (on; =0 as before).
+# MULTI_WATCH: a page the game maps several times for the GPU stays watched for its writes and
+# reads until none of the mappings needs it. Without it the first one done with it ends it for all.
+#EDEN_NX2_MULTI_WATCH=0
+# STORE_AFTER: a single store to a page the GPU did not watch looks at it again once its bytes
+# landed, as BLOCK_WRITE_AFTER does for block writes: the GPU may have copied the old ones by then.
+#EDEN_NX2_STORE_AFTER=0
+# SHARED_PAGE_TRACK: a write to part of a page keeps watching the page for CPU writes while it has
+# GPU-written bytes left, so a later CPU write to those is not lost.
+#EDEN_NX2_SHARED_PAGE_TRACK=0
+# COPYBACK_GUARD: GPU data copied back does not land over pending guest writes, and bytes the GPU
+# wrote again since stay marked as newer. A copy back whose bytes a read already brought is dropped.
+#EDEN_NX2_COPYBACK_GUARD=0
+# COMPUTE_ARGS=1: macro parameters in a block of their own (an indirect dispatch's size) wait for
+# queued work that may still write them. On for Yoshi and the Mysterious Book only, as it costs
+# extra waits. Try it when another game flickers, draws stray lines or wrong effects.
+#EDEN_NX2_COMPUTE_ARGS=1
 # PBFLUSH_WINDOW_KIB=<n>: a GPU-written pushbuffer record is flushed with the n KiB window
 # around it (default 256); 0 flushes the record alone.
 #EDEN_NX2_PBFLUSH_WINDOW_KIB=0
@@ -314,6 +405,9 @@
 # Try it in a game that flashes white or shows stale textures where textures overlap in memory.
 # =2 also checks every skip against the full walk and logs a miss.
 #EDEN_NX2_ALIAS_LAZY=0
+# UPLOAD_AHEAD=0: a buffer upload to bytes an earlier frame used stays among the frame's draws,
+# where it can end their render pass (default: it goes ahead of them).
+#EDEN_NX2_UPLOAD_AHEAD=0
 #EDEN_NX2_USAGE_SKIP=0
 #EDEN_NX2_USAGE_RESET_SKIP=0
 #EDEN_NX2_GPU_WRITTEN_FILTER=0
@@ -363,6 +457,13 @@
 # game's present request. Donkey Kong Bananza: 12:16:4 (recommended: the game's own 60/30/20
 # modes keep their speed).
 #EDEN_NX2_PRESENT_INTERVAL_WORD=12:16:4
+# PRESENT_CORNER: show only the part of the present image Mario Kart World draws into. On for that
+# game only; =0 off.
+#EDEN_NX2_PRESENT_CORNER=0
+# RELEASE_PACE: pace the game by its buffers' release fences instead of holding its present call
+# (multicore; not with MODE_PACE or VBLANK_GRID). On for Tears of the Kingdom, which stays at 30 fps
+# otherwise; =1 on for every title, =0 off.
+#EDEN_NX2_RELEASE_PACE=0
 # MODE_PACE: steer Bananza's 60/30/20 fps mode by holding presents (multicore, needs
 # PRESENT_INTERVAL_WORD). 0 off (default), 1 first controller, 2 v2.1 (experimental:
 # one frame over 15 ms can hold the game at 30 fps).
@@ -410,7 +511,13 @@
 # driver time, waits for the split's back, read trap flushes, the game's file reads and the
 # time IStorage reads were held to EDEN_NX2_FS_READ_MBPS, and the CPU JIT's compiles (how many
 # the same core or another core compiled before, the code ranges invalidated and the fastmem
-# faults that recompiled a block; none on NCE builds, which have no JIT).
+# faults that recompiled a block; none on NCE builds, which have no JIT). Also its draws and
+# dispatches, how long each half of the split GPU thread had nothing to do, and the FPS Limit's
+# sleep. Last, whether the CPU was short (Windows): CPU time of Dozer and of everything else, how
+# long the two GPU threads were on a core, a fixed calculation (longer at a lower clock) and a
+# fixed set of cache lines (longer when the caches are crowded), and the page protection calls.
+# On Windows also one "nx2 CPU use:" line a second with the names of the other programs that used
+# the most CPU: look through it before posting a log.
 #EDEN_NX2_SLOW_FRAME_MS=100
 # FS_READ_MBPS=<MB/s>: the rate game data (IStorage) reads are held to, 40 unless set; =0 no
 # limit (each read is charged at most 64 KiB).
@@ -439,9 +546,9 @@
 # at present (for frame generation such as Smooth Motion on a capped rate). Boost keeps the GPU at
 # higher clocks: more power, little gain when the GPU is not the limit. Needs a restart; nothing
 # happens without the extension. The FPS Limit setting under it (0: none, grayed out while
-# Reflex is Off) keeps frame starts at least 1/limit apart, counted from the previous frame's
-# start (the guest's own pacing is inside it); it can be changed while a game runs. Below 60 it
-# drifts frame-count-paced VP9 video from its audio.
+# Reflex is Off) keeps frame starts 1/limit apart on average (the guest's own pacing is inside
+# it; a late frame is made up by the next, by at most one interval); it can be changed while a
+# game runs. Below 60 it drifts frame-count-paced VP9 video from its audio.
 #EDEN_NX2_REFLEX=1
 
 # --- Donkey Kong Bananza foliage (game-specific; core/loader/nx2_dk_foliage.h) ---
@@ -457,7 +564,7 @@
 # DK_FOLIAGE_DISTANCE=<20-700>: the farthest any foliage is drawn, in units: each model's own far
 # clip (80-700) above it comes down to it; under 100, so does the code's default of 100 for the
 # models without one.
-# The Performance and Experimental presets and launchers set 10, 50 and 200 (the Tuning tab's Low;
+# The Performance preset and start-default.bat set 10, 50 and 200 (the Tuning tab's Low;
 # Medium is 50, 75 and 400); Quality and Safe leave the foliage as the game makes it.
 #EDEN_NX2_DK_FOLIAGE_DENSITY=10
 #EDEN_NX2_DK_FOLIAGE_THORN_DENSITY=50
@@ -467,14 +574,14 @@
 # DK_SHADOW_CASCADES=<1-3>: the most cascades the sun's shadow is drawn in (the game's own: up to
 # 4). Each cascade draws every shadow caster again: fewer means fewer draws, and blurrier shadows
 # further away. Patched in the main module as it loads. The Shadow quality box in Bananza's
-# Properties > Tuning: Low 1, Medium 2, High 3, Very high the game's (unset). Medium in Performance and Experimental.
+# Properties > Tuning: Low 1, Medium 2, High 3, Very high the game's (unset). Medium in Performance.
 #EDEN_NX2_DK_SHADOW_CASCADES=2
 
 # --- Donkey Kong Bananza reflections (game-specific; core/loader/nx2_dk_reflections.h) ---
 # DK_CUBEMAP_INTERVAL=<1-240>: frames between two captures of the reflection cube map (the game's:
 # 8; each capture draws the scene again; the cube map itself is never turned off). Bananza's
-# Reflection updates in its Properties > Tuning set it: Very low 240 (Performance and
-# Experimental), Low 32, Medium 16, High the game's (Quality and Safe).
+# Reflection updates in its Properties > Tuning set it: Very low 240 (Performance),
+# Low 32, Medium 16, High the game's (Quality and Safe).
 #EDEN_NX2_DK_CUBEMAP_INTERVAL=240
 # Set here or in the environment, DK_SHADOW_CASCADES=0 and DK_CUBEMAP_INTERVAL=8 keep the game's
 # own whatever the menu program's preset (the log says "the game's own" for each): to tell which
@@ -489,14 +596,15 @@
 #EDEN_NX2_MKW_DYN=1
 
 # --- read traps (core/memory/read_traps.h; ported from the ZendNevs fork) ---
-# On by default: Performance, the default preset, leaves it unset, which means on (Switch 2 titles,
+# On by default: the Default preset leaves it unset, which means on (Switch 2 titles,
 # use_reactive_flushing=false, fastmem, not NCE): a buffer
 # page the GPU writes is read-protected until the guest CPU's first read, which flushes it and
 # notes it, so later GPU writes there are copied back at fences. Bananza's foliage comes from such
 # GPU-written data: rendered at a performance cost with this on, and not rendered when this and
-# reactive flushing are both off. With reactive flushing on they do nothing. 0 turns them off.
-# Performance and Quality leave this unset; Experimental and Safe set 0
-# (start-reactive-experimental.bat, start-safe.bat). With Bananza's foliage off, on is faster.
+# reactive flushing are both off. With reactive flushing on they are done in software instead
+# (common/nx2_reactive.h), without page protection. 0 turns both kinds off.
+# Default leaves this unset; Safe sets 0
+# (start-safe.bat). With Bananza's foliage off, on is faster.
 #EDEN_NX2_READ_TRAPS=0
 # READ_TRAP_BUDGET_US=<n> (test switch; unset or 0: off): with read traps, reads of GPU-written
 # buffer memory wait for its data at most n microseconds in each 1/60 s; past that a read goes on
@@ -586,9 +694,9 @@
 #EDEN_NX2_EARLY_SUBMIT=1
 
 # --- reactive flushing (video_core/nx2_reactive_flush.h, common/nx2_reactive.h) ---
-# All off by default. Most matter only with use_reactive_flushing=true in the config;
+# Off by default, except RX_ONE_SUBMIT, RX_COALESCE and RX_PITCH_FORCED. Most matter only with use_reactive_flushing=true in the config;
 # RX_RT_FIT, RX_MASKED_TARGETS, RX_ONE_SUBMIT and RX_COALESCE act without it too. None of
-# them was measured together with frame generation (README, "Reactive flushing").
+# them was measured together with frame generation.
 # RX_RT_FIT: a render target lookup takes the narrower image with the target's memory when
 # the guest's surface clip is exactly that image (Bananza's opening: one image instead of a
 # copy per draw). Both 1 and 3 need barrier_feedback_loops=true in the config. 1: a color
@@ -615,9 +723,9 @@
 # (Safe).
 # The reactive stats line shows "coalesce limit N (M reads of held back copies)".
 #EDEN_NX2_RX_COALESCE=32
-# RX_PITCH_FORCED=1: with reactive flushing on, pitch linear images stay downloaded at every
-# bind (as with it off).
-#EDEN_NX2_RX_PITCH_FORCED=1
+# RX_PITCH_FORCED: with reactive flushing on, pitch linear images stay downloaded at every
+# bind (as with it off). Unset: on for Switch 2 titles; =0 off, =1 on for every title.
+#EDEN_NX2_RX_PITCH_FORCED=0
 # RX_MASKED_TARGETS=1: a draw marks only the render targets its masks let it write.
 # KNOWN DEFECT (a texture blit ignores the mask): do not turn it on.
 #EDEN_NX2_RX_MASKED_TARGETS=1
@@ -663,10 +771,24 @@
 # what signals command 31's events of kinds 1-3. VI2_NOTIFY_OPEN=1|2: set the display's
 # notification after command 101 / at the open.
 #EDEN_NX2_VI2_NOTIFY_OPEN=1
+# VDEC_EOS_DRAIN: after the end of a video stream, free images come back as end-of-stream frames. On
+# for Mario Kart World only, which aborts without it; =1 on for every title, =0 off.
+#EDEN_NX2_VDEC_EOS_DRAIN=0
 # VDEC_EOS_RELEASE_NOW=1: after the end of a video stream, image releases complete at once.
 #EDEN_NX2_VDEC_EOS_RELEASE_NOW=1
 
 # --- diagnostics and unattended runs (logging only; leave them off for play) ---
+# PIPELINE_BUILD_TRACE=<file>: a BEGIN and an END line, flushed at once, around each driver build
+# of a game pipeline. After a driver crash, a BEGIN without an END names shaders it was building.
+# The file is appended to: delete it before a run.
+#EDEN_NX2_PIPELINE_BUILD_TRACE=C:\dozer-dumps\pipeline_trace.txt
+# PIPELINE_BUILD_SERIAL=1: those driver builds run one at a time, so a crash leaves at most one
+# BEGIN without an END. Slower shader loading.
+#EDEN_NX2_PIPELINE_BUILD_SERIAL=1
+# PIPELINE_NO_OPT=<shader hash>,...: graphics pipelines using one of these shaders (16 hex digits,
+# as in the build trace) are built with driver optimisation off, to get past a compiler crash.
+# Compute pipelines ignore it.
+#EDEN_NX2_PIPELINE_NO_OPT=9b52b05fe8c8aebb
 #EDEN_NX2_PRESENT_DIAG=1
 #EDEN_NX2_MODE_DIAG=1
 #EDEN_NX2_MODE_DIAG_MAX=48
@@ -737,8 +859,8 @@
 # Off when unset.
 #EDEN_NX2_SHADER_DUMP_ALL=C:\nx2dump
 
-# The GPU SM mapping (nvhost_ctrl_gpu 0x13) and engine support bits. Unset: every title but
-# Orbitals, whose gameplay hangs the GPU with them. 1: Orbitals too. 0: no title.
+# The GPU SM mapping (nvhost_ctrl_gpu 0x13) and engine support bits. On unless =0. Orbitals' row
+# turns it off: its gameplay hangs the GPU with them.
 #EDEN_NX2_GPU_SM_INFO=1
 
 # Orbitals freeze bisect: 1 drain and play sysmix audio (default), 2 drain silently, 0 never drain.

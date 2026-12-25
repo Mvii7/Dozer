@@ -74,6 +74,56 @@ private:
 
 using MemoryTracker = VideoCommon::MemoryTrackerBase<RasterizerInterface>;
 
+TEST_CASE("Engine write stamps preserve whole-manager CPU invalidation", "[video_core]") {
+    RasterizerInterface rasterizer;
+    auto tracker = std::make_unique<MemoryTracker>(rasterizer);
+    const auto edge = c + HIGH_PAGE_SIZE;
+    tracker->UnmarkRegionAsCpuModified(c, HIGH_PAGE_SIZE * 2);
+    const u64 clean = tracker->CpuSetEpoch();
+    tracker->MarkRegionAsWrittenTracked(edge - 1, 2);
+    CHECK_FALSE(tracker->UnsetSince(edge - PAGE, PAGE, clean));
+    CHECK_FALSE(tracker->UnsetSince(edge, PAGE, clean));
+    CHECK_FALSE(tracker->UnsetSince(c, PAGE, clean));
+    CHECK_FALSE(tracker->UnsetSince(edge + WORD, PAGE, clean));
+    tracker->MarkRegionAsCpuModified(c + WORD, PAGE);
+    CHECK_FALSE(tracker->UnsetSince(c, PAGE, clean));
+    tracker->CachedCpuWrite(edge + 2 * WORD, PAGE);
+    CHECK_FALSE(tracker->UnsetSince(edge + WORD, PAGE, clean));
+}
+
+TEST_CASE("ExternalCpuEpoch ignores tracked engine writes and tracks external writes", "[video_core]") {
+    RasterizerInterface rasterizer;
+    auto tracker = std::make_unique<MemoryTracker>(rasterizer);
+    const auto edge = c + HIGH_PAGE_SIZE;
+    tracker->UnmarkRegionAsCpuModified(c, HIGH_PAGE_SIZE * 2);
+    const u64 ext = tracker->ExternalCpuEpoch();
+    tracker->MarkRegionAsWrittenTracked(edge - 1, 2);
+    CHECK(tracker->ExternalUnsetSince(c, PAGE, ext));
+    CHECK(tracker->ExternalUnsetSince(edge - PAGE, PAGE, ext));
+    CHECK(tracker->ExternalUnsetSince(edge, PAGE, ext));
+    tracker->MarkRegionAsCpuModified(c + WORD, PAGE);
+    CHECK_FALSE(tracker->ExternalUnsetSince(c, PAGE, ext));
+    CHECK(tracker->ExternalUnsetSince(edge, PAGE, ext));
+    tracker->CachedCpuWrite(edge + 2 * WORD, PAGE);
+    CHECK_FALSE(tracker->ExternalUnsetSince(edge, PAGE, ext));
+}
+
+TEST_CASE("IsRegionEverSynchronized and dirty_managers fast-skip", "[video_core]") {
+    RasterizerInterface rasterizer;
+    auto tracker = std::make_unique<MemoryTracker>(rasterizer);
+    CHECK_FALSE(tracker->IsRegionEverSynchronized(c, PAGE));
+    u32 uploads = 0;
+    tracker->ForEachUploadRange(c, HIGH_PAGE_SIZE, [&](u64, u64) { ++uploads; });
+    CHECK(uploads > 0);
+    CHECK(tracker->IsRegionEverSynchronized(c, PAGE));
+    uploads = 0;
+    tracker->ForEachUploadRange(c, HIGH_PAGE_SIZE, [&](u64, u64) { ++uploads; });
+    CHECK(uploads == 0);
+    tracker->MarkRegionAsWrittenTracked(c + PAGE, PAGE);
+    tracker->ForEachUploadRange(c, HIGH_PAGE_SIZE, [&](u64, u64) { ++uploads; });
+    CHECK(uploads == 1);
+}
+
 TEST_CASE("MemoryTracker: Small region", "[video_core]") {
     RasterizerInterface rasterizer;
     std::optional<MemoryTracker> memory_track(rasterizer);

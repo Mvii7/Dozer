@@ -17,6 +17,7 @@
 #endif
 
 #include "common/settings.h"
+#include "common/uint128.h"
 #include "core/core_timing.h"
 #include "core/hardware_properties.h"
 
@@ -282,7 +283,15 @@ void CoreTiming::ResetTicks() {
 }
 
 u64 CoreTiming::GetClockTicks() const {
+    return GetClockTicksIn(std::chrono::nanoseconds{0});
+}
+
+u64 CoreTiming::GetClockTicksIn(std::chrono::nanoseconds ahead) const {
     u64 fres = is_multicore ? Common::g_wall_clock.GetCNTPCT() : Common::g_wall_clock.CPUTickToGuestCNTPCT(cpu_ticks);
+    if (ahead.count() > 0) {
+        fres += Common::MultiplyAndDivide64(static_cast<u64>(ahead.count()),
+                                            Common::g_wall_clock.GetGuestCNTFRQ(), 1'000'000'000ULL);
+    }
     if (const u32 target = CpuClockTargetMhz(Settings::values.cpu_clock.GetValue());
         target != CPU_CLOCK_BASE_MHZ) {
         fres = fres * target / CPU_CLOCK_BASE_MHZ;

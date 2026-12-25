@@ -10,6 +10,7 @@
 #include <cstring>
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/service/nvdrv/devices/ioctl_serialization.h"
@@ -204,18 +205,10 @@ namespace {
 constexpr u64 Nx2CharacteristicsSize = 0xD0;
 
 // The SM mapping (ioctl 0x13) and the engine support bits: the Duskbloods network test and Yoshi
-// and the Mysterious Book need them, Orbitals' gameplay hangs the GPU with them. Every title but
-// Orbitals; EDEN_NX2_GPU_SM_INFO=1 reports them to it too, =0 to none.
+// and the Mysterious Book need them. EDEN_NX2_GPU_SM_INFO=0 leaves them out (Orbitals' row).
 bool ReportSmInfo() {
-    static const int mode = [] {
-        const char* value = std::getenv("EDEN_NX2_GPU_SM_INFO");
-        return value == nullptr ? -1 : value[0] == '0' ? 0 : 1;
-    }();
-    if (mode >= 0) {
-        return mode == 1;
-    }
-    const u64 program_id = Tegra::g_nx2_program_id.load(std::memory_order_relaxed);
-    return program_id != 0x040032B023CA4000ULL && program_id != 0x040004F027560000ULL;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_GPU_SM_INFO");
 }
 
 template <typename GC>
@@ -240,14 +233,9 @@ void ApplyNx2Characteristics(GC& gc) {
     gc.flags |= 1ULL << 34;
     // NVGPU_GPU_FLAGS_SUPPORT_REMAP: NvRm's remap (nvnMemoryPoolMapVirtual) goes to the server
     // (nx2:gpu 216) only with it. The Duskbloods network test sets a different memory flag without
-    // it and tears its GPU context down. Only for that title, or with EDEN_NX2_SPARSE_REMAP=1.
-    static const bool remap_everywhere = [] {
-        const char* value = std::getenv("EDEN_NX2_SPARSE_REMAP");
-        return value != nullptr && value[0] == '1';
-    }();
-    constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
-    if (remap_everywhere ||
-        Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == DuskbloodsNetworkTestProgramId) {
+    // it and tears its GPU context down. Only with EDEN_NX2_SPARSE_REMAP=1.
+    if (const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_SPARSE_REMAP");
+        value != nullptr && value[0] == '1') {
         gc.flags |= 1ULL << 35;
     }
     // Engine support bits 40-44 (2D, 3D, compute, inline-to-memory, ZBC). NvRm's newer device path
@@ -369,7 +357,6 @@ NvResult nvhost_ctrl_gpu::GetCharacteristics3(
         nx2_caller = true;
         g_nx2_driver = true;
         Tegra::g_nx2_ampere = true;
-        Tegra::g_nx2_program_id = system.GetApplicationProcessProgramID();
         ApplyNx2Characteristics(params.gc);
         params.gpu_characteristics_buf_size = Nx2CharacteristicsSize;
         LOG_WARNING(Service_NVDRV, "Switch 2 caller, reporting Ampere chip 0x17E");

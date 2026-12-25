@@ -120,6 +120,19 @@ private:
     ComputePassDescriptorQueue& compute_pass_descriptor_queue;
 };
 
+class GridResolvePass final : public ComputePass {
+public:
+    explicit GridResolvePass(
+        const Device& device_, Scheduler& scheduler_, DescriptorPool& descriptor_pool_,
+        ComputePassDescriptorQueue& compute_pass_descriptor_queue_);
+
+    void Resolve(VkBuffer dst_buffer, VkBuffer src_buffer);
+
+private:
+    Scheduler& scheduler;
+    ComputePassDescriptorQueue& compute_pass_descriptor_queue;
+};
+
 class QueriesPrefixScanPass final : public ComputePass {
 public:
     explicit QueriesPrefixScanPass(const Device& device_, Scheduler& scheduler_,
@@ -162,6 +175,7 @@ public:
         /// layer_view(host level, layer).
         std::span<const u32> layers{};
         std::function<VkImageView(s32 host_level, u32 layer)> layer_view{};
+        bool larger{}; ///< The image is larger than the texture: write its levels' texels only.
     };
 
     /// Decodes `info`'s ASTC data in `map` into `target`. `skip` leading levels are absent on the

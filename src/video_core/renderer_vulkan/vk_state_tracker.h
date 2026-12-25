@@ -280,6 +280,10 @@ public:
         return Exchange(Dirty::LineRasterizationMode, false);
     }
 
+    void InvalidatePrimitiveTopology() {
+        current_topology = INVALID_TOPOLOGY;
+    }
+
     bool ChangePrimitiveTopology(Maxwell::PrimitiveTopology new_topology) {
         const bool has_changed = current_topology != new_topology;
         current_topology = new_topology;

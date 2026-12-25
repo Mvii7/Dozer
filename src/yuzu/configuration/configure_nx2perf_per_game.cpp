@@ -16,10 +16,12 @@
 #include <QSignalBlocker>
 #include <QSizePolicy>
 #include <QStandardItemModel>
+#include <QStringList>
 #include <QStyle>
 #include <QVBoxLayout>
 
 #include "configuration/shared_widget.h"
+#include "core/nx2_game_defaults.h"
 #include "core/nx2_perf_settings.h"
 #include "qt_common/config/uisettings.h"
 
@@ -82,6 +84,22 @@ ConfigureNx2PerfPerGame::ConfigureNx2PerfPerGame(u64 title_id_, QWidget* parent)
         this);
     intro->setWordWrap(true);
     layout->addWidget(intro);
+
+    QStringList fixed;
+    for (const auto& row : Core::Nx2GameDefaults::Table) {
+        if (Core::Nx2GameDefaults::SameGame(row.game.program_id, title_id)) {
+            fixed << QStringLiteral("%1=%2").arg(QString::fromUtf8(row.name),
+                                                 QString::fromUtf8(row.value));
+        }
+    }
+    if (!fixed.isEmpty()) {
+        auto* note = new QLabel(tr("Dozer runs this game with these switches, whatever is set "
+                                   "below: %1")
+                                    .arg(fixed.join(QStringLiteral(", "))),
+                                this);
+        note->setWordWrap(true);
+        layout->addWidget(note);
+    }
 
     auto* form = new QFormLayout;
     layout->addLayout(form);

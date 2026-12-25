@@ -25,6 +25,7 @@
 #include "video_core/memory_manager.h"
 #include "video_core/native_qmd.h"
 #include "video_core/nx2.h"
+#include "video_core/nx2_list_read.h"
 #include "video_core/nx2_profile.h"
 
 namespace Tegra {
@@ -78,7 +79,8 @@ public:
 
     YUZU_NO_INLINE void NoteUploadMethod(VideoCommon::GpuSplit& split,
                                          const MemoryManager& memory_manager, const void* engine,
-                                         u32 method, u32 argument, bool is_last_call = true) {
+                                         u32 method, u32 argument, bool is_last_call = true,
+                                         bool unknown = false) {
         if (method < 0x60 || method > 0x6d || !UploadOverlayEnabled()) {
             return;
         }
@@ -105,7 +107,7 @@ public:
             cursor.staging_offset = 0;
             return;
         case 0x6d:
-            StageSingleUploadWord(split, memory_manager, cursor, argument, is_last_call);
+            StageSingleUploadWord(split, memory_manager, cursor, argument, is_last_call, unknown);
             return;
         default:
             return;
@@ -124,16 +126,17 @@ public:
         RecordUpload(split, memory_manager, cursor, words, count);
     }
 
-    /// Returns true the first time `DmaPusher` reads an unseen 4 KiB device page while a compute
-    /// QMD launch is still queued on the back thread, so the compute shader can run and mark
-    /// `g_nx2_gpu_written_pages` before `DmaPusher` reads it.
+    /// Order first visits to a page behind queued QMD launches until the back has had a
+    /// chance to mark GPU writes. Other channels can run while a visit is suspended.
     bool NeedsFirstReadDrain(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
                              GPUVAddr address, std::size_t size) {
         if (size == 0 || !Enabled() || address + size < address) {
             return false;
         }
         SyncSession(split);
-        if (last_launch_position <= split.DiagConsumed()) {
+        const u64 consumed = split.DiagConsumed();
+        first_read_pages.Retire(consumed);
+        if (last_launch_position <= consumed) {
             return false;
         }
         bool unseen = false;
@@ -143,21 +146,31 @@ public:
             if (!device) {
                 continue;
             }
-            const u64 pfn = *device >> 12;
-            const std::size_t word = static_cast<std::size_t>(pfn >> 6);
-            const u64 bit = u64{1} << (pfn & 63);
-            if (word >= seen_pb_bits.size()) {
-                if (word >= (1U << 18)) {
-                    continue;
-                }
-                seen_pb_bits.resize(word + 1, 0);
-            }
-            if ((seen_pb_bits[word] & bit) == 0) {
-                seen_pb_bits[word] |= bit;
-                unseen = true;
-            }
+            unseen |= first_read_pages.NeedsCapture(*device >> 12, last_launch_position);
         }
         return unseen;
+    }
+
+    /// Arguments read from outside the command list (an indirect dispatch's grid, a draw record):
+    /// true once per page while the back has work queued. NeedsFirstReadDrain misses a page it
+    /// saw as a plain command list before the guest reused it, and arguments written by anything
+    /// but a launch. Starts over with each set of recently written pages (nx2.h), for pages
+    /// reused later.
+    bool NeedsArgumentDrain(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
+                            GPUVAddr address, std::size_t size) {
+        if (size == 0 || !Enabled() || address + size < address) {
+            return false;
+        }
+        SyncSession(split);
+        if (split.PendingPosition() <= split.DiagConsumed()) {
+            return false;
+        }
+        if (const u32 set = g_nx2_recent_set.load(std::memory_order_acquire);
+            set != seen_argument_set) {
+            seen_argument_set = set;
+            seen_argument_bits.clear();
+        }
+        return MarkUnseen(seen_argument_bits, memory_manager, address, size);
     }
 
     void NoteInlineQmd(VideoCommon::GpuSplit& split, MemoryManager& memory_manager,
@@ -567,7 +580,7 @@ private:
     }
 
     void StageSingleUploadWord(VideoCommon::GpuSplit& split, const MemoryManager& memory_manager,
-                               UploadCursor& cursor, u32 word, bool is_last_call) {
+                               UploadCursor& cursor, u32 word, bool is_last_call, bool unknown) {
         if (!cursor.linear || cursor.write_offset >= cursor.copy_size) {
             return;
         }
@@ -580,6 +593,7 @@ private:
                 ((GPUVAddr{cursor.dest_high} << 32) | cursor.dest_low) + cursor.write_offset;
         }
         cursor.write_offset += bytes;
+        cursor.staging_overflow |= unknown;
         if (!cursor.staging_overflow) {
             if (cursor.staging.size() + bytes <= MaxBufferedUploadBytes) {
                 const std::size_t prev = cursor.staging.size();
@@ -739,6 +753,33 @@ private:
         return true;
     }
 
+    /// Marks the range's device pages in `bits`: whether one of them was not marked yet.
+    static bool MarkUnseen(std::vector<u64>& bits, const MemoryManager& memory_manager,
+                           GPUVAddr address, std::size_t size) {
+        bool unseen = false;
+        const GPUVAddr end = address + size;
+        for (GPUVAddr page = address & ~GPUVAddr{0xfff}; page < end; page += 0x1000) {
+            const auto device = memory_manager.GpuToCpuAddress(page);
+            if (!device) {
+                continue;
+            }
+            const u64 pfn = *device >> 12;
+            const std::size_t word = static_cast<std::size_t>(pfn >> 6);
+            const u64 bit = u64{1} << (pfn & 63);
+            if (word >= bits.size()) {
+                if (word >= (1U << 18)) {
+                    continue;
+                }
+                bits.resize(word + 1, 0);
+            }
+            if ((bits[word] & bit) == 0) {
+                bits[word] |= bit;
+                unseen = true;
+            }
+        }
+        return unseen;
+    }
+
     void SyncSession(const VideoCommon::GpuSplit& split) {
         const u64 current = split.Session();
         if (session == current) {
@@ -756,7 +797,8 @@ private:
         upload_slab.clear();
         upload_slab_limit = MaxUploadSlabBytes;
         large_uploads.clear();
-        seen_pb_bits.clear();
+        first_read_pages.Reset();
+        seen_argument_bits.clear();
         last_launch_position = 0;
     }
 
@@ -813,7 +855,9 @@ private:
     std::size_t upload_slab_limit{MaxUploadSlabBytes};
     std::deque<LargeUpload> large_uploads;
     u64 last_launch_position{};
-    std::vector<u64> seen_pb_bits;
+    ListRead::FirstReadPages first_read_pages;
+    std::vector<u64> seen_argument_bits;
+    u32 seen_argument_set{};
     std::size_t peak_blocks{};
     std::size_t peak_slab_bytes{};
     u64 verify_unknown_overlaps{};

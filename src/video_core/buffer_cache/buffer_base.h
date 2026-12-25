@@ -121,6 +121,9 @@ public:
         return size_bytes;
     }
 
+    // Independent of the fence tick. Multiple writes can share one submission.
+    u64 content_serial{};
+
     u64 getWriteTick() const noexcept {
         return write_tick;
     }

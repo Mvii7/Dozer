@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cstddef>
 #include <optional>
 #include <unordered_map>
@@ -12,6 +13,7 @@
 
 #include "common/common_types.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_switch.h"
 #include "video_core/rasterizer_download_area.h"
 
 /// Experimental reactive flushing switches (off by default; they matter with use_reactive_flushing
@@ -38,17 +40,26 @@ namespace VideoCommon::Nx2Reactive {
 
 /// GetFlushArea's answer from the texture cache's (if it has GPU-modified images there) and the
 /// read's buffer pages [page_start, page_end). Without a buffer flush it is the texture cache's,
-/// else those pages, preemptive (as without FlushFirstRead); with one it covers both and is not
-/// preemptive.
+/// else those pages, preemptive (as without FlushFirstRead). With one, already-preemptive texture
+/// areas are left alone (skip_texture) instead of expanding the read into a texture finish.
 [[nodiscard]] inline VideoCore::RasterizerDownloadArea CombineFlushArea(
     const std::optional<VideoCore::RasterizerDownloadArea>& texture_area, DAddr page_start,
     DAddr page_end, bool flush_buffer) noexcept {
     if (texture_area) {
         VideoCore::RasterizerDownloadArea area = *texture_area;
         if (flush_buffer) {
+            if (area.preemtive) {
+                return VideoCore::RasterizerDownloadArea{
+                    .start_address = page_start,
+                    .end_address = page_end,
+                    .preemtive = false,
+                    .skip_texture = true,
+                };
+            }
             area.start_address = (std::min)(area.start_address, page_start);
             area.end_address = (std::max)(area.end_address, page_end);
             area.preemtive = false;
+            area.skip_texture = false;
         }
         return area;
     }
@@ -56,6 +67,7 @@ namespace VideoCommon::Nx2Reactive {
         .start_address = page_start,
         .end_address = page_end,
         .preemtive = !flush_buffer,
+        .skip_texture = flush_buffer,
     };
 }
 
@@ -98,6 +110,25 @@ public:
         for (u64 page = addr >> PAGE_BITS; page <= last; ++page) {
             frames[page] = frame;
         }
+    }
+
+    /// Notes at `frame` every page touched(page address) is true for.
+    template <typename Func>
+    void Refresh(u64 frame, Func&& touched) {
+        for (auto& [page, last] : frames) {
+            if (touched(page << PAGE_BITS)) {
+                last = frame;
+            }
+        }
+    }
+
+    /// How many pages were last read at most `age` frames before `frame`.
+    [[nodiscard]] u64 CountWithin(u64 frame, u64 age) const {
+        u64 count = 0;
+        for (const auto& [page, last] : frames) {
+            count += Expired(frame, last, age) ? 0 : 1;
+        }
+        return count;
     }
 
     /// Forgets the pages older than `age` at `frame`, calling drop(page address) for each;
@@ -187,16 +218,16 @@ private:
 /// =auto or unset: the number adapts per game (CoalesceTuner), where a read catches a copy back
 /// not landed yet (read traps or reactive flushing); else off. 0 / 1: off.
 [[nodiscard]] inline u64 CoalesceFences() noexcept {
-    static const u64 fences = ReadCount("EDEN_NX2_RX_COALESCE");
-    return fences;
+    static Common::Nx2Switch::Cache<u64> cache;
+    return cache.Get([] { return ReadCount("EDEN_NX2_RX_COALESCE"); });
 }
 
 [[nodiscard]] inline bool CoalesceAuto() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_RX_COALESCE");
         return value == nullptr || value[0] == '\0' || value[0] == 'a' || value[0] == 'A';
-    }();
-    return enabled;
+    });
 }
 
 /// EDEN_NX2_RX_COALESCE=auto: picks the number of fences a copy back may wait, every
@@ -282,26 +313,12 @@ private:
     return limit <= 1 || delay_fence || made_anyway || force || deferred + 1 >= limit;
 }
 
-/// EDEN_NX2_RX_COALESCE_LOOSE=1 (DIAGNOSTIC ONLY, with EDEN_NX2_RX_COALESCE: it weakens the
-/// ordering reactive flushing gives): a fence made for queued operations, query fence work or the
-/// skip limit alone (stubbed: no submission without the copy back) no longer counts as made
-/// anyway, so the copy back waits for a fence with a submission of its own (texture or query
-/// downloads), the <fences>th one or the first one after a frame ended. Such a fence's operations
-/// then run before the GPU-written data it would have carried lands in guest memory. It measures
-/// what the submissions the copy backs add cost. Off by default.
-[[nodiscard]] inline bool CoalesceLoose() noexcept {
-    static const bool enabled = Common::Nx2Reactive::ParseFlag(
-        Common::Nx2Reactive::GetEnv("EDEN_NX2_RX_COALESCE_LOOSE"));
-    return enabled;
-}
-
 /// Whether a fence is made anyway for CommitBufferCopyBack: `real_work` when it would be a real
 /// fence without the copy back (another cache's downloads, query flushes), else `stubbed()` when
-/// it would be made, stubbed, for queued operations, query fence work or the skip limit; the
-/// latter counts unless CoalesceLoose, and is asked only when it counts (it takes a lock).
+/// it would be made, stubbed, for queued operations, query fence work or the skip limit.
 template <typename Stubbed>
-[[nodiscard]] constexpr bool CoalesceMadeAnyway(bool loose, bool real_work, Stubbed&& stubbed) {
-    return real_work || (!loose && stubbed());
+[[nodiscard]] constexpr bool CoalesceMadeAnyway(bool real_work, Stubbed&& stubbed) {
+    return real_work || stubbed();
 }
 
 /// EDEN_NX2_RX_ONE_SUBMIT (on unless =0): a fence with downloads to wait for is made real, and a
@@ -310,11 +327,11 @@ template <typename Stubbed>
 /// flush: an empty submission (and state invalidation) per such fence. The second one is left
 /// out; nothing was recorded between the two. =0 submits it as before.
 [[nodiscard]] inline bool OneSubmit() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* const value = Common::Nx2Reactive::GetEnv("EDEN_NX2_RX_ONE_SUBMIT");
         return value == nullptr || value[0] == '\0' || Common::Nx2Reactive::ParseFlag(value);
-    }();
-    return enabled;
+    });
 }
 
 /// EDEN_NX2_RX_MASKED_TARGETS=1: a draw marks only the render targets it can write as modified
@@ -362,8 +379,16 @@ template <typename Stubbed>
 
 /// EDEN_NX2_RX_RT_FIT's mode (RtFitMode).
 [[nodiscard]] inline u32 RtFit() noexcept {
-    static const u32 mode = RtFitMode(ReadCount("EDEN_NX2_RX_RT_FIT"));
-    return mode;
+    static std::atomic<u32> cached_gen{0};
+    static std::atomic<u32> cached_mode{0};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        const u32 mode = RtFitMode(ReadCount("EDEN_NX2_RX_RT_FIT"));
+        cached_mode.store(mode, std::memory_order_relaxed);
+        cached_gen.store(gen, std::memory_order_release);
+        return mode;
+    }
+    return cached_mode.load(std::memory_order_relaxed);
 }
 
 /// Whether an image of width x height may stand for a render target of target_width x

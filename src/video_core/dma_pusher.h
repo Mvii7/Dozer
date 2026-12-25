@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <condition_variable>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -122,7 +123,9 @@ struct CommandList final {
     boost::container::small_vector<CommandHeader, 512> prefetch_command_list;
     /// EDEN_NX2_PB_CHECK: hash of each entry's words when it was submitted.
     std::vector<u64> submit_hashes;
-    /// The entries' words when they were submitted (NX2), each entry's at submitted_offsets[i]:
+    static constexpr u32 UnsnapshottedOffset = ~u32{0};
+    /// The entries' words when they were submitted (NX2), each entry's at submitted_offsets[i]
+    /// (or UnsnapshottedOffset when deferred maps prevented snapshotting that entry):
     /// executed instead of the memory, which the game may already be refilling for a later frame.
     std::vector<CommandHeader> submitted_words;
     std::vector<u32> submitted_offsets;
@@ -153,13 +156,11 @@ public:
 
     void DispatchCalls();
 
-    /// Switch 2: true while the channel is suspended on a semaphore acquire.
-    [[nodiscard]] bool HasPendingAcquire() const {
-        return puller.HasPendingAcquire();
+    [[nodiscard]] bool HasPendingWork() const {
+        return pending_list || puller.HasPendingAcquire();
     }
-    [[nodiscard]] bool CanResumeAcquire() {
-        return puller.CanResumeAcquire(*this);
-    }
+    [[nodiscard]] bool CanResume();
+    [[nodiscard]] bool WantsListPoll(u64 now_ns) const;
 
     void BindSubchannel(Engines::EngineInterface* engine, u32 subchannel_id, Engines::EngineTypes engine_type) {
         subchannels[subchannel_id] = engine;
@@ -172,6 +173,14 @@ private:
     static constexpr u32 non_puller_methods = 0x40;
     static constexpr u32 max_subchannels = 8;
     bool Step();
+    struct PendingList;
+    std::shared_ptr<PendingList> pending_list;
+    bool handed_off_grid{};
+    enum class ListSource { Commands, Parameters, FirstRead };
+    bool QueueList(GPUVAddr address, size_t size, ListSource source);
+    enum class ReadSite { FirstParameter, Parameters, CommandList };
+    bool CheckGpuRead(GPUVAddr address, size_t size, size_t entry_words, ReadSite site,
+                      bool first_read, u64& entry_id);
     /// Returns how many words were processed: fewer than given when a semaphore acquire
     /// suspended the channel.
     size_t ProcessCommands(std::span<const CommandHeader> commands, size_t word_offset = 0);
@@ -194,7 +203,7 @@ public:
     void CheckSubmitHash(const CommandListHeader& header, u64 submit_hash);
     void RecordParsedEntry(const CommandListHeader& header, std::span<const CommandHeader> commands);
     /// Brings command list words the GPU wrote (still only in host buffers) to guest memory.
-    void FlushGpuWrittenCommands(GPUVAddr address, size_t size);
+    void FlushGpuWrittenCommands(GPUVAddr address, size_t size, u64 entry_id = 0);
     /// Whether the GPU wrote a page of the range lately (Tegra::Nx2RecentlyGpuWritten).
     bool IsGpuWrittenRange(GPUVAddr address, size_t size) const;
     /// Notes the semaphore an engine method sent to the split's back may release

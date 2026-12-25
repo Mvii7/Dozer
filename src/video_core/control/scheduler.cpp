@@ -114,7 +114,7 @@ void Scheduler::Push(GPU& gpu, s32 channel, CommandList&& entries) {
     // Multiple channels can prepare their commands in parallel.
     channel_state->payload->dma_pusher.Push(std::move(entries));
     channel_state->payload->dma_pusher.DispatchCalls();
-    if (channel_state->payload->dma_pusher.HasPendingAcquire() &&
+    if (channel_state->payload->dma_pusher.HasPendingWork() &&
         std::find(pending_channels.begin(), pending_channels.end(), channel_state) ==
             pending_channels.end()) {
         pending_channels.push_back(channel_state);
@@ -122,6 +122,12 @@ void Scheduler::Push(GPU& gpu, s32 channel, CommandList&& entries) {
     if (!pending_channels.empty()) {
         ResumePending(gpu);
     }
+}
+
+bool Scheduler::WantsListPoll(u64 now_ns) const {
+    return std::any_of(pending_channels.begin(), pending_channels.end(), [now_ns](const auto& state) {
+        return state->payload->dma_pusher.WantsListPoll(now_ns);
+    });
 }
 
 bool Scheduler::ResumePending(GPU& gpu) {
@@ -137,7 +143,7 @@ bool Scheduler::ResumePending(GPU& gpu) {
             if (!dma_pusher.system.IsPoweredOn()) {
                 return resumed;
             }
-            if (!dma_pusher.HasPendingAcquire() || !dma_pusher.CanResumeAcquire()) {
+            if (!dma_pusher.HasPendingWork() || !dma_pusher.CanResume()) {
                 continue;
             }
             BindChannel(gpu, state->bind_id);
@@ -147,7 +153,7 @@ bool Scheduler::ResumePending(GPU& gpu) {
         }
     }
     std::erase_if(pending_channels, [](const auto& state) {
-        return !state->payload->dma_pusher.HasPendingAcquire();
+        return !state->payload->dma_pusher.HasPendingWork();
     });
     return resumed;
 }

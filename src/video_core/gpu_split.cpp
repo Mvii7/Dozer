@@ -17,17 +17,20 @@
 #include <cstdio>
 
 #include "common/logging.h"
+#include "common/nx2_cpu_load.h"
 #include "common/nx2_slow_frame.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "core/core.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/engines/kepler_compute.h"
+#include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu_split.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_back_cpu.h"
 #include "video_core/nx2_busy_clock.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_thread_sampler.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/nx2_sync_diag.h"
 
@@ -142,18 +145,12 @@ void GpuSplit::MaybeStart(Core::System& system_) {
     system = &system_;
     check_owner = std::getenv("EDEN_NX2_SPLIT_CHECK") != nullptr;
     // EDEN_NX2_WRITE_BATCH=0: every macro write is a ring entry of its own.
-    static const bool batch = [] {
-        const char* value = std::getenv("EDEN_NX2_WRITE_BATCH");
-        return value == nullptr || value[0] != '0';
-    }();
-    batch_writes = batch;
+    const char* write_batch_env = std::getenv("EDEN_NX2_WRITE_BATCH");
+    batch_writes = write_batch_env == nullptr || write_batch_env[0] != '0';
     // EDEN_NX2_BATCH_DIRECT=0: a Batch entry's writes go to the engine one virtual call each
     // (Execute); otherwise through its CallMethodBatch, the same loop with its own calls.
-    static const bool direct = [] {
-        const char* value = std::getenv("EDEN_NX2_BATCH_DIRECT");
-        return value == nullptr || value[0] != '0';
-    }();
-    batch_direct = direct;
+    const char* batch_direct_env = std::getenv("EDEN_NX2_BATCH_DIRECT");
+    batch_direct = batch_direct_env == nullptr || batch_direct_env[0] != '0';
     pending_count = 0;
     ring = std::make_unique<u64[]>(RingWords);
     // EDEN_NX2_BACK_STAGES: the stages below the back start first (nothing runs behind the
@@ -307,7 +304,8 @@ void GpuSplit::NoteSemaphoreWrite(u64 device_address, u32 payload, bool known) {
         // Once per release (a 16-byte one notes two words): when the back gets past it.
         sync_diag_position = position;
         const u64 words = position - consumed.load(std::memory_order_acquire);
-        Defer([sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
+        DeferTo<DeferTarget::ReleaseTiming>(
+            [sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
         sync_diag_position = WritePosition();
     }
 }
@@ -331,7 +329,8 @@ void GpuSplit::NoteSemaphoreMax(u64 device_address, u32 payload) {
     if (Nx2SyncDiag::On() && position != sync_diag_position) {
         sync_diag_position = position;
         const u64 words = position - done;
-        Defer([sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
+        DeferTo<DeferTarget::ReleaseTiming>(
+            [sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
         sync_diag_position = WritePosition();
     }
 }
@@ -366,7 +365,8 @@ void GpuSplit::NoteSemaphoreAdd(u64 device_address, u32 delta, bool (*read_memor
     if (Nx2SyncDiag::On() && position != sync_diag_position) {
         sync_diag_position = position;
         const u64 words = position - done;
-        Defer([sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
+        DeferTo<DeferTarget::ReleaseTiming>(
+            [sent = Nx2SyncDiag::NowNs(), words] { Nx2SyncDiag::NoteReleaseRan(sent, words); });
         sync_diag_position = WritePosition();
     }
 }
@@ -462,48 +462,53 @@ size_t GpuSplit::ExecuteIn(const u64* entry, u64 published_left) {
         const u32 method = static_cast<u32>((head >> 8) & 0xffff);
         const u32 argument = static_cast<u32>(head >> 32);
         auto* const engine = engine_slot;
-        if ((head & Direct) != 0) {
-            Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
-            engine->ConsumeSink(*system);
-            // Macro writes to the engine's run methods (Maxwell3D: constant buffer data) that
-            // follow each other go to it together: published, before the ring's end, one word
-            // each (no segment).
-            using Tegra::Engines::EngineInterface;
-            if (method - engine->method_run_begin < engine->method_run_count && published_left > 1) {
-                const size_t to_end = RingWords - static_cast<size_t>(entry - ring.get());
-                const size_t limit = static_cast<size_t>(std::min<u64>(
-                    std::min<u64>(published_left, to_end), EngineInterface::MaxMethodRun));
-                u32 methods[EngineInterface::MaxMethodRun];
-                u32 arguments[EngineInterface::MaxMethodRun];
-                methods[0] = method;
-                arguments[0] = argument;
-                size_t count = 1;
-                for (; count < limit; ++count) {
-                    const u64 next = entry[count];
-                    const u32 next_method = static_cast<u32>((next >> 8) & 0xffff);
-                    if (static_cast<Kind>(next & 0xf) != Kind::Method ||
-                        (next & (Direct | HasSegment)) != Direct ||
-                        next_method - engine->method_run_begin >= engine->method_run_count) {
-                        break;
-                    }
-                    methods[count] = next_method;
-                    arguments[count] = static_cast<u32>(next >> 32);
-                }
-                if (count > 1) {
-                    engine->CallMethodRun(*system, methods, arguments, static_cast<u32>(count));
-                    return count;
-                }
-            }
-            engine->CallMethod(*system, method, argument, true);
-        } else if (!engine->execution_mask[method]) {
+        const bool direct = (head & Direct) != 0;
+        if (!direct && !engine->execution_mask[method]) {
             engine->method_sink.emplace_back(method, argument);
-        } else {
-            Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
-            engine->ConsumeSink(*system);
-            if ((head & HasSegment) != 0) {
-                engine->current_dma_segment = entry[1];
+            return (head & HasSegment) != 0 ? 2 : 1;
+        }
+        Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
+        engine->ConsumeSink(*system);
+        auto* const maxwell = engine->stage_maxwell;
+        using Tegra::Engines::EngineInterface;
+        if ((head & HasSegment) != 0) {
+            engine->current_dma_segment = entry[1];
+        } else if (method - engine->method_run_begin < engine->method_run_count &&
+                   published_left > 1 && (direct || (maxwell && maxwell->CanBatchDmaWords()))) {
+            const size_t to_end = RingWords - static_cast<size_t>(entry - ring.get());
+            const size_t limit = static_cast<size_t>(std::min<u64>(
+                std::min<u64>(published_left, to_end), EngineInterface::MaxMethodRun));
+            u32 methods[EngineInterface::MaxMethodRun];
+            u32 arguments[EngineInterface::MaxMethodRun];
+            methods[0] = method;
+            arguments[0] = argument;
+            // CB data ignores IsLast. Keep individual pending counts for write history.
+            // A non-direct first word already passed the DMA eligibility check above.
+            const bool allow_dma = !direct || (maxwell && maxwell->CanBatchDmaWords());
+            size_t count = 1;
+            for (; count < limit; ++count) {
+                const u64 next = entry[count];
+                const u32 next_method = static_cast<u32>((next >> 8) & 0xffff);
+                if (static_cast<Kind>(next & 0xf) != Kind::Method ||
+                    (next & HasSegment) != 0 || (!allow_dma && !(next & Direct)) ||
+                    next_method - engine->method_run_begin >= engine->method_run_count) {
+                    break;
+                }
+                methods[count] = next_method;
+                arguments[count] = static_cast<u32>(next >> 32);
             }
-            engine->CallMethod(*system, method, argument, (head & IsLast) != 0);
+            if (count > 1) {
+                engine->CallMethodRun(*system, methods, arguments, static_cast<u32>(count));
+                return count;
+            }
+        }
+        const bool last = direct || (head & IsLast) != 0;
+        if (maxwell && !direct) {
+            maxwell->CallExecutable(*system, method, argument, last);
+        } else if (maxwell) {
+            maxwell->CallMethod(*system, method, argument, last);
+        } else {
+            engine->CallMethod(*system, method, argument, last);
         }
         return (head & HasSegment) != 0 ? 2 : 1;
     }
@@ -566,6 +571,21 @@ size_t GpuSplit::ExecuteIn(const u64* entry, u64 published_left) {
     }
     case Kind::Call: {
         const size_t payload = static_cast<size_t>((head >> 8) & 0xffffff);
+        using Zone = Nx2Profile::Zone;
+        const auto zone = [](DeferTarget target) {
+            switch (target) {
+            case DeferTarget::Owner:
+                return Zone::OwnerCall;
+            case DeferTarget::OnA:
+                return Zone::EngineCall;
+            case DeferTarget::Join:
+                return Zone::OrderedCall;
+            case DeferTarget::ReleaseTiming:
+                return Zone::ReleaseCall;
+            }
+            return Zone::OwnerCall;
+        };
+        Nx2Profile::Scope callback{zone(CallTarget(head))};
         reinterpret_cast<void (*)(const u64*)>(entry[1])(entry + 2);
         return 2 + payload;
     }
@@ -574,9 +594,14 @@ size_t GpuSplit::ExecuteIn(const u64* entry, u64 published_left) {
 }
 
 void GpuSplit::BackLoop(std::stop_token stop_token) {
-    if (Nx2Stages::Active()) {
+    const bool direct_ab = Nx2Stages::Active() && Nx2Stages::Get().direct_ab;
+    if (Nx2Stages::Active() && !direct_ab) {
         RunStagedBack(stop_token);
         return;
+    }
+    if (direct_ab) {
+        // All ring-1 targets now execute in stream order on the cache owner.
+        Nx2Stages::Detail::t_stage = static_cast<u8>(Nx2Stages::Stage::B);
     }
     Common::SetCurrentThreadName("GPUBack");
     Common::SetCurrentThreadPriority(Common::ThreadPriority::Critical);
@@ -587,13 +612,27 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
 #ifdef _WIN32
     g_back_thread_id.store(GetCurrentThreadId(), std::memory_order_relaxed);
 #endif
+    const auto mark_busy = [direct_ab, enabled = check_owner](bool busy) {
+        if (!enabled) {
+            return;
+        }
+        if (direct_ab) {
+            Nx2Stages::Detail::SetUnifiedBusy(busy);
+        } else {
+            g_back_busy.store(busy, busy ? std::memory_order_relaxed : std::memory_order_release);
+        }
+    };
+    const Nx2ThreadSampler::ThreadSampler sampler{"back"};
+    Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Back);
     u64 read_position = 0;
     const bool busy_clock = Nx2BusyClock::Tracked();
     while (!stop_token.stop_requested()) {
         Nx2Profile::Report("GPU back thread");
+        Common::Nx2CpuLoad::ProbeIfDue();
         u64 available = published.load(std::memory_order_acquire);
         if (available == read_position) {
             Nx2Profile::Scope scope{Nx2Profile::Zone::SplitWait};
+            Common::Nx2SlowFrame::Timer idle{Common::Nx2SlowFrame::Counter::BackIdleNs};
             // The front publishes what it holds after a few more words from now on (Commit).
             back_idle_at.store(read_position, std::memory_order_relaxed);
             // The front usually sends more within microseconds: spin briefly before sleeping.
@@ -608,14 +647,16 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 const u32 seen = wake.load(std::memory_order_seq_cst);
                 available = published.load(std::memory_order_seq_cst);
                 if (available == read_position && !stop_token.stop_requested()) {
+                    Common::Nx2SlowFrame::Timer sleep{Common::Nx2SlowFrame::Counter::BackSleepNs};
                     wake.wait(seen, std::memory_order_seq_cst);
                 }
                 back_waiting.store(false, std::memory_order_relaxed);
                 continue;
             }
         }
+        Nx2Profile::Scope dispatch{Nx2Profile::Zone::Dispatch};
         u64 last_store = read_position;
-        g_back_busy.store(true, std::memory_order_relaxed);
+        mark_busy(true);
         Nx2BackCpu::NoteBack();
         while (read_position != available) {
             const size_t index = read_position & RingMask;
@@ -628,7 +669,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
                 Nx2BackCpu::NoteBack();
             }
         }
-        g_back_busy.store(false, std::memory_order_release);
+        mark_busy(false);
         consumed.store(read_position, std::memory_order_release);
         if (busy_clock) {
             // EDEN_NX2_GPU_BUSY_CLOCK: caught up while the front waits for a command?
@@ -709,7 +750,7 @@ bool GpuSplit::StagedJoinStarts(const u64* entry, Nx2Stages::JoinReason& reason)
         return false;
     }
     const auto& engine = *back_engine;
-    if (engine.stage_methods_on_a || !EntryExecutes(engine, head, entry, kind == Kind::Batch)) {
+    if (engine.stage_maxwell || !EntryExecutes(engine, head, entry, kind == Kind::Batch)) {
         // Maxwell3D's methods run on A (they send what they do); state writes of the other
         // engines too (method sink, registers).
         return false;
@@ -741,17 +782,21 @@ bool GpuSplit::StagedJoinContinues(const u64* entry) const {
         return true;
     case Kind::Engine:
         return !reinterpret_cast<const Tegra::Engines::EngineInterface*>(entry[1])
-                    ->stage_methods_on_a;
+                    ->stage_maxwell;
     case Kind::Call:
-        return CallTarget(head) == DeferTarget::Join;
+        return CallTarget(head) == DeferTarget::Join ||
+               (CallTarget(head) == DeferTarget::ReleaseTiming && Nx2Stages::Get().fused);
     case Kind::Method:
     case Kind::Multi:
     case Kind::Batch: {
         const auto& engine = *back_engine;
-        if (engine.stage_methods_on_a) {
+        if (engine.stage_maxwell) {
             return false;
         }
         if (EntryExecutes(engine, head, entry, static_cast<Kind>(head & 0xf) == Kind::Batch)) {
+            if (compute_to_c && engine.stage_is_compute) {
+                return false; // It needs no join.
+            }
             CountJoinCandidate(engine);
         }
         return true;
@@ -762,157 +807,69 @@ bool GpuSplit::StagedJoinContinues(const u64* entry) const {
 
 size_t GpuSplit::ExecuteStagedA(const u64* entry, u64 published_left) {
     const u64 head = entry[0];
-    switch (static_cast<Kind>(head & 0xf)) {
-    case Kind::Wrap:
-        return 0;
-    case Kind::Engine:
-        back_engine = reinterpret_cast<Tegra::Engines::EngineInterface*>(entry[1]);
-        return 2;
-    case Kind::Method: {
-        const u32 method = static_cast<u32>((head >> 8) & 0xffff);
-        const u32 argument = static_cast<u32>(head >> 32);
-        auto* const engine = back_engine;
-        if ((head & Direct) != 0) {
-            Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
-            engine->ConsumeSink(*system);
-            // Macro writes to the engine's run methods (Maxwell3D: constant buffer data) that
-            // follow each other go to it together: published, before the ring's end, one word
-            // each (no segment).
-            using Tegra::Engines::EngineInterface;
-            if (method - engine->method_run_begin < engine->method_run_count && published_left > 1) {
-                const size_t to_end = RingWords - static_cast<size_t>(entry - ring.get());
-                const size_t limit = static_cast<size_t>(std::min<u64>(
-                    std::min<u64>(published_left, to_end), EngineInterface::MaxMethodRun));
-                u32 methods[EngineInterface::MaxMethodRun];
-                u32 arguments[EngineInterface::MaxMethodRun];
-                methods[0] = method;
-                arguments[0] = argument;
-                size_t count = 1;
-                for (; count < limit; ++count) {
-                    const u64 next = entry[count];
-                    const u32 next_method = static_cast<u32>((next >> 8) & 0xffff);
-                    if (static_cast<Kind>(next & 0xf) != Kind::Method ||
-                        (next & (Direct | HasSegment)) != Direct ||
-                        next_method - engine->method_run_begin >= engine->method_run_count) {
-                        break;
-                    }
-                    methods[count] = next_method;
-                    arguments[count] = static_cast<u32>(next >> 32);
-                }
-                if (count > 1) {
-                    engine->CallMethodRun(*system, methods, arguments, static_cast<u32>(count));
-                    return count;
-                }
-            }
-            engine->CallMethod(*system, method, argument, true);
-        } else if (!engine->execution_mask[method]) {
-            engine->method_sink.emplace_back(method, argument);
-        } else {
-            Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
-            engine->ConsumeSink(*system);
-            if ((head & HasSegment) != 0) {
-                engine->current_dma_segment = entry[1];
-            }
-            engine->CallMethod(*system, method, argument, (head & IsLast) != 0);
-        }
-        return (head & HasSegment) != 0 ? 2 : 1;
+    if (static_cast<Kind>(head & 0xf) != Kind::Call) {
+        return Execute(entry, published_left);
     }
-    case Kind::Multi: {
-        const u32 method = static_cast<u32>((head >> 8) & 0xffff);
-        const u32 amount = static_cast<u32>(head >> 32);
-        const size_t data = (head & HasSegment) != 0 ? 3 : 2;
-        auto* const engine = back_engine;
-        Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
-        engine->ConsumeSink(*system);
-        if ((head & HasSegment) != 0) {
-            engine->current_dma_segment = entry[2];
-        }
-        engine->CallMultiMethod(*system, method, reinterpret_cast<const u32*>(entry + data),
-                                amount, static_cast<u32>(entry[1]));
-        return data + (amount + 1) / 2;
+    const size_t payload = static_cast<size_t>((head >> 8) & 0xffffff);
+    const auto thunk = reinterpret_cast<void (*)(const u64*)>(entry[1]);
+    const DeferTarget target = CallTarget(head);
+    if (target == DeferTarget::OnA || Nx2Stages::InJoin()) {
+        // Register and draw manager work (or anything while the stages are parked).
+        thunk(entry + 2);
+    } else if (target == DeferTarget::Join) {
+        Nx2Stages::JoinFromA(Nx2Stages::JoinReason::Tagged, [&] { thunk(entry + 2); });
+    } else {
+        // Owner: the stage owning the caches runs it, in the stream's order (D2).
+        Nx2Stages::Forward(Nx2Stages::Ring::ToB, thunk, entry + 2, static_cast<u32>(payload));
     }
-    case Kind::Batch: {
-        // EDEN_NX2_WRITE_BATCH: as Execute.
-        const u32 count = static_cast<u32>(head >> 32);
-        const u64* const writes = entry + 1;
-        auto* const engine = back_engine;
-        Nx2Profile::Scope method_scope{Nx2Profile::Zone::Method};
-        engine->ConsumeSink(*system);
-        if (batch_direct) {
-            engine->CallMethodBatch(*system, writes, count);
-            return 1 + size_t{count};
-        }
-        using Tegra::Engines::EngineInterface;
-        for (u32 i = 0; i < count;) {
-            const u32 method = static_cast<u32>(writes[i] & 0xffff);
-            const u32 argument = static_cast<u32>(writes[i] >> 32);
-            if (method - engine->method_run_begin < engine->method_run_count) {
-                u32 methods[EngineInterface::MaxMethodRun];
-                u32 arguments[EngineInterface::MaxMethodRun];
-                u32 run = 0;
-                for (; run < EngineInterface::MaxMethodRun && i + run < count; ++run) {
-                    const u32 next = static_cast<u32>(writes[i + run] & 0xffff);
-                    if (next - engine->method_run_begin >= engine->method_run_count) {
-                        break;
-                    }
-                    methods[run] = next;
-                    arguments[run] = static_cast<u32>(writes[i + run] >> 32);
-                }
-                if (run > 1) {
-                    engine->CallMethodRun(*system, methods, arguments, run);
-                    i += run;
-                    continue;
-                }
-            }
-            engine->CallMethod(*system, method, argument, true);
-            ++i;
-        }
-        return 1 + size_t{count};
-    }
-    case Kind::Call: {
-        const size_t payload = static_cast<size_t>((head >> 8) & 0xffffff);
-        const auto thunk = reinterpret_cast<void (*)(const u64*)>(entry[1]);
-        const DeferTarget target = CallTarget(head);
-        if (target == DeferTarget::OnA || Nx2Stages::InJoin()) {
-            // Register and draw manager work (or anything while the stages are parked).
-            thunk(entry + 2);
-        } else if (target == DeferTarget::Join) {
-            Nx2Stages::JoinFromA(Nx2Stages::JoinReason::Tagged, [&] { thunk(entry + 2); });
-        } else {
-            // Owner: the stage owning the caches runs it, in the stream's order (D2).
-            Nx2Stages::Forward(Nx2Stages::Ring::ToB, thunk, entry + 2, static_cast<u32>(payload));
-        }
-        return 2 + payload;
-    }
-    }
-    return 1;
+    return 2 + payload;
 }
 
 void GpuSplit::RunStagedBack(std::stop_token stop_token) {
     Common::SetCurrentThreadName("GPUBack");
-    // Stage A is Highest (S19): B, the stage a frame waits on, has Critical and the back's core
-    // (EDEN_NX2_BACK_CPU); A runs off that core with the process's other threads.
-    Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
+    const bool fused = Nx2Stages::Get().fused;
+    const bool unified = Nx2Stages::Get().Unified();
+    const bool service_c = fused && !unified;
+    Common::SetCurrentThreadPriority(fused ? Common::ThreadPriority::Critical
+                                           : Common::ThreadPriority::VeryHigh);
     Common::SetCurrentThreadToPerformanceCores();
+    if (fused) {
+        Nx2BackCpu::StartBack();
+    }
     system->RegisterHostThread();
     Nx2Stages::Detail::t_stage = static_cast<u8>(Nx2Stages::Stage::A);
     const bool pass_through = Nx2Stages::Get().mode == 3;
     {
         const char* value = std::getenv("EDEN_NX2_STAGE_COMPUTE");
         const bool wanted = value == nullptr || value[0] != '0';
-        stage_compute = wanted && Nx2Stages::Get().mode == 1 && !Nx2Stages::Get().cut_c;
-        if (wanted) {
+        // Unified AB executes compute at the original command position with local
+        // ownership. Only a separate BC thread needs forwarded compute ranges.
+        stage_compute = wanted && !fused && Nx2Stages::Get().mode == 1 && !Nx2Stages::Get().cut_c;
+        compute_to_c = Nx2Stages::ComputeToC();
+        if (unified) {
+            LOG_INFO(HW_GPU, "GPU back stages: compute on the unified cache owner");
+        } else if (compute_to_c) {
+            LOG_INFO(HW_GPU, "GPU back stages: compute engine on AB, its dispatches sent to C "
+                             "(EDEN_NX2_COMPUTE_TO_C=1)");
+        } else if (wanted) {
             LOG_INFO(HW_GPU, "GPU back stages: compute engine {} (EDEN_NX2_STAGE_COMPUTE=0: off)",
                      stage_compute ? "on BC, in order, without a join"
                                    : "in joins (needs EDEN_NX2_BACK_STAGES=1 and cut a alone)");
         }
     }
+    const Nx2ThreadSampler::ThreadSampler sampler{"back"};
+    Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Back);
     u64 read_position = 0;
     while (!stop_token.stop_requested()) {
+        if (service_c) {
+            Nx2Stages::Detail::ServiceFusedPark();
+        }
         Nx2Profile::Report(Nx2Profile::stage_report_names[0]);
+        Common::Nx2CpuLoad::ProbeIfDue();
         u64 available = published.load(std::memory_order_acquire);
         if (available == read_position) {
             Nx2Profile::Scope scope{Nx2Profile::Zone::SplitWait};
+            Common::Nx2SlowFrame::Timer idle{Common::Nx2SlowFrame::Counter::BackIdleNs};
             // The front publishes what it holds after a few more words from now on (Commit).
             back_idle_at.store(read_position, std::memory_order_relaxed);
             // The front usually sends more within microseconds: spin briefly before sleeping.
@@ -926,7 +883,10 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
                 back_waiting.store(true, std::memory_order_seq_cst);
                 const u32 seen = wake.load(std::memory_order_seq_cst);
                 available = published.load(std::memory_order_seq_cst);
-                if (available == read_position && !stop_token.stop_requested()) {
+                // Sample wake before checking for C's request to avoid a lost wakeup.
+                if (available == read_position && !stop_token.stop_requested() &&
+                    !(service_c && Nx2Stages::Detail::ServiceFusedPark())) {
+                    Common::Nx2SlowFrame::Timer sleep{Common::Nx2SlowFrame::Counter::BackSleepNs};
                     wake.wait(seen, std::memory_order_seq_cst);
                 }
                 back_waiting.store(false, std::memory_order_relaxed);
@@ -939,6 +899,9 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
             read_position = available;
             Nx2Stages::Detail::PostBatchEnd(read_position);
             continue;
+        }
+        if (unified) {
+            Nx2Stages::Detail::SetUnifiedBusy(true);
         }
         u64 last_mark = read_position;
         while (read_position != available) {
@@ -989,16 +952,24 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
             }
             Nx2Stages::JoinReason reason{};
             if (StagedJoinStarts(&ring[index], reason)) [[unlikely]] {
-                // With the stages parked: this entry and what follows of the engines whose
-                // methods do not run on A, and of Call entries tagged Join (S9/2).
-                Nx2Stages::JoinFromA(reason, [&] {
-                    do {
-                        const size_t at = read_position & RingMask;
-                        const size_t size = ExecuteStagedA(&ring[at], available - read_position);
-                        read_position += size != 0 ? size : RingWords - at;
-                    } while (read_position != available &&
-                             StagedJoinContinues(&ring[read_position & RingMask]));
-                });
+                const bool ran_on_b =
+                    compute_to_c && reason == Nx2Stages::JoinReason::Engine &&
+                    back_engine->stage_is_compute && Nx2Stages::TryRunB([&] {
+                        read_position += Execute(&ring[index], available - read_position);
+                    });
+                if (!ran_on_b) {
+                    // With the stages parked: this entry and what follows of the engines whose
+                    // methods do not run on A, and of Call entries tagged Join (S9/2).
+                    Nx2Stages::JoinFromA(reason, [&] {
+                        do {
+                            const size_t at = read_position & RingMask;
+                            const size_t size =
+                                ExecuteStagedA(&ring[at], available - read_position);
+                            read_position += size != 0 ? size : RingWords - at;
+                        } while (read_position != available &&
+                                 StagedJoinContinues(&ring[read_position & RingMask]));
+                    });
+                }
             } else {
                 const size_t size = ExecuteStagedA(&ring[index], available - read_position);
                 read_position += size != 0 ? size : RingWords - index;
@@ -1011,6 +982,9 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
             }
         }
         Nx2Stages::Detail::PostBatchEnd(read_position);
+        if (unified) {
+            Nx2Stages::Detail::SetUnifiedBusy(false);
+        }
     }
 }
 

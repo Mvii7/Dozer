@@ -13,6 +13,7 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/nx2_reflex_active.h"
+#include "common/nx2_slow_frame.h"
 #include "video_core/vulkan_common/nx2_reflex_mode.h"
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
@@ -100,9 +101,19 @@ public:
         }
     }
 
-    /// Before the swapchain is destroyed: waits for the calls using it.
+    /// Before the swapchain is destroyed: waits for the calls using it and turns off low latency mode.
     void Disable() {
         std::unique_lock lock{mutex};
+        if (swapchain != VK_NULL_HANDLE && Ready() && device != nullptr && set_sleep_mode != nullptr) {
+            const VkLatencySleepModeInfoNV mode{
+                .sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV,
+                .pNext = nullptr,
+                .lowLatencyMode = VK_FALSE,
+                .lowLatencyBoost = VK_FALSE,
+                .minimumIntervalUs = 0,
+            };
+            void(set_sleep_mode(*device->GetLogical(), swapchain, &mode));
+        }
         swapchain = VK_NULL_HANDLE;
         begun_id.store(0);
     }
@@ -171,6 +182,8 @@ public:
 private:
     /// The driver's sleep per frame, logged every 600 frames: average and longest, in us.
     void NoteSleep(s64 us) {
+        Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::ReflexNs,
+                                  static_cast<u64>(us) * 1000);
         sleep_total_us += us;
         sleep_max_us = (std::max)(sleep_max_us, us);
         if (++sleep_frames == 600) {
@@ -182,22 +195,36 @@ private:
         }
     }
 
-    /// The FPS limit setting: frames start at least 1 / limit apart, counted from the previous
-    /// frame's start, so the guest's own pacing is inside the interval and not added to it.
+    /// The FPS limit setting: frames start 1 / limit apart on average. The schedule advances by
+    /// the interval, not from a late frame's start: restarting it there made every slow frame's
+    /// loss permanent and put the GPU thread to sleep while the game was behind. At most one
+    /// interval is caught up.
     void LimitFps() {
         using Clock = std::chrono::steady_clock;
         const u32 fps = FpsLimit();
-        if (fps != 0 && last_start != Clock::time_point{}) {
-            const auto target = last_start + std::chrono::microseconds{1'000'000 / fps};
-            constexpr auto spin = std::chrono::milliseconds{1};
-            if (Clock::now() + spin < target) {
-                std::this_thread::sleep_until(target - spin);
-            }
-            while (Clock::now() < target) {
-                std::this_thread::yield();
-            }
+        if (fps == 0) {
+            last_start = {};
+            return;
         }
-        last_start = Clock::now();
+        const auto now = Clock::now();
+        if (last_start == Clock::time_point{}) {
+            last_start = now;
+            return;
+        }
+        const auto interval = std::chrono::nanoseconds{1'000'000'000 / fps};
+        const auto target = last_start + interval;
+        last_start = (std::max)(target, now - interval);
+        if (now >= target) {
+            return;
+        }
+        Common::Nx2SlowFrame::Timer timer{Common::Nx2SlowFrame::Counter::LimiterNs};
+        constexpr auto spin = std::chrono::milliseconds{1};
+        if (now + spin < target) {
+            std::this_thread::sleep_until(target - spin);
+        }
+        while (Clock::now() < target) {
+            std::this_thread::yield();
+        }
     }
 
     static constexpr u64 SleepTimeoutNs = 100'000'000;
@@ -218,7 +245,7 @@ private:
     const Device* device{};
     PFN_vkSetLatencySleepModeNV set_sleep_mode{};
     PFN_vkLatencySleepNV sleep{};
-    std::chrono::steady_clock::time_point last_start{};
+    std::chrono::steady_clock::time_point last_start{}; ///< Scheduled, see LimitFps
     u32 sleep_frames{};
     s64 sleep_total_us{};
     s64 sleep_max_us{};

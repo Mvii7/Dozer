@@ -248,7 +248,10 @@ public:
                            FormatType format_type) const;
 
     /// Reports a device loss.
-    void ReportLoss() const;
+    void ReportLoss(const char* caller = nullptr) const;
+
+    /// Logs what VK_EXT_device_fault reports about a device loss.
+    void ReportDeviceFault() const;
 
     /// Reports a shader to Nsight Aftermath.
     void SaveShader(std::span<const u32> spirv) const;
@@ -765,6 +768,10 @@ FN_MAX_LIMIT_LIST
     }
 
     /// Task and mesh shaders (VK_EXT_mesh_shader). Both features and SPIR-V 1.4+ are required.
+    const VkPhysicalDeviceMeshShaderPropertiesEXT& GetMeshShaderProperties() const {
+        return properties.mesh_shader;
+    }
+
     bool IsExtMeshShaderSupported() const {
         return extensions.mesh_shader && features.mesh_shader.meshShader &&
                features.mesh_shader.taskShader && SupportedSpirvVersion() >= 0x00010400U;
@@ -1175,6 +1182,10 @@ FN_MAX_LIMIT_LIST
         return nx2_reflex;
     }
 
+    /// NVIDIA, AMD proprietary, RADV (with Mesa's shader cache), and MoltenVK already maintain
+    /// their own persistent disk shader cache, so a VkPipelineCache only duplicates binaries in RAM.
+    bool DriverCachesPipelines() const noexcept;
+
     bool IsMoltenVK() const noexcept {
         return properties.driver.driverID == VK_DRIVER_ID_MOLTENVK;
     }
@@ -1286,6 +1297,7 @@ private:
         VkPhysicalDeviceDepthStencilResolveProperties depth_stencil_resolve{};
         VkPhysicalDeviceTexelBufferAlignmentProperties texel_buffer_alignment{};
         VkPhysicalDeviceCustomBorderColorPropertiesEXT custom_border_color{};
+        VkPhysicalDeviceMeshShaderPropertiesEXT mesh_shader{};
 
         VkPhysicalDeviceProperties properties{};
     };
@@ -1295,6 +1307,7 @@ private:
     Properties properties{};
 
     VkPhysicalDeviceFeatures2 features2{};
+    VkPhysicalDeviceFaultFeaturesEXT device_fault_features{};
     VkPhysicalDeviceProperties2 properties2{};
 
     // Misc features

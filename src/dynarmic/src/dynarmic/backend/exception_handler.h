@@ -57,6 +57,12 @@ struct FakeCall {
 #    error "Invalid architecture"
 #endif
 
+#if defined(ARCHITECTURE_x86_64)
+using FastmemCallbackType = std::function<FakeCall(u64 rip, u64 jit_state)>;
+#else
+using FastmemCallbackType = std::function<FakeCall(u64 pc)>;
+#endif
+
 class ExceptionHandler final {
 public:
     ExceptionHandler();
@@ -75,7 +81,7 @@ public:
 #endif
 
     bool SupportsFastmem() const noexcept;
-    void SetFastmemCallback(std::function<FakeCall(u64)> cb);
+    void SetFastmemCallback(FastmemCallbackType cb);
 
 private:
     struct Impl;

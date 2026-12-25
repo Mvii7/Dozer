@@ -6,6 +6,7 @@
 #include <atomic>
 #include <cstring>
 #include <memory>
+#include <source_location>
 #include <type_traits>
 
 #include "common/common_types.h"
@@ -20,13 +21,10 @@ class Maxwell3D;
 }
 
 // EDEN_NX2_BACK_STAGES: the split GPU thread's back (gpu_split.h) as a pipeline of stages.
-// A ("GPUBack") runs the engines against their primary registers; their rasterizer is a proxy
-// (nx2_stage_proxy.h) that sends what the caches and Vulkan do to B ("GPUMem": memory, buffer
-// cache) and C ("GPURec": textures, the Vulkan scheduler) through rings of records, or runs it on
-// A while the stages below are parked (a join). B and C read per-channel replicas of Maxwell3D,
-// brought up to date with register deltas (nx2_reg_replica.h). Cut a (Kesim-1): A | BC, B does
-// everything C would; cut c (Kesim-2): A | B | C. Off (=0): no thread, ring or replica; nothing
-// behaves differently. Contract of the parallel tasks (PLAN.md §2.4); owner of the bodies: T1.
+// Direct AB consumes ring 1 on the primary engines and owns the caches. Vulkan
+// recording receives prepared commands through the scheduler. Replica paths
+// instead install the rasterizer proxy and forward register deltas to B and,
+// with cut c, C. Active() covers both paths. Only Forwarding() can post from A.
 namespace VideoCommon::Nx2Stages {
 
 /// The stages. With cut a alone, B is "BC" (memory and record).
@@ -43,12 +41,29 @@ struct Config {
     u8 mode{};
     bool cut_a{};        ///< EDEN_NX2_BACK_CUTS holds 'a' (default with mode != 0: "a" in K1)
     bool cut_c{};        ///< ... holds 'c' (K2)
+    bool fused{};        ///< A runs B inline. With no cut c, B owns all caches.
+    bool direct_ab{};    ///< The back runs primary engines without the stage proxy or replicas.
+    bool ab_primary{};   ///< AB | C: B uses the primary Maxwell3D too, only C keeps a replica.
+    bool fences_to_c{};  ///< FencesToC
+    bool compute_to_c{}; ///< ComputeToC
     bool check{};        ///< EDEN_NX2_STAGE_CHECK=1: owner checks and hazard counters at full speed
     u32 verify_every{1}; ///< EDEN_NX2_BACK_STAGES_EVERY: =2 compares every n-th record
+
+    [[nodiscard]] bool Unified() const noexcept {
+        return fused && !cut_c;
+    }
 };
 
 /// Read once, at the first call (GpuSplit::MaybeStart).
 const Config& Get();
+
+/// EDEN_NX2_FENCES_TO_C (on unless =0), AB | C: fences, semaphore releases and the end of a
+/// frame go to C in records; AB does the buffer cache's part and does not wait for C.
+bool FencesToC();
+
+/// EDEN_NX2_COMPUTE_TO_C (on unless =0, needs FencesToC): the compute engine runs on AB without
+/// a join; a dispatch goes to C in a record, as a draw does.
+bool ComputeToC();
 
 namespace Detail {
 inline std::atomic<bool> g_active{};
@@ -61,7 +76,11 @@ inline thread_local bool t_in_join{};
 // T1's own, between A (gpu_split.cpp) and the stages (nx2_stages.cpp); not for other callers.
 /// A, =3: B runs `words` words of ring 1 from `ring1_position` with GpuSplit::Execute (ExecA).
 void PostExecA(u64 ring1_position, u64 words);
-/// A, the end of its batch: a Mark (MarkCaughtUp) for `ring1_position`, then ring 2 published.
+/// Called on A between batches and after arming the ring 1 sleep.
+bool ServiceFusedPark();
+/// The fused producer owns recording for the batch when C consumes prepared Vulkan commands.
+void SetUnifiedBusy(bool busy);
+/// A, the end of its batch: send a Mark and publish the downstream ring.
 void PostBatchEnd(u64 ring1_position);
 /// GpuSplit::CheckOwner while Active(): reports a thread other than RecordOwner()'s using the
 /// scheduler (the front only while the record owner runs records; A outside a join counted as
@@ -77,6 +96,10 @@ inline bool Active() {
 }
 inline bool OnStage(Stage stage) {
     return Detail::t_stage == static_cast<u8>(stage);
+}
+/// The primary executor owns the caches for the whole batch, including dispatches.
+inline bool OnDirectAB() {
+    return OnStage(Stage::B) && Get().direct_ab;
 }
 /// On A, inside JoinFromA (or a join A makes at ring level, T1).
 inline bool InJoin() {
@@ -113,6 +136,27 @@ void Commit(Ring ring);
 /// Makes what was committed visible to the consumer now (the end of a batch, before a wait).
 void Publish(Ring ring);
 
+/// A non-owning reference to a callable, called before the function taking it returns.
+class FunctionRef {
+public:
+    template <typename F>
+        requires(!std::is_same_v<std::remove_cvref_t<F>, FunctionRef>)
+    FunctionRef(F&& func) noexcept
+        : object{const_cast<void*>(static_cast<const void*>(std::addressof(func)))},
+          call{[](void* callable) { (*static_cast<std::remove_reference_t<F>*>(callable))(); }} {}
+
+    void operator()() const {
+        call(object);
+    }
+
+private:
+    void* object;
+    void (*call)(void*);
+};
+
+/// A only. Runs synchronously on fused B or returns false without invoking op.
+bool TryRunB(FunctionRef op);
+
 template <typename F>
 void PostThunk(const u64* payload, [[maybe_unused]] u32 words) {
     (*reinterpret_cast<const F*>(payload))();
@@ -123,6 +167,9 @@ template <typename F>
 void Post(Ring ring, const F& func) {
     static_assert(std::is_trivially_copyable_v<F> && alignof(F) <= alignof(u64));
     constexpr u32 words = static_cast<u32>((sizeof(F) + sizeof(u64) - 1) / sizeof(u64));
+    if (ring == Ring::ToB && words < MaxBodyWords && TryRunB(func)) {
+        return;
+    }
     u64* const payload = Reserve(ring, &PostThunk<F>, words);
     std::memcpy(payload, &func, sizeof(F));
     Commit(ring);
@@ -142,6 +189,12 @@ void Forward(Ring ring, Ring1Thunk thunk, const u64* payload, u32 payload_words)
 /// ever join, K6).
 void PostCbData(Ring ring, Tegra::Engines::Maxwell3D& primary, GPUVAddr address, const u32* data,
                 u32 count);
+/// A, Config::ab_primary: runs `op` as B at once. A's pending deltas stay for the next record: for
+/// work C needs no registers for.
+void RunAsB(FunctionRef op);
+/// A, Config::ab_primary: RunAsB with the primary's own constant buffer write of `count` words at
+/// `address`, in a join when it hits what C may still read (SetCbWriteCheck).
+void RunCbData(Tegra::Engines::Maxwell3D& primary, GPUVAddr address, u32 count, FunctionRef write);
 /// A: the primary Maxwell3D the deltas after this record are for (the consumer takes its own
 /// replica, ReplicaOf). RegCapture::SelectTarget sends it when the engine A writes for changes
 /// (Note, PostCbData); the deltas pending until then go in this record, for the previous target.
@@ -159,6 +212,12 @@ void PostTarget(Ring ring, Tegra::Engines::Maxwell3D* primary);
 /// passed it, before the mark, after what B sent C before it (the join's).
 void PostMark(Ring ring, u64 ring1_position);
 
+/// A only, at a record boundary. The answer holds until A sends more work.
+[[nodiscard]] bool FusedRetired();
+/// A only. Borrows the upload bytes synchronously when no earlier C packet can read them.
+[[nodiscard]] bool TryRetiredUpload(FunctionRef op);
+[[nodiscard]] bool BcCaughtUp();
+
 /// Why A joins (counted: Counter::JoinsAEngine + reason).
 enum class JoinReason : u8 {
     Engine,    ///< Executable methods of an engine other than Maxwell3D (ring level, T1; S9/2)
@@ -170,24 +229,6 @@ enum class JoinReason : u8 {
     Tagged,    ///< A ring 1 Call tagged DeferTarget::Join (RunCommand, dma_pusher's thunk)
     Other,
     Count,
-};
-
-/// A non-owning reference to a callable, called before the function taking it returns.
-class FunctionRef {
-public:
-    template <typename F>
-        requires(!std::is_same_v<std::remove_cvref_t<F>, FunctionRef>)
-    FunctionRef(F&& func) noexcept
-        : object{const_cast<void*>(static_cast<const void*>(std::addressof(func)))},
-          call{[](void* callable) { (*static_cast<std::remove_reference_t<F>*>(callable))(); }} {}
-
-    void operator()() const {
-        call(object);
-    }
-
-private:
-    void* object;
-    void (*call)(void*);
 };
 
 /// A: the stages below run everything sent before this point and park (B writes a Join to ring
@@ -252,7 +293,7 @@ void JoinFromA(JoinReason reason, FunctionRef op);
 /// parks; `op` runs on B, the record owner (RecordOwner, CheckOwner), with every cache and the
 /// scheduler, C's replica's registers equal to B's; then C goes on. Nested (B inside a join's
 /// `op`), without cut c or from another thread, `op` runs at once.
-void JoinFromB(FunctionRef op);
+void JoinFromB(FunctionRef op, std::source_location site = std::source_location::current());
 /// K2, B inside a packet holding the buffer cache mutex: the buffer runtime's record owner hook
 /// (BufferCacheRuntime::JoinRecordOwner: Wait, Finish, a multi-range binding; R2 F6). B keeps the
 /// mutex (K3 (a): the CPU threads' OnCPUWrite / GetFlushArea wait meanwhile, so a download's "copy,
@@ -263,7 +304,7 @@ void JoinFromB(FunctionRef op);
 /// C's replica lags B's by those deltas: `op` uses B's state alone (B's list so far replayed, the
 /// scheduler's waits), never C's replica nor C's caches. Nested, without cut c or from another
 /// thread, `op` runs at once.
-void JoinFromBLocked(FunctionRef op);
+void JoinFromBLocked(FunctionRef op, std::source_location site = std::source_location::current());
 /// K2, C at a record boundary of ring 3 (the stages' own work there: StageTickWork): B parks at
 /// its next park point (a record boundary of ring 2, its wait for ring 2); C runs ring 3 on up to
 /// where B parked; then `op` runs on C with every cache, the buffer cache mutex included: B's
@@ -311,7 +352,7 @@ Stage RecordOwner();
 /// The record side's begin and end of the stages (the Vulkan rasterizer: its buffer runtime's
 /// BeginStages and record owner hook, EndStages; T7): with cut c, Start calls `begin` before B
 /// and C start and Stop calls `end` after they stopped; nothing runs behind either. One pair, set
-/// by its owner before the stages start; it outlives them. Null: none.
+/// by its owner before the stages start.
 void SetStageHooks(void (*begin)(void* context), void (*end)(void* context), void* context);
 
 /// K2 (cut c), B: whether constant buffer data B writes to guest memory at [address, address +
@@ -325,18 +366,10 @@ using CbWriteCheck = bool (*)(void* context, Tegra::Engines::Maxwell3D& replica,
 /// start, outliving them. Null: no CbData write joins.
 void SetCbWriteCheck(CbWriteCheck check, void* context);
 
-/// GpuSplit::MaybeStart, before the back thread starts (nothing runs behind the front): when
-/// Get().mode != 0, makes the rings and starts B (and C); at =1 and =2 it also installs the proxy
-/// and stages every channel (InstallProxy, S3), at =3 neither (K1: BC runs the primaries with
-/// GpuSplit::Execute, a staged channel's hooks would send records from BC to its own ring and its
-/// caches would read replicas no delta reaches). Active() is true from here on and the back
-/// thread runs A (RunStagedBack). The real rasterizer's NoteEngineWork: no light draw follows one
-/// from before (S18).
+/// Before the back starts, initialize ownership and reset cache predictions.
+/// Direct AB needs neither the stage rings nor channel replicas.
 void Start(Core::System& system);
-/// GpuSplit::Stop, after the back thread (A) stopped: B and C run what they hold and stop (at
-/// shutdown, with the stop request alone, they stop without it: NotifyShutdown, gpu_thread.cpp),
-/// the channels are unstaged (UninstallProxy, =1 and =2), the rings freed, NoteEngineWork as at
-/// Start; Active() false.
+/// After the back stops, release only the resources installed by Start.
 void Stop();
 
 } // namespace VideoCommon::Nx2Stages

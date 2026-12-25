@@ -182,6 +182,7 @@ Swapchain::Swapchain(
 }
 
 Swapchain::~Swapchain() {
+    Destroy();
     Common::DisplayHdrMonitor::Instance().SetPresentingHdr(false);
 }
 
@@ -213,7 +214,7 @@ bool Swapchain::Create(
         std::scoped_lock lock{scheduler.submit_mutex};
         const VkResult result = device.GetLogical().WaitIdle();
         if (result == VK_ERROR_DEVICE_LOST) {
-            device.ReportLoss();
+            device.ReportLoss("Swapchain::Create/WaitIdle");
         }
         vk::Check(result);
     }
@@ -252,26 +253,26 @@ bool Swapchain::AcquireNextImage(bool may_flush) {
     const auto wait_with_frame_pacing = [this, may_flush] {
     switch (Settings::values.frame_pacing_mode.GetValue()) {
     case Settings::FramePacingMode::Target_Auto:
-        scheduler.Wait(resource_ticks[image_index], 0.0, may_flush);
+        scheduler.Wait(resource_ticks[image_index], GpuWaitSource::Swapchain, 0.0, may_flush);
         break;
     case Settings::FramePacingMode::Target_30:
-        scheduler.Wait(resource_ticks[image_index], 30.0, may_flush);
+        scheduler.Wait(resource_ticks[image_index], GpuWaitSource::Swapchain, 30.0, may_flush);
         break;
     case Settings::FramePacingMode::Target_60:
-        scheduler.Wait(resource_ticks[image_index], 60.0, may_flush);
+        scheduler.Wait(resource_ticks[image_index], GpuWaitSource::Swapchain, 60.0, may_flush);
         break;
     case Settings::FramePacingMode::Target_90:
-        scheduler.Wait(resource_ticks[image_index], 90.0, may_flush);
+        scheduler.Wait(resource_ticks[image_index], GpuWaitSource::Swapchain, 90.0, may_flush);
         break;
     case Settings::FramePacingMode::Target_120:
-        scheduler.Wait(resource_ticks[image_index], 120.0, may_flush);
+        scheduler.Wait(resource_ticks[image_index], GpuWaitSource::Swapchain, 120.0, may_flush);
         break;
     }
     };
 
 #ifdef __ANDROID__
     if (android_get_device_api_level() >= 30) {
-        scheduler.Wait(resource_ticks[image_index], 0.0, may_flush);
+        scheduler.Wait(resource_ticks[image_index], GpuWaitSource::Swapchain, 0.0, may_flush);
     } else {
         wait_with_frame_pacing();
     }
@@ -318,6 +319,10 @@ void Swapchain::Present(VkSemaphore render_semaphore, u64 latency_id) {
         is_outdated = true;
         break;
     case VK_ERROR_SURFACE_LOST_KHR:
+        vk::Check(result);
+        break;
+    case VK_ERROR_DEVICE_LOST:
+        device.ReportLoss("Swapchain::Present");
         vk::Check(result);
         break;
     default:

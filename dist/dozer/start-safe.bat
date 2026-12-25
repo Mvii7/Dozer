@@ -14,7 +14,7 @@ rem switch stay in (CHANGELOG_DOZER.md).
 rem ---- your settings -------------------------------------------------------------------
 rem GAME: the game to start (a drag-and-drop file wins over this line, this line over Games).
 set "GAME="
-rem CONFIG: a separate sdl2-config .ini to use; empty = automatic (above, README).
+rem CONFIG: a separate sdl2-config .ini to use; empty = automatic (above, GUIDE_DOZER.md).
 set "CONFIG="
 rem FULLSCREEN: -f starts in full screen; empty = window.
 set "FULLSCREEN=-f"
@@ -37,6 +37,10 @@ goto configdone
 :userconfig
 if not exist "%CONFIG%" goto noconfig
 :configdone
+rem Some games have switches of their own (GUIDE_DOZER.md, "Main switches"): they win over this
+rem file's, but not over variables you had set before it ran, which are kept here.
+for /f "tokens=1* delims==" %%V in ('set EDEN_NX2_ 2^>nul') do set "DOZER_USER_%%V=%%W"
+set EDEN_NX2_LAUNCHER=1
 rem Default-on shortcuts: set to 0 (Bananza may then step down to 20 fps after a hitch).
 set EDEN_NX2_PACE_GUEST_SLEEP=0
 rem Opt-in switches: cleared (off).

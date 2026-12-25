@@ -92,7 +92,7 @@ public:
         case VK_SUCCESS:
             return;
         case VK_ERROR_DEVICE_LOST:
-            device.ReportLoss();
+            device.ReportLoss("QueryCache::SyncValues");
             [[fallthrough]];
         default:
             throw vk::Exception(query_result);
@@ -204,7 +204,7 @@ public:
             amend_value = 0;
             accumulation_value = 0;
         });
-        rasterizer->SyncOperation(std::move(func));
+        rasterizer->SyncQueryOperation(VideoCommon::FenceOperation::ResetSamples, std::move(func));
         accumulation_since_last_sync = false;
         first_accumulation_checkpoint = (std::min)(first_accumulation_checkpoint, num_slots_used);
         last_accumulation_checkpoint = (std::max)(last_accumulation_checkpoint, num_slots_used);
@@ -382,7 +382,7 @@ public:
 
         ReplicateCurrentQueryIfNeeded();
         std::function<void()> func([this] { amend_value = accumulation_value; });
-        rasterizer->SyncOperation(std::move(func));
+        rasterizer->SyncQueryOperation(VideoCommon::FenceOperation::AmendSamples, std::move(func));
         AbandonCurrentQuery();
         num_slots_used = 0;
         first_accumulation_checkpoint = (std::numeric_limits<size_t>::max)();
@@ -590,7 +590,7 @@ private:
             SetAccumulationValue(query->value);
             Free(index);
         });
-        rasterizer->SyncOperation(std::move(func));
+        rasterizer->SyncQueryOperation(VideoCommon::FenceOperation::Replicate, std::move(func));
     }
 
     template <bool is_resolve>
@@ -1702,7 +1702,7 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
         impl->buffers_to_upload_to.clear();
         for (auto& pair : impl->little_cache) {
             static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
-            const auto post_op = VideoCommon::ObtainBufferOperation::DoNothing;
+            const auto post_op = VideoCommon::ObtainBufferOperation::MarkQuery;
             const auto [buffer, offset] = impl->buffer_cache.ObtainCPUBuffer(
                 pair.first, static_cast<u32>(pair.second - pair.first), sync_info, post_op);
             impl->buffers_to_upload_to.emplace_back(buffer->Handle(), offset);

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <string_view>
@@ -227,4 +228,41 @@ TEST_CASE("Ampere: a texture size query of the third component lowers to TXQ", "
     const auto lowered = Lower({{0x23237b6f, 0x00800800, 0x000004ff, 0x000f4400}});
     REQUIRE(lowered);
     REQUIRE(Contains(lowered.instructions, "TXQ"));
+}
+
+TEST_CASE("Ampere TEX with five values keeps only the coordinates in Ra", "[video_core]") {
+    // TEX.LL.AOFFI.3D R0, (R16, R17, R18), (R20 LOD, R21 offsets), as Tears of the Kingdom's block
+    // compression shader reads its 16 texels. R19 holds something else.
+    const auto lowered = Lower({{0x10007b60, 0x40801014 | (2U << 29), 0x018e11ff, 0x001fc200}});
+    REQUIRE(lowered);
+    const auto copies = [&](u32 target, u32 source) {
+        const u64 mov = 0x5c98000000000000ULL | (u64{7} << 16) | target | (u64{15} << 39) |
+                        (u64{source} << 20);
+        return std::ranges::find(lowered.instructions, mov) != lowered.instructions.end();
+    };
+    CHECK(copies(250, 16));
+    CHECK(copies(251, 17));
+    CHECK(copies(252, 18));
+    CHECK(copies(246, 20));
+    CHECK(copies(247, 21));
+    CHECK_FALSE(copies(246, 19));
+}
+
+// Instructions Tears of the Kingdom's Switch 2 Edition was rejected for, from its log.
+TEST_CASE("Ampere: the forms Tears of the Kingdom's skipped draws needed lower", "[video_core]") {
+    const auto lowers_to = [](const Instruction& instruction, std::string_view opcode) {
+        const auto lowered = Lower(instruction);
+        return static_cast<bool>(lowered) && Contains(lowered.instructions, opcode);
+    };
+    CHECK(lowers_to({{0x00107919, 0x00000000, 0x00001300, 0x000e2200}}, "S2R"));     // thread kill
+    CHECK(lowers_to({{0x1510721a, 0x00000010, 0x00000000, 0x000fe400}}, "BFE_reg")); // SGXT.U32
+    CHECK(lowers_to({{0x002c7310, 0x00000002, 0x00201800, 0x0002e200}}, "F2F_reg")); // F32 to F64
+    // @P0 RED.MIN.S32 [UR4], R1: type S32 (1), operation MIN (1).
+    const auto reduction = Lower({{0xff00098e, 0x00000001, 0x0c90e304, 0x000fe200}});
+    REQUIRE(reduction);
+    CHECK(std::ranges::any_of(reduction.instructions, [](u64 word) {
+        return MaxwellOpcode(word) == "RED" && ((word >> 20) & 7) == 1 && ((word >> 23) & 7) == 1;
+    }));
+    // The F64 side must be an even pair.
+    CHECK_FALSE(Lower({{0x002d7310, 0x00000002, 0x00201800, 0x0002e200}}));
 }

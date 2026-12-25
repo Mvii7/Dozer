@@ -8,7 +8,9 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_switch.h"
 #include "common/settings.h"
+#include "video_core/nx2_stages.h"
 
 // EDEN_NX2_ASYNC_READBACK (after Lichii's read-back): a guest CPU read of GPU-written buffer
 // memory (GPU::OnCPURead) has the GPU thread record the copies and submit them without waiting
@@ -39,7 +41,8 @@ namespace VideoCommon::Nx2AsyncReadback {
 }
 
 [[nodiscard]] inline int Mode() noexcept {
-    static const int mode = [] {
+    static Common::Nx2Switch::Cache<int> cache;
+    return cache.Get([] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_ASYNC_READBACK");
         if (value == nullptr || value[0] == '\0') {
             return 1;
@@ -48,8 +51,7 @@ namespace VideoCommon::Nx2AsyncReadback {
             return 0;
         }
         return value[0] == '2' ? 2 : 1;
-    }();
-    return mode;
+    });
 }
 
 [[nodiscard]] inline bool Enabled() noexcept {
@@ -61,45 +63,93 @@ namespace VideoCommon::Nx2AsyncReadback {
 }
 
 [[nodiscard]] inline bool ReaderLanding() noexcept {
-    static const bool enabled = Enabled() && EnvOn("EDEN_NX2_READER_LANDING");
-    return enabled;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return Enabled() && EnvOn("EDEN_NX2_READER_LANDING"); });
+}
+
+// Demand reads only. Early downloads and list prefetch have separate submission rules.
+[[nodiscard]] inline bool StagedReads() noexcept {
+    static const bool enabled = Nx2Stages::PipelineOption(
+        Nx2Stages::Get().fused, Common::Nx2Reactive::GetEnv("EDEN_NX2_STAGE_READBACK"));
+    return enabled && Enabled() && ReaderLanding();
 }
 
 [[nodiscard]] inline bool EarlyDownloads() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         if (!Enabled()) {
             return false;
         }
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_EARLY_DOWNLOADS");
         if (value == nullptr || value[0] == '\0') {
-            const char* traps = Common::Nx2Reactive::GetEnv("EDEN_NX2_READ_TRAPS");
-            const bool traps_disabled = traps != nullptr && traps[0] == '0';
-            return traps_disabled && Settings::values.use_reactive_flushing.GetValue();
+            return Common::Nx2Reactive::ReadTrapsDisabled() &&
+                   Settings::values.use_reactive_flushing.GetValue();
         }
         return value[0] != '0';
+    });
+}
+
+[[nodiscard]] inline bool ResidentGrid() noexcept {
+    static const bool enabled = [] {
+        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_RESIDENT");
+        return Nx2Stages::PipelineOption(Nx2Stages::Get().fused, value);
     }();
     return enabled;
 }
 
-[[nodiscard]] inline bool RxReadback() noexcept {
-    static const bool enabled = Enabled() && EnvOn("EDEN_NX2_RX_READBACK");
+[[nodiscard]] inline bool GridHandoff() noexcept {
+    static const bool enabled = ResidentGrid() && Nx2Stages::Get().fused &&
+                                EnvOn("EDEN_NX2_GRID_HANDOFF");
     return enabled;
+}
+
+[[nodiscard]] inline bool GridUniform() noexcept {
+    static const bool enabled = [] {
+        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_CB");
+        return Nx2Stages::PipelineOption(GridHandoff(), value) && ResidentGrid();
+    }();
+    return enabled;
+}
+
+[[nodiscard]] inline bool DeferredGrid() noexcept {
+    static const bool enabled = [] {
+        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_DEFER");
+        return Nx2Stages::PipelineOption(Nx2Stages::Get().fused, value) && GridHandoff() &&
+               GridUniform() &&
+               !Common::Nx2Reactive::GetEnv("EDEN_NATIVE_DRAW_DIAGNOSTICS");
+    }();
+    return enabled;
+}
+
+/// Learn pages from ordered GPFIFO reads independently of guest CPU read prediction. Off with
+/// deferred grids: nobody waits for those copies, so guessing them early only adds submits.
+[[nodiscard]] inline bool ListPrefetch() noexcept {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_LIST_PREFETCH");
+        return Enabled() && (value && *value ? value[0] == '1' : !DeferredGrid());
+    });
+}
+
+[[nodiscard]] inline bool RxReadback() noexcept {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return Enabled() && EnvOn("EDEN_NX2_RX_READBACK"); });
 }
 
 /// EDEN_NX2_EARLY_SUBMIT=1: early downloads recorded after a dispatch are submitted at once,
 /// so the host GPU runs them before the read comes (more submissions). Off: they go with the
 /// next submission.
 [[nodiscard]] inline bool EarlySubmit() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_EARLY_SUBMIT");
         return EarlyDownloads() && value != nullptr && value[0] == '1';
-    }();
-    return enabled;
+    });
 }
 
 [[nodiscard]] inline bool EarlySkipCopyBack() noexcept {
-    static const bool enabled = EarlyDownloads() && EnvOn("EDEN_NX2_EARLY_SKIP_COPYBACK");
-    return enabled;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return EarlyDownloads() && EnvOn("EDEN_NX2_EARLY_SKIP_COPYBACK"); });
 }
 
 /// Who wrote a read download to guest memory.
@@ -111,6 +161,15 @@ enum class Landing : u8 {
 };
 
 struct Stats {
+    std::atomic<u64> lock_calls{};
+    std::atomic<u64> lock_us{};
+    std::atomic<u64> lock_10{};
+    std::atomic<u64> lock_100{};
+    std::atomic<u64> early_checks{};
+    std::atomic<u64> staged_requests{};
+    std::atomic<u64> staged_points{};
+    std::atomic<u64> staged_fallbacks{};
+    std::atomic<u64> staged_overwrites{};
     std::atomic<u64> reads{};         ///< Reads served by read downloads
     std::atomic<u64> recorded{};      ///< Read downloads recorded (the rest found theirs in flight)
     std::atomic<u64> bytes{};
@@ -157,6 +216,18 @@ inline void Report() noexcept {
     const auto take = [](std::atomic<u64>& counter) {
         return counter.exchange(0, std::memory_order_relaxed);
     };
+    const u64 locks = take(g_stats.lock_calls);
+    if (locks) {
+        LOG_INFO(HW_GPU, "Flush-area buffer lock: {} acquisitions, {} us, {} >=10 us, {} >=100 us",
+                 locks, take(g_stats.lock_us), take(g_stats.lock_10), take(g_stats.lock_100));
+    }
+    const u64 requests = take(g_stats.staged_requests);
+    if (requests != 0) {
+        LOG_INFO(HW_GPU, "Staged read-back: {} requests, {} read points, {} synchronous fallbacks, "
+                         "{} overlapping writes preserved",
+                 requests, take(g_stats.staged_points), take(g_stats.staged_fallbacks),
+                 take(g_stats.staged_overwrites));
+    }
     const u64 reads = take(g_stats.reads);
     const u64 recorded = take(g_stats.recorded);
     const u64 bytes = take(g_stats.bytes);

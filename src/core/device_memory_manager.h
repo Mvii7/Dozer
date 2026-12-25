@@ -19,6 +19,7 @@
 #include "common/range_mutex.h"
 #include "common/scratch_buffer.h"
 #include "common/sparse_large_vector.h"
+#include "common/thread_worker.h"
 
 namespace Core {
 
@@ -52,6 +53,11 @@ public:
     static constexpr size_t AS_BITS = Traits::device_virtual_bits;
 
     void BindInterface(DeviceInterface* device_inter);
+
+    /// Marks the memory behind [address, address + size) cold (Common::HostMemory::HintCold),
+    /// from a low-priority thread: data the host GPU has its own copy of, e.g. uploaded textures.
+    /// Only while the host is short of RAM (Common::IsHostLowOnMemory).
+    void HintCold(DAddr address, size_t size);
 
     DAddr Allocate(size_t size);
     void AllocateFixed(DAddr start, size_t size);
@@ -132,6 +138,14 @@ public:
     // New batch API to update multiple ranges with a single lock acquisition.
     void UpdatePagesCachedBatch(std::span<const std::pair<DAddr, size_t>> ranges, s32 delta);
 
+    /// How many times the GPU's caches watch the page of `addr` for guest writes.
+    [[nodiscard]] u32 WatchCount(DAddr addr) const {
+        const size_t page = addr >> page_bits;
+        return cached_pages->at(page >> subentries_shift)
+            .Count(page)
+            .load(std::memory_order_relaxed);
+    }
+
     /// Held by a thread from before it drops the lock it untracked pages under until it has
     /// applied their count changes (RasterizerVulkan::OnCPUWrite). Unmap waits for every holder
     /// after invalidating the range: a change applied once the page has no backing is lost, and
@@ -189,6 +203,10 @@ private:
     // Internal helper that performs the update assuming the caller already holds the necessary lock.
     void UpdatePagesCachedCountNoLock(DAddr addr, size_t size, s32 delta);
 
+    /// Whether another device page mapping the same guest page is still watched
+    /// (multi_watch_guard held).
+    [[nodiscard]] bool WatchedByOtherMapping(size_t page);
+
 private:
     static constexpr size_t device_virtual_bits = Traits::device_virtual_bits;
     static constexpr size_t device_as_size = 1ULL << device_virtual_bits;
@@ -227,7 +245,9 @@ private:
     std::unique_ptr<DeviceMemoryManagerAllocator<Traits>> impl;
 
     const uintptr_t physical_base;
+    const DeviceMemory* device_memory_ptr;
     DeviceInterface* device_inter;
+    std::unique_ptr<Common::ThreadWorker> cold_hint_worker;
 
     struct TrackedEntry {
         VAddr cpu_backing_address;
@@ -290,6 +310,7 @@ private:
     using CachedPages = std::array<CounterEntry, num_counter_entries>;
     std::unique_ptr<CachedPages> cached_pages;
     Common::RangeMutex counter_guard;
+    std::mutex multi_watch_guard; ///< MULTI_WATCH: counter_guard doesn't cover other mappings
     std::mutex mapping_guard;
     std::atomic<u32> deferred_cached_updates{};
 

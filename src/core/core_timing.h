@@ -129,6 +129,9 @@ public:
     /// Returns the current CNTPCT tick value.
     u64 GetClockTicks() const;
 
+    /// Returns the CNTPCT tick value `ahead` from now, scaled like GetClockTicks.
+    u64 GetClockTicksIn(std::chrono::nanoseconds ahead) const;
+
     /// Returns the current GPU tick value.
     u64 GetGPUTicks() const;
 

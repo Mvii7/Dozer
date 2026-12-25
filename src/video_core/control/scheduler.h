@@ -29,7 +29,7 @@ public:
 
     void Push(GPU& gpu, s32 channel, CommandList&& entries);
 
-    /// Runs channels whose pending semaphore acquire is now met.
+    [[nodiscard]] bool WantsListPoll(u64 now_ns) const;
     /// Runs suspended channels that can go on; true if any did.
     bool ResumePending(GPU& gpu);
     [[nodiscard]] bool HasPendingChannels() const {
@@ -52,7 +52,7 @@ private:
 
     ::Common::unordered_map<s32, std::shared_ptr<ChannelState>> channels;
     std::mutex scheduling_guard;
-    std::vector<std::shared_ptr<ChannelState>> pending_channels; ///< Suspended on an acquire
+    std::vector<std::shared_ptr<ChannelState>> pending_channels; ///< Suspended on an acquire or list read
     VideoCommon::Nx2Stages::StagedBind staged_bind; ///< BindChannelStaged (front)
 };
 

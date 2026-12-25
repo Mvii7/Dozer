@@ -169,6 +169,9 @@ static void LogRuntimes() {
         LOG_INFO(Frontend, "Unable to inspect {}", runtime_dll_name);
     }
 #endif
+#ifdef __clang__
+    LOG_INFO(Frontend, "Clang: {}", __clang_version__);
+#endif
     LOG_INFO(Frontend, "Qt Compile: {} Runtime: {}", QT_VERSION_STR, qVersion());
 }
 

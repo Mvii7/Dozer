@@ -28,8 +28,6 @@ constexpr Instruction IMAD_WIDE_R238{{0x00ee7225, 1, 0x078e00ff, 0}};
 // LDSM.16.M88.4 R238, [R0]: four registers from R238, so R240 and R241 too.
 constexpr Instruction LDSM_X4_R238{{0x00ee783b, 0, 0x00000200, 0}};
 
-constexpr std::string_view OVERLAP = "native matrix multiply scratch overlaps R240-R245";
-
 // The lowering reads EDEN_NX2_TENSOR once per process, so each mode needs its own run.
 std::string_view TensorMode() {
     const char* mode = std::getenv("EDEN_NX2_TENSOR");
@@ -46,19 +44,27 @@ Instruction WithDest(Instruction insn, u32 dest) {
     return insn;
 }
 
-// overlap: the program also uses R240-R245, so only EDEN_NX2_TENSOR=unguarded emulates it.
+// overlap: the program also uses R240-R245, so the emulation must stay out of them.
 void CheckMode(const LoweredProgram& lowered, bool overlap, u32 hmma_offset) {
     const auto mode = TensorMode();
     if (mode == "off" || mode == "0") {
         REQUIRE(!static_cast<bool>(lowered));
         REQUIRE(lowered.error == "native matrix multiply (EDEN_NX2_TENSOR=off)");
         REQUIRE(lowered.error_offset == hmma_offset);
-    } else if (overlap && mode != "stub" && mode != "unguarded") {
-        REQUIRE(!static_cast<bool>(lowered));
-        REQUIRE(lowered.error == OVERLAP);
-        REQUIRE(lowered.error_offset == hmma_offset);
     } else {
         REQUIRE(static_cast<bool>(lowered));
+        if (Emulates()) {
+            // FFMA's destination is an accumulator: R246-R249 next to R240-R245, else R240-R243.
+            const bool compact = overlap && mode != "unguarded";
+            size_t products = 0;
+            for (const u64 word : lowered.instructions) {
+                if ((word & 0xff80000000000000ULL) != 0x5980000000000000ULL) continue;
+                ++products;
+                REQUIRE((word & 0xff) >= (compact ? 246U : 240U));
+                REQUIRE((word & 0xff) <= (compact ? 249U : 243U));
+            }
+            REQUIRE((products == 64 || products == 32));
+        }
     }
     // KeplerCompute::DispatchNativeCompute stands in with an upscale for these rejections.
     if (!lowered) REQUIRE(lowered.error.find("matrix multiply") != std::string_view::npos);
@@ -108,8 +114,8 @@ TEST_CASE("Ampere HMMA.1688 rounds once per eight products", "[video_core][amper
     if (Emulates()) CheckExpansion(lowered, 44, 32, 4);
 }
 
-TEST_CASE("Ampere HMMA is not emulated next to UR22-UR27", "[video_core][ampere]") {
-    // UR22-UR27 live in R240-R245, the accumulators: the program keeps its rejection.
+TEST_CASE("Ampere HMMA keeps off UR22-UR27", "[video_core][ampere]") {
+    // UR22-UR27 live in R240-R245, the usual accumulators: the emulation moves to R246-R254.
     const std::array<Instruction, 3> uses_ur22{UMOV_UR22, HMMA_16816, EXIT};
     CheckMode(LowerToMaxwell(uses_ur22), true, 16);
     // A use after the HMMA counts too: the program is judged when it finishes.
@@ -119,7 +125,7 @@ TEST_CASE("Ampere HMMA is not emulated next to UR22-UR27", "[video_core][ampere]
     CheckMode(LowerToMaxwell(uses_ur21), false, 16);
 }
 
-TEST_CASE("Ampere HMMA is not emulated next to native R240-R245", "[video_core][ampere]") {
+TEST_CASE("Ampere HMMA keeps off native R240-R245", "[video_core][ampere]") {
     // Without a uniform bank, natives may use up to R245.
     const std::array<Instruction, 2> high{WithDest(HMMA_16816, 240), EXIT};
     CheckMode(LowerToMaxwell(high), true, 0);

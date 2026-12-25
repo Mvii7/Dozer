@@ -9,6 +9,7 @@
 #include "common/algorithm.h"
 #include "common/assert.h"
 #include "video_core/engines/engine_upload.h"
+#include "video_core/engines/gob_order.h"
 #include "video_core/guest_memory.h"
 #include "video_core/memory_manager.h"
 #include "video_core/nx2_stages.h"
@@ -97,6 +98,12 @@ void State::ProcessData(std::span<const u8> read_buffer) {
                                               [&] { ProcessData(read_buffer); });
             return;
         }
+        if (VideoCommon::Nx2Stages::OnStage(VideoCommon::Nx2Stages::Stage::B) &&
+            VideoCommon::Nx2Stages::RecordOwner() == VideoCommon::Nx2Stages::Stage::C) {
+            // EDEN_NX2_COMPUTE_TO_C: C may still upload the image from the bytes before.
+            VideoCommon::Nx2Stages::JoinFromB([&] { ProcessData(read_buffer); });
+            return;
+        }
         u32 width = regs.dest.width;
         u32 x_elements = regs.line_length_in;
         u32 x_offset = regs.dest.x;
@@ -111,6 +118,8 @@ void State::ProcessData(std::span<const u8> read_buffer) {
             true, bytes_per_pixel, width, regs.dest.height, regs.dest.depth,
             regs.dest.BlockHeight(), regs.dest.BlockDepth());
 
+        const bool native_gobs =
+            UsesNativeGobsForUpload(memory_manager, *rasterizer, address, dst_size, "inline upload");
         Tegra::Memory::GpuGuestMemoryScoped<u8,
                                             Tegra::Memory::GuestMemoryFlags::SafeReadCachedWrite>
             tmp(memory_manager, address, dst_size, &tmp_buffer);
@@ -118,8 +127,7 @@ void State::ProcessData(std::span<const u8> read_buffer) {
         Tegra::Texture::SwizzleSubrect(tmp, read_buffer, bytes_per_pixel, width, regs.dest.height,
                                        regs.dest.depth, x_offset, regs.dest.y, x_elements,
                                        regs.line_count, regs.dest.BlockHeight(),
-                                       regs.dest.BlockDepth(), regs.line_length_in,
-                                       memory_manager.UsesNativeTiling());
+                                       regs.dest.BlockDepth(), regs.line_length_in, native_gobs);
     }
 }
 

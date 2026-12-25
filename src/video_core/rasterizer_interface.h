@@ -16,6 +16,7 @@
 #include "video_core/cache_types.h"
 #include "video_core/engines/fermi_2d.h"
 #include "video_core/gpu.h"
+#include "video_core/query_cache/fence_operations.h"
 #include "video_core/query_cache/types.h"
 #include "video_core/rasterizer_download_area.h"
 
@@ -78,8 +79,17 @@ public:
     /// Signal a GPU based semaphore as a fence
     virtual void SignalFence(std::function<void()>&& func) = 0;
 
+    /// SignalFence for a `func` that changes the word at `addr` in guest memory.
+    virtual void SignalFenceWrite([[maybe_unused]] GPUVAddr addr, std::function<void()>&& func) {
+        SignalFence(std::move(func));
+    }
+
     /// Send an operation to be done after a certain amount of flushes.
     virtual void SyncOperation(std::function<void()>&& func) = 0;
+
+    virtual void SyncQueryOperation(VideoCommon::FenceOperation, std::function<void()>&& func) {
+        SyncOperation(std::move(func));
+    }
 
     /// Signal a GPU based syncpoint as a fence
     virtual void SignalSyncPoint(u32 value) = 0;
@@ -101,6 +111,16 @@ public:
     /// Notify rasterizer that any caches of the specified region should be flushed to Switch memory
     virtual void FlushRegion(DAddr addr, u64 size,
                              VideoCommon::CacheType which = VideoCommon::CacheType::All) = 0;
+
+    /// A negative dirty-page test only. The caller must first order all earlier writers.
+    virtual bool BufferDefinitelyClean(DAddr, u64) const {
+        return false;
+    }
+
+    /// Back stages, AB: whether no record C has yet to run writes guest memory in the area.
+    virtual bool RecordsSpareMemory(DAddr, u64) {
+        return false;
+    }
 
     /// Check if the the specified memory area requires flushing to CPU Memory.
     virtual bool MustFlushRegion(DAddr addr, u64 size,
@@ -127,11 +147,24 @@ public:
 
     virtual RasterizerDownloadArea GetFlushArea(DAddr addr, u64 size) = 0;
 
+    /// On the cache owner, capture the list at its stream position. Poll on the front.
+    /// An empty result requests the existing synchronous buffer flush.
+    using ListPoll = std::function<bool(void*)>;
+    /// Copy a pinned GPU snapshot into a tracked guest buffer. False requests CPU replay.
+    virtual bool WriteGrid(GPUVAddr, u64, const u32*) {
+        return false;
+    }
+
+    virtual ListPoll SnapshotList(DAddr, u32, u64* /*grid_ticket*/) {
+        return {};
+    }
+
     /// EDEN_NX2_ASYNC_READBACK: FlushRegion for a guest CPU read, on the GPU thread. Buffer data
     /// may be submitted without waiting for the host GPU: returns where it is, to wait for (any
     /// thread, WaitForRead) before FinishRead writes it to guest memory.
-    virtual std::optional<ReadPoint> FlushRegionForRead(DAddr addr, u64 size) {
-        FlushRegion(addr, size);
+    virtual std::optional<ReadPoint> FlushRegionForRead(
+        DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) {
+        FlushRegion(addr, size, which);
         return std::nullopt;
     }
 
@@ -158,6 +191,12 @@ public:
                 InvalidateRegion(cpu_addr, size);
             }
         }
+    }
+
+    /// Invalidates ranges written only as inline constant buffer data.
+    virtual void InvalidateConstantBufferData(
+        std::span<const std::pair<DAddr, std::size_t>> sequences) {
+        InnerInvalidation(sequences);
     }
 
     /// Notify rasterizer that any caches of the specified region are desync with guest

@@ -19,16 +19,21 @@
 #include <initializer_list>
 #include <atomic>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <vector>
 
 #include "common/alignment.h"
 #include "common/display_hdr.h"
 #include "common/div_ceil.h"
+#include "common/memory_detect.h"
+#include "common/nx2_cpu_load.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_sync_diag.h"
 #include "common/nx2_vdec_recorder.h"
 #include "common/settings.h"
@@ -84,6 +89,7 @@
 #include "core/hle/service/nx2_frame_stats.h"
 #include "core/hle/service/nx2_ipc_trace.h"
 #include "common/nx2_reflex_active.h"
+#include "core/hle/service/nx2_present_queue.h"
 #include "core/hle/service/nx2_present_rate.h"
 #include "core/nx2_vp9_playing.h"
 #include "core/hle/service/nx2_vblank_hz.h"
@@ -379,7 +385,7 @@ public:
             {215, &INx2GpuSession::SubDestroySparseRegion, "DestroySparseRegion"},
             {216, &INx2GpuSession::SubSparseMap, "ExecuteSparseMapRequests"},
         });
-        if (LazySparseRegions()) {
+        if (LazySparseRegions() || LazyGpuOnlyRegions()) {
             Tegra::Nx2SetSparseBacking(
                 [this](u64 gpu_address, u64 size) { BackSparseWrite(gpu_address, size); });
         }
@@ -388,6 +394,18 @@ public:
     ~INx2GpuSession() override {
         // Waits for a backing the GPU thread may be doing.
         Tegra::Nx2SetSparseBacking({});
+        m_backing_thread.request_stop();
+        m_backing_thread.join();
+        // Blocks the GPU never got go back to the pool. They stay mapped until the process ends,
+        // and its page table has a reference of its own.
+        for (const GpuOnlyRegion& backing : m_reserve) {
+            backing.pages->Close(system.Kernel());
+        }
+        for (const auto& [start, region] : m_sparse_regions) {
+            if (region.last_block) {
+                region.last_block->pages->Close(system.Kernel());
+            }
+        }
         for (auto* event : m_events) {
             if (event != nullptr) {
                 m_context.CloseEvent(event);
@@ -616,24 +634,59 @@ private:
                  w[1], w[2], w[3], w[4], w[5], w[6], w[7], w[8], w[9], w[10], w[11], w[12]);
         if (last > start && ((last + 1 - start) % Core::Memory::YUZU_PAGESIZE) == 0) {
             const u64 size = last + 1 - start;
-            std::scoped_lock lk{m_region_mutex};
             FreeReleasedRegions();
-            if ((w[7] & SparseRegionFlag) != 0 && LazySparseRegions()) {
+            const bool has_sparse_flag = (w[7] & SparseRegionFlag) != 0;
+            const bool lazy_sparse = has_sparse_flag && LazySparseRegions();
+            const bool back_whole =
+                !lazy_sparse &&
+                (has_sparse_flag || !LazyGpuOnlyRegions() || KeepsConstantsInGpuOnlyRegions());
+            std::optional<GpuOnlyRegion> last_block;
+            if (!back_whole && size % SparseBlockSize != 0) {
+                last_block = AllocateBacking(size % SparseBlockSize, false, true);
+            }
+            if (lazy_sparse) {
                 // Title 1's terrain texture arrays and layer pools (170 MB-5.8 GB, mostly empty):
                 // backed whole, they ran the pool dry and the later ones got no memory at all.
                 // The region gets a device range of its own, unbacked pages read zero, and
                 // BackSparseWrite gives a block memory before the GPU writes into it.
-                m_sparse_regions[start] = {size, std::vector<u8>(Common::DivCeil(size, SparseBlockSize))};
+                std::scoped_lock lk{m_region_mutex};
+                m_sparse_regions[start] = {
+                    .size = size,
+                    .blocks = std::vector<u8>(Common::DivCeil(size, SparseBlockSize)),
+                    .last_block = std::move(last_block),
+                };
+                WakeRefill();
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Get().CreateSparse(start, size);
                 Tegra::Nx2SparseRegionCreated(start, size, SparseBlockSize);
                 Tegra::Nx2AddSparseSpan(start, size);
                 LOG_INFO(Service, "nx2:gpu 214 sparse region [{:#x}, {:#x}] backed as the GPU writes it",
                          start, last);
-            } else if (const auto address = BackGpuOnlyRegion(start, size)) {
-                Nvidia::Devices::Nx2GpuMemoryRegistry::Get().MapAt(start, *address, size);
-                LOG_INFO(Service, "nx2:gpu 214 GPU-only region [{:#x}, {:#x}] backed at {:#x} "
-                                  "({} MiB of GPU-only memory in use, peak {} MiB)",
-                         start, last, *address, m_gpu_only_bytes >> 20, m_gpu_only_peak >> 20);
+            } else if (back_whole) {
+                if (auto backing = AllocateBacking(size, true, false)) {
+                    const u64 address = backing->cpu_address;
+                    std::scoped_lock lk{m_region_mutex};
+                    AddBacking(start, std::move(*backing));
+                    Nvidia::Devices::Nx2GpuMemoryRegistry::Get().MapAt(start, address, size);
+                    LOG_INFO(Service, "nx2:gpu 214 GPU-only region [{:#x}, {:#x}] backed at {:#x} "
+                                      "({} MiB of GPU-only memory in use, peak {} MiB)",
+                             start, last, address, m_gpu_only_bytes >> 20, m_gpu_only_peak >> 20);
+                }
+            } else {
+                // Non-sparse GPU-only regions (render targets, 200-300 MB each): back lazily per
+                // 4 MiB block on first GPU write while keeping them ordinary to the texture cache.
+                std::scoped_lock lk{m_region_mutex};
+                m_sparse_regions[start] = {
+                    .size = size,
+                    .blocks = std::vector<u8>(Common::DivCeil(size, SparseBlockSize)),
+                    .last_block = std::move(last_block),
+                    .gpu_only = true,
+                };
+                WakeRefill();
+                Nvidia::Devices::Nx2GpuMemoryRegistry::Get().CreateSparse(start, size);
+                Tegra::Nx2SparseRegionCreated(start, size, SparseBlockSize, true);
+                Tegra::Nx2AddSparseSpan(start, size);
+                LOG_INFO(Service, "nx2:gpu 214 GPU-only region [{:#x}, {:#x}] backed as it is written",
+                         start, last);
             }
         } else {
             LOG_WARNING(Service, "nx2:gpu 214 unexpected region [{:#x}, {:#x}]", start, last);
@@ -653,10 +706,13 @@ private:
         const u64 last = u64{w[5]} | (u64{w[6]} << 32);
         LOG_DEBUG(Service, "nx2:gpu 215 destroy sparse region [{:#x}, {:#x}] words {:#x} {:#x} {:#x} {:#x}",
                  first, last, w[1], w[2], w[7], w[8]);
-        std::scoped_lock lk{m_region_mutex};
         FreeReleasedRegions();
         if (last > first) {
-            if (m_sparse_regions.erase(first) != 0) {
+            std::scoped_lock lk{m_region_mutex};
+            if (const auto it = m_sparse_regions.find(first); it != m_sparse_regions.end()) {
+                MarkTiles(it->second, 0, it->second.size, false);
+                ReleaseLastBlock(it->second);
+                m_sparse_regions.erase(it);
                 Tegra::Nx2SparseRegionDestroyed(first);
                 Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DestroySparse(first, last - first + 1);
             } else {
@@ -676,6 +732,7 @@ private:
                     done = std::make_shared<std::atomic<bool>>(false);
                     system.GPU().RunInOrder([done] { done->store(true, std::memory_order_release); });
                 }
+                m_gpu_only_bytes -= region->second.size;
                 m_released_regions.push_back({std::move(region->second), done});
                 region = m_gpu_only_regions.erase(region);
             }
@@ -705,22 +762,33 @@ private:
     // Sub 216 (nn::gpu::sdk::ExecuteSparseMapRequests, behind nvnMemoryPoolMapVirtual and NvRm's
     // remap): an A buffer of SparseMapRequests and a B buffer that gets the kind applied to each;
     // word 14 is the job slot. The reply is the number of requests done. A map points the range at
-    // the memory 101 registered, as 211 does. Ranges inside a lazily backed sparse region keep the
-    // blocks that region backs as the GPU writes them, and a request that crosses a region's edge
-    // is applied piece by piece.
+    // the memory 101 registered. Inside a sparse region that is the game committing a tile of its
+    // own memory (the terrain masks): the region then needs no 4 MiB blocks of its own. A request
+    // that crosses a region's edge is applied piece by piece.
     void SubSparseMap(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
         const u32 slot = w[14];
         const auto data = ctx.BufferDescriptorA().empty() ? std::span<const u8>{} : ctx.ReadBufferA(0);
         const size_t count = data.size() / sizeof(SparseMapRequest);
         std::vector<u8> kinds(count);
+        FreeReleasedRegions();
         {
             std::scoped_lock lk{m_region_mutex};
+            ++m_tile_calls;
             for (size_t i = 0; i < count; ++i) {
                 SparseMapRequest request;
                 std::memcpy(&request, data.data() + i * sizeof(SparseMapRequest), sizeof(request));
                 kinds[i] = request.kind;
                 ApplySparseMapRequest(request);
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (count != 0 && (m_tile_requests == count ||
+                               now - m_tile_log_time >= std::chrono::seconds{30})) {
+                m_tile_log_time = now;
+                LOG_INFO(Service, "nx2:gpu 216: {} calls, {} maps, {} unmaps; {} MiB of sparse tiles; "
+                                  "{} MiB of sparse blocks backed, {} MiB released",
+                         m_tile_calls, m_tile_maps, m_tile_unmaps, m_tile_bytes >> 20,
+                         m_sparse_backed_bytes >> 20, m_sparse_released_bytes >> 20);
             }
         }
         if (!ctx.BufferDescriptorB().empty() && count != 0) {
@@ -731,6 +799,7 @@ private:
     }
 
     void ApplySparseMapRequest(const SparseMapRequest& request) {
+        ++m_tile_requests;
         if (request.size == 0) {
             return;
         }
@@ -745,6 +814,7 @@ private:
         const bool unmap = request.memory_handle == 0;
         u64 memory_address = 0;
         if (unmap) {
+            ++m_tile_unmaps;
             LOG_DEBUG(Service, "nx2:gpu 216 unmap [{:#x}, +{:#x}]", gpu_address, size);
         } else {
             const auto memory = m_memory.find(request.memory_handle);
@@ -756,16 +826,19 @@ private:
                 return;
             }
             memory_address = memory->second.address + request.offset;
+            ++m_tile_maps;
             LOG_DEBUG(Service, "nx2:gpu 216 map [{:#x}, +{:#x}] -> memory {} offset {:#x} kind {:#x}",
                       gpu_address, size, request.memory_handle, request.offset, request.kind);
         }
-        // Walk the range in pieces that each lie in one kind of region: a lazily backed sparse
-        // region keeps its own blocks, a GPU-only region shows its own memory again on an unmap,
-        // and anything else maps or unmaps as asked.
+        // Walk the range in pieces that each lie in one kind of region: a sparse region the game
+        // tiles itself shows the game's memory, a GPU-only region shows its own memory again on
+        // an unmap, and anything else maps or unmaps as asked.
         const u64 end = gpu_address + size;
         for (u64 cursor = gpu_address; cursor < end;) {
             u64 piece_end = end;
             bool in_sparse = false;
+            SparseRegion* sparse_region = nullptr;
+            u64 sparse_start = 0;
             auto sparse = m_sparse_regions.upper_bound(cursor);
             if (sparse != m_sparse_regions.end()) {
                 piece_end = (std::min)(piece_end, sparse->first);
@@ -775,6 +848,8 @@ private:
                 const u64 previous_end = previous->first + previous->second.size;
                 if (cursor < previous_end) {
                     in_sparse = true;
+                    sparse_region = &previous->second;
+                    sparse_start = previous->first;
                     piece_end = (std::min)(end, previous_end);
                 }
             }
@@ -796,8 +871,11 @@ private:
                 }
             }
             const u64 length = piece_end - cursor;
-            if (in_sparse) {
-                // Left to the region's own backing.
+            if (in_sparse && SparseTilesEnabled() && !sparse_region->gpu_only) {
+                MapSparseTile(sparse_start, *sparse_region, cursor, length,
+                              unmap ? 0 : memory_address + (cursor - gpu_address));
+            } else if (in_sparse) {
+                // EDEN_NX2_SPARSE_TILES=0 or a lazily-backed GPU-only region: keep its 4 MiB blocks.
             } else if (!unmap) {
                 registry.MapAt(cursor, memory_address + (cursor - gpu_address), length);
             } else if (own != nullptr) {
@@ -809,29 +887,147 @@ private:
         }
     }
 
-    // Returns the pages of destroyed regions the GPU thread is done with to the kernel.
-    void FreeReleasedRegions() {
-        auto* const process = system.ApplicationProcess();
-        std::erase_if(m_released_regions, [&](ReleasedRegion& released) {
-            if (!released.done->load(std::memory_order_acquire)) {
-                return false;
+    // Declared here: MSVC rejects a nested type in a member signature that appears above it.
+    struct GpuOnlyRegion {
+        u64 cpu_address;
+        u64 size;
+        std::unique_ptr<Kernel::KPageGroup> pages;
+    };
+    struct SparseRegion {
+        u64 size;
+        std::vector<u8> blocks; ///< BlockEmpty / BlockBacked / BlockFailed / BlockWritten
+        std::optional<GpuOnlyRegion> last_block{}; ///< Memory for the last block if it's a short one
+        bool warned{};          ///< Logged that the pool ran out for its blocks
+        bool tiles{};           ///< The game maps its own memory here (216)
+        bool gpu_only{};        ///< A GPU-only region (no sparse flag), backed lazily as well
+        std::vector<bool> tile_pages;
+    };
+
+    // One piece of a 216 that lies inside the sparse region at start. A map points the device
+    // pages at the game's memory; an unmap makes them read zero. The first map releases the 4 MiB
+    // blocks the region already took (writes from before any tile, which the console drops).
+    void MapSparseTile(u64 start, SparseRegion& region, u64 gpu_address, u64 size, u64 cpu_address) {
+        if (!region.tiles && cpu_address != 0) {
+            StartTiles(start, region);
+        }
+        if (!region.tiles) {
+            return;
+        }
+        auto& registry = Nvidia::Devices::Nx2GpuMemoryRegistry::Get();
+        if (cpu_address != 0) {
+            // The game's memory already holds the tile. Count the blocks written so an image over
+            // them is uploaded from that memory instead of staying the all-zero stand-in.
+            const u64 first_block = (gpu_address - start) / SparseBlockSize;
+            const u64 last_block = (gpu_address + size - 1 - start) / SparseBlockSize;
+            for (u64 block = first_block; block <= last_block; ++block) {
+                if (region.blocks[block] == BlockEmpty) {
+                    region.blocks[block] = BlockWritten;
+                }
+                Tegra::Nx2SparseBlockWritten(start, block);
+                Tegra::Nx2SparseMarkSettled(start, block);
             }
-            auto& region = released.region;
+        }
+        registry.MapSparseTile(gpu_address, cpu_address, size);
+        MarkTiles(region, gpu_address - start, size, cpu_address != 0);
+    }
+
+    void StartTiles(u64 start, SparseRegion& region) {
+        using Core::Memory::YUZU_PAGESIZE;
+        region.tiles = true;
+        region.tile_pages.assign(Common::DivCeil(region.size, YUZU_PAGESIZE), false);
+        std::shared_ptr<std::atomic<bool>> done;
+        u64 released = 0;
+        auto& registry = Nvidia::Devices::Nx2GpuMemoryRegistry::Get();
+        for (u64 block = 0; block < region.blocks.size(); ++block) {
+            if (region.blocks[block] != BlockBacked) {
+                continue;
+            }
+            region.blocks[block] = BlockWritten;
+            const u64 block_address = start + block * SparseBlockSize;
+            const auto backing = m_gpu_only_regions.find(block_address);
+            if (backing == m_gpu_only_regions.end()) {
+                continue;
+            }
+            registry.MapSparseTile(block_address, 0, backing->second.size);
+            if (!done) {
+                done = std::make_shared<std::atomic<bool>>(false);
+            }
+            released += backing->second.size;
+            m_gpu_only_bytes -= backing->second.size;
+            m_released_regions.push_back({std::move(backing->second), done});
+            m_gpu_only_regions.erase(backing);
+        }
+        if (done) {
+            // Behind the tile unmaps above, on the same GPU queue.
+            system.GPU().RunInOrder([done] { done->store(true, std::memory_order_release); });
+        }
+        ReleaseLastBlock(region);
+        m_sparse_released_bytes += released;
+        LOG_INFO(Service, "nx2:gpu sparse region at {:#x}: the game maps its tiles, {} MiB of blocks "
+                          "released",
+                 start, released >> 20);
+    }
+
+    void MarkTiles(SparseRegion& region, u64 offset, u64 size, bool mapped) {
+        using Core::Memory::YUZU_PAGESIZE;
+        if (!region.tiles || size == 0) {
+            return;
+        }
+        const u64 last = (std::min)(Common::DivCeil(offset + size, YUZU_PAGESIZE),
+                                    static_cast<u64>(region.tile_pages.size()));
+        for (u64 page = offset / YUZU_PAGESIZE; page < last; ++page) {
+            if (region.tile_pages[page] == mapped) {
+                continue;
+            }
+            region.tile_pages[page] = mapped;
+            if (mapped) {
+                m_tile_bytes += YUZU_PAGESIZE;
+            } else {
+                m_tile_bytes -= YUZU_PAGESIZE;
+            }
+        }
+    }
+
+    // The short last block's memory, when nothing was written there. The GPU never saw it.
+    void ReleaseLastBlock(SparseRegion& region) {
+        if (region.last_block) {
+            m_released_regions.push_back(
+                {std::move(*region.last_block), std::make_shared<std::atomic<bool>>(true)});
+            region.last_block.reset();
+        }
+    }
+
+    // Returns the pages of destroyed regions the GPU thread is done with to the kernel. Not with
+    // m_region_mutex held: the kernel's locks can put this guest thread to sleep, and its core may
+    // then run one that waits for the GPU thread, which may be waiting for that mutex.
+    void FreeReleasedRegions() {
+        std::vector<GpuOnlyRegion> regions;
+        {
+            std::scoped_lock lk{m_region_mutex};
+            std::erase_if(m_released_regions, [&](ReleasedRegion& released) {
+                if (!released.done->load(std::memory_order_acquire)) {
+                    return false;
+                }
+                regions.push_back(std::move(released.region));
+                return true;
+            });
+        }
+        auto* const process = system.ApplicationProcess();
+        for (const GpuOnlyRegion& region : regions) {
             if (process != nullptr &&
                 R_FAILED(process->GetPageTable().UnmapPageGroup(
                     region.cpu_address, *region.pages, Kernel::KMemoryState::IoMemory))) {
                 LOG_ERROR(Service, "nx2:gpu could not unmap GPU-only backing {:#x}+{:#x}",
                           region.cpu_address, region.size);
-                return true; // still mapped: keep its pages
+                continue; // still mapped: keep its pages
             }
             region.pages->Close(system.Kernel());
-            m_gpu_only_bytes -= region.size;
-            return true;
-        });
+        }
     }
 
-    std::optional<u64> BackGpuOnlyRegion(u64 gpu_address, u64 size, bool log_failure = true,
-                                         bool clear = false) {
+    // Memory for a GPU-only region or a block of one, mapped in the process's alias code region.
+    // Takes the kernel's locks: call it without m_region_mutex (see FreeReleasedRegions).
+    std::optional<GpuOnlyRegion> AllocateBacking(u64 size, bool log_failure, bool clear) {
         using Core::Memory::YUZU_PAGESIZE;
         auto& kernel_core = system.Kernel();
         auto* const process = system.ApplicationProcess();
@@ -866,8 +1062,9 @@ private:
         constexpr u64 Alignment = 0x200000; // 2 MiB
         // From where the last backing went (sparse regions back hundreds of blocks), then wrapping.
         const u64 slots = region_size / Alignment;
+        const u64 hint = m_alias_hint;
         for (u64 i = 0; i < slots; ++i) {
-            const u64 offset = ((m_alias_hint + i) % slots) * Alignment;
+            const u64 offset = ((hint + i) % slots) * Alignment;
             if (offset + size > region_size) {
                 continue;
             }
@@ -875,16 +1072,79 @@ private:
             if (R_SUCCEEDED(page_table.MapPageGroup(address, *pg, Kernel::KMemoryState::IoMemory,
                                                     Kernel::KMemoryPermission::UserReadWrite))) {
                 m_alias_hint = (offset + Common::AlignUp(size, Alignment)) / Alignment;
-                m_gpu_only_regions[gpu_address] = {GetInteger(address), size, std::move(pg)};
-                m_gpu_only_bytes += size;
-                m_gpu_only_peak = (std::max)(m_gpu_only_peak, m_gpu_only_bytes);
-                return GetInteger(address);
+                return GpuOnlyRegion{GetInteger(address), size, std::move(pg)};
             }
         }
         LOG_ERROR(Service, "nx2:gpu 214 no room for {:#x} bytes in the alias code region "
                            "[{:#x}, +{:#x})", size, region_start, region_size);
         pg->Close(kernel_core);
         return std::nullopt;
+    }
+
+    void AddBacking(u64 gpu_address, GpuOnlyRegion backing) {
+        m_gpu_only_bytes += backing.size;
+        m_gpu_only_peak = (std::max)(m_gpu_only_peak, m_gpu_only_bytes);
+        m_gpu_only_regions[gpu_address] = std::move(backing);
+    }
+
+    // Memory for a block the GPU is about to write. The GPU thread must not wait for the kernel's
+    // locks: their owner can be a guest thread whose core is blocked until the GPU thread serves
+    // a read. So it takes memory prepared earlier, and allocates only when that ran out.
+    std::optional<GpuOnlyRegion> TakeBacking(SparseRegion& region, u64 size) {
+        if (size != SparseBlockSize) {
+            if (region.last_block) {
+                return std::exchange(region.last_block, std::nullopt);
+            }
+        } else {
+            WakeRefill(); // also when empty: an earlier refill may have found the pool dry
+            if (!m_reserve.empty()) {
+                std::optional<GpuOnlyRegion> backing{std::move(m_reserve.back())};
+                m_reserve.pop_back();
+                return backing;
+            }
+        }
+        return AllocateBacking(size, false, true);
+    }
+
+    void WakeRefill() {
+        m_refill = true;
+        m_refill_wake.notify_one();
+    }
+
+    // Whether live regions still have more unwritten blocks than the reserve holds.
+    bool ReserveIsShort() const {
+        size_t wanted = 0;
+        for (const auto& [start, region] : m_sparse_regions) {
+            if (region.tiles) {
+                continue;
+            }
+            wanted += static_cast<size_t>(
+                std::count(region.blocks.begin(), region.blocks.end(), BlockEmpty));
+            if (region.last_block) {
+                --wanted; // still empty, and has its memory
+            }
+            if (wanted >= MaxReserve) {
+                break;
+            }
+        }
+        return m_reserve.size() < (std::min)(wanted, MaxReserve);
+    }
+
+    void RefillReserve(std::stop_token stop) {
+        while (!stop.stop_requested()) {
+            {
+                std::scoped_lock lk{m_region_mutex};
+                if (!ReserveIsShort()) {
+                    return;
+                }
+            }
+            auto backing = AllocateBacking(SparseBlockSize, false, true);
+            if (!backing) {
+                return;
+            }
+            std::scoped_lock lk{m_region_mutex};
+            m_reserve.push_back(std::move(*backing));
+        }
     }
 
     // Runs before a GPU-side write that may land in a sparse region (Tegra::Nx2BackSparseWrite,
@@ -906,6 +1166,15 @@ private:
             const u64 first_block = ((std::max)(gpu_address, start) - start) / SparseBlockSize;
             const u64 last_block = ((std::min)(end, start + region.size) - 1 - start) / SparseBlockSize;
             for (u64 block = first_block; block <= last_block; ++block) {
+                if (region.tiles) {
+                    // The write lands in a tile the game mapped, or nowhere. No block of our own.
+                    if (region.blocks[block] == BlockEmpty) {
+                        region.blocks[block] = BlockWritten;
+                        Tegra::Nx2SparseBlockWritten(start, block);
+                    }
+                    Tegra::Nx2SparseMarkSettled(start, block);
+                    continue;
+                }
                 if (region.blocks[block] != BlockEmpty) {
                     // The bit can miss a table republish. The next write takes this lock once
                     // and sets it again, and the ones after that stay off this path.
@@ -914,8 +1183,8 @@ private:
                 }
                 const u64 block_address = start + block * SparseBlockSize;
                 const u64 block_size = (std::min)(SparseBlockSize, region.size - block * SparseBlockSize);
-                const auto address = BackGpuOnlyRegion(block_address, block_size, false, true);
-                if (!address) {
+                auto backing = TakeBacking(region, block_size);
+                if (!backing) {
                     region.blocks[block] = BlockFailed; // out of memory: not again for every write
                     Tegra::Nx2SparseMarkSettled(start, block);
                     if (!region.warned) {
@@ -926,8 +1195,10 @@ private:
                     }
                     continue;
                 }
+                const u64 address = backing->cpu_address;
+                AddBacking(block_address, std::move(*backing));
                 region.blocks[block] = BlockBacked;
-                Nvidia::Devices::Nx2GpuMemoryRegistry::Get().BackSparse(block_address, *address,
+                Nvidia::Devices::Nx2GpuMemoryRegistry::Get().BackSparse(block_address, address,
                                                                         block_size);
                 Tegra::Nx2SparseBlockWritten(start, block);
                 Tegra::Nx2SparseMarkSettled(start, block);
@@ -951,36 +1222,64 @@ private:
         return lazy;
     }
 
+    // EDEN_NX2_SPARSE_TILES=0 leaves 216 inside a sparse region as a no-op (the 4 MiB blocks).
+    static bool SparseTilesEnabled() {
+        static const bool enabled = [] {
+            const char* value = std::getenv("EDEN_NX2_SPARSE_TILES");
+            return value == nullptr || value[0] != '0';
+        }();
+        return enabled;
+    }
+
+    // EDEN_NX2_GPU_ONLY_BACKED=1: The Duskbloods network test binds constant buffers in GPU-only
+    // regions and writes them from the CPU, so unbacked blocks would read as zero and draw nothing.
+    static bool KeepsConstantsInGpuOnlyRegions() {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_GPU_ONLY_BACKED");
+        return value != nullptr && value[0] == '1';
+    }
+
+    // EDEN_NX2_GPU_ONLY_LAZY=0 backs non-sparse GPU-only regions (sub 214) whole at creation.
+    static bool LazyGpuOnlyRegions() {
+        static const bool lazy = [] {
+            const char* value = std::getenv("EDEN_NX2_GPU_ONLY_LAZY");
+            return value == nullptr || value[0] != '0';
+        }();
+        return lazy;
+    }
+
     static constexpr u32 SparseRegionFlag = 0x200; ///< Word 7 of 214 (0x60c arrays, 0xa0c pools)
     static constexpr u64 SparseBlockSize = 4ULL << 20;
+    static constexpr size_t MaxReserve = 64; ///< 256 MiB of blocks
     static constexpr u8 BlockEmpty = 0;
     static constexpr u8 BlockBacked = 1;
     static constexpr u8 BlockFailed = 2;
-    struct SparseRegion {
-        u64 size;
-        std::vector<u8> blocks; ///< BlockEmpty / BlockBacked / BlockFailed per SparseBlockSize
-        bool warned{};          ///< Logged that the pool ran out for its blocks
-    };
+    static constexpr u8 BlockWritten = 3; ///< Tile-mapped: has data, no block of our own
     std::map<u64, SparseRegion> m_sparse_regions; ///< By GPU address
     u64 m_sparse_blocks{};       ///< Sparse blocks backed so far
     u64 m_sparse_backed_bytes{}; ///< Sparse region memory given out so far
+    u64 m_sparse_released_bytes{}; ///< Blocks given back once the game mapped its own tiles
+    u64 m_tile_calls{};
+    u64 m_tile_requests{};
+    u64 m_tile_maps{};
+    u64 m_tile_unmaps{};
+    u64 m_tile_bytes{}; ///< Pages a tile maps right now
+    std::chrono::steady_clock::time_point m_tile_log_time{};
     u64 m_gpu_only_bytes{};      ///< Backing of GPU-only regions and sparse blocks right now
     u64 m_gpu_only_peak{};
-    u64 m_alias_hint{}; ///< 2 MiB slot after the last backing in the alias code region
-    /// Regions are created and destroyed on the service thread and backed on the GPU thread.
+    std::atomic<u64> m_alias_hint{}; ///< 2 MiB slot after the last backing in the alias code region
+    /// Regions are created and destroyed on the service thread and backed on the GPU thread. The
+    /// service thread takes no kernel lock with it held (see FreeReleasedRegions).
     std::recursive_mutex m_region_mutex;
 
-    struct GpuOnlyRegion {
-        u64 cpu_address;
-        u64 size;
-        std::unique_ptr<Kernel::KPageGroup> pages;
-    };
     struct ReleasedRegion {
         GpuOnlyRegion region;
         std::shared_ptr<std::atomic<bool>> done; ///< Set by the GPU thread past the region's last use
     };
     std::map<u64, GpuOnlyRegion> m_gpu_only_regions; ///< By GPU address
     std::vector<ReleasedRegion> m_released_regions;
+    std::vector<GpuOnlyRegion> m_reserve; ///< Cleared blocks for the GPU thread to take
+    bool m_refill{};                      ///< The reserve may be short
+    std::condition_variable_any m_refill_wake;
 
     struct GpuMemory {
         u64 address;
@@ -992,6 +1291,59 @@ private:
     std::map<u32, GpuMemory> m_memory;
     u32 m_next_memory_handle{1};
     u32 m_next_device{1};
+
+    // Every 30 s: the backing of sparse blocks and GPU-only regions is marked cold while the host
+    // is short of RAM.
+    void HintColdBacking() {
+        if (!Common::IsHostLowOnMemory()) {
+            return;
+        }
+        struct Range {
+            u64 physical_offset;
+            u64 virtual_address;
+            u64 size;
+        };
+        std::vector<Range> ranges;
+        {
+            std::scoped_lock lk{m_region_mutex};
+            for (const auto& [gpu_address, region] : m_gpu_only_regions) {
+                u64 virtual_address = region.cpu_address;
+                for (const auto& block : *region.pages) {
+                    ranges.push_back({GetInteger(block.GetAddress()) - Core::DramMemoryMap::Base,
+                                      virtual_address, block.GetSize()});
+                    virtual_address += block.GetSize();
+                }
+            }
+        }
+        auto& buffer = system.DeviceMemory().buffer;
+        for (const Range& range : ranges) {
+            buffer.HintCold(range.physical_offset, range.size, range.virtual_address);
+        }
+    }
+    // Refills the reserve and marks cold backing. Last member: stops before the regions are destroyed.
+    std::jthread m_backing_thread{[this](std::stop_token stop) {
+        Common::SetCurrentThreadName("nx2:Backing");
+        system.RegisterHostThread();
+        constexpr std::chrono::seconds HintPeriod{30};
+        auto next_hint = std::chrono::steady_clock::now() + HintPeriod;
+        while (!stop.stop_requested()) {
+            bool refill = false;
+            {
+                std::unique_lock lock{m_region_mutex};
+                refill = m_refill_wake.wait_until(lock, stop, next_hint, [this] { return m_refill; });
+                m_refill = false;
+            }
+            if (refill) {
+                RefillReserve(stop);
+            }
+            if (!stop.stop_requested() && std::chrono::steady_clock::now() >= next_hint) {
+                Common::SetCurrentThreadPriority(Common::ThreadPriority::Low);
+                HintColdBacking();
+                Common::SetCurrentThreadPriority(Common::ThreadPriority::Normal);
+                next_hint = std::chrono::steady_clock::now() + HintPeriod;
+            }
+        }
+    }};
 };
 
 // Native memory and images handed out by the Switch 2 graphics server (gsv 111/114/423/429/315),
@@ -1145,6 +1497,8 @@ struct Nx2DecoderImageLayout {
     u64 pitch;
     u64 chroma_offset;
     u64 size;
+
+    bool operator==(const Nx2DecoderImageLayout&) const = default;
 };
 
 inline Nx2DecoderImageLayout Nx2CalculateDecoderImageLayout(const u32* preference) {
@@ -1293,6 +1647,10 @@ public:
         if (m_vrr_present_timer) {
             system.CoreTiming().UnscheduleEvent(m_vrr_present_timer);
         }
+        if (m_releases) {
+            m_releases->Stop();
+            m_release_module->GetContainer().GetSyncpointManager().FreeSyncpoint(m_release_syncpoint);
+        }
         for (auto* event : m_events) {
             m_context.CloseEvent(event);
         }
@@ -1389,7 +1747,8 @@ private:
     u32 m_diag_handover_lines{};
 
     // 229(u64 client token, u32 slot, u32 image, ...fences): result, u64 mask of buffer slots the
-    // client may acquire next, four zero words. Nothing is shown yet; every slot is handed back
+    // client may acquire next, then the presented buffer's release fence (~syncpoint, 0, value, 0;
+    // EDEN_NX2_RELEASE_PACE) or four zero words when it is free at once. Every slot is handed back
     // at once (changes.patch's default mask is 0x7fff).
     void PresentClientBuffer(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
@@ -1425,7 +1784,12 @@ private:
             WaitForFrame(~w[22], w[24]);
         }
         const auto waited = std::chrono::steady_clock::now();
-        Composite(w[5], ~w[22], w[24], w[6], w[7], w[8]);
+        const auto queued = QueueRelease(w);
+        if (!Composite(w[5], ~w[22], w[24], w[6], w[7], w[8],
+                       queued ? queued->on_composited : std::function<void()>{}) &&
+            queued) {
+            queued->on_composited(); // nothing will read the image
+        }
         if (m_heartbeat_count < 60 && waited - m_heartbeat_last >= std::chrono::seconds{1}) {
             m_heartbeat_last = waited;
             ++m_heartbeat_count;
@@ -1438,7 +1802,12 @@ private:
         }
         const auto composited = std::chrono::steady_clock::now();
         const bool pace_one = m_pace_one;
-        if (pace_one) [[unlikely]] {
+        if (queued) {
+            if (queued->hold.count() > 0) {
+                ++m_stats.release_holds;
+                VideoCommon::Nx2ModePace::SleepFor(queued->hold, GuestSleeperOrNull());
+            }
+        } else if (pace_one) [[unlikely]] {
             if (!m_pace_one_logged) {
                 m_pace_one_logged = true;
                 LOG_INFO(Service, "nx2:vi2 dynamic FPS (EDEN_NX2_DK_DYN, EDEN_NX2_MKW_DYN): "
@@ -1465,7 +1834,10 @@ private:
         const auto paced = std::chrono::steady_clock::now();
         // Word 18 is only part of the request if its data size reaches it.
         if (const u32 recorder = (w[1] & 0x3ff) + 2 > 18 ? w[18] & 0xf : 0; recorder != 0) {
-            m_recorded_ticks[recorder - 1] = system.CoreTiming().GetClockTicks();
+            // A buffer paced by its release fence counts as shown at its deadline.
+            auto& timing = system.CoreTiming();
+            m_recorded_ticks[recorder - 1] = timing.GetClockTicksIn(
+                queued ? queued->deadline - timing.GetGlobalTimeNs() : std::chrono::nanoseconds{0});
         }
         if (m_vrr_present_timer) {
             PresentVrrVsync();
@@ -1522,11 +1894,7 @@ private:
                 // unpatched, by the interval its word asks for (not EDEN_NX2_PRESENT_INTERVAL's
                 // minimum, which only holds the presents).
                 if (Nx2OsdSpeed::Enabled()) [[unlikely]] {
-                    const IntervalSource& source = PresentIntervalSource();
-                    const u32 interval =
-                        !m_dk_dyn_applied && source.word != 0
-                            ? std::clamp((w[source.word] >> source.shift) & source.mask, 1U, 4U)
-                            : 0;
+                    const u32 interval = !m_dk_dyn_applied ? RequestedInterval(w) : 0;
                     Nx2OsdSpeed::g_counter.Add(
                         frame, Nx2OsdSpeed::GameUs(m_dk_dyn_applied, interval, frame));
                 }
@@ -1538,6 +1906,7 @@ private:
                 m_stats.output_frames = Core::g_output_frames.load(std::memory_order_relaxed);
             }
             m_stats.last_present = entered;
+            m_stats.long_intervals += RequestedInterval(w) > 1 ? 1 : 0;
             if (++m_stats.presents == 600) {
                 // EDEN_NX2_PACE_GUEST_SLEEP: of the pacing, the guest kernel sleeps (the core free)
                 // and how late they woke; EDEN_NX2_PRESENT_RATE: presents paced at another rate.
@@ -1582,6 +1951,13 @@ private:
                                      static_cast<double>(shown) / 600);
                 // Presents whose frame was still unfinished at the reply (EDEN_NX2_FRAMES_AHEAD).
                 extra += fmt::format(", ran ahead {}", m_stats.ran_ahead);
+                if (m_stats.long_intervals != 0) {
+                    extra += fmt::format(", {} asked for more than one vblank", m_stats.long_intervals);
+                }
+                if (m_releases) {
+                    extra += fmt::format(", {} paced by a release fence ({} held)",
+                                         m_stats.released, m_stats.release_holds);
+                }
                 LOG_INFO(Service,
                          "nx2:vi2 last 600 presents: frame {} us (max {}, {} over 100 ms), "
                          "blocked on the GPU fence {} us (max {}), composite {} us, vblank "
@@ -1594,8 +1970,69 @@ private:
         }
         constexpr u64 AvailableSlots = 0x7fff;
         TipcReplyWords(ctx, {static_cast<u32>(AvailableSlots),
-                             static_cast<u32>(AvailableSlots >> 32), 0, 0, 0, 0});
+                             static_cast<u32>(AvailableSlots >> 32),
+                             queued ? ~m_release_syncpoint : 0U, 0, queued ? queued->value : 0U, 0});
     }
+
+    // EDEN_NX2_RELEASE_PACE=1 (off by default, on for Tears of the Kingdom): pace the game by its
+    // buffers' release fences instead of holding the present call. The present returns at once; its buffer's fence is reached at the
+    // time the present would have returned (PaceToVblank's), once the renderer composited it. A game
+    // that times its frames by the present call sees how long the frame really took: Tears of the
+    // Kingdom measured 33 ms while held, and so never left 30 fps (found by Lichii).
+    struct PresentRelease {
+        u32 value;
+        std::chrono::nanoseconds deadline; // CoreTiming's clock
+        std::chrono::nanoseconds hold;     // still sleep this long in the present
+        std::function<void()> on_composited;
+    };
+
+    static bool ReleasePaceEnabled() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_RELEASE_PACE");
+            return text != nullptr && text[0] == '1';
+        });
+    }
+
+    // Nothing: the present is paced (or not) in the call, as without the switch. CoreTiming's clock
+    // is the wall clock only with multicore.
+    std::optional<PresentRelease> QueueRelease(const u32* w) {
+        if (!ReleasePaceEnabled() || m_pace_one || VblankGridMode() != 0 ||
+            VideoCommon::Nx2ModePace::Enabled() || !Settings::values.use_multi_core.GetValue() ||
+            !Settings::values.use_speed_limit.GetValue() || Settings::SpeedLimit() == 0) {
+            return std::nullopt;
+        }
+        if (!m_releases) {
+            m_release_module =
+                system.ServiceManager().GetService<Nvidia::NVDRV>("nvdrv", true)->GetModule();
+            m_release_syncpoint =
+                m_release_module->GetContainer().GetSyncpointManager().AllocateSyncpoint(true);
+            m_releases = std::make_shared<Nx2PresentReleaseQueue>(
+                system.CoreTiming(), system.Host1x().GetSyncpointManager(), m_release_syncpoint);
+            LOG_INFO(Service, "nx2:vi2 presents paced by release fences (EDEN_NX2_RELEASE_PACE)");
+        }
+        const std::chrono::nanoseconds interval{
+            Nx2PresentRate::VblankNs(PresentRate(w), Settings::SpeedLimit()) * PresentInterval(w)};
+        const auto now = std::chrono::steady_clock::now();
+        // As in PaceToVblank: lost time is not made up once it exceeds an interval.
+        const auto target = now > m_next_vblank + interval ? now : (std::max)(m_next_vblank, now);
+        const auto base = now > m_next_vblank + interval ? now : m_next_vblank;
+        const auto wait = std::chrono::duration_cast<std::chrono::nanoseconds>(target - now);
+        const auto deadline = system.CoreTiming().GetGlobalTimeNs() + wait;
+        const auto value = m_releases->Queue(deadline);
+        if (!value) {
+            return std::nullopt;
+        }
+        m_next_vblank = base + interval;
+        ++m_stats.released;
+        // A game that does not wait for its fences must not run away: at most four frames ahead.
+        const auto hold = (std::max)(wait - 4 * interval, std::chrono::nanoseconds{0});
+        return PresentRelease{*value, deadline, hold, m_releases->OnComposited(*value)};
+    }
+
+    std::shared_ptr<Nx2PresentReleaseQueue> m_releases;
+    std::shared_ptr<Nvidia::Module> m_release_module; // holds the syncpoint's allocator
+    u32 m_release_syncpoint{};
 
     // The console's compositor frees a buffer only once its frame's GPU fence has passed, which
     // is what keeps a game from running ahead of the GPU. This reply always reports every buffer
@@ -1607,6 +2044,8 @@ private:
         long long frame_us{}, fence_us{}, composite_us{}, pace_us{}, max_fence_us{};
         long long max_frame_us{}, hitches{};
         u32 presents{}, ran_ahead{};
+        u32 released{}, release_holds{}; // EDEN_NX2_RELEASE_PACE
+        u32 long_intervals{}; // presents that asked for more than one vblank
         u32 rate_presents{}; // EDEN_NX2_PRESENT_RATE: paced at a rate other than 60 Hz
         std::chrono::steady_clock::time_point last_present{};
         Nx2DkDynPace::StepEstimate dyn_step{}; // EDEN_NX2_DK_DYN applied
@@ -1739,37 +2178,46 @@ private:
     };
 
     static const IntervalSource& PresentIntervalSource() {
-        static const IntervalSource source = [] {
-            using Source = IntervalSource;
-            Source s{};
-            if (const char* text = std::getenv("EDEN_NX2_PRESENT_INTERVAL")) {
-                s.minimum = static_cast<u32>(std::clamp(std::strtol(text, nullptr, 10), 1L, 4L));
-            }
-            if (const char* text = std::getenv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
-                char* end{};
-                const unsigned long word = std::strtoul(text, &end, 10);
-                unsigned long shift = 0;
-                unsigned long bits = 32;
-                if (*end == ':') {
-                    shift = std::strtoul(end + 1, &end, 10);
+        static std::mutex mutex;
+        static std::atomic<u32> cached_gen{0};
+        static IntervalSource source{};
+        const u32 gen = Common::Nx2Switch::Generation();
+        if (cached_gen.load(std::memory_order_acquire) != gen) {
+            std::scoped_lock lock{mutex};
+            if (cached_gen.load(std::memory_order_relaxed) != gen) {
+                IntervalSource s{};
+                if (const char* text = std::getenv("EDEN_NX2_PRESENT_INTERVAL")) {
+                    s.minimum =
+                        static_cast<u32>(std::clamp(std::strtol(text, nullptr, 10), 1L, 4L));
                 }
-                if (*end == ':') {
-                    bits = std::strtoul(end + 1, &end, 10);
+                if (const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_PRESENT_INTERVAL_WORD")) {
+                    char* end{};
+                    const unsigned long word = std::strtoul(text, &end, 10);
+                    unsigned long shift = 0;
+                    unsigned long bits = 32;
+                    if (*end == ':') {
+                        shift = std::strtoul(end + 1, &end, 10);
+                    }
+                    if (*end == ':') {
+                        bits = std::strtoul(end + 1, &end, 10);
+                    }
+                    // Words 2-5 are the token, slot and image, 22 and 24 the fence.
+                    if (word >= 6 && word <= 25 && word != 22 && word != 24 && shift < 32 &&
+                        bits >= 1 && bits <= 32 - shift) {
+                        s.word = static_cast<u32>(word);
+                        s.shift = static_cast<u32>(shift);
+                        s.mask = bits == 32 ? ~0U : (1U << bits) - 1;
+                    }
                 }
-                // Words 2-5 are the token, slot and image, 22 and 24 the fence.
-                if (word >= 6 && word <= 25 && word != 22 && word != 24 && shift < 32 &&
-                    bits >= 1 && bits <= 32 - shift) {
-                    s.word = static_cast<u32>(word);
-                    s.shift = static_cast<u32>(shift);
-                    s.mask = bits == 32 ? ~0U : (1U << bits) - 1;
+                if (s.minimum != 1 || s.word != 0) {
+                    LOG_INFO(Service,
+                             "nx2:vi2 present interval: at least {} vblanks, word {} >> {} & {:#x}",
+                             s.minimum, s.word, s.shift, s.mask);
                 }
+                source = s;
+                cached_gen.store(gen, std::memory_order_release);
             }
-            if (s.minimum != 1 || s.word != 0) {
-                LOG_INFO(Service, "nx2:vi2 present interval: at least {} vblanks, word {} >> {} & {:#x}",
-                         s.minimum, s.word, s.shift, s.mask);
-            }
-            return s;
-        }();
+        }
         return source;
     }
 
@@ -1778,7 +2226,8 @@ private:
     // interval in the high half (12:16:4); off with EDEN_NX2_VBLANK_GRID (a 60 Hz grid, the vsync
     // events' too) and EDEN_NX2_MODE_PACE (its holds and thresholds are 60 Hz vblanks).
     static bool PresentRateOn() {
-        static const bool on = [] {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
             const char* text = std::getenv("EDEN_NX2_PRESENT_RATE");
             if (text == nullptr || text[0] == '0') {
                 return false;
@@ -1804,8 +2253,7 @@ private:
                               "vblanks at that rate",
                      source.word);
             return true;
-        }();
-        return on;
+        });
     }
 
     // The refresh rate EDEN_NX2_PRESENT_RATE paces at, 0: 60 Hz.
@@ -1813,14 +2261,28 @@ private:
         return PresentRateOn() ? Nx2PresentRate::Rate(w[PresentIntervalSource().word]) : 0;
     }
 
-    static u32 PresentInterval(const u32* w) {
+    // The swap interval the present asks for, 0 when nothing says which word holds it. Tears of the
+    // Kingdom steps its world by this interval (word 12's high half): paced to every vblank
+    // regardless, it ran at twice the speed whenever it asked for two.
+    static u32 RequestedInterval(const u32* w) {
         const IntervalSource& source = PresentIntervalSource();
-        u32 vblanks = source.minimum;
         if (source.word != 0) {
-            const u32 value = (w[source.word] >> source.shift) & source.mask;
-            vblanks = (std::max)(vblanks, std::clamp(value, 1U, 4U));
+            return std::clamp((w[source.word] >> source.shift) & source.mask, 1U, 4U);
         }
-        return vblanks;
+        return 0;
+    }
+
+    // EDEN_NX2_PRESENT_CORNER=1 (off by default, on for Mario Kart World): see the crop in the present.
+    static bool DrawsIntoPresentCorner() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_PRESENT_CORNER");
+            return value != nullptr && value[0] == '1';
+        });
+    }
+
+    static u32 PresentInterval(const u32* w) {
+        return (std::max)(PresentIntervalSource().minimum, RequestedInterval(w));
     }
 
     // EDEN_NX2_VBLANK_GRID=1: flip on a 60 Hz vblank grid like the console's double-buffered vsync:
@@ -1954,13 +2416,21 @@ private:
     // EDEN_NX2_SLOW_FRAME_MS: what happened since the previous present, when it came late.
     void LogSlowFrame(long long frame_us, long long fence_us, long long composite_us) {
         namespace Slow = Common::Nx2SlowFrame;
-        const auto c = Slow::Take();
+        const auto [c, gpu_waits] = Slow::Take();
         const auto by_format = Slow::TakeCpuUnswizzleByFormat();
+        const auto cpu = Common::Nx2CpuLoad::Take();
         const Slow::JitCounts jit = Slow::g_take_jit ? Slow::g_take_jit() : Slow::JitCounts{};
         if (static_cast<u64>(frame_us) <= Slow::ThresholdUs()) {
             return;
         }
         const auto get = [&](Slow::Counter counter) { return c[static_cast<size_t>(counter)]; };
+        std::string wait_sources;
+        for (size_t i = 0; i < gpu_waits.size(); ++i) {
+            if (i != static_cast<size_t>(Slow::GpuWaitSource::Fence) && gpu_waits[i]) {
+                wait_sources += fmt::format(" {} {:.2f}", Slow::gpu_wait_names[i],
+                                            static_cast<double>(gpu_waits[i]) / 1e6);
+            }
+        }
         // The formats with the most MB unswizzled on the CPU.
         std::string formats;
         {
@@ -1982,16 +2452,36 @@ private:
         const auto ms = [&](Slow::Counter counter) {
             return static_cast<double>(get(counter)) / 1e6;
         };
+        if (get(Slow::Counter::GpfifoComputeTripleNs) || get(Slow::Counter::GpfifoComputeMacroNs) ||
+            get(Slow::Counter::GpfifoOtherListNs) || get(Slow::Counter::GpfifoMaxwellNs) ||
+            get(Slow::Counter::GpfifoInlineNs)) {
+            LOG_INFO(Service,
+                     "GPFIFO costs for frame #{} (ms): 0xe74 triple {:.3f}, other compute macro "
+                     "{:.3f}, other list {:.3f}, Maxwell parameters {:.3f}, inline parameters {:.3f}",
+                     m_presents, ms(Slow::Counter::GpfifoComputeTripleNs),
+                     ms(Slow::Counter::GpfifoComputeMacroNs), ms(Slow::Counter::GpfifoOtherListNs),
+                     ms(Slow::Counter::GpfifoMaxwellNs), ms(Slow::Counter::GpfifoInlineNs));
+        }
         LOG_INFO(Service,
                  "nx2 slow frame: {:.1f} ms (present #{}) | present wait {:.1f} ms composite {:.1f} "
                  "ms | images +{} ({:.1f} ms) -{} upload {:.1f} MB ({:.1f} ms, {:.1f} MB unswizzled on "
                  "the CPU{}; staging {:.1f} ms, read {:.1f} ms, unswizzle {:.1f} ms, record {:.1f} "
                  "ms; {:.1f} MB as zeros: zero check {:.1f} ms, zero fill {:.1f} ms) | host GPU waits {} {:.1f} ms (max {:.1f}), worker waits {} {:.1f} ms (max "
-                 "{:.1f}) | pipelines {} lower "
+                 "{:.1f}) | background fence {} {:.2f} ms (max {:.2f}) | pipelines {} lower "
                  "{:.1f} ms driver {:.1f} ms | back drains {} {:.1f} ms (max {:.1f}) | read "
                  "flushes {} {:.1f} ms (max {:.1f}) | file reads {} {:.1f} MB {:.1f} ms (throttle "
                  "{:.1f} ms) | jit {} blocks {:.1f} ms ({} compiled before on the same core, {} on "
-                 "another), {} cache clears, {} ranges invalidated, {} fastmem faults recompiled",
+                 "another), {} cache clears, {} ranges invalidated, {} fastmem faults recompiled"
+                 " | GPU waits by source (ms){} | direct buffer read waits {:.2f} ms"
+                 " | accelerated reads >=1 MiB {:.1f} MiB in {:.2f} ms"
+                 " | {} draws {} dispatches {} render passes, uploads {} ahead, {} copies in order "
+                 "({} ended a pass) | back idle {:.1f} ms, Reflex {:.1f} ms, FPS limit "
+                 "{:.1f} ms | front idle {:.1f} ms, held {:.1f} ms"
+                 " | CPU time of {:.0f} ms: Dozer {:.1f}, others {:.1f}; front on a core {:.1f}, "
+                 "back {:.1f} (slept {:.1f} for the front); clock probe {:.2f} us, cache probe "
+                 "{:.2f} us | write traps set {} {:.2f} ms, taken off {} {:.2f} ms"
+                 " | made {} decode images {:.2f} ms, {} staging buffers {:.2f} ms"
+                 " | others on the front's core {:.1f} ms, on the back's {:.1f} ms",
                  static_cast<double>(frame_us) / 1e3, m_presents,
                  static_cast<double>(fence_us) / 1e3, static_cast<double>(composite_us) / 1e3,
                  get(Slow::Counter::ImagesCreated), ms(Slow::Counter::ImageCreateNs),
@@ -2006,6 +2496,9 @@ private:
                  get(Slow::Counter::GpuWaits), ms(Slow::Counter::GpuWaitNs),
                  ms(Slow::Counter::GpuWaitMaxNs), get(Slow::Counter::WorkerWaits),
                  ms(Slow::Counter::WorkerWaitNs), ms(Slow::Counter::WorkerWaitMaxNs),
+                 get(Slow::Counter::FenceWaits),
+                 static_cast<double>(gpu_waits[static_cast<size_t>(Slow::GpuWaitSource::Fence)]) / 1e6,
+                 ms(Slow::Counter::FenceWaitMaxNs),
                  get(Slow::Counter::Pipelines), ms(Slow::Counter::LowerNs),
                  ms(Slow::Counter::DriverNs), get(Slow::Counter::Drains),
                  ms(Slow::Counter::DrainNs), ms(Slow::Counter::DrainMaxNs),
@@ -2014,7 +2507,22 @@ private:
                  static_cast<double>(get(Slow::Counter::FsReadBytes)) / (1 << 20),
                  ms(Slow::Counter::FsReadNs), ms(Slow::Counter::FsThrottleNs), jit.blocks,
                  static_cast<double>(jit.ns) / 1e6, jit.again, jit.other_jit, jit.clears,
-                 jit.ranges, get(Slow::Counter::FastmemRecompiles));
+                 jit.ranges, get(Slow::Counter::FastmemRecompiles), wait_sources,
+                 ms(Slow::Counter::ReadTickNs),
+                 static_cast<double>(get(Slow::Counter::LargeReadBytes)) / (1 << 20),
+                 ms(Slow::Counter::LargeReadNs), get(Slow::Counter::Draws),
+                 get(Slow::Counter::Dispatches), get(Slow::Counter::RenderPasses),
+                 get(Slow::Counter::UploadsAhead), get(Slow::Counter::CopiesInOrder),
+                 get(Slow::Counter::CopyPassEnds), ms(Slow::Counter::BackIdleNs),
+                 ms(Slow::Counter::ReflexNs), ms(Slow::Counter::LimiterNs),
+                 ms(Slow::Counter::FrontIdleNs), ms(Slow::Counter::FrontHeldNs),
+                 cpu.capacity_ms, cpu.process_ms, cpu.other_ms, cpu.front_ms, cpu.back_ms,
+                 ms(Slow::Counter::BackSleepNs), cpu.clock_us, cpu.cache_us,
+                 get(Slow::Counter::ProtectClose), ms(Slow::Counter::ProtectCloseNs),
+                 get(Slow::Counter::ProtectOpen), ms(Slow::Counter::ProtectOpenNs),
+                 get(Slow::Counter::DecodeImages), ms(Slow::Counter::DecodeImageNs),
+                 get(Slow::Counter::StagingMade), ms(Slow::Counter::StagingMadeNs),
+                 cpu.front_core_other_ms, cpu.back_core_other_ms);
     }
 
     void DiagPresent(const u32* w, std::chrono::steady_clock::time_point entered,
@@ -2232,10 +2740,11 @@ private:
 
     // Shows a presented native image: word 5 is the image id, ~word 22 / word 24 the GPU fence
     // (syncpoint, value) to wait for (layout from changes.patch), words 6 and 7 the crop corners
-    // and word 8 its flags (bit 1: the crop is set; Nx2PresentCrop). The image is a block-linear
+    // and word 8 its flags (bit 1: the crop is set, Nx2PresentCrop; bit 18: vertical flip). The image is a block-linear
     // surface in the console's native GOB layout at GPU address == CPU address.
-    void Composite(u32 image_id, u32 fence_id, u32 fence_value, u32 crop_origin, u32 crop_end,
-                   u32 flags) {
+    // Whether a composite was requested; on_composited then runs once the renderer has done it.
+    bool Composite(u32 image_id, u32 fence_id, u32 fence_value, u32 crop_origin, u32 crop_end,
+                   u32 flags, std::function<void()> on_composited) {
         u64 address{};
         Nx2ImageLayout layout{};
         Nx2NativeImageFormat image_format{};
@@ -2244,11 +2753,11 @@ private:
             std::scoped_lock lk{m_objects->mutex};
             const auto image = m_objects->images.find(image_id);
             if (image == m_objects->images.end()) {
-                return;
+                return false;
             }
             const auto memory = m_objects->memories.find(image->second.memory);
             if (memory == m_objects->memories.end() || memory->second.address == 0) {
-                return;
+                return false;
             }
             address = memory->second.address;
             layout = Nx2CalculateImageLayout(image->second.preference.data());
@@ -2259,7 +2768,7 @@ private:
         if (!device) {
             LOG_WARNING(Service, "nx2:vi2 present: image {} at {:#x} has no device mapping",
                         image_id, address);
-            return;
+            return false;
         }
         u32 crop_width = layout.width;
         u32 crop_height = layout.height;
@@ -2271,7 +2780,7 @@ private:
         // (in 3840x2160 images), 1920x1080 handheld. It keeps its docked images after a switch to
         // handheld, and showing all of them put the frame in a corner with stale docked frames
         // around it.
-        if (!has_present_crop && system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL) {
+        if (!has_present_crop && DrawsIntoPresentCorner()) {
             if (!Settings::IsDockedMode()) {
                 crop_width = (std::min)(crop_width, 1920U);
                 crop_height = (std::min)(crop_height, 1080U);
@@ -2320,7 +2829,7 @@ private:
                             : image_format == Nx2NativeImageFormat::Rgb10A2
                                 ? android::PixelFormat::Rgba1010102
                                 : android::PixelFormat::Rgba8888,
-            .transform_flags = android::BufferTransformFlags::Unset,
+            .transform_flags = Nx2PresentTransform(flags),
             .crop_rect = crop,
             .blending = Tegra::BlendMode::Opaque,
             .native_tiling = true,
@@ -2333,12 +2842,14 @@ private:
         if (fence_id < 192) {
             fences.push_back({static_cast<s32>(fence_id), fence_value});
         }
-        system.GPU().RequestComposite(std::move(layers), std::move(fences));
+        system.GPU().RequestComposite(std::move(layers), std::move(fences),
+                                      std::move(on_composited));
         CaptureFrame();
         DumpRanges();
         system.SpeedLimiter().DoSpeedLimiting(system.CoreTiming().GetGlobalTimeUs());
         system.GetPerfStats().EndSystemFrame();
         system.GetPerfStats().BeginSystemFrame();
+        return true;
     }
 
     // EDEN_NX2_FRAME_CAPTURE=<dir>: every 120th present, save what the renderer shows as
@@ -3559,6 +4070,12 @@ private:
         u64 pts;
         bool end;
     };
+    struct FrameTarget {
+        Nx2DecoderImageLayout layout;
+        bool block_linear;
+
+        bool operator==(const FrameTarget&) const = default;
+    };
     struct Fence {
         u32 syncpoint;
         u32 value;
@@ -3903,6 +4420,16 @@ private:
         std::vector<u8> bytes;
         std::unique_lock lk{m_mutex};
         while (true) {
+            // Mario Kart World has two images and shows a frame a vblank late when it is not in
+            // the image about 1 ms after its release: convert the next one before that.
+            if (!m_quit && !m_flush && !m_converted && m_target && m_free.empty() && decoder &&
+                !m_decoded.empty() && m_decoded.front().picture) {
+                const auto& picture = *m_decoded.front().picture;
+                lk.unlock();
+                ConvertFrame(*decoder, picture, *m_target, bytes);
+                lk.lock();
+                m_converted = true;
+            }
             m_cv.wait(lk, [&] {
                 return m_quit || m_flush || (!m_decoded.empty() && !m_free.empty()) ||
                        (!m_inputs.Empty() && m_decoded.size() < MaxDecodedAhead);
@@ -3915,6 +4442,7 @@ private:
                 Common::Nx2VdecRecorder::Record("vdec#{} flushed, {} decoded frames dropped", m_id,
                                                 m_decoded.size());
                 m_decoded.clear();
+                m_converted = false;
                 if (decoder) {
                     lk.unlock();
                     decoder->Reset();
@@ -3937,6 +4465,7 @@ private:
                     WaitForRelease(*fence);
                 }
                 const auto [width, height] = WriteImage(decoder.get(), image, frame, bytes);
+                m_converted = false;
                 lk.lock();
                 // Even an image written during a flush counts: the client waits for its value.
                 m_outputs.push_back({image, width, height, frame.pts, frame.end});
@@ -4012,13 +4541,13 @@ private:
         }
     }
 
-    // EDEN_NX2_VDEC_EOS_DRAIN=0 turns the end-of-stream drain off.
-    bool DrainsEndOfStream() const {
-        static const bool enabled = [] {
-            const char* value = std::getenv("EDEN_NX2_VDEC_EOS_DRAIN");
-            return value == nullptr || value[0] != '0';
-        }();
-        return enabled && system.GetApplicationProcessProgramID() == 0x0400C3F00006E000ULL;
+    // EDEN_NX2_VDEC_EOS_DRAIN=1 (off by default, on for Mario Kart World): the end-of-stream drain.
+    static bool DrainsEndOfStream() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_VDEC_EOS_DRAIN");
+            return value != nullptr && value[0] != '0';
+        });
     }
 
     // Hands every free image out as an end-of-stream frame (m_mutex held); returns the syncpoint.
@@ -4060,6 +4589,29 @@ private:
         }
     }
 
+    // Converts a decoded frame for an output image, into bytes (block-linear: then into m_tiled).
+    void ConvertFrame(Tegra::Host1x::Nx2VideoDecoder& decoder,
+                      const Tegra::Host1x::Nx2Picture& picture, const FrameTarget& target,
+                      std::vector<u8>& bytes) {
+        const auto& layout = target.layout;
+        // A frame larger than the image is scaled down to it.
+        const u32 width = std::min(picture.width, layout.width);
+        const u32 height = std::min(picture.height, layout.height);
+        bytes.resize(layout.size);
+        if (!target.block_linear) {
+            decoder.Render(picture, layout.format, width, height, layout.pitch,
+                           layout.chroma_offset, bytes);
+            return;
+        }
+        // Read on the GPU: RGBA (the blit's format 0xd5) in the native block-linear layout,
+        // 16-GOB blocks.
+        decoder.Render(picture, Tegra::Host1x::Nx2PictureFormat::Rgba8, width, height,
+                       layout.pitch, 0, bytes);
+        m_tiled.resize(layout.size);
+        Tegra::Texture::SwizzleTexture(m_tiled, bytes, 4, static_cast<u32>(layout.pitch / 4),
+                                       layout.height, 1, 4, 0, 1, true);
+    }
+
     // Writes a decoded frame into an output image; returns the size the frame reports.
     std::pair<u32, u32> WriteImage(Tegra::Host1x::Nx2VideoDecoder* decoder, u32 image_id,
                                    const Decoded& frame, std::vector<u8>& bytes) {
@@ -4089,19 +4641,15 @@ private:
             system.ApplicationProcess() == nullptr) {
             return {std::min(m_width, layout.width), std::min(m_height, layout.height)};
         }
-        // A frame larger than the image is scaled down to it.
         const u32 width = std::min(frame.picture->width, layout.width);
         const u32 height = std::min(frame.picture->height, layout.height);
-        bytes.resize(layout.size);
+        const FrameTarget target{layout, block_linear};
+        if (!m_converted || m_target != target) {
+            ConvertFrame(*decoder, *frame.picture, target, bytes);
+        }
+        m_target = target;
         auto& memory = system.ApplicationMemory();
         if (block_linear) {
-            // Read on the GPU: RGBA (the blit's format 0xd5) in the native block-linear layout,
-            // 16-GOB blocks.
-            decoder->Render(*frame.picture, Tegra::Host1x::Nx2PictureFormat::Rgba8, width, height,
-                            layout.pitch, 0, bytes);
-            m_tiled.resize(layout.size);
-            Tegra::Texture::SwizzleTexture(m_tiled, bytes, 4, static_cast<u32>(layout.pitch / 4),
-                                           layout.height, 1, 4, 0, 1, true);
             memory.WriteBlock(address, m_tiled.data(), m_tiled.size());
             if (const auto device =
                     Nvidia::Devices::Nx2GpuMemoryRegistry::Get().DeviceAddressOf(address)) {
@@ -4109,8 +4657,6 @@ private:
             }
             return {width, height};
         }
-        decoder->Render(*frame.picture, layout.format, width, height, layout.pitch,
-                        layout.chroma_offset, bytes);
         DumpFrame(bytes, layout, width, height);
         memory.WriteBlock(address, bytes.data(), layout.pitch * height);
         if (layout.format == Tegra::Host1x::Nx2PictureFormat::Nv12) {
@@ -4229,7 +4775,9 @@ private:
     std::shared_ptr<ReadyState> m_ready = std::make_shared<ReadyState>();
     std::shared_ptr<Core::Timing::EventType> m_ready_timer;
     u64 m_submitted{};
-    std::vector<u8> m_tiled; ///< Decode thread: block-linear copy of a frame (WriteImage)
+    std::vector<u8> m_tiled; ///< Decode thread: block-linear copy of a frame (ConvertFrame)
+    std::optional<FrameTarget> m_target; ///< Decode thread: of the last frame written
+    bool m_converted{}; ///< Decode thread: the first of m_decoded is converted for m_target
     const u32 m_id = NextSessionId(); ///< Tells sessions apart in the recorder
     u32 m_syncpoint{NoSyncpoint}; ///< Counts finished frames (allocated at the first register)
     u32 m_sync_base{};            ///< Its value before the first frame
@@ -4590,13 +5138,13 @@ private:
 
     // 115(u64 requested feature flags): the subset that is granted. A zeroed reply denies every
     // feature (the Duskbloods network test asks for 0x2 and tears its GPU context down without
-    // it), so that title gets all it asks for. Other titles keep the zeroed reply, the
-    // nvdrv-compatible path, until their features are implemented.
+    // it), so EDEN_NX2_GRANT_FEATURES=1 grants all it asks for. Other titles keep the zeroed reply,
+    // the nvdrv-compatible path, until their features are implemented.
     void QueryGrantedFeatures(HLERequestContext& ctx) {
-        constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
         const auto* w = ctx.CommandBuffer();
         LOG_INFO(Service, "nx2:gsv TIPC 115 features {:#x}", u64{w[2]} | (u64{w[3]} << 32));
-        if (Tegra::g_nx2_program_id.load(std::memory_order_relaxed) == DuskbloodsNetworkTestProgramId) {
+        if (const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_GRANT_FEATURES");
+            value != nullptr && value[0] == '1') {
             TipcReplyWords(ctx, {w[2], w[3]});
         } else {
             TipcReplyWords(ctx, {0, 0});

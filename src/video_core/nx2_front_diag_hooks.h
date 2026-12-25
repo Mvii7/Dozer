@@ -16,6 +16,7 @@
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/gpu_split.h"
 #include "video_core/memory_manager.h"
@@ -69,7 +70,8 @@ inline bool On() {
 /// words (ReadMayGoOn). The writes the front sends are noted for it as for the diag lines
 /// (Tracking): in Donkey Kong Bananza that costs the front more than the drains it saves.
 inline int ReadPeekMode() {
-    static const int mode = [] {
+    static Common::Nx2Switch::Cache<int> cache;
+    return cache.Get([] {
         const char* const acquire = std::getenv("EDEN_NX2_ACQUIRE_PEEK");
         if (acquire == nullptr || acquire[0] != '1') {
             return 0;
@@ -79,8 +81,7 @@ inline int ReadPeekMode() {
             return 0;
         }
         return value[0] == '2' ? 2 : value[0] == '1' ? 1 : 0;
-    }();
-    return mode;
+    });
 }
 
 /// Whether the front notes the writes and work it sends (the diag lines, or ReadPeekMode).

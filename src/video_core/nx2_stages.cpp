@@ -7,7 +7,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #ifdef _WIN32
@@ -19,6 +21,7 @@
 
 #include "common/assert.h"
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "common/thread.h"
 #include "core/core.h"
 #include "shader_recompiler/ir_opt/nx2_root.h"
@@ -39,6 +42,7 @@
 // loop is GpuSplit::RunStagedBack (gpu_split.cpp).
 namespace VideoCommon::Nx2Stages {
 
+static_assert(Nx2Profile::join_names.size() == static_cast<size_t>(JoinReason::Count));
 // JoinFromA counts Counter::JoinsAEngine + reason.
 static_assert(static_cast<size_t>(Nx2Profile::Counter::JoinsAOther) -
                   static_cast<size_t>(Nx2Profile::Counter::JoinsAEngine) + 1 ==
@@ -112,7 +116,7 @@ struct GpuHandler {
         Nx2Profile::Add(Counter::DeltaWords, count);
     }
     void Apply(u8 stage, const u64* words, u32 count) {
-        if (Maxwell3D* const replica = Replica(stage)) {
+        if (Maxwell3D* const replica = Replica(stage); replica && replica != targets[stage]) {
             Nx2Profile::Scope scope{Zone::ReplicaApply};
             ApplyDelta(*replica, words, count);
         }
@@ -211,7 +215,17 @@ std::atomic<bool> g_c_park_op{};
 
 /// g_join_diag's counts this second: B's joins (B's thread alone) and C's ParkBs (C adds, B
 /// takes them for the line).
+struct JoinSite {
+    std::source_location site;
+    u64 count{};
+    u64 wait_ns{};
+    u64 op_ns{};
+    u64 max_op_ns{};
+};
+
 struct JoinDiag {
+    std::array<JoinSite, 48> sites{};
+    u64 direct_batches{};
     u64 joins{};
     u64 locked{};      ///< JoinFromBLocked's of them
     u64 wait_ns{};     ///< B asked until C parked (the op began)
@@ -232,14 +246,28 @@ u64 DiagNowNs() {
 }
 
 /// B after a join it asked for at `asked`, its op begun at `entered` (C parked).
-void NoteJoinB(u64 asked, u64 entered, bool locked) {
+void NoteJoinB(u64 asked, u64 entered, bool locked, std::source_location site) {
     JoinDiag& d = g_join_stats;
     const u64 wait = entered - asked;
     ++d.joins;
     d.locked += locked ? 1 : 0;
     d.wait_ns += wait;
     d.wait_max_ns = (std::max)(d.wait_max_ns, wait);
-    d.op_ns += DiagNowNs() - entered;
+    const u64 elapsed = DiagNowNs() - entered;
+    d.op_ns += elapsed;
+    for (auto& entry : d.sites) {
+        if (!entry.count) {
+            entry.site = site;
+        } else if (entry.site.line() != site.line() ||
+                   std::string_view{entry.site.file_name()} != site.file_name()) {
+            continue;
+        }
+        ++entry.count;
+        entry.wait_ns += wait;
+        entry.op_ns += elapsed;
+        entry.max_op_ns = (std::max)(entry.max_op_ns, elapsed);
+        break;
+    }
 }
 
 /// C in a ParkB's op, `wait` after it asked.
@@ -290,6 +318,22 @@ void JoinDiagReport() {
              static_cast<double>(d.wait_max_ns) / 1e3, avg_us(d.op_ns, d.joins),
              static_cast<double>(d.wait_ns + d.op_ns) / 1e6, parks, per_frame(parks),
              avg_us(park_wait, parks), static_cast<double>(park_max) / 1e3);
+    std::string sites;
+    for (auto& entry : d.sites) {
+        if (!entry.count) {
+            break;
+        }
+        const std::string_view path{entry.site.file_name()};
+        const auto file = path.substr(path.find_last_of("/\\") + 1);
+        sites += fmt::format(" | {}:{} {} wait {:.2f} ms op {:.2f} ms max {:.0f} us",
+                             file, entry.site.line(), entry.count,
+                             static_cast<double>(entry.wait_ns) / 1e6,
+                             static_cast<double>(entry.op_ns) / 1e6,
+                             static_cast<double>(entry.max_op_ns) / 1e3);
+        entry = {};
+    }
+    LOG_INFO(HW_GPU, "nx2 B join sites: {} direct delta batches{}", d.direct_batches, sites);
+    d.direct_batches = 0;
     d.joins = d.locked = d.wait_ns = d.wait_max_ns = d.op_ns = 0;
     d.second_start_ns = now;
     d.second_presents = presents;
@@ -430,19 +474,49 @@ void EndRecord(Ring ring) {
 
 } // Anonymous namespace
 
+bool FencesToC() {
+    return Get().fences_to_c;
+}
+
+bool ComputeToC() {
+    return Get().compute_to_c;
+}
+
 const Config& Get() {
-    static const Config config = [] {
-        const StageOptions options = ParseStageOptions(
-            std::getenv("EDEN_NX2_BACK_STAGES"), std::getenv("EDEN_NX2_BACK_CUTS"),
-            std::getenv("EDEN_NX2_STAGE_CHECK"), std::getenv("EDEN_NX2_BACK_STAGES_EVERY"));
-        return Config{
-            .mode = options.mode,
-            .cut_a = options.mode != 0,
-            .cut_c = options.cut_c,
-            .check = options.check,
-            .verify_every = options.verify_every,
-        };
-    }();
+    static std::mutex mutex;
+    static std::atomic<u32> cached_gen{0};
+    static Config config{};
+    const u32 gen = Common::Nx2Switch::Generation();
+    if (cached_gen.load(std::memory_order_acquire) != gen) {
+        std::scoped_lock lock{mutex};
+        if (cached_gen.load(std::memory_order_relaxed) != gen) {
+            const StageOptions options = ParseStageOptions(
+                std::getenv("EDEN_NX2_BACK_STAGES"), std::getenv("EDEN_NX2_BACK_CUTS"),
+                std::getenv("EDEN_NX2_STAGE_CHECK"), std::getenv("EDEN_NX2_BACK_STAGES_EVERY"));
+            const char* buffers = std::getenv("EDEN_NX2_STAGE_A_BUFFERS");
+            const bool fused = UseFusedBuffers(options.mode, buffers);
+            const bool cut_c =
+                UseCacheRing(fused, options.cut_c, std::getenv("EDEN_NX2_AB_CACHES"));
+            const bool ab_primary =
+                UseAbPrimary(fused, cut_c, std::getenv("EDEN_NX2_AB_PRIMARY"));
+            const bool fences_to_c =
+                UseFencesToC(fused, cut_c, std::getenv("EDEN_NX2_FENCES_TO_C"));
+            config = Config{
+                .mode = options.mode,
+                .cut_a = options.mode != 0 && !fused,
+                .cut_c = cut_c,
+                .fused = fused,
+                .direct_ab = UseDirectAB(fused, cut_c, std::getenv("EDEN_NX2_AB_DIRECT")),
+                .ab_primary = ab_primary,
+                .fences_to_c = fences_to_c,
+                .compute_to_c = UseComputeToC(ab_primary, fences_to_c,
+                                              std::getenv("EDEN_NX2_COMPUTE_TO_C")),
+                .check = options.check,
+                .verify_every = options.verify_every,
+            };
+            cached_gen.store(gen, std::memory_order_release);
+        }
+    }
     return config;
 }
 
@@ -465,8 +539,16 @@ void Publish(Ring ring) {
     }
 }
 
+bool TryRunB(FunctionRef op) {
+    CheckRecord(0);
+    return g_pipeline.TryRunB(op);
+}
+
 void Forward(Ring ring, Ring1Thunk thunk, const u64* payload, u32 payload_words) {
     CheckRecord(payload_words);
+    if (ring == Ring::ToB && g_pipeline.TryRunB([&] { thunk(payload); })) {
+        return;
+    }
     u64* const body = BeginRecord(ring, RecordKind::Forward, 1 + payload_words);
     body[0] = reinterpret_cast<u64>(thunk);
     std::memcpy(body + 1, payload, size_t{payload_words} * sizeof(u64));
@@ -499,6 +581,24 @@ void PostCbData(Ring ring, Tegra::Engines::Maxwell3D& primary, GPUVAddr address,
     } while (count != 0);
 }
 
+void RunAsB(FunctionRef op) {
+    CheckRecord(0);
+    g_pipeline.RunAsB(op);
+}
+
+void RunCbData(Tegra::Engines::Maxwell3D& primary, GPUVAddr address, u32 count, FunctionRef write) {
+    // RunAsB, with the role set in place: up to a million of these a second.
+    CheckRecord(0);
+    Detail::t_stage = StageIdB;
+    if (g_cb_write_check != nullptr && CbWriteJoins(primary, address, count)) {
+        JoinFromB(write);
+    } else {
+        write();
+    }
+    Detail::t_stage = StageIdA;
+    g_pipeline.ServeParkAsA();
+}
+
 void PostTarget(Ring ring, Tegra::Engines::Maxwell3D* primary) {
     // The stages off (a capture without them, YUZU_TESTS' unit test): no ring to write to.
     if (!Active()) {
@@ -517,20 +617,60 @@ void PostMark(Ring ring, u64 ring1_position) {
     EndRecord(ring);
 }
 
+static bool FusedRetireEnabled() {
+    static const bool enabled = [] {
+        return PipelineOption(Get().fused, std::getenv("EDEN_NX2_FUSED_RETIRE"));
+    }();
+    return enabled;
+}
+
+bool FusedRetired() {
+    return FusedRetireEnabled() && Active() && (Forwarding() || OnStage(Stage::B)) &&
+           (Get().direct_ab || g_pipeline.FusedRetired());
+}
+
+bool TryRetiredUpload(FunctionRef op) {
+    CheckRecord(0);
+    if (!FusedRetireEnabled() || !g_pipeline.TryRetiredUpload(op)) {
+        return false;
+    }
+    Nx2Profile::Add(Counter::RetiredUploads, 1);
+    return true;
+}
+
+bool BcCaughtUp() {
+    return Forwarding() && Active() && g_pipeline.BcCaughtUp();
+}
+
 void JoinFromA(JoinReason reason, FunctionRef op) {
     // Nested, from another thread, off or =3 (K4): at once, no record, no wait, not counted.
     if (!Forwarding() || !Active() || g_pipeline.Options().mode == 3) {
         op();
         return;
     }
-    Nx2Profile::Add(Counter::JoinsA, 1);
-    Nx2Profile::Add(
-        static_cast<Counter>(static_cast<u32>(Counter::JoinsAEngine) + static_cast<u32>(reason)),
-        1);
+    const auto& options = g_pipeline.Options();
+    const bool local = options.fused && !options.cut_c;
+    if (local) {
+        Nx2Profile::Add(Counter::LocalScopes, 1);
+    } else {
+        Nx2Profile::Add(Counter::JoinsA, 1);
+        Nx2Profile::Add(
+            static_cast<Counter>(static_cast<u32>(Counter::JoinsAEngine) + static_cast<u32>(reason)),
+            1);
+    }
     const auto start =
         g_check ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{};
+    const bool profile = Nx2Profile::Enabled();
+    const u64 begin = profile && !local ? Nx2Profile::Now() : 0;
     const u32 join = g_pipeline.JoinABegin();
-    if (g_check) {
+    if (profile && !local) {
+        const u64 elapsed = Nx2Profile::Now() - begin;
+        const auto index = static_cast<size_t>(reason);
+        auto& data = Nx2Profile::t_data;
+        data.join_wait_ns[index] += elapsed;
+        data.join_max_ns[index] = (std::max)(data.join_max_ns[index], elapsed);
+    }
+    if (g_check && !local) {
         const auto waited = std::chrono::steady_clock::now() - start;
         if (waited > std::chrono::milliseconds{50}) {
             LOG_WARNING(HW_GPU,
@@ -542,13 +682,17 @@ void JoinFromA(JoinReason reason, FunctionRef op) {
     }
     Detail::t_in_join = true;
     g_owner.store(StageIdA, std::memory_order_release);
+    const u64 op_start = profile ? Nx2Profile::Now() : 0;
     op();
+    if (profile) {
+        Nx2Profile::t_data.join_work_ns[static_cast<size_t>(reason)] += Nx2Profile::Now() - op_start;
+    }
     g_owner.store(g_default_owner, std::memory_order_release);
     Detail::t_in_join = false;
     g_pipeline.JoinAEnd(join);
 }
 
-void JoinFromB(FunctionRef op) {
+void JoinFromB(FunctionRef op, std::source_location site) {
     // Nested: B inside a join's op is the record owner with C parked already.
     if (!Active() || !OnStage(Stage::B) || !g_pipeline.Options().cut_c ||
         g_owner.load(std::memory_order_relaxed) == StageIdB) {
@@ -558,7 +702,7 @@ void JoinFromB(FunctionRef op) {
     Nx2Profile::Add(Counter::JoinsB, 1);
     const u64 asked = g_join_diag ? DiagNowNs() : 0;
     u64 entered = 0;
-    g_pipeline.JoinFromB([&] {
+    const bool borrowed = g_pipeline.JoinFromB([&] {
         if (g_join_diag) {
             entered = DiagNowNs();
         }
@@ -570,11 +714,12 @@ void JoinFromB(FunctionRef op) {
         g_owner.store(g_default_owner, std::memory_order_release);
     });
     if (g_join_diag) {
-        NoteJoinB(asked, entered, false);
+        NoteJoinB(asked, entered, false, site);
+        g_join_stats.direct_batches += borrowed ? 1 : 0;
     }
 }
 
-void JoinFromBLocked(FunctionRef op) {
+void JoinFromBLocked(FunctionRef op, std::source_location site) {
     if (!Active() || !OnStage(Stage::B) || !g_pipeline.Options().cut_c ||
         g_owner.load(std::memory_order_relaxed) == StageIdB) {
         op();
@@ -600,7 +745,7 @@ void JoinFromBLocked(FunctionRef op) {
     });
     t_locked_join = false;
     if (g_join_diag) {
-        NoteJoinB(asked, entered, true);
+        NoteJoinB(asked, entered, true, site);
     }
 }
 
@@ -716,7 +861,16 @@ void Start(Core::System& system) {
         .mode = config.mode,
         .cut_c = config.cut_c && config.mode != 3,
         .check = config.check,
+        .fused = config.fused,
+        .set_role = [](u8 stage) { Detail::t_stage = stage; },
+        .wake_producer = [] { GpuSplit::Get().WakeFusedProducer(); },
         .verify_every = config.verify_every,
+        .direct_cb = PipelineOption(config.fused, std::getenv("EDEN_NX2_FUSED_CB_DIRECT")),
+        .direct_calls = PipelineOption(config.fused, std::getenv("EDEN_NX2_FUSED_CALLS")),
+        .join_deltas = config.cut_c &&
+                       PipelineOption(config.fused, std::getenv("EDEN_NX2_JOIN_DELTAS")),
+        .ab_handoff = config.cut_c &&
+                      PipelineOption(config.fused, std::getenv("EDEN_NX2_AB_HANDOFF")),
     };
     g_default_owner = options.cut_c ? StageIdC : StageIdB;
     g_owner.store(g_default_owner, std::memory_order_relaxed);
@@ -726,8 +880,11 @@ void Start(Core::System& system) {
             const char* text = std::getenv(name);
             return text != nullptr && text[0] != '0';
         };
-        return on("EDEN_NX2_PRESENT_DIAG") || on("EDEN_NX2_MODE_DIAG");
+        return on("EDEN_NX2_PRESENT_DIAG") || on("EDEN_NX2_MODE_DIAG") ||
+               (Get().fused && Get().cut_c && Nx2Profile::Enabled());
     }();
+    g_join_stats.sites = {};
+    g_join_stats.direct_batches = 0;
     g_join_stats.joins = g_join_stats.locked = g_join_stats.wait_ns = 0;
     g_join_stats.wait_max_ns = g_join_stats.op_ns = g_join_stats.second_start_ns = 0;
     g_join_stats.parks.store(0, std::memory_order_relaxed);
@@ -743,6 +900,14 @@ void Start(Core::System& system) {
     if (options.cut_c && g_hook_begin != nullptr) {
         g_hook_begin(g_hook_context);
     }
+    if (config.direct_ab) {
+        // Keep owner checks and CPU placement above. A primary channel
+        // stays bound to the real rasterizer throughout its lifetime.
+        Detail::g_active.store(true, std::memory_order_seq_cst);
+        LOG_INFO(HW_GPU, "GPU back stages: direct AB (primary engines, all caches) | GPURender | "
+                         "VulkanSubmit (AB_DIRECT=1, STAGE_CHECK={})", config.check);
+        return;
+    }
     g_pipeline.Start(options);
     // =1 and =2 only (K1): =3 runs the primaries on BC as the unstaged back did, with no proxy
     // and no staged channel (a staged channel's hooks would send records from BC to its own ring).
@@ -750,16 +915,29 @@ void Start(Core::System& system) {
         InstallProxy(system, *g_real);
     }
     Detail::g_active.store(true, std::memory_order_seq_cst);
-    LOG_INFO(HW_GPU, "GPU back stages: A | {}{} (EDEN_NX2_BACK_STAGES={}{}{})",
-             options.cut_c ? "B | C" : "BC",
+    LOG_INFO(HW_GPU, "GPU back stages: {}{} (EDEN_NX2_BACK_STAGES={}{}{}{})",
+             config.Unified() ? "AB (all caches) | GPURender | VulkanSubmit"
+             : options.fused  ? "AB | C"
+             : options.cut_c  ? "A | B | C"
+                              : "A | BC",
              config.mode == 2   ? ", lockstep with replica checks"
              : config.mode == 3 ? ", pass-through"
                                 : "",
-             config.mode, options.cut_c ? ", cuts ac" : "", config.check ? ", STAGE_CHECK" : "");
-    // K2 (cut c) runs B | C before T9 classifies the events that need both: a trial of the
+             config.mode, options.fused ? ", EDEN_NX2_STAGE_A_BUFFERS=1"
+                                        : options.cut_c ? ", cuts ac" : "",
+             config.check ? ", STAGE_CHECK" : "",
+             options.fused ? (options.direct_cb ? ", FUSED_CB_DIRECT=1" : ", FUSED_CB_DIRECT=0")
+                           : "");
+    if (options.fused) {
+        LOG_INFO(HW_GPU,
+                 "GPU fused stages: FUSED_CALLS={}, JOIN_DELTAS={}, AB_HANDOFF={}, AB_PRIMARY={}",
+                 options.direct_calls ? 1 : 0, options.join_deltas ? 1 : 0,
+                 options.ab_handoff ? 1 : 0, config.ab_primary ? 1 : 0);
+    }
+    // K2 (cut c, not AB | C) runs B | C before T9 classifies the events that need both: a trial of the
     // plumbing, not for play or measuring. Once per process (Start runs again after a Stop).
     static std::atomic_flag cut_c_warned{};
-    if (options.cut_c && !cut_c_warned.test_and_set(std::memory_order_relaxed)) {
+    if (options.cut_c && !options.fused && !cut_c_warned.test_and_set(std::memory_order_relaxed)) {
         LOG_WARNING(HW_GPU, "GPU back stages: cut c is a plumbing trial only until T9 "
                             "(EDEN_NX2_BACK_CUTS holds 'c'): not for play or measuring");
     }
@@ -767,7 +945,7 @@ void Start(Core::System& system) {
     // A runs their methods, the replicas B and C draw with never get them (StageCopyFrom, the
     // deltas), so no unbound bank 17 is streamed from table 0. =3 draws with the primaries.
     static std::atomic_flag root_tables_warned{};
-    if (config.mode != 3 && Shader::Optimization::Nx2Root::TablesEnabled() &&
+    if (config.mode != 3 && !config.ab_primary && Shader::Optimization::Nx2Root::TablesEnabled() &&
         !root_tables_warned.test_and_set(std::memory_order_relaxed)) {
         LOG_WARNING(HW_GPU, "GPU back stages: EDEN_NX2_ROOT_TABLES does not reach the replicas "
                             "(no bank 17 from root table 0); use it with EDEN_NX2_BACK_STAGES=0");
@@ -780,13 +958,14 @@ void Stop() {
     }
     // A stopped (GpuSplit::Stop joined it): B and C stop at their next record boundary, with
     // nothing left after a drain, and at shutdown without running what they hold.
-    g_pipeline.Stop();
-    if (g_pipeline.Options().cut_c && g_hook_end != nullptr) {
-        g_hook_end(g_hook_context);
-    }
-    if (Get().mode != 3) {
-        // As Start: only what it installed (K1).
-        UninstallProxy(*g_system);
+    if (!Get().direct_ab) {
+        g_pipeline.Stop();
+        if (g_pipeline.Options().cut_c && g_hook_end != nullptr) {
+            g_hook_end(g_hook_context);
+        }
+        if (Get().mode != 3) {
+            UninstallProxy(*g_system);
+        }
     }
     Capture().Reset();
     g_handler.targets = {};
@@ -803,6 +982,17 @@ void PostExecA(u64 ring1_position, u64 words) {
     body[0] = ring1_position;
     body[1] = words;
     g_pipeline.EndB();
+}
+
+bool ServiceFusedPark() {
+    if (g_join_diag) {
+        JoinDiagReport();
+    }
+    return g_pipeline.ServiceFusedPark();
+}
+
+void SetUnifiedBusy(bool busy) {
+    g_handler.Busy(StageIdB, busy);
 }
 
 void PostBatchEnd(u64 ring1_position) {

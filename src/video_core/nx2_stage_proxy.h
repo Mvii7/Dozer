@@ -43,6 +43,7 @@ public:
     void DrawIndirect() override;
     void DrawTexture() override;
     void Clear(u32 layer_count) override;
+    bool WriteGrid(GPUVAddr address, u64 ticket, const u32* expected) override;
     void DispatchCompute() override;
     void ResetCounter(VideoCommon::QueryType type) override;
     void Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
@@ -50,6 +51,7 @@ public:
     void BindGraphicsUniformBuffer(size_t stage, u32 index, GPUVAddr gpu_addr, u32 size) override;
     void DisableGraphicsUniformBuffer(size_t stage, u32 index) override;
     void SignalFence(std::function<void()>&& func) override;
+    void SignalFenceWrite(GPUVAddr addr, std::function<void()>&& func) override;
     void SyncOperation(std::function<void()>&& func) override;
     void SignalSyncPoint(u32 value) override;
     void SignalReference() override;
@@ -58,6 +60,12 @@ public:
     void FlushAll() override;
     void FlushRegion(DAddr addr, u64 size,
                      VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
+    bool BufferDefinitelyClean(DAddr addr, u64 size) const override {
+        return real.BufferDefinitelyClean(addr, size);
+    }
+    bool RecordsSpareMemory(DAddr addr, u64 size) override {
+        return real.RecordsSpareMemory(addr, size);
+    }
     bool MustFlushRegion(DAddr addr, u64 size,
                          VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     bool HoldsGpuWrittenData(DAddr addr, u64 size) override;
@@ -72,6 +80,8 @@ public:
     void InvalidateRegion(DAddr addr, u64 size,
                           VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     void InnerInvalidation(std::span<const std::pair<DAddr, std::size_t>> sequences) override;
+    void InvalidateConstantBufferData(
+        std::span<const std::pair<DAddr, std::size_t>> sequences) override;
     void OnCacheInvalidation(PAddr addr, u64 size) override;
     void OnCachedWrite(DAddr addr, u64 size) override;
     std::optional<u32> PendingSemaphoreRelease(DAddr addr) override;
