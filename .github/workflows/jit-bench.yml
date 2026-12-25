@@ -1,12 +1,15 @@
 name: jit-bench
 
 # Runs the same AArch64 programs on Dozer's dynarmic and on ScarletNX (src/jit_bench), on one
-# machine, and prints the table. An experiment: nothing in Dozer uses ScarletNX.
+# machine, and prints the table. An experiment: nothing in Dozer uses ScarletNX. Also runs the
+# JIT's own tests.
 on:
   workflow_dispatch:
   push:
     paths:
       - src/jit_bench/**
+      - src/dynarmic/src/dynarmic/backend/x64/**
+      - src/tests/core/jit_*
       - .github/workflows/jit-bench.yml
 
 permissions:
@@ -77,13 +80,18 @@ jobs:
           src/jit_bench/build_guest.sh "$LLVM_BIN" "$RUNNER_TEMP/guest"
           cmake -S . -B build/bench -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$LLVM_BIN/clang" -DCMAKE_CXX_COMPILER="$LLVM_BIN/clang++" \
-            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DBUILD_TESTING=OFF -DYUZU_TESTS=OFF -DENABLE_QT=OFF \
+            -DCMAKE_EXE_LINKER_FLAGS=-fuse-ld=lld -DBUILD_TESTING=OFF -DYUZU_TESTS=ON -DENABLE_QT=OFF \
             -DYUZU_CMD=OFF -DYUZU_ROOM=OFF -DYUZU_ROOM_STANDALONE=OFF -DYUZU_USE_BUNDLED_SDL3=ON \
             -DVulkanHeaders_FORCE_BUNDLED=ON -DVulkanUtilityLibraries_FORCE_BUNDLED=ON \
             -DDOZER_JIT_BENCH=ON -DJIT_BENCH_HOST_OBJECT="$RUNNER_TEMP/guest/host.o" \
             -DJIT_BENCH_SCARLETNX_LIBRARY="$work/build/recompiler/libscarletnx-recompiler.a" \
             "-DJIT_BENCH_SCARLETNX_INCLUDE_DIRS=$work/build/recompiler/include;$work/source/src"
-          cmake --build build/bench --target jit_bench --parallel
+          cmake --build build/bench --target jit_bench jit_tests --parallel
+
+      - name: Test the code generation options
+        run: |
+          tests=$(find build/bench -name jit_tests -type f -perm -u+x | head -1)
+          "$tests"
 
       - name: Run
         run: |

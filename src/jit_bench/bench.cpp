@@ -181,7 +181,8 @@ private:
 class Dynarmic64 final : public Engine, Dynarmic::A64::UserCallbacks {
 public:
     /// `unsafe`: Dozer's default CPU accuracy (Auto). Otherwise Accurate, as exact as ScarletNX.
-    explicit Dynarmic64(bool unsafe) {
+    /// `fixes`: with EDEN_NX2_JIT_CHECK_FLAGS=1 and EDEN_NX2_JIT_XMM_SCALARS=1.
+    explicit Dynarmic64(bool unsafe, bool fixes) {
         using Dynarmic::OptimizationFlag;
         constexpr size_t PageEntries = size_t{1} << (39 - 12);
         page_table = static_cast<void**>(mmap(nullptr, PageEntries * 8, PROT_READ | PROT_WRITE,
@@ -226,6 +227,8 @@ public:
         config.halt_check_on_back_edges = true;
         config.host_call_return = true;
         config.scalar_vector_forwarding = true;
+        config.check_bit_host_flags = fixes;
+        config.scalars_in_xmm = fixes;
         config.shared_code_cache = Dynarmic::A64::MakeSharedCodeCache();
         config.code_cache_size = 1024 * 1024 * 1024;
         jit.emplace(config);
@@ -331,8 +334,9 @@ int main(int argc, char** argv) {
     using Make = std::function<std::unique_ptr<Engine>()>;
     const std::vector<std::pair<const char*, Make>> engines{
 #ifndef BENCH_NO_DYNARMIC
-        {"dynarmic (Dozer default)", [] { return std::make_unique<Dynarmic64>(true); }},
-        {"dynarmic (Accurate)", [] { return std::make_unique<Dynarmic64>(false); }},
+        {"dynarmic (Dozer default)", [] { return std::make_unique<Dynarmic64>(true, false); }},
+        {"dynarmic (default + fixes)", [] { return std::make_unique<Dynarmic64>(true, true); }},
+        {"dynarmic (Accurate)", [] { return std::make_unique<Dynarmic64>(false, false); }},
 #endif
         {"scarletnx (as Eglantine)", [] { return std::make_unique<ScarletNx>(false); }},
         {"scarletnx (shared table)", [] { return std::make_unique<ScarletNx>(true); }},
@@ -346,7 +350,7 @@ int main(int argc, char** argv) {
     for (const auto& [name, _] : engines) {
         std::printf(" %s |", name);
     }
-    std::printf(" shared-table scarletnx speed vs dynarmic default / accurate |\n|---|---|");
+    std::printf(" shared-table scarletnx speed vs dynarmic default / fixes / accurate |\n|---|---|");
     for (size_t i = 0; i <= engines.size(); ++i) {
         std::printf("---|");
     }

@@ -115,6 +115,11 @@ if (TARGET dynarmic::dynarmic)
         add_executable(jit_shared_cache_tests EXCLUDE_FROM_ALL core/jit_shared_cache.cpp)
         target_link_libraries(jit_shared_cache_tests PRIVATE common dynarmic::dynarmic
             Catch2::Catch2WithMain Threads::Threads)
+
+        # The JIT's tests on their own (.github/workflows/jit-bench.yml).
+        add_executable(jit_tests EXCLUDE_FROM_ALL core/jit_codegen_options.cpp core/jit_shared_cache.cpp)
+        target_link_libraries(jit_tests PRIVATE common dynarmic::dynarmic
+            Catch2::Catch2WithMain Threads::Threads)
     endif()
 endif()
 
