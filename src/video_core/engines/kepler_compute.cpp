@@ -1174,7 +1174,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     // The Duskbloods network test (EDEN_NX2_DLSS_REPLACEMENT, from Lichii and Eglantine's catalog):
     // colour at +0x328, output at +0x348. The game renders a varying region of the colour, whose
     // last column and row are at +0x39c and +0x394. In handheld mode the colour stays 1920x1080 and
-    // the output is smaller: the region only has to fit the colour, as in Lichii.
+    // the output is smaller: the region only has to fit the colour.
     std::optional<std::pair<u32, u32>> region;
     if (GetDlssReplacement() != DlssReplacement::None && cbuf.size.Value() >= 0x3a0) {
         const auto in = image(0x328), out = image(0x348);
@@ -1390,7 +1390,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     const bool done =
         temporal || rasterizer->AccelerateSurfaceCopy(source, BlitSurface(*output, *output_format), config);
     // The Duskbloods' output pass writes a second image at +0x350 (Eglantine's catalog): an
-    // RGBA16F image, not the frame, which Lichii leaves alone too. Only described.
+    // RGBA16F image, not the frame. Only described.
     const auto second_output = region ? image(0x350) : std::nullopt;
     if (static std::unordered_set<GPUVAddr> reported;
         reported.insert(regs.code_loc.Address()).second && reported.size() <= 32) {

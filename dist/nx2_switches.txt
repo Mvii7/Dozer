@@ -408,8 +408,8 @@
 # =spatial scales the rendered region without the previous frames.
 #EDEN_NX2_DLSS_REPLACEMENT=spatial
 # TABLE_TRACKING (on for The Duskbloods network test, core/nx2_game_defaults.h): storage buffers
-# and texture handles are tracked as Lichii does, through two levels of tables and handles read
-# from memory. Off elsewhere: other games keep main's tracking.
+# and texture handles are tracked through two levels of tables and handles read from memory (from
+# Lichii). Off elsewhere: other games keep main's tracking.
 #EDEN_NX2_TABLE_TRACKING=1
 # WRITE_MARK: with TABLE_TRACKING, a dispatch marks only the bytes its program can store to as
 # GPU-written. =0 marks the whole binding again (up to 8 MiB of the CPU's own data).
@@ -418,7 +418,7 @@
 # damaged meshes while it runs, and logs what differs ("Fog probe", "Mesh probe", "Bone probe").
 #EDEN_NX2_BUG_PROBE=1
 # TABLE_REACH: with TABLE_TRACKING, a read-only storage pointer read from a table is bound to the
-# end of its device range (at most ~1 GiB), as Lichii does. =0 caps it at 8 MiB as other bindings.
+# end of its device range (at most ~1 GiB; from Lichii). =0 caps it at 8 MiB as other bindings.
 #EDEN_NX2_TABLE_REACH=0
 # SSBO_CBUF0_SIZE / SSBO_NATIVE_BARE: storage buffer sizing made for The Duskbloods network test,
 # on for it (core/nx2_game_defaults.h) and off for other titles. CBUF0_SIZE: the word after a

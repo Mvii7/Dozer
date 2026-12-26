@@ -2200,7 +2200,7 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 // The uniform base sits where a register source would (bits 32-37).
                 const u32 uniform_address =
                     insn.Bits(38, 2) ? ~0U : uniform_register(insn.Bits(32, 6));
-                // desc[URn][Ra.64] (as Lichii): the uniform pair is a memory (cache policy)
+                // desc[URn][Ra.64] (from Lichii): the uniform pair is a memory (cache policy)
                 // descriptor, not part of the address, and Ra the whole address.
                 const bool descriptor_address =
                     scoped_descriptor || (insn.words[2] & ~(0x3fU | 0xe00U)) == 0x0c1e1100;

@@ -528,10 +528,10 @@ bool ReadsCbufAtDynamicOffset(const IR::Value& value) {
 std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
     // A value loaded from memory is not a constant buffer word, whatever its address is built
     // from: the search does not look into a load's operands (a handle read from a storage buffer
-    // would otherwise be taken from the buffer's address in the constant buffer, and Lichii saw a
-    // pointer taken as a sampler word). With EDEN_NX2_TABLE_TRACKING, as Lichii, nor into a
-    // texture instruction or floating-point math, from which no handle is made.
-    const bool lichii_filters{TableTrackingEnabled()};
+    // would otherwise be taken from the buffer's address in the constant buffer). With
+    // EDEN_NX2_TABLE_TRACKING, nor into a texture instruction or floating-point math, from which no
+    // handle is made (from Lichii).
+    const bool table_tracking{TableTrackingEnabled()};
     const IR::Value start{ResolveConditionalPhi(value, block)};
     if (start.IsImmediate()) {
         return std::nullopt;
@@ -547,12 +547,12 @@ std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, c
             return result;
         }
         // table[dynamic] | word: the word alone is not the handle.
-        if (lichii_filters && inst->GetOpcode() == IR::Opcode::BitwiseOr32 &&
+        if (table_tracking && inst->GetOpcode() == IR::Opcode::BitwiseOr32 &&
             (ReadsCbufAtDynamicOffset(inst->Arg(0)) || ReadsCbufAtDynamicOffset(inst->Arg(1)))) {
             return std::nullopt;
         }
         if (IsMemoryLoad(inst->GetOpcode()) ||
-            (lichii_filters && (IsTextureInstruction(*inst) || IsFloatValue(*inst)))) {
+            (table_tracking && (IsTextureInstruction(*inst) || IsFloatValue(*inst)))) {
             continue;
         }
         for (size_t arg = inst->NumArgs(); arg--;) {
@@ -1351,7 +1351,7 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
         // A handle the program reads from GPU memory (The Duskbloods' grading table and lighting
         // inputs): read at each draw and dispatch, through the pointer.
         // A word read from memory or'ed with a constant buffer word is the constant buffer word's
-        // sampler bits: Track takes the constant buffer word alone, as Lichii does.
+        // sampler bits: Track takes the constant buffer word alone.
         if (const std::optional<ConstBufferAddr> memory{TrackMemoryHandle(inst.Arg(0))}) {
             return TextureInst{
                 .cbuf = *memory,

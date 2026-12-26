@@ -706,8 +706,8 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
                     storage_buffer->index, storage_buffer->offset);
         // The pointer summed nearest to the address is its base. Pointers tied for nearest (The
         // Duskbloods' c1[0] + c3[0x18]) are a base and an offset that only their values tell
-        // apart: loads read the buffer whose base is the closest one at or below the address, as
-        // Lichii routes them.
+        // apart: loads read the buffer whose base is the closest one at or below the address
+        // (from Lichii).
         if (summed) {
             small_vector<StorageBufferAddr, 2> nearest;
             for (const SummedPointer& pointer : pointers) {
