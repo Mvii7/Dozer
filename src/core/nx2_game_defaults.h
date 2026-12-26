@@ -95,6 +95,8 @@ inline constexpr auto Table = std::to_array<Row>({
     {Duskbloods, "EDEN_NX2_MIP_NONE_LODS", "1",
      "its bloom reads level 1 through a sampler without mipmaps: held to level 0 it read a level "
      "nothing wrote"},
+    {Duskbloods, "EDEN_NX2_TENSOR_SHADOWED", "0",
+     "its upscaler network's register-heavy layers: the upscale stand-in replaces them"},
     {Duskbloods, "EDEN_NX2_DLSS_REPLACEMENT", "temporal",
      "renders a varying part of its frame for DLSS: a plain scale of it shimmers"},
 

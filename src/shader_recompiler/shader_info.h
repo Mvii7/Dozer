@@ -185,7 +185,7 @@ struct StorageBufferDescriptor {
     /// How far the program's stores reach past the pointer (EDEN_NX2_TABLE_TRACKING)
     StorageWriteExtent write_extent{};
     /// Not 0: the pointer is in a view record {address, element count} and the program stores to
-    /// elements of this many bytes (EDEN_NX2_TABLE_TRACKING)
+    /// elements of at most this many bytes (EDEN_NX2_TABLE_TRACKING)
     u32 view_stride{};
 
     auto operator<=>(const StorageBufferDescriptor&) const = default;

@@ -136,15 +136,21 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
     const auto finish = [&](u32 index) {
         if (hmma_index != ~0U && touches_hmma_scratch && !compact_hmma)
             return LowerToMaxwell(code, tessellation_stage, true);
-        // The Duskbloods' last upscaler network (HSET2) drew stripes when emulated, and its
-        // register-heavy inputs (shadowed registers) never ran before: KeplerCompute stands in.
-        // EDEN_NX2_TENSOR=native runs them emulated anyway (to debug the emulation).
+        // The Duskbloods' last upscaler network (HSET2) drew stripes when emulated, and so may its
+        // register-heavy inputs (shadowed registers, EDEN_NX2_TENSOR_SHADOWED=0 for that game):
+        // KeplerCompute stands in. EDEN_NX2_TENSOR=native runs them emulated anyway (to debug the
+        // emulation).
         static const bool tensor_native = [] {
             const char* value = std::getenv("EDEN_NX2_TENSOR");
             return value != nullptr && std::string_view{value} == "native";
         }();
-        if (hmma_index != ~0U && (result.shadowed_registers || uses_half_comparison) &&
-            !tensor_native)
+        static Common::Nx2Switch::Cache<bool> shadowed_cache;
+        const bool shadowed_allowed = shadowed_cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_TENSOR_SHADOWED");
+            return value == nullptr || value[0] != '0';
+        });
+        if (hmma_index != ~0U && !tensor_native &&
+            ((result.shadowed_registers && !shadowed_allowed) || uses_half_comparison))
             return fail(hmma_index, "native matrix multiply with shadowed registers or HSET2");
         for (const auto& relocation : relocations) {
             if (relocation.target > index) return fail(index, "native branch or call leaves captured program");
@@ -2515,44 +2521,28 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                 return fail(index, "native texel fetch mode or descriptor binding");
             }
             const u32 binding = insn.Bits(54, 5);
-            if (!bind_texture_buffer(binding)) {
-                if (level || offsets || half)
+            // TLDS has no array form with a level. TLD.B loads the handle itself, so such a fetch
+            // does not claim the program's one bound descriptor buffer.
+            if (explicit_lod || !bind_texture_buffer(binding)) {
+                if ((level && !explicit_lod) || offsets || half)
                     return fail(index, "native texture descriptor buffer conflict");
-                // A second descriptor buffer: TLD.B (LZ) with the coordinates in R250.. (array
-                // index or Z after Ra) and the handle, loaded from that buffer, in R253.
+                // TLD.B with the coordinates in R250.. (array index or Z after Ra) and the handle,
+                // loaded from its buffer, in R246, the level after it.
                 const auto copy = [&](u32 target, u32 source) {
                     emit(0x5c98000000000000ULL | predicate | target | (u64{15} << 39) | (u64{source} << 20));
                 };
                 copy(250, source_a);
                 if (array || volume) copy(251, source_a + 1);
                 if (dimension != 0) copy(array || volume ? 252 : 251, source_b);
-                emit(0x4c98000000070000ULL | 253 | (u64{15} << 39) | (u64{insn.Bits(40, 14)} << 20) |
+                emit(0x4c98000000070000ULL | 246 | (u64{15} << 39) | (u64{insn.Bits(40, 14)} << 20) |
                      (u64{binding} << 34));
-                emit(0xdd00000000000000ULL | predicate | 250 | (u64{250} << 8) | (u64{253} << 20) |
+                if (explicit_lod) copy(247, source_b + 1);
+                emit(0xdd00000000000000ULL | predicate | 250 | (u64{250} << 8) | (u64{246} << 20) |
                      (u64{array ? 3U : volume ? 4U : dimension == 0 ? 0U : 2U} << 28) | (u64{mask} << 31) |
-                     (u64{insn.Bits(90, 1)} << 49) | (u64{7} << 51));
+                     (u64{insn.Bits(90, 1)} << 49) | (u64{7} << 51) | (u64{explicit_lod} << 55));
                 const u32 components = static_cast<u32>(std::popcount(mask));
                 for (u32 i = 0; i < components; ++i)
                     copy(i < 2 || !split ? static_cast<u32>(dest) + i : second_dest + (i - 2), 250 + i);
-                break;
-            }
-            if (array && level) {
-                // TLDS has no array form with a level: TLD takes (layer, x, y) from Ra and the level
-                // from Rb (layer, x in Ra, Ra+1; y, level in Rb, Rb+1 here). Results come out packed,
-                // then go where the Ampere destinations (Rd, Rd+1, then the second pair) take them.
-                for (u32 i = 0; i < 2; ++i) {
-                    emit(0x5c98000000000000ULL | predicate | (250 + i) | (u64{15} << 39) | (u64{source_a + i} << 20));
-                    emit(0x5c98000000000000ULL | predicate | (252 + i) | (u64{15} << 39) | (u64{source_b + i} << 20));
-                }
-                emit(0xdc00000000000000ULL | predicate | 246 | (u64{250} << 8) | (u64{253} << 20) |
-                     (u64{3} << 28) | (u64{mask} << 31) | (u64{insn.Bits(40, 14)} << 36) |
-                     (u64{insn.Bits(90, 1)} << 49) | (u64{7} << 51) | (u64{1} << 55));
-                const u32 components = static_cast<u32>(std::popcount(mask));
-                for (u32 i = 0; i < components; ++i) {
-                    const u32 target = !split || i < 2 ? static_cast<u32>(dest) + i : second_dest + (i - 2);
-                    if (target != 255 && (split || i < 2))
-                        emit(0x5c98000000000000ULL | predicate | target | (u64{15} << 39) | (u64{246 + i} << 20));
-                }
                 break;
             }
             if (array) {

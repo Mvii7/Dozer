@@ -1284,46 +1284,6 @@ u32 StoreStride(IR::Inst& inst, const IR::Inst* pointer) {
     return *stride;
 }
 
-/// The widest stride a store's address is made with, on any way to it
-u32 WidestStride(IR::Inst& inst) {
-    const std::optional<LowAddrInfo> address{TrackLowAddress(&inst)};
-    if (!address) {
-        return 0;
-    }
-    u32 stride{};
-    std::unordered_set<const IR::Inst*> visited;
-    std::vector<IR::Value> pending{address->value};
-    while (!pending.empty()) {
-        const IR::Value term{pending.back()};
-        pending.pop_back();
-        if (term.IsImmediate() || !visited.insert(term.InstRecursive()).second) {
-            continue;
-        }
-        const IR::Inst* const value{term.InstRecursive()};
-        switch (value->GetOpcode()) {
-        case IR::Opcode::IAdd32:
-        case IR::Opcode::Phi:
-            for (size_t arg = 0; arg < value->NumArgs(); ++arg) {
-                pending.push_back(value->Arg(arg));
-            }
-            break;
-        case IR::Opcode::ShiftLeftLogical32:
-            if (value->Arg(1).IsImmediate() && value->Arg(1).U32() < 12) {
-                stride = std::max(stride, 1U << value->Arg(1).U32());
-            }
-            break;
-        case IR::Opcode::IMul32:
-            if (value->Arg(1).IsImmediate() && value->Arg(1).U32() < 4096) {
-                stride = std::max(stride, value->Arg(1).U32());
-            }
-            break;
-        default:
-            break;
-        }
-    }
-    return stride;
-}
-
 /// Counts the comparisons of a byte offset / 4 with the word 8 bytes into the record that holds a
 /// written buffer's pointer: the size in words of a view {address, size}, which The Duskbloods'
 /// compute programs check each store against and skip those past it.
@@ -1670,7 +1630,6 @@ void GlobalMemoryToStorageBufferPassTables(IR::Program& program,
     std::map<StorageBufferAddr, StorageWriteExtent> extents;
     std::map<StorageBufferAddr, size_t> store_counts;
     std::map<StorageBufferAddr, u32> strides;
-    std::map<StorageBufferAddr, u32> widest_strides;
     if (stores == static_cast<size_t>(std::ranges::count_if(
                       info.to_replace, [](const StorageInst& storage_inst) {
                           return IsGlobalMemoryWrite(*storage_inst.inst);
@@ -1701,10 +1660,6 @@ void GlobalMemoryToStorageBufferPassTables(IR::Program& program,
             if (!first_store && shared->second != stride) {
                 shared->second = 0;
             }
-            if (storage_buffer.indirect2 == 0) {
-                u32& widest{widest_strides[storage_buffer]};
-                widest = std::max(widest, WidestStride(*storage_inst.inst));
-            }
         }
     }
     const std::map<StorageBufferAddr, size_t> size_checks{ViewSizeChecks(program, store_counts)};
@@ -1715,9 +1670,9 @@ void GlobalMemoryToStorageBufferPassTables(IR::Program& program,
         u32 view_stride{stride != strides.end() ? stride->second : 0U};
         if (checks != size_checks.end() && checks->second >= store_counts.at(storage_buffer)) {
             view_stride = sizeof(u32);
-        } else if (view_stride == 0) {
-            const auto widest{widest_strides.find(storage_buffer)};
-            view_stride = widest != widest_strides.end() ? widest->second : 0U;
+        } else if (view_stride == 0 && storage_buffer.indirect2 == 0 && extent != extents.end()) {
+            // The stores do not tell the element size: more than an element can have (2 KiB)
+            view_stride = 4096;
         }
         program.info.storage_buffers_descriptors.push_back({
             .cbuf_index = storage_buffer.index,

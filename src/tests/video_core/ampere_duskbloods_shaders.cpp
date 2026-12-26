@@ -64,6 +64,22 @@ TEST_CASE("Ampere texel fetch from a second descriptor buffer lowers to a bindle
     REQUIRE(bindless);
 }
 
+TEST_CASE("Ampere array texel fetch with a level claims no descriptor buffer", "[video_core][ampere]") {
+    // TLD.LZ from buffer 8, and a 2D array TLD.LL whose descriptor sits in buffer 9.
+    const Instruction bound{{0x0c037b66, 0x3200020d, 0x049e01ff, 0x000f4200}};
+    const Instruction array_level{{0x02127b66, 0xb2400006, 0x019e070f, 0x000fc200}};
+    for (const auto& code : {std::array<Instruction, 3>{bound, array_level, EXIT},
+                             std::array<Instruction, 3>{array_level, bound, EXIT}}) {
+        const auto lowered = LowerToMaxwell(code);
+        REQUIRE(static_cast<bool>(lowered));
+        REQUIRE(lowered.required_texture_buffer == 8);
+        // TLD (b) with a level (bit 55)
+        REQUIRE(std::ranges::count_if(lowered.instructions, [](u64 word) {
+                    return (word >> 55) == (0xdd8U >> 3);
+                }) == 1);
+    }
+}
+
 TEST_CASE("Ampere texel fetch with a texel offset lowers to TLDS", "[video_core][ampere]") {
     const auto words = Lower({{0x06087b66, 0x30c0040b, 0x009e12ff, 0x000fc200}});
     REQUIRE(words.size() == 1);

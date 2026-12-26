@@ -1464,7 +1464,6 @@ bool TextureCache<P>::CanWriteBackOverlap(const ImageBase& image) const {
     // Written through the bound address space, so only images it maps at their own address.
     return True(image.flags & ImageFlagBits::GpuModified) && IsDownloadable(image) &&
            False(image.flags & (ImageFlagBits::IsDecoding | ImageFlagBits::Sparse)) &&
-           !WrittenBackForJoins(image) &&
            gpu_memory->GpuToCpuAddress(image.gpu_addr) == std::optional{image.cpu_addr};
 }
 
@@ -1473,10 +1472,36 @@ void TextureCache<P>::WriteBackBadOverlaps(ImageId new_image_id) {
     // Oldest first, so where they overlap the newest data lands last.
     boost::container::small_vector<ImageId, 8> ids;
     for (const ImageId overlap_id : join_bad_overlap_ids) {
-        if (overlap_id == new_image_id || !CanWriteBackOverlap(slot_images[overlap_id])) {
+        const Image& overlap = slot_images[overlap_id];
+        if (overlap_id == new_image_id || WrittenBackForJoins(overlap) ||
+            !CanWriteBackOverlap(overlap)) {
             continue;
         }
         ids.push_back(overlap_id);
+    }
+    // Newer data an earlier join wrote back goes back again after the older image it overlaps. If
+    // it cannot (the CPU wrote there since), the older image stays out.
+    for (size_t index = 0; index < ids.size();) {
+        const Image& image = slot_images[ids[index]];
+        bool keep = true;
+        for (const ImageId other_id : image.overlapping_images) {
+            const Image& other = slot_images[other_id];
+            if (other_id == new_image_id || other.nx2_written_back_tick == ~u64{0} ||
+                other.nx2_written_back_tick <= image.modification_tick ||
+                std::ranges::find(ids, other_id) != ids.end()) {
+                continue;
+            }
+            if (True(other.flags & ImageFlagBits::CpuModified) || !CanWriteBackOverlap(other)) {
+                keep = false;
+                break;
+            }
+            ids.push_back(other_id);
+        }
+        if (keep) {
+            ++index;
+        } else {
+            ids.erase(ids.begin() + index);
+        }
     }
     if (ids.empty()) {
         return;

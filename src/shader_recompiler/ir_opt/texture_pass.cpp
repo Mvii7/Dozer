@@ -431,7 +431,32 @@ std::optional<u32> EvaluateHandleAtTranslation(Environment& env, u32 program) {
     return handle;
 }
 
+// The handle behind a constant buffer's pointer, as the memory holds it now. Nothing when unknown.
+std::optional<u32> ReadMemoryHandle(Environment& env, const ConstBufferAddr& cbuf) {
+    try {
+        const u64 pointer{u64{env.ReadCbufValue(cbuf.index, cbuf.offset + 4)} << 32 |
+                          env.ReadCbufValue(cbuf.index, cbuf.offset)};
+        const std::optional<u32> word{
+            pointer != 0 ? env.ReadGpuWord(pointer + cbuf.memory_offset) : std::nullopt};
+        if (!word || *word == 0) {
+            return std::nullopt;
+        }
+        if (!cbuf.has_secondary) {
+            return word;
+        }
+        return *word << cbuf.shift_left |
+               env.ReadCbufValue(cbuf.secondary_index, cbuf.secondary_offset)
+                   << cbuf.secondary_shift_left;
+    } catch (const LogicError&) {
+        // A disk cache environment without a word this needs.
+        return std::nullopt;
+    }
+}
+
 static inline std::optional<u32> HandleOf(Environment& env, const ConstBufferAddr& cbuf) {
+    if (cbuf.memory_offset != ~0U) {
+        return ReadMemoryHandle(env, cbuf);
+    }
     if (cbuf.handle_program == ~0U) {
         return GetTextureHandleCached(env, cbuf);
     }
@@ -439,7 +464,7 @@ static inline std::optional<u32> HandleOf(Environment& env, const ConstBufferAdd
 }
 
 // Cached variants of existing helpers
-// A handle computed per draw whose words are unknown at translation: assume an ordinary
+// A handle computed per draw or read from memory whose words are unknown at translation: assume an ordinary
 // floating-point 2D texture, the instruction's own type deciding the rest.
 static inline TextureType ReadTextureTypeCached(Environment& env, const ConstBufferAddr& cbuf) {
     const std::optional<u32> handle{HandleOf(env, cbuf)};
@@ -447,7 +472,7 @@ static inline TextureType ReadTextureTypeCached(Environment& env, const ConstBuf
         return TextureType::Color2D;
     }
     const TextureType type{env.ReadTextureType(*handle)};
-    if (cbuf.handle_program == ~0U) {
+    if (cbuf.handle_program == ~0U && cbuf.memory_offset == ~0U) {
         return type;
     }
     // An empty descriptor reads as 1D; keep the 2D assumption for it.
@@ -1715,16 +1740,19 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     u32 last_cbuf_index{};
     u32 last_cbuf_offset{};
     u32 last_handle_program{~0U};
+    u32 last_memory_offset{~0U};
     bool last_is_integer{false};
     const auto is_texture_pixel_format_integer{[&](const ConstBufferAddr& cbuf_addr) {
         if (has_last_is_integer && last_cbuf_index == cbuf_addr.index &&
-            last_cbuf_offset == cbuf_addr.offset && last_handle_program == cbuf_addr.handle_program) {
+            last_cbuf_offset == cbuf_addr.offset && last_handle_program == cbuf_addr.handle_program &&
+            last_memory_offset == cbuf_addr.memory_offset) {
             return last_is_integer;
         }
         last_is_integer = IsTexturePixelFormatIntegerCached(env, cbuf_addr);
         last_cbuf_index = cbuf_addr.index;
         last_cbuf_offset = cbuf_addr.offset;
         last_handle_program = cbuf_addr.handle_program;
+        last_memory_offset = cbuf_addr.memory_offset;
         has_last_is_integer = true;
         return last_is_integer;
     }};
@@ -1734,16 +1762,18 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
         inst->ReplaceOpcode(IndexedInstruction(*inst));
 
         const auto& cbuf{texture_inst.cbuf};
-        // The handle is in GPU memory: the descriptor is not read at translation.
+        // The handle is in GPU memory and may change: what it names at translation is used only
+        // where the instruction itself does not tell the type or format.
         const bool from_memory{cbuf.memory_offset != ~0U};
         auto flags{inst->Flags<IR::TextureInstInfo>()};
         bool is_multisample{false};
         switch (inst->GetOpcode()) {
         case IR::Opcode::ImageQueryDimensions:
-            if (!from_memory) {
-                flags.type.Assign(ReadTextureTypeCached(env, cbuf));
-                inst->SetFlags(flags);
+            flags.type.Assign(ReadTextureTypeCached(env, cbuf));
+            if (from_memory && flags.type == TextureType::Buffer) {
+                throw NotImplementedException("Texture buffer handle read from memory");
             }
+            inst->SetFlags(flags);
             break;
         case IR::Opcode::ImageSampleImplicitLod:
             if (flags.type != TextureType::Color2D || from_memory) {
@@ -1796,7 +1826,10 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             }
             const bool is_written{inst->GetOpcode() != IR::Opcode::ImageRead};
             const bool is_read{inst->GetOpcode() != IR::Opcode::ImageWrite};
-            const bool is_integer{!from_memory && is_texture_pixel_format_integer(cbuf)};
+            // Every typed image format is an integer one
+            const bool is_integer{from_memory && flags.image_format != ImageFormat::Typeless
+                                      ? true
+                                      : is_texture_pixel_format_integer(cbuf)};
             if (from_memory && flags.type == TextureType::Buffer) {
                 throw NotImplementedException("Image buffer handle read from memory");
             }
@@ -1844,7 +1877,10 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                 count = std::min(count, sampled_dynamic_cap);
                 // Depth-compare sampling returns a float in Vulkan, so its image must be float
                 // even when a garbage or unknown descriptor reads as an integer format.
-                const bool is_integer{flags.is_depth == 0 && !from_memory &&
+                // Behind a memory handle only a fetch can read an integer image: others filter.
+                const bool is_integer{flags.is_depth == 0 &&
+                                      (!from_memory ||
+                                       inst->GetOpcode() == IR::Opcode::ImageFetch) &&
                                       is_texture_pixel_format_integer(cbuf)};
                 index = descriptors.Add(TextureDescriptor{
                     .type = flags.type,

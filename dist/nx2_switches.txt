@@ -39,6 +39,9 @@
 # =0) takes the stand-in in every title; =stub and =unguarded are the lowering's other modes; any other value
 # emulates them in Yoshi too.
 #EDEN_NX2_TENSOR=off
+# TENSOR_SHADOWED (on; off for The Duskbloods network test): emulates tensor programs that use more
+# registers than the lowering leaves free. =0 takes the upscale stand-in for them.
+#EDEN_NX2_TENSOR_SHADOWED=0
 # TENSOR_SKIP_UNBUILT: skip a tensor program while the driver still compiles it instead of waiting.
 # On for Tears of the Kingdom, whose first movie otherwise stands still for up to 40 s while its
 # sound goes on, unless asynchronous shaders are off or ASYNC_SKIP=0; =1 on for every title,

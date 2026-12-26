@@ -4890,8 +4890,7 @@ u32 BufferCache<P>::StorageWriteMark(const Shader::StorageBufferDescriptor& desc
     std::optional<u64> written = Shader::ResolveStorageWriteExtent(desc.write_extent, block, grid);
     if (!written && desc.view_stride != 0) {
         if (const u32 elements = gpu_memory->Read<u32>(descriptor + sizeof(u64)); elements != 0) {
-            // At least a page: the count can be of larger elements than the stride found (The
-            // Duskbloods' emitter: one of 1 KiB, stored to in steps of 16)
+            // At least a page: the count can be of larger elements than the stride found
             written = (std::max<u64>)(u64{elements} * desc.view_stride, DEVICE_PAGESIZE);
         }
     }
