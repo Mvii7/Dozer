@@ -5,6 +5,7 @@
 // SPDX-FileCopyrightText: 2014 Citra Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <chrono>
 #include <limits>
 #include <string>
@@ -743,6 +744,55 @@ bool Event::WaitFor(const std::chrono::nanoseconds time) {
     is_set = false;
     return true;
 #endif
+}
+#endif
+
+#ifdef _WIN32
+#ifndef CREATE_WAITABLE_TIMER_HIGH_RESOLUTION
+#define CREATE_WAITABLE_TIMER_HIGH_RESOLUTION 0x00000002
+#endif
+
+Event::~Event() {
+    if (sleep_timer) {
+        CloseHandle(sleep_timer);
+    }
+    if (sleep_wake) {
+        CloseHandle(sleep_wake);
+    }
+}
+
+void Event::WakeSleeper() {
+    SetEvent(sleep_wake);
+}
+
+bool Event::SleepFor(const std::chrono::nanoseconds time) {
+    if (!sleep_wake) {
+        sleep_wake = CreateEventW(nullptr, FALSE, FALSE, nullptr);
+        sleep_timer = CreateWaitableTimerExW(
+            nullptr, nullptr, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS);
+    }
+    LARGE_INTEGER due{};
+    due.QuadPart = -(std::max<LONGLONG>)(time.count() / 100, 1); // relative, in 100 ns
+    if (!sleep_wake || !sleep_timer ||
+        !SetWaitableTimer(sleep_timer, &due, 0, nullptr, nullptr, FALSE)) {
+        return WaitFor(time);
+    }
+    {
+        std::scoped_lock lk{mutex};
+        if (is_set.exchange(false)) {
+            return true;
+        }
+        sleeping = true;
+    }
+    const HANDLE handles[]{sleep_wake, sleep_timer};
+    WaitForMultipleObjects(2, handles, FALSE, INFINITE);
+    std::scoped_lock lk{mutex};
+    sleeping = false;
+    return is_set.exchange(false);
+}
+#else
+bool Event::SleepFor(const std::chrono::nanoseconds time) {
+    return WaitFor(time);
 }
 #endif
 

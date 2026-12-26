@@ -21,10 +21,19 @@ namespace Common {
 
 class Event {
 public:
+#ifdef _WIN32
+    ~Event();
+#endif
+
     void Set() {
         std::scoped_lock lk{mutex};
         if (!is_set) {
             is_set = true;
+#ifdef _WIN32
+            if (sleeping) {
+                WakeSleeper();
+            }
+#endif
             condvar.notify_one();
         }
     }
@@ -36,6 +45,10 @@ public:
     }
 
     bool WaitFor(const std::chrono::nanoseconds time);
+
+    /// Like WaitFor, but asleep in the OS: on Windows WaitFor keeps the logical processor. Ends up
+    /// to about a timer tick (0.5 ms) late. For one waiting thread at a time.
+    bool SleepFor(const std::chrono::nanoseconds time);
 
     template<class Clock, class Duration>
     bool WaitUntil(const std::chrono::time_point<Clock, Duration> time) {
@@ -58,9 +71,18 @@ public:
     }
 
 private:
+#ifdef _WIN32
+    void WakeSleeper();
+#endif
+
     alignas(64) std::atomic<bool> is_set{false};
     std::condition_variable condvar;
     std::mutex mutex;
+#ifdef _WIN32
+    void* sleep_timer{};
+    void* sleep_wake{};
+    bool sleeping{};
+#endif
 };
 
 class Barrier {

@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <string>
@@ -16,6 +17,7 @@
 #include "common/windows/timer_resolution.h"
 #endif
 
+#include "common/logging.h"
 #include "common/settings.h"
 #include "common/uint128.h"
 #include "core/core_timing.h"
@@ -89,7 +91,7 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
                         // There are more events left in the queue, wait until the next event.
                         auto const wait_time = *next_time - GetGlobalTimeNs().count();
                         if (wait_time > 0) {
-                            event.WaitFor(std::chrono::nanoseconds(wait_time));
+                            WaitForNextEvent(wait_time);
                         }
                     } else {
                         // Queue is empty, wait until another event is scheduled and signals us to
@@ -103,6 +105,49 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
                 pause_event.Wait();
             }
         });
+    }
+}
+
+void CoreTiming::WaitForNextEvent(s64 wait_ns) {
+#ifdef _WIN32
+    // Sleep in the OS until shortly before the event: Event::WaitFor would occupy a logical
+    // processor all the time (EDEN_NX2_TIMER_SLEEP=0: it does). Only one-shot events (the guest's
+    // timers) get an exact wait at the end (HostWaitMargin); looping ones (polls every 0.5 and
+    // 1 ms among them) come up to about a timer tick late.
+    static const bool sleeps = [] {
+        const char* value = std::getenv("EDEN_NX2_TIMER_SLEEP");
+        const bool on = value == nullptr || value[0] != '0';
+        LOG_INFO(Core_Timing, "HostTiming {} between events (EDEN_NX2_TIMER_SLEEP)",
+                 on ? "sleeps" : "does not sleep");
+        return on;
+    }();
+#else
+    constexpr bool sleeps = false;
+#endif
+    if (!sleeps) {
+        event.WaitFor(std::chrono::nanoseconds{wait_ns});
+        return;
+    }
+    const s64 start = GetGlobalTimeNs().count();
+    const s64 margin = wait_margin.Get(start);
+    s64 until_exact = (std::numeric_limits<s64>::max)();
+    {
+        std::scoped_lock lock{basic_lock};
+        for (const Event& e : event_queue) {
+            if (e.reschedule_time == 0) {
+                until_exact = (std::min)(until_exact, e.time - margin - start);
+            }
+        }
+    }
+    if (until_exact <= 0) {
+        event.WaitFor(std::chrono::nanoseconds{wait_ns});
+        wait_margin.OnPreciseWait(GetGlobalTimeNs().count() - start);
+        return;
+    }
+    // The caller looks at the queue again, then waits here for the rest.
+    const s64 sleep_ns = (std::min)(wait_ns, until_exact);
+    if (!event.SleepFor(std::chrono::nanoseconds{sleep_ns})) {
+        wait_margin.OnOversleep(GetGlobalTimeNs().count() - start - sleep_ns);
     }
 }
 

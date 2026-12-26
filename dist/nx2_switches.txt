@@ -276,6 +276,9 @@
 #EDEN_NX2_BACK_CPU=0
 #EDEN_NX2_BACK_CORE=4
 #EDEN_NX2_FRONT_CORE=2
+# TIMER_SLEEP=0: the emulated timers' thread occupies one logical processor all the time on Windows
+# (default: it sleeps until just before the next event).
+#EDEN_NX2_TIMER_SLEEP=0
 # EVEN_PRESENT=<ms> (0, at most 12): an image that comes early after a late one is held up to that
 # long, so the images reach the screen evenly. "nx2 even present" in the log counts the uneven ones
 # before and after (also with SLOW_FRAME_MS alone). Not with frame generation.
