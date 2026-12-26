@@ -350,8 +350,10 @@ std::optional<u64> GenericEnvironment::TryFindSize() {
     return std::nullopt;
 }
 
-Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr, u32 tic_limit,
-                                                             bool via_header_index, u32 raw) {
+template <typename ReadEntry>
+Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfoWith(u32 tic_limit,
+                                                                 bool via_header_index, u32 raw,
+                                                                 ReadEntry&& read_entry) {
     auto handle{Tegra::Texture::TexturePair(raw, via_header_index)};
     handle.first = Tegra::Texture::TextureHeaderIndex(handle.first, tic_limit,
                                                       Settings::GetCurrentProgramID());
@@ -375,10 +377,17 @@ Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr, 
         entry.normalized_coords.Assign(1);
         return entry;
     }
-    const GPUVAddr descriptor_addr{tic_addr + handle.first * sizeof(Tegra::Texture::TICEntry)};
-    gpu_memory->ReadBlock(descriptor_addr, &entry, sizeof(entry));
+    read_entry(handle.first * sizeof(Tegra::Texture::TICEntry), entry);
     NoteEmptyDescriptor(raw, handle.first, tic_limit, entry);
     return entry;
+}
+
+Tegra::Texture::TICEntry GenericEnvironment::ReadTextureInfo(GPUVAddr tic_addr, u32 tic_limit,
+                                                             bool via_header_index, u32 raw) {
+    return ReadTextureInfoWith(tic_limit, via_header_index, raw,
+                               [&](u64 offset, Tegra::Texture::TICEntry& entry) {
+                                   gpu_memory->ReadBlock(tic_addr + offset, &entry, sizeof(entry));
+                               });
 }
 
 void GenericEnvironment::NoteEmptyDescriptor(u32 raw, u32 index, u32 limit,
@@ -898,30 +907,94 @@ ComputeEnvironment::ComputeEnvironment(Tegra::Engines::KeplerCompute& kepler_com
 }
 
 u32 ComputeEnvironment::ReadCbufValue(u32 cbuf_index, u32 cbuf_offset) {
-    const auto& qmd{kepler_compute->launch_description};
-    ASSERT(((qmd.const_buffer_enable_mask.Value() >> cbuf_index) & 1) != 0);
-    const auto& cbuf{qmd.const_buffer_config[cbuf_index]};
     u32 value{};
-    if (cbuf_offset < cbuf.size) {
-        value = gpu_memory->Read<u32>(cbuf.Address() + cbuf_offset);
+    if (snapshot) {
+        ASSERT(cbuf_index < snapshot->const_buffers.size());
+        const auto& cbuf{snapshot->const_buffers[cbuf_index]};
+        ASSERT(cbuf.enabled);
+        if (cbuf_offset < cbuf.size) {
+            std::memcpy(&value, cbuf.bytes.data() + cbuf_offset, sizeof(value));
+        }
+    } else {
+        const auto& qmd{kepler_compute->launch_description};
+        ASSERT(((qmd.const_buffer_enable_mask.Value() >> cbuf_index) & 1) != 0);
+        const auto& cbuf{qmd.const_buffer_config[cbuf_index]};
+        if (cbuf_offset < cbuf.size) {
+            value = gpu_memory->Read<u32>(cbuf.Address() + cbuf_offset);
+        }
     }
     cbuf_values.emplace(MakeCbufKey(cbuf_index, cbuf_offset), value);
     return value;
 }
 
-Shader::TextureType ComputeEnvironment::ReadTextureType(u32 handle) {
+Tegra::Texture::TICEntry ComputeEnvironment::ReadTextureDescriptor(u32 handle) {
+    if (!snapshot) {
+        const auto& regs{kepler_compute->regs};
+        return ReadTextureInfo(regs.tic.Address(), regs.tic.limit,
+                               kepler_compute->launch_description.linked_tsc != 0, handle);
+    }
+    return ReadTextureInfoWith(snapshot->texture_pool_limit, snapshot->via_header_index, handle,
+                               [this](u64 offset, Tegra::Texture::TICEntry& entry) {
+                                   snapshot->device_memory->ReadBlockUnsafe(
+                                       snapshot->texture_pool + offset, &entry, sizeof(entry));
+                               });
+}
+
+std::optional<u32> ComputeEnvironment::ReadGpuWord(u64 gpu_addr) {
+    if (snapshot) {
+        throw DetachedMemoryRead{};
+    }
+    return GenericEnvironment::ReadGpuWord(gpu_addr);
+}
+
+// Runs on the GPU thread, before the environment is handed to a translation worker. What is copied
+// and what is only located, and why: see GraphicsEnvironment::Detach.
+bool ComputeEnvironment::Detach(Tegra::MaxwellDeviceMemoryManager& device_memory) {
+    constexpr u32 MaxTexturePoolLimit = (1U << 20) - 1;
     const auto& regs{kepler_compute->regs};
+    // Instructions of other programs are read from guest memory.
+    if (!native_source_size || regs.tic.limit > MaxTexturePoolLimit) {
+        return false;
+    }
+    const GPUVAddr pool_address{regs.tic.Address()};
+    const size_t pool_size{(size_t{regs.tic.limit} + 1) * sizeof(Tegra::Texture::TICEntry)};
+    const std::optional<DAddr> pool_device_address{gpu_memory->GpuToCpuAddress(pool_address)};
+    if (!pool_device_address || !gpu_memory->IsContinuousRange(pool_address, pool_size)) {
+        return false;
+    }
     const auto& qmd{kepler_compute->launch_description};
-    auto entry = ReadTextureInfo(regs.tic.Address(), regs.tic.limit, qmd.linked_tsc != 0, handle);
+    EngineSnapshot copy;
+    static_assert(std::tuple_size_v<decltype(copy.const_buffers)> ==
+                  std::tuple_size_v<decltype(qmd.const_buffer_config)>);
+    for (size_t index = 0; index < copy.const_buffers.size(); ++index) {
+        const auto& live{qmd.const_buffer_config[index]};
+        auto& copied{copy.const_buffers[index]};
+        copied.enabled = ((qmd.const_buffer_enable_mask.Value() >> index) & 1) != 0;
+        if (!copied.enabled || live.size == 0) {
+            continue;
+        }
+        copied.size = (std::min)(live.size.Value(), static_cast<u32>(Maxwell::MaxConstBufferSize));
+        copied.bytes.resize(copied.size + sizeof(u32));
+        gpu_memory->ReadBlockUnsafe(live.Address(), copied.bytes.data(), copied.bytes.size());
+    }
+    copy.device_memory = &device_memory;
+    copy.texture_pool = *pool_device_address;
+    copy.texture_pool_limit = regs.tic.limit;
+    copy.via_header_index = qmd.linked_tsc != 0;
+    snapshot = std::move(copy);
+    kepler_compute = nullptr;
+    return true;
+}
+
+Shader::TextureType ComputeEnvironment::ReadTextureType(u32 handle) {
+    const auto entry{ReadTextureDescriptor(handle)};
     const Shader::TextureType result{ConvertTextureType(entry)};
     texture_types.emplace(handle, result);
     return result;
 }
 
 Shader::TexturePixelFormat ComputeEnvironment::ReadTexturePixelFormat(u32 handle) {
-    const auto& regs{kepler_compute->regs};
-    const auto& qmd{kepler_compute->launch_description};
-    auto entry = ReadTextureInfo(regs.tic.Address(), regs.tic.limit, qmd.linked_tsc != 0, handle);
+    const auto entry{ReadTextureDescriptor(handle)};
     const Shader::TexturePixelFormat result(ConvertTexturePixelFormat(entry));
     texture_pixel_formats.emplace(handle, result);
     return result;

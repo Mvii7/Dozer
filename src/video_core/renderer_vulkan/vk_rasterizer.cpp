@@ -2556,7 +2556,12 @@ bool RasterizerVulkan::DispatchComputeB() {
     Profile::Scope profile_scope{Profile::Zone::Compute};
     gpu_memory->FlushCaching();
     u64 native_key = 0;
-    ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key)};
+    bool translating = false;
+    ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key, &translating)};
+    if (translating) {
+        kepler_compute->NoteNativeProgram(native_key);
+        return true; // Skipped: C has nothing to do.
+    }
     if (!pipeline || pipeline->SplitJoins() || native_key == COLLISION_MAP_PROGRAM) {
         return false;
     }
@@ -2663,7 +2668,12 @@ void RasterizerVulkan::DispatchCompute() {
     gpu_memory->FlushCaching();
 
     u64 native_key = 0;
-    ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key)};
+    bool translating = false;
+    ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key, &translating)};
+    if (translating) {
+        kepler_compute->NoteNativeProgram(native_key);
+        return;
+    }
     if (!pipeline) {
         if (kepler_compute->IsNativeMode()) throw Shader::RuntimeError("Native compute pipeline unavailable");
         return;

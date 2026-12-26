@@ -7,6 +7,7 @@
 #pragma once
 
 #include <array>
+#include <exception>
 #include <filesystem>
 #include <iosfwd>
 #include <limits>
@@ -118,6 +119,11 @@ protected:
     Tegra::Texture::TICEntry ReadTextureInfo(GPUVAddr tic_addr, u32 tic_limit,
                                              bool via_header_index, u32 raw);
 
+    /// ReadTextureInfo, with read_entry(offset, entry) reading from the pool.
+    template <typename ReadEntry>
+    Tegra::Texture::TICEntry ReadTextureInfoWith(u32 tic_limit, bool via_header_index, u32 raw,
+                                                 ReadEntry&& read_entry);
+
     Tegra::MemoryManager* gpu_memory{};
     /// Logs a texture descriptor with no format that the shader is compiled against.
     void NoteEmptyDescriptor(u32 raw, u32 index, u32 limit,
@@ -214,6 +220,15 @@ private:
     std::optional<EngineSnapshot> snapshot;
 };
 
+/// A detached compute environment was asked for a word of guest memory (ReadGpuWord), which only the
+/// GPU thread may read. Not a Shader::Exception, so pipeline creation passes it on.
+class DetachedMemoryRead final : public std::exception {
+public:
+    const char* what() const noexcept override {
+        return "translation reads guest memory";
+    }
+};
+
 class ComputeEnvironment final : public GenericEnvironment {
 public:
     explicit ComputeEnvironment() = default;
@@ -239,8 +254,32 @@ public:
         return std::nullopt;
     }
 
+    /// Throws DetachedMemoryRead when detached.
+    [[nodiscard]] std::optional<u32> ReadGpuWord(u64 gpu_addr) override;
+
+    /// As GraphicsEnvironment::Detach, for the compute engine and native programs.
+    [[nodiscard]] bool Detach(Tegra::MaxwellDeviceMemoryManager& device_memory);
+
 private:
+    /// The compute engine state a detached environment reads instead of the engine.
+    struct EngineSnapshot {
+        struct ConstBuffer {
+            bool enabled{};
+            u32 size{};
+            std::vector<u8> bytes; ///< One word longer than `size`.
+        };
+        std::array<ConstBuffer, 8> const_buffers;
+        Tegra::MaxwellDeviceMemoryManager* device_memory{};
+        DAddr texture_pool{};
+        u32 texture_pool_limit{};
+        bool via_header_index{};
+    };
+
+    /// Texture descriptor (TIC entry) of a texture handle, from the engine or the snapshot.
+    Tegra::Texture::TICEntry ReadTextureDescriptor(u32 handle);
+
     Tegra::Engines::KeplerCompute* kepler_compute{};
+    std::optional<EngineSnapshot> snapshot;
 };
 
 class FileEnvironment final : public Shader::Environment {

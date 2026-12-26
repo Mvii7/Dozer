@@ -169,6 +169,11 @@ public:
                !info.texture_descriptors.empty() || !info.image_descriptors.empty();
     }
 
+    /// Counts dispatches skipped while this pipeline was still being translated.
+    void NoteSkipsBefore(u32 count) noexcept {
+        unwritten_skips += count;
+    }
+
 private:
     /// Logs the first dispatch after some with unwritten outputs were skipped. A program without
     /// this line never ran again: what it writes is missing.

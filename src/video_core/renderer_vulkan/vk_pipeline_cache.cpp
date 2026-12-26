@@ -536,6 +536,16 @@ bool SkipsUnwrittenDispatches() {
     return cache.Get([] { return Common::Nx2SwitchMode("EDEN_NX2_ASYNC_SKIP_COMPUTE", 0) != 0; });
 }
 
+// EDEN_NX2_ASYNC_TRANSLATION_COMPUTE=1 (off by default): native compute programs are translated on
+// the translation workers too. Until that is done nothing tells what a program writes, so its
+// dispatches are skipped: only with EDEN_NX2_ASYNC_SKIP_COMPUTE=1.
+bool TranslatesComputeOnWorkers() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return SkipsUnwrittenDispatches() && cache.Get([] {
+        return Common::Nx2SwitchMode("EDEN_NX2_ASYNC_TRANSLATION_COMPUTE", 0) != 0;
+    });
+}
+
 // EDEN_NX2_TENSOR_SKIP_UNBUILT=1 (off by default; =2, for Tears of the Kingdom: not when native
 // draws wait in full for their pipelines): dispatches of a tensor (HMMA) program are skipped while
 // the driver compiles it, instead of waiting. That compile took 37 s for Tears of the Kingdom's
@@ -649,6 +659,10 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
     if (native_draw_wait != NativeDrawWait::Full && SkipsUnwrittenDispatches()) {
         LOG_INFO(Render_Vulkan, "Native dispatches still compiling are skipped whatever their "
                                 "outputs hold (EDEN_NX2_ASYNC_SKIP_COMPUTE)");
+        if (use_async_translation && TranslatesComputeOnWorkers()) {
+            LOG_INFO(Render_Vulkan, "Native compute pipelines are translated on worker threads too "
+                                    "(EDEN_NX2_ASYNC_TRANSLATION_COMPUTE)");
+        }
     }
     LOG_INFO(Render_Vulkan, "Graphics pipelines {} the shaders of earlier pipelines that fit them",
              use_shader_reuse ? "reuse" : "do not reuse (EDEN_NX2_SHADER_REUSE=0)");
@@ -879,7 +893,7 @@ PipelineCache::~PipelineCache() {
 GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool texture_cache_locked_) {
     texture_cache_locked = texture_cache_locked_;
     if (num_translated.load(std::memory_order_acquire) != 0) {
-        AdoptTranslatedGraphicsPipelines();
+        AdoptTranslatedPipelines();
     }
     if (!RefreshStages(graphics_key.unique_hashes)) {
         current_pipeline = nullptr;
@@ -897,7 +911,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipeline(bool texture_cache_lock
     return CurrentGraphicsPipelineSlowPath();
 }
 
-ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key) {
+ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key, bool* translating) {
     const auto& qmd{kepler_compute->launch_description};
     const GPUVAddr shader_addr{kepler_compute->regs.code_loc.Address() + qmd.program_start};
     const size_t owner{gpu_memory->GetID()};
@@ -930,6 +944,14 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key) {
         .shared_memory_size = qmd.shared_alloc,
         .workgroup_size{wg},
     };
+    if (num_translated.load(std::memory_order_acquire) != 0) {
+        AdoptTranslatedPipelines();
+    }
+    if (!compute_cache.contains(key) && CanTranslateAsynchronously(*shader) &&
+        !TranslateComputeOnWorker(key, *shader)) {
+        *translating = true;
+        return nullptr;
+    }
     const auto [pair, is_new]{compute_cache.try_emplace(key)};
     auto& pipeline{pair->second};
     if (is_new) {
@@ -1210,7 +1232,7 @@ GraphicsPipeline* PipelineCache::CurrentGraphicsPipelineSlowPath() {
             while (translating_graphics.contains(graphics_key) &&
                    std::chrono::steady_clock::now() < give_up) {
                 std::this_thread::sleep_for(std::chrono::microseconds{100});
-                AdoptTranslatedGraphicsPipelines();
+                AdoptTranslatedPipelines();
             }
             it = graphics_cache.find(graphics_key);
             if (it == graphics_cache.end()) {
@@ -1397,7 +1419,7 @@ bool PipelineCache::BuildNewGraphicsPipeline() {
             if (done->wait_for(std::chrono::seconds{5}) != std::future_status::ready) {
                 return false;
             }
-            AdoptTranslatedGraphicsPipelines();
+            AdoptTranslatedPipelines();
             return graphics_cache.contains(graphics_key);
         }
     }
@@ -1980,8 +2002,8 @@ void PipelineCache::SerializeGraphicsPipeline(const GraphicsPipelineCacheKey& ke
 //
 // Only native (Switch 2) programs take this path: their code was lowered when the shader cache
 // met them, so translation never reads guest memory for instructions. Compute pipelines are
-// translated on the GPU thread: only their driver compile is asynchronous
-// (WaitForUnbuiltDispatch).
+// translated on the GPU thread unless EDEN_NX2_ASYNC_TRANSLATION_COMPUTE=1
+// (TranslateComputeOnWorker): only their driver compile is asynchronous (WaitForUnbuiltDispatch).
 bool PipelineCache::CanTranslateAsynchronously() const {
     if (!use_async_translation || !CanSkipDraw()) {
         return false;
@@ -2036,7 +2058,7 @@ bool PipelineCache::WaitForGraphicsTranslation(std::future<void>& done) {
     if (bounded) {
         budget = std::min(budget, native_draw_wait_left);
     }
-    if (budget.count() <= 0 || translating_graphics.size() > num_translation_threads) {
+    if (budget.count() <= 0 || NumTranslating() > num_translation_threads) {
         return false;
     }
     const auto begin = std::chrono::steady_clock::now();
@@ -2049,7 +2071,7 @@ bool PipelineCache::WaitForGraphicsTranslation(std::future<void>& done) {
     if (!in_time) {
         return false;
     }
-    AdoptTranslatedGraphicsPipelines();
+    AdoptTranslatedPipelines();
     return graphics_cache.contains(graphics_key);
 }
 
@@ -2082,17 +2104,20 @@ void PipelineCache::TranslateGraphicsPipeline(const GraphicsPipelineCacheKey& ke
             .envs = std::move(envs),
             .build_time = std::chrono::steady_clock::now() - begin,
         });
-        num_translated.store(translated_graphics.size(), std::memory_order_release);
+        num_translated.store(translated_graphics.size() + translated_compute.size(),
+                             std::memory_order_release);
     }
     // Signalled after the lock is released: the GPU thread may be waiting to adopt this result.
     done.set_value();
 }
 
-void PipelineCache::AdoptTranslatedGraphicsPipelines() {
+void PipelineCache::AdoptTranslatedPipelines() {
     std::vector<TranslatedGraphicsPipeline> translated;
+    std::vector<TranslatedComputePipeline> compute;
     {
         std::scoped_lock lock{translated_mutex};
         translated.swap(translated_graphics);
+        compute.swap(translated_compute);
         num_translated.store(0, std::memory_order_relaxed);
     }
     for (TranslatedGraphicsPipeline& result : translated) {
@@ -2105,6 +2130,124 @@ void PipelineCache::AdoptTranslatedGraphicsPipelines() {
         }
         graphics_cache.emplace(result.key, std::move(result.pipeline));
     }
+    for (TranslatedComputePipeline& result : compute) {
+        const auto translating{translating_compute.find(result.key)};
+        const u32 skipped{translating->second};
+        translating_compute.erase(translating);
+        LOG_INFO(Render_Vulkan, "Compute pipeline {:016x} {} after {:.1f} ms on a worker",
+                 result.key.unique_hash,
+                 result.needs_gpu_thread ? "reads guest memory, left to the GPU thread"
+                 : result.pipeline       ? "translated"
+                                         : "failed",
+                 std::chrono::duration<double, std::milli>(result.build_time).count());
+        if (result.needs_gpu_thread) {
+            compute_on_gpu_thread.insert(result.key);
+            continue;
+        }
+        if (result.pipeline) {
+            result.pipeline->skip_unwritten = SkipsUnwrittenDispatches();
+            result.pipeline->NoteSkipsBefore(skipped);
+            if (!pipeline_cache_filename.empty()) {
+                SerializeComputePipeline(result.key, std::move(result.env));
+                QueueVulkanPipelineCacheFlush();
+            }
+        }
+        compute_cache.emplace(result.key, std::move(result.pipeline));
+    }
+}
+
+// HMMA programs stay on the GPU thread: a failed build has to give KeplerCompute its stand-in.
+bool PipelineCache::CanTranslateAsynchronously(const ShaderInfo& shader) const {
+    return use_async_translation && native_draw_wait != NativeDrawWait::Full &&
+           kepler_compute->IsNativeMode() && shader.lowered_native &&
+           !shader.lowered_native->matrix_multiply && TranslatesComputeOnWorkers();
+}
+
+bool PipelineCache::TranslateComputeOnWorker(const ComputePipelineCacheKey& key,
+                                             const ShaderInfo& shader) {
+    if (compute_on_gpu_thread.contains(key)) {
+        return true;
+    }
+    if (const auto it{translating_compute.find(key)}; it != translating_compute.end()) {
+        ++it->second;
+        NoteNativeSkip(false);
+        return false;
+    }
+    ComputeEnvironment env{*kepler_compute, *gpu_memory, kepler_compute->regs.code_loc.Address(),
+                           kepler_compute->launch_description.program_start, shader.lowered_native};
+    env.SetCachedSize(shader.size_bytes);
+    if (!env.Detach(device_memory)) {
+        return true;
+    }
+    std::promise<void> promise;
+    const std::future<void> done{promise.get_future()};
+    translating_compute.emplace(key, 0U);
+    translation_workers.QueueWork(
+        [this, key, env_ = std::move(env), promise_ = std::move(promise)]() mutable {
+            TranslateComputePipeline(key, std::move(env_), std::move(promise_));
+        });
+
+    // As WaitForGraphicsTranslation.
+    std::chrono::microseconds budget{translation_wait_budget};
+    const bool bounded = native_draw_wait == NativeDrawWait::Bounded;
+    if (bounded) {
+        budget = std::min(budget, native_draw_wait_left);
+    }
+    if (budget.count() > 0 && NumTranslating() <= num_translation_threads) {
+        const auto begin = std::chrono::steady_clock::now();
+        const bool in_time = done.wait_for(budget) == std::future_status::ready;
+        if (bounded) {
+            ChargeNativeDrawWait(std::chrono::steady_clock::now() - begin);
+        }
+        if (in_time) {
+            AdoptTranslatedPipelines();
+            return true;
+        }
+    }
+    LOG_INFO(Render_Vulkan, "Compute pipeline {:016x} is being translated: skipping its dispatches",
+             key.unique_hash);
+    ++translating_compute.find(key)->second;
+    NoteNativeSkip(false);
+    return false;
+}
+
+void PipelineCache::TranslateComputePipeline(const ComputePipelineCacheKey& key,
+                                             ComputeEnvironment env, std::promise<void> done) {
+    const PipelineStats::ScopedRole stats_role{PipelineStats::Role::Xlate};
+    const auto begin = std::chrono::steady_clock::now();
+    ShaderPools pools;
+    std::unique_ptr<ComputePipeline> pipeline;
+    bool needs_gpu_thread = false;
+    try {
+        // The driver compile goes to the pipeline workers: it can take seconds, and would hold up
+        // the graphics translations queued here.
+        pipeline = CreateComputePipeline(pools, key, env, nullptr, true);
+    } catch (const VideoCommon::DetachedMemoryRead&) {
+        needs_gpu_thread = true;
+    } catch (const std::exception& exception) {
+        LOG_ERROR(Render_Vulkan, "Compute pipeline translation failed: {}", exception.what());
+    }
+    {
+        std::scoped_lock lock{translated_mutex};
+        translated_compute.push_back({
+            .key = key,
+            .pipeline = std::move(pipeline),
+            .env = std::move(env),
+            .needs_gpu_thread = needs_gpu_thread,
+            .build_time = std::chrono::steady_clock::now() - begin,
+        });
+        num_translated.store(translated_graphics.size() + translated_compute.size(),
+                             std::memory_order_release);
+    }
+    done.set_value();
+}
+
+void PipelineCache::SerializeComputePipeline(const ComputePipelineCacheKey& key,
+                                             ComputeEnvironment env) {
+    serialization_thread.QueueWork([this, key, env_ = std::move(env)] {
+        SerializePipeline(key, std::array<const GenericEnvironment*, 1>{&env_},
+                          pipeline_cache_filename, CACHE_VERSION);
+    });
 }
 
 std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
@@ -2124,10 +2267,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
     if (!pipeline || pipeline_cache_filename.empty()) {
         return pipeline;
     }
-    serialization_thread.QueueWork([this, key, env_ = std::move(env)] {
-        SerializePipeline(key, std::array<const GenericEnvironment*, 1>{&env_},
-                          pipeline_cache_filename, CACHE_VERSION);
-    });
+    SerializeComputePipeline(key, std::move(env));
     QueueVulkanPipelineCacheFlush();
     return pipeline;
 }

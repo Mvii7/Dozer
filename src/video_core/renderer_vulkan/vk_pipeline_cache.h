@@ -93,6 +93,7 @@ class PipelineStatistics;
 class RenderPassCache;
 class Scheduler;
 
+using VideoCommon::ComputeEnvironment;
 using VideoCommon::GraphicsEnvironment;
 using VideoCommon::ShaderInfo;
 
@@ -121,7 +122,8 @@ public:
     /// texture_cache_locked: the caller holds texture_cache.mutex.
     [[nodiscard]] GraphicsPipeline* CurrentGraphicsPipeline(bool texture_cache_locked = false);
 
-    [[nodiscard]] ComputePipeline* CurrentComputePipeline(u64* native_key = nullptr);
+    /// Null with `translating` set: a worker is translating it, and the dispatch is skipped.
+    [[nodiscard]] ComputePipeline* CurrentComputePipeline(u64* native_key, bool* translating);
 
     /// Gives native draws their per-frame wait budget again.
     void TickFrame() noexcept;
@@ -193,8 +195,37 @@ private:
     void TranslateGraphicsPipeline(const GraphicsPipelineCacheKey& key,
                                    GraphicsEnvironmentArray envs, std::promise<void> done);
 
-    /// Moves the pipelines finished by the workers into graphics_cache (GPU thread).
-    void AdoptTranslatedGraphicsPipelines();
+    /// Moves the pipelines finished by the workers into graphics_cache and compute_cache (GPU
+    /// thread).
+    void AdoptTranslatedPipelines();
+
+    // The same for native compute pipelines (EDEN_NX2_ASYNC_TRANSLATION_COMPUTE).
+
+    /// A compute pipeline translated on a worker thread, waiting for the GPU thread.
+    struct TranslatedComputePipeline {
+        ComputePipelineCacheKey key;
+        std::unique_ptr<ComputePipeline> pipeline; ///< Null when the build failed.
+        ComputeEnvironment env;                    ///< For the disk cache.
+        bool needs_gpu_thread{}; ///< Translation reads guest memory: build it on the GPU thread.
+        std::chrono::steady_clock::duration build_time{};
+    };
+
+    [[nodiscard]] bool CanTranslateAsynchronously(const ShaderInfo& shader) const;
+
+    /// Has a worker translate the current dispatch's program, which is not in compute_cache. False
+    /// while that is running. When true, compute_cache holds it (null if the build failed), or it
+    /// has to be built on the GPU thread.
+    bool TranslateComputeOnWorker(const ComputePipelineCacheKey& key, const ShaderInfo& shader);
+
+    /// Runs on a translation worker thread.
+    void TranslateComputePipeline(const ComputePipelineCacheKey& key, ComputeEnvironment env,
+                                  std::promise<void> done);
+
+    void SerializeComputePipeline(const ComputePipelineCacheKey& key, ComputeEnvironment env);
+
+    [[nodiscard]] size_t NumTranslating() const noexcept {
+        return translating_graphics.size() + translating_compute.size();
+    }
 
     void SerializeGraphicsPipeline(const GraphicsPipelineCacheKey& key,
                                    GraphicsEnvironmentArray envs);
@@ -279,6 +310,8 @@ private:
 
     ::Common::unordered_map<ComputePipelineCacheKey, std::unique_ptr<ComputePipeline>> compute_cache;
     ::Common::unordered_map<GraphicsPipelineCacheKey, std::unique_ptr<GraphicsPipeline>> graphics_cache;
+    /// Guarded by translated_mutex. Declared before `workers`, which may still be compiling these.
+    std::vector<TranslatedComputePipeline> translated_compute;
 
     ShaderPools main_pools;
 
@@ -303,10 +336,14 @@ private:
 
     /// Keys whose pipeline is being translated on a worker (GPU thread only).
     ::Common::unordered_set<GraphicsPipelineCacheKey> translating_graphics;
-    /// Finished translations, handed from the workers to the GPU thread.
+    /// The same for compute, with the dispatches skipped so far (GPU thread only).
+    ::Common::unordered_map<ComputePipelineCacheKey, u32> translating_compute;
+    /// Compute programs whose translation reads guest memory (GPU thread only).
+    ::Common::unordered_set<ComputePipelineCacheKey> compute_on_gpu_thread;
+    /// Finished translations, handed from the workers to the GPU thread (see translated_compute).
     std::mutex translated_mutex;
     std::vector<TranslatedGraphicsPipeline> translated_graphics;
-    std::atomic<size_t> num_translated{};
+    std::atomic<size_t> num_translated{}; ///< Graphics and compute.
     /// Declared last so it is destroyed first: its threads finish the translation they are
     /// running (and drop the queued ones) while everything they use is still alive.
     Common::ThreadWorker translation_workers;
