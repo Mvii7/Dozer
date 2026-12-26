@@ -649,9 +649,11 @@ private:
                                     m_destroy_leftovers);
                     }
                 }
-                // No GPU range reaches the memory any more: free its device ranges, so registering
-                // the address again gets new ones on the pages it has then.
-                registry.ReleaseBacking(address, size);
+                if (ReleasesDestroyedMemory()) {
+                    // No GPU range reaches the memory any more: free its device ranges, so
+                    // registering the address again gets new ones on the pages it has then.
+                    registry.ReleaseBacking(address, size);
+                }
             }
             if (size == 0x2000) {
                 Tegra::Nx2RemoveSemaphoreRegion(address);
@@ -1292,6 +1294,13 @@ private:
     // regions and writes them from the CPU, so unbacked blocks would read as zero and draw nothing.
     static bool KeepsConstantsInGpuOnlyRegions() {
         const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_GPU_ONLY_BACKED");
+        return value != nullptr && value[0] == '1';
+    }
+
+    // EDEN_NX2_DESTROY_RELEASE=1: sub 102 also frees the memory's device ranges. Otherwise they stay
+    // for the next registration of the address, and Nx2Map checks their pages (Nx2RefreshBacking).
+    static bool ReleasesDestroyedMemory() {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_DESTROY_RELEASE");
         return value != nullptr && value[0] == '1';
     }
 
