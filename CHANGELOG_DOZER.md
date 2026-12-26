@@ -8,9 +8,9 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Dozer 0.4.1 (`v0.4.1`)
 
-- **Donkey Kong Bananza: fix for stretched black geometry in 0.4.0** (`#339`): GPU memory a game destroys
-  keeps its device addresses again, as before 0.4.0. `EDEN_NX2_RANGE_RUNS` is now on for The Duskbloods
-  Network Test only, which needs it for its frame rate.
+- **Donkey Kong Bananza: fix for stretched black geometry and some stutter in 0.4.0** (`#339`): GPU memory
+  a game destroys keeps its device addresses again, as before 0.4.0. `EDEN_NX2_RANGE_RUNS` is now on for
+  The Duskbloods Network Test only, which needs it for its frame rate.
 
 ## Dozer 0.4.0 (`v0.4.0`)
 
