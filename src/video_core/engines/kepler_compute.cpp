@@ -5,11 +5,15 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <bit>
 #include <bitset>
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <limits>
 #include <mutex>
 #include <optional>
 #include <span>
@@ -17,6 +21,9 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
+#include <vector>
+#include <boost/container/static_vector.hpp>
 #include "common/assert.h"
 #include "common/scope_exit.h"
 #include "common/logging.h"
@@ -28,6 +35,7 @@
 #include "video_core/nx2_profile.h"
 #include "video_core/nx2.h"
 #include "video_core/nx2_mode_diag.h"
+#include "video_core/nx2_pass_dump.h"
 #include "video_core/nx2_sync_diag.h"
 #include "video_core/engines/fermi_2d.h"
 #include "video_core/engines/kepler_compute.h"
@@ -39,7 +47,9 @@
 #include "video_core/macro_turing_jit.h"
 #endif
 #include "video_core/rasterizer_interface.h"
+#include "video_core/surface.h"
 #include "video_core/nx2_async_readback.h"
+#include "video_core/nx2_bug_probe.h"
 #include "video_core/nx2_resident_grid.h"
 #include "video_core/textures/decoders.h"
 
@@ -733,6 +743,15 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
     launch_description.local_crs_alloc.Assign(qmd[50] & 0xffffff);
     regs.code_loc.address_low = qmd[48];
     regs.code_loc.address_high = qmd[49] & 0x1ffff;
+    if (g_nx2_trace_draws_after_upscale > 0) {
+        LOG_INFO(HW_GPU, "after upscale: dispatch {:#x} grid {}x{}x{}", regs.code_loc.Address(), qmd[12],
+                 qmd[13] & 0xffff, qmd[14] & 0xffff);
+        if (VideoCommon::Nx2PassDump::Enabled()) {
+            VideoCommon::Nx2PassDump::Flush(*rasterizer, memory_manager);
+            VideoCommon::Nx2PassDump::SetLabel(
+                fmt::format("dispatch{:x}", regs.code_loc.Address()));
+        }
+    }
     for (u32 slot = 0; slot < NumConstBuffers; ++slot) {
         const u32 high = qmd[33 + slot * 2];
         if (high & 0x1ff00) {
@@ -766,7 +785,17 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
             }
             DescribeNativeResources(qmd);
             // The console runs this on tensor cores; stand in with a plain upscale of its input.
-            return UpscaleInsteadOfNativeProgram(qmd);
+            if (UpscaleInsteadOfNativeProgram(qmd)) {
+                return true;
+            }
+            // A network layer without an upscale of its own (one feeding the layer that has
+            // one): skip it.
+            static std::unordered_set<GPUVAddr> skipped;
+            if (skipped.insert(regs.code_loc.Address()).second) {
+                LOG_WARNING(HW_GPU, "Skipping matrix multiply program {:#x}: no upscale stands in",
+                            regs.code_loc.Address());
+            }
+            return true;
         }
         return false;
     }
@@ -806,6 +835,145 @@ void KeplerCompute::DescribeNativeResources(const NativeQmdScheduler::Descriptor
 }
 
 std::atomic<u32> g_nx2_trace_draws_after_upscale{};
+
+namespace {
+struct TracedTarget {
+    GPUVAddr address;
+    u32 width, height, format;
+    VideoCore::Surface::PixelFormat pixel_format;
+    bool is_image;
+};
+std::mutex traced_targets_mutex;
+std::vector<TracedTarget> traced_targets;
+
+float HalfToFloat(u32 bits) {
+    const u32 exponent = (bits >> 10) & 0x1f, mantissa = bits & 0x3ff;
+    const float sign = (bits & 0x8000) ? -1.0f : 1.0f;
+    if (exponent == 0) return sign * std::ldexp(static_cast<float>(mantissa), -24);
+    if (exponent == 31) return mantissa ? std::numeric_limits<float>::quiet_NaN()
+                                        : sign * std::numeric_limits<float>::infinity();
+    return sign * std::ldexp(static_cast<float>(mantissa | 0x400), static_cast<int>(exponent) - 25);
+}
+
+// An unsigned float with a 5-bit exponent and a mantissa of the given width (B10G11R11).
+float SmallFloatToFloat(u32 bits, u32 mantissa_bits) {
+    const u32 exponent = bits >> mantissa_bits, mantissa = bits & ((1U << mantissa_bits) - 1);
+    if (exponent == 31) return mantissa ? std::numeric_limits<float>::quiet_NaN()
+                                        : std::numeric_limits<float>::infinity();
+    if (exponent == 0) return std::ldexp(static_cast<float>(mantissa), -14 - static_cast<int>(mantissa_bits));
+    return std::ldexp(static_cast<float>(mantissa | (1U << mantissa_bits)),
+                      static_cast<int>(exponent) - 15 - static_cast<int>(mantissa_bits));
+}
+} // Anonymous namespace
+
+namespace {
+void RecordTraced(const TracedTarget& traced) {
+    if (traced.address == 0 || traced.width == 0 || traced.height == 0) return;
+    std::scoped_lock lock{traced_targets_mutex};
+    for (const auto& target : traced_targets)
+        if (target.address == traced.address) return;
+    if (traced_targets.size() < 160) traced_targets.push_back(traced);
+}
+} // Anonymous namespace
+
+void Nx2RecordTracedTarget(GPUVAddr address, u32 width, u32 height, u32 format) {
+    RecordTraced({address, width, height, format,
+                  VideoCore::Surface::PixelFormatFromRenderTargetFormat(
+                      static_cast<Tegra::RenderTargetFormat>(format)),
+                  false});
+}
+
+void Nx2RecordTracedImage(GPUVAddr address, u32 width, u32 height, u32 pixel_format) {
+    RecordTraced({address, width, height, pixel_format,
+                  static_cast<VideoCore::Surface::PixelFormat>(pixel_format), true});
+}
+
+// Reads back the render targets the traced draws wrote, a frame later (before this frame's
+// post-processing overwrites them): how much of each is non-zero, NaN or infinite, the mean of
+// its first channels, and the values of a small one (exposure and luminance reductions).
+void KeplerCompute::SampleTracedTargets() {
+    std::vector<TracedTarget> targets;
+    {
+        std::scoped_lock lock{traced_targets_mutex};
+        targets.swap(traced_targets);
+    }
+    using PF = VideoCore::Surface::PixelFormat;
+    for (const auto& target : targets) {
+        const PF format = target.pixel_format;
+        if (format == PF::Invalid) continue;
+        const u32 bpp = VideoCore::Surface::BytesPerBlock(format);
+        if (bpp == 0 || bpp > 16) continue;
+        const u64 pixels = u64{target.width} * target.height;
+        if (const auto device = memory_manager.GpuToCpuAddress(target.address)) {
+            rasterizer->FlushRegion(*device, pixels * bpp, VideoCommon::CacheType::All);
+        }
+        const u64 step = std::max<u64>(1, pixels / 1024);
+        u64 samples{}, nonzero{}, invalid{}, finite{}, dark{};
+        double sums[2]{};
+        std::string values;
+        for (u64 pixel = 0; pixel < pixels; pixel += step) {
+            std::array<u32, 4> words{};
+            memory_manager.ReadBlockUnsafe(target.address + pixel * bpp, words.data(), bpp);
+            ++samples;
+            nonzero += std::any_of(words.begin(), words.begin() + (bpp + 3) / 4, [](u32 w) { return w != 0; });
+            std::array<float, 2> channel{};
+            bool decoded = true;
+            switch (format) {
+            case PF::B10G11R11_FLOAT:
+                channel = {SmallFloatToFloat(words[0] & 0x7ff, 6), SmallFloatToFloat((words[0] >> 11) & 0x7ff, 6)};
+                break;
+            case PF::R32G32B32A32_FLOAT:
+            case PF::R32G32_FLOAT:
+                channel = {std::bit_cast<float>(words[0]), std::bit_cast<float>(words[1])};
+                break;
+            case PF::R32_FLOAT:
+                channel = {std::bit_cast<float>(words[0]), 0.0f};
+                break;
+            case PF::R16G16B16A16_FLOAT:
+            case PF::R16G16_FLOAT:
+                channel = {HalfToFloat(words[0] & 0xffff), HalfToFloat(words[0] >> 16)};
+                break;
+            case PF::R16_FLOAT:
+                channel = {HalfToFloat(words[0] & 0xffff), 0.0f};
+                break;
+            case PF::A2B10G10R10_UNORM:
+                channel = {(words[0] & 0x3ff) / 1023.0f, ((words[0] >> 10) & 0x3ff) / 1023.0f};
+                break;
+            case PF::A8B8G8R8_UNORM:
+            case PF::A8B8G8R8_SRGB:
+            case PF::R8G8_UNORM:
+                // Raw stored bytes (sRGB not linearized)
+                channel = {(words[0] & 0xff) / 255.0f, ((words[0] >> 8) & 0xff) / 255.0f};
+                break;
+            case PF::B8G8R8A8_UNORM:
+            case PF::B8G8R8A8_SRGB:
+                channel = {((words[0] >> 16) & 0xff) / 255.0f, ((words[0] >> 8) & 0xff) / 255.0f};
+                break;
+            case PF::R8_UNORM:
+                channel = {(words[0] & 0xff) / 255.0f, 0.0f};
+                break;
+            default:
+                decoded = false;
+                break;
+            }
+            if (!decoded) continue;
+            if (!std::isfinite(channel[0]) || !std::isfinite(channel[1])) {
+                ++invalid;
+            } else {
+                ++finite;
+                dark += channel[0] < 1e-3f && channel[1] < 1e-3f;
+                sums[0] += channel[0];
+                sums[1] += channel[1];
+            }
+            if (pixels <= 16) values += fmt::format(" ({},{})", channel[0], channel[1]);
+        }
+        LOG_INFO(HW_GPU,
+                 "Traced {} {:#x} {}x{} fmt {:#x}: {}/{} sampled non-zero, {} NaN/inf, {} dark, mean {} {}{}",
+                 target.is_image ? "image" : "target", target.address, target.width,
+                 target.height, target.format, nonzero, samples,
+                 invalid, dark, finite ? sums[0] / finite : 0.0, finite ? sums[1] / finite : 0.0, values);
+    }
+}
 
 namespace {
 /// The render target format the upscale blit uses for a texture format, if it takes it.
@@ -895,6 +1063,79 @@ constexpr std::array<u32, 4> UpscaleFormats{
 };
 } // Anonymous namespace
 
+// The Duskbloods' DLSS prepass (Lichii's capture) has its colour at cbuf0+0x278, its motion vectors
+// (R16G16 float, on the colour's pixel grid) at +0x290 and this frame's camera jitter (x, y; input
+// pixels) at +0x1b0. The output pass's stand-in accumulates the jittered frames with them.
+void KeplerCompute::NoteNativeProgram(u64 native_key) {
+    if (VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
+        boost::container::static_vector<VideoCommon::Nx2BugProbe::Constants, NumConstBuffers>
+            constants;
+        for (u32 slot = 0; slot < NumConstBuffers; ++slot) {
+            const auto& cbuf = launch_description.const_buffer_config[slot];
+            if (((launch_description.const_buffer_enable_mask >> slot) & 1) != 0) {
+                constants.push_back({slot, cbuf.Address(), cbuf.size.Value()});
+            }
+        }
+        VideoCommon::Nx2BugProbe::NoteDispatch(native_key, constants, regs.tic.Address(),
+                                               regs.tic.limit, memory_manager);
+    }
+    constexpr u64 DuskbloodsPrepassKey = 0xe5efe04581720f15ULL;
+    if (native_key != DuskbloodsPrepassKey) {
+        return;
+    }
+    dlss_prepass.reset();
+    const auto& cbuf = launch_description.const_buffer_config[0];
+    const GPUVAddr address = (GPUVAddr{cbuf.address_high} << 32) | cbuf.address_low;
+    if (!(launch_description.const_buffer_enable_mask & 1) || cbuf.size.Value() < 0x294 ||
+        !memory_manager.IsFullyMappedRange(address, 0x294)) {
+        return;
+    }
+    const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
+        const u32 index = memory_manager.Read<u32>(address + offset) & 0xfffff;
+        if (index > regs.tic.limit ||
+            !memory_manager.IsFullyMappedRange(regs.tic.Address() + u64{index} *
+                                                                        sizeof(Texture::TICEntry),
+                                               sizeof(Texture::TICEntry))) {
+            return std::nullopt;
+        }
+        return GetTICEntry(index);
+    };
+    const auto color = image(0x278);
+    if (!color || color->format != Texture::TextureFormat::B10G11R11 || !color->IsBlockLinear()) {
+        return;
+    }
+    DlssPrepass prepass{};
+    const std::array jitter{std::bit_cast<f32>(memory_manager.Read<u32>(address + 0x1b0)),
+                            std::bit_cast<f32>(memory_manager.Read<u32>(address + 0x1b4))};
+    if (std::isfinite(jitter[0]) && std::isfinite(jitter[1]) && std::abs(jitter[0]) <= 0.5f &&
+        std::abs(jitter[1]) <= 0.5f) {
+        prepass.jitter = jitter;
+    }
+    const auto motion = image(0x290);
+    if (motion && motion->format == Texture::TextureFormat::R16G16 && motion->Address() != 0 &&
+        motion->IsBlockLinear()) {
+        prepass.motion = *motion;
+    }
+    dlss_prepass = prepass;
+}
+
+namespace {
+/// EDEN_NX2_DLSS_REPLACEMENT (The Duskbloods network test, core/nx2_game_defaults.h): what stands in
+/// for its DLSS output pass. temporal: an upscale along the prepass's motion vectors; spatial: a
+/// blit of the rendered region, for comparisons. Unset: the generic stand-in of other titles.
+enum class DlssReplacement { None, Spatial, Temporal };
+DlssReplacement GetDlssReplacement() {
+    static Common::Nx2Switch::Cache<DlssReplacement> cache;
+    return cache.Get([] {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_DLSS_REPLACEMENT");
+        const std::string_view mode{value != nullptr ? value : ""};
+        return mode == "temporal"  ? DlssReplacement::Temporal
+               : mode == "spatial" ? DlssReplacement::Spatial
+                                   : DlssReplacement::None;
+    });
+}
+} // Anonymous namespace
+
 // Title 4's upscaler reads the tonemapped frame through the texture handle at cbuf0+0x90 and
 // writes the output resolution image through the surface handle at cbuf0+0xa0 (from its
 // TLD/SUST operands). Blit one to the other with bilinear filtering when both are plain 2D images
@@ -911,6 +1152,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     const auto& cbuf = launch_description.const_buffer_config[0];
     const GPUVAddr cbuf_address = (GPUVAddr{cbuf.address_high} << 32) | cbuf.address_low;
     const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
+        if (offset + sizeof(u32) > cbuf.size.Value()) return std::nullopt;
         const u32 tic_index = memory_manager.Read<u32>(cbuf_address + offset) & 0xfffff;
         if (tic_index > regs.tic.limit) return std::nullopt;
         return GetTICEntry(tic_index);
@@ -929,7 +1171,31 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     };
     std::optional<Texture::TICEntry> input = image(0x90), output = image(0xa0);
     std::optional<RTFormat> input_format, output_format;
-    if (input && output && input->format == output->format && input->Address() != 0 &&
+    // The Duskbloods network test (EDEN_NX2_DLSS_REPLACEMENT, from Lichii and Eglantine's catalog):
+    // colour at +0x328, output at +0x348. The game renders a varying region of the colour, whose
+    // last column and row are at +0x39c and +0x394. In handheld mode the colour stays 1920x1080 and
+    // the output is smaller: the region only has to fit the colour.
+    std::optional<std::pair<u32, u32>> region;
+    if (GetDlssReplacement() != DlssReplacement::None && cbuf.size.Value() >= 0x3a0) {
+        const auto in = image(0x328), out = image(0x348);
+        if (in && out && in->Address() != 0 && out->Address() != 0 &&
+            in->Address() != out->Address() && in->IsBlockLinear() && out->IsBlockLinear() &&
+            BlitFormat(in->format) && BlitFormat(out->format) && out->Width() <= in->Width() &&
+            out->Height() <= in->Height()) {
+            const u32 width = memory_manager.Read<u32>(cbuf_address + 0x39c) + 1;
+            const u32 height = memory_manager.Read<u32>(cbuf_address + 0x394) + 1;
+            if (width >= 64 && height >= 64 && width <= in->Width() && height <= in->Height()) {
+                input = in;
+                output = out;
+                input_format = BlitFormat(in->format);
+                output_format = BlitFormat(out->format);
+                region = std::pair{width, height};
+            }
+        }
+    }
+    if (region) {
+        // Found above
+    } else if (input && output && input->format == output->format && input->Address() != 0 &&
         output->Address() != 0 && output->Width() > input->Width() && input->IsBlockLinear() &&
         output->IsBlockLinear()) {
         input_format = output_format = BlitFormat(input->format);
@@ -966,18 +1232,36 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
                      output->Height(), static_cast<u32>(output->format.Value()));
         }
     }
+    // The Duskbloods' motion target is as large as its render region can be, and that is also the
+    // DLSS output's size: 1920x1080 docked, 1536x864 in handheld, where a later pass scales the
+    // top-left 1536x864 of the output to the 1080p panel; filling all of the output showed
+    // handheld zoomed into the top-left corner.
+    std::optional<std::array<u32, 2>> output_region;
+    if (region) {
+        if (dlss_prepass && dlss_prepass->motion) {
+            dlss_motion_size = {dlss_prepass->motion->Width(), dlss_prepass->motion->Height()};
+        }
+        const auto [motion_width, motion_height] = dlss_motion_size;
+        if (motion_width >= region->first && motion_height >= region->second &&
+            (motion_width < output->Width() || motion_height < output->Height()) &&
+            motion_width <= output->Width() && motion_height <= output->Height()) {
+            output_region = dlss_motion_size;
+        }
+    }
+    const u32 output_width = output_region ? (*output_region)[0] : output->Width();
+    const u32 output_height = output_region ? (*output_region)[1] : output->Height();
     const Fermi2D::Config config{
         .operation = Fermi2D::Operation::SrcCopy,
         .filter = Fermi2D::Filter::Bilinear,
         .must_accelerate = true,
         .dst_x0 = 0,
         .dst_y0 = 0,
-        .dst_x1 = static_cast<s32>(output->Width()),
-        .dst_y1 = static_cast<s32>(output->Height()),
+        .dst_x1 = static_cast<s32>(output_width),
+        .dst_y1 = static_cast<s32>(output_height),
         .src_x0 = 0,
         .src_y0 = 0,
-        .src_x1 = static_cast<s32>(input->Width()),
-        .src_y1 = static_cast<s32>(input->Height()),
+        .src_x1 = static_cast<s32>(region ? region->first : input->Width()),
+        .src_y1 = static_cast<s32>(region ? region->second : input->Height()),
     };
     // Debug: does the input hold anything? Download it once and count non-zero words.
     static const u32 sample_at = [] {
@@ -1038,7 +1322,90 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             source.format = static_cast<RTFormat>(std::strtoul(value, nullptr, 16));
         }
     }
-    const bool done = rasterizer->AccelerateSurfaceCopy(source, BlitSurface(*output, *output_format), config);
+    // The Duskbloods: accumulate the jittered frames along the prepass's motion vectors (Lichii's
+    // temporal stand-in), as a plain scale of the region shimmers. Without this frame's jitter or
+    // motion, the region is still de-jittered without history; then the blit.
+    bool temporal = false;
+    if (region) {
+        const auto prepass = std::exchange(dlss_prepass, std::nullopt);
+        if (GetDlssReplacement() == DlssReplacement::Temporal && source.Address() == input->Address() &&
+            input->format == Texture::TextureFormat::B10G11R11 && output->format == input->format) {
+            const auto& [width, height] = *region;
+            const bool use_history = prepass && prepass->jitter && prepass->motion &&
+                                     width <= prepass->motion->Width() &&
+                                     height <= prepass->motion->Height();
+            const auto motion = use_history
+                                    ? BlitSurface(*prepass->motion, RTFormat::R16G16_FLOAT)
+                                    : Fermi2D::Surface{};
+            // The motion vectors are in output pixels and point to the previous position.
+            const std::array motion_scale{1.0f / static_cast<f32>(output_width),
+                                          1.0f / static_cast<f32>(output_height)};
+            const std::array jitter = prepass && prepass->jitter ? *prepass->jitter
+                                                                 : std::array{0.0f, 0.0f};
+            temporal = use_history &&
+                       rasterizer->AccelerateTemporalUpscale(source, BlitSurface(*output, *output_format), motion,
+                                                             jitter, motion_scale, true,
+                                                             std::array{width, height},
+                                                             output_region);
+            if (!temporal) {
+                temporal = rasterizer->AccelerateTemporalUpscale(
+                    source, BlitSurface(*output, *output_format), Fermi2D::Surface{}, jitter, {0.0f, 0.0f}, false,
+                    std::array{width, height}, output_region);
+            }
+            // The sizes change with the docked mode; logged on each change, with this region.
+            const u64 sizes = (u64{input->Width()} << 48) | (u64{input->Height()} << 32) |
+                              (u64{output->Width()} << 16) | output->Height();
+            const u32 motion_size = prepass && prepass->motion
+                                        ? (prepass->motion->Width() << 16) |
+                                              prepass->motion->Height()
+                                        : 0;
+            if (static std::pair<u64, u32> last{}; std::pair{sizes, motion_size} != last) {
+                last = {sizes, motion_size};
+                std::string words;
+                for (u32 offset = 0x380; offset < 0x3c0 && offset + 4 <= cbuf.size.Value();
+                     offset += 4) {
+                    words += fmt::format(" {:x}", memory_manager.Read<u32>(cbuf_address + offset));
+                }
+                LOG_INFO(HW_GPU,
+                         "Duskbloods upscale: region {}x{} of {}x{} to {}x{} of {}x{}, motion "
+                         "{}x{}, {}; bank 0 +0x380:{}",
+                         width, height, input->Width(), input->Height(), output_width,
+                         output_height, output->Width(), output->Height(), motion_size >> 16,
+                         motion_size & 0xffff,
+                         temporal ? (use_history ? "temporal" : "no history") : "blit", words);
+            }
+            if (static bool reported{}; !reported && (!temporal || !use_history)) {
+                reported = true;
+                LOG_WARNING(HW_GPU,
+                            "Duskbloods temporal stand-in: {} (prepass {}, jitter {}, motion {})",
+                            temporal ? "no history" : "declined", prepass ? "seen" : "missing",
+                            prepass && prepass->jitter ? "valid" : "missing",
+                            prepass && prepass->motion
+                                ? fmt::format("{}x{}", prepass->motion->Width(),
+                                              prepass->motion->Height())
+                                : std::string{"missing"});
+            }
+        }
+    }
+    const bool done =
+        temporal || rasterizer->AccelerateSurfaceCopy(source, BlitSurface(*output, *output_format), config);
+    // The Duskbloods' output pass writes a second image at +0x350 (Eglantine's catalog): an
+    // RGBA16F image, not the frame. Only described.
+    const auto second_output = region ? image(0x350) : std::nullopt;
+    if (static std::unordered_set<GPUVAddr> reported;
+        reported.insert(regs.code_loc.Address()).second && reported.size() <= 32) {
+        LOG_INFO(HW_GPU, "Upscale fallback for {:#x}: {:#x} {}x{} f{:#x} to {:#x} {}x{} f{:#x}, {}",
+                 regs.code_loc.Address(), input->Address(), config.src_x1, config.src_y1,
+                 static_cast<u32>(input->format.Value()), output->Address(), output->Width(),
+                 output->Height(), static_cast<u32>(output->format.Value()),
+                 temporal ? "temporal" : done ? "blitted" : "blit failed");
+        if (second_output) {
+            LOG_INFO(HW_GPU, "Upscale fallback second output +0x350: {:#x} {}x{} f{:#x} {}, {}",
+                     second_output->Address(), second_output->Width(), second_output->Height(),
+                     static_cast<u32>(second_output->format.Value()),
+                     second_output->IsBlockLinear() ? "block linear" : "pitch", "not written");
+        }
+    }
     if (static u32 checked{}; checked++ == sample_at) {
         const u64 size = u64{output->Width()} * output->Height() * 4;
         if (const auto device = memory_manager.GpuToCpuAddress(output->Address())) {
@@ -1055,12 +1422,69 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         LOG_INFO(HW_GPU, "Upscale fallback output after blit: {}/{} non-zero, {} changes", nonzero, samples,
                  changes);
     }
-    // Debug: trace the draws that follow one upscale (EDEN_NX2_RT_TRACE_AFTER_UPSCALE).
+    // Debug: trace the draws that follow one upscale (EDEN_NX2_TRACE_AFTER_UPSCALE, or the 30th
+    // with EDEN_NX2_TRACE_DRAWS alone). Off when neither is set.
     static const u32 trace_at = [] {
         const char* value = std::getenv("EDEN_NX2_TRACE_AFTER_UPSCALE");
-        return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 30U;
+        if (value != nullptr) {
+            return static_cast<u32>(std::strtoul(value, nullptr, 10));
+        }
+        return std::getenv("EDEN_NX2_TRACE_DRAWS") != nullptr ? 30U
+                                                             : (std::numeric_limits<u32>::max)();
     }();
-    if (static u32 count{}; ++count == trace_at) g_nx2_trace_draws_after_upscale = 40;
+    static const u32 trace_draws = [] {
+        const char* value = std::getenv("EDEN_NX2_TRACE_DRAWS");
+        return value ? static_cast<u32>(std::strtoul(value, nullptr, 10)) : 4000U;
+    }();
+    // EDEN_NX2_TRACE_FRAMES: frames each trace covers, one after another (a transient glitch
+    // can last a frame or two)
+    static const u32 trace_frames = [] {
+        const char* value = std::getenv("EDEN_NX2_TRACE_FRAMES");
+        return value ? (std::max)(1U, static_cast<u32>(std::strtoul(value, nullptr, 10))) : 1U;
+    }();
+    static u32 upscale_count{};
+    static u32 trace_start = trace_at;
+    ++upscale_count;
+    const bool in_trace = upscale_count > trace_start && upscale_count - trace_start <= trace_frames;
+    // EDEN_NX2_TRACE_DUMP: a "now" file in its directory traces this frame (Nx2PassDump).
+    if (!in_trace && VideoCommon::Nx2PassDump::TakeTrigger()) {
+        trace_start = upscale_count;
+    }
+    const u32 traced_frame = upscale_count - trace_start;
+    if (upscale_count >= trace_start && traced_frame > 0 && traced_frame <= trace_frames) {
+        g_nx2_trace_draws_after_upscale = 0;
+        // This upscale's input and output (B10G11R11 or as the blit wrote them).
+        if (const auto format = BlitFormat(output->format.Value())) {
+            Nx2RecordTracedTarget(output->Address(), output->Width(), output->Height(),
+                                  static_cast<u32>(*format));
+        }
+        LOG_INFO(HW_GPU, "Traced upscale (frame {} of {}): {:#x} region {}x{} -> {:#x}",
+                 traced_frame, trace_frames, input->Address(), config.src_x1, config.src_y1,
+                 output->Address());
+        if (const auto format = BlitFormat(output->format.Value());
+            format && VideoCommon::Nx2PassDump::Enabled()) {
+            VideoCommon::Nx2PassDump::Flush(*rasterizer, memory_manager);
+            VideoCommon::Nx2PassDump::SetLabel("upscale");
+            VideoCommon::Nx2PassDump::Add({
+                .address = output->Address(),
+                .width = output->Width(),
+                .height = output->Height(),
+                .format = VideoCore::Surface::PixelFormatFromRenderTargetFormat(*format),
+                .block_height = output->block_height.Value(),
+                .block_depth = output->block_depth.Value(),
+                .pitch_linear = !output->IsBlockLinear(),
+            });
+            VideoCommon::Nx2PassDump::Flush(*rasterizer, memory_manager);
+        }
+        SampleTracedTargets();
+    }
+    if (upscale_count >= trace_start && traced_frame < trace_frames) {
+        {
+            std::scoped_lock lock{traced_targets_mutex};
+            traced_targets.clear();
+        }
+        g_nx2_trace_draws_after_upscale = trace_draws;
+    }
     static u32 logged{};
     if (logged++ < 4) {
         LOG_INFO(HW_GPU, "Upscale fallback {:#x} {}x{} block {}/{}/{} -> {:#x} {}x{} block {}/{}/{} levels {}: {}",

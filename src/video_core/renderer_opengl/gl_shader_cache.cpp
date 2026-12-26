@@ -56,7 +56,7 @@ using VideoCommon::SerializePipeline;
 using Context = ShaderContext::Context;
 
 // Lowered native code is cached too; see vk_pipeline_cache.cpp for the 1000 offset.
-constexpr u32 CACHE_VERSION = 1021;
+constexpr u32 CACHE_VERSION = 1023;
 
 template <typename Container>
 auto MakeSpan(Container& container) {

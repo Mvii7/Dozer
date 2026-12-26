@@ -16,7 +16,7 @@ repository's Issues, not to them.</p>
 <table align="center">
 <thead>
 <tr>
-<th align="left" width="300">Game</th>
+<th align="left" width="340">Game</th>
 <th align="left" width="80" nowrap>FPS</th>
 <th align="left">Notes</th>
 </tr>
@@ -25,12 +25,12 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Donkey Kong Bananza</td>
 <td>60</td>
-<td>Performance preset. May dip to 40, or even 30 in heavier scenes such as the Void Kong battle in The Junction.</td>
+<td>Performance preset. May dip to 40 or lower in heavier scenes such as the Void Kong battle in The Junction.</td>
 </tr>
 <tr>
 <td>Mario Kart World</td>
 <td>60</td>
-<td>May dip to 50 in heavier scenes. Multiplayer via rooms is working.</td>
+<td>May dip to 50 in heavier scenes.<br>Multiplayer via rooms is working.</td>
 </tr>
 <tr>
 <td>Splatoon Raiders</td>
@@ -45,12 +45,22 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Yoshi and the Mysterious Book</td>
 <td>60</td>
-<td>Breaks after some time. Fix is being worked on.</td>
+<td></td>
 </tr>
 <tr>
 <td>Nintendo Switch Sports Resort</td>
 <td>60</td>
 <td></td>
+</tr>
+<tr>
+<td>Orbitals</td>
+<td>30-60</td>
+<td></td>
+</tr>
+<tr>
+<td>The Duskbloods Network Test</td>
+<td>60</td>
+<td>May dip to 40.<br>Launch with <a href="https://github.com/sikoGD/playDB-CNT">sikoGD/playDB-CNT</a>.</td>
 </tr>
 <tr>
 <td>Super Mario Bros. Wonder (Nintendo Switch 2 Edition)</td>
@@ -59,6 +69,11 @@ repository's Issues, not to them.</p>
 </tr>
 <tr>
 <td>Kirby and the Forgotten Land (Nintendo Switch 2 Edition)</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>The Legend of Zelda: Breath of the Wild (Nintendo Switch 2 Edition)</td>
 <td>60</td>
 <td></td>
 </tr>
@@ -111,7 +126,7 @@ World options, and frame generation.
 - Changes: [`CHANGELOG_DOZER.md`](CHANGELOG_DOZER.md). Every switch: `dist/nx2_switches.txt`.
 - Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md). Contributing:
   [`CONTRIBUTING.md`](CONTRIBUTING.md).
-- This is an experimental preview release (0.3.2) with no warranty. The commit is in the window
+- This is an experimental preview release (0.4.0) with no warranty. The commit is in the window
   title and the log.
 
 ## AI disclosure

@@ -22,6 +22,7 @@
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/available_at.h"
 #include "shader_recompiler/ir_opt/passes.h"
+#include "shader_recompiler/ir_opt/table_tracking.h"
 
 namespace Shader::Optimization {
 namespace {
@@ -836,6 +837,10 @@ void Replace(IR::Block& block, IR::Inst& inst, const IR::U32& storage_index,
 } // Anonymous namespace
 
 void GlobalMemoryToStorageBufferPass(IR::Program& program, const HostTranslateInfo& host_info) {
+    if (TableTrackingEnabled()) {
+        GlobalMemoryToStorageBufferPassTables(program, host_info);
+        return;
+    }
     StorageInfo info;
     for (IR::Block* const block : program.post_order_blocks) {
         for (IR::Inst& inst : block->Instructions()) {
@@ -873,9 +878,21 @@ void JoinStorageInfo(Info& base, Info& source) {
         auto it{std::ranges::find_if(descriptors, [&desc](const auto& existing) {
             return desc.cbuf_index == existing.cbuf_index &&
                    desc.cbuf_offset == existing.cbuf_offset && desc.count == existing.count &&
-                   desc.indirect_offset == existing.indirect_offset;
+                   desc.indirect_offset == existing.indirect_offset &&
+                   desc.indirect_offset2 == existing.indirect_offset2;
         })};
         if (it != descriptors.end()) {
+            if (desc.is_written) {
+                if (it->is_written) {
+                    MergeStorageWriteExtent(it->write_extent, desc.write_extent);
+                    it->view_stride = it->view_stride != 0 && desc.view_stride != 0
+                                          ? std::max(it->view_stride, desc.view_stride)
+                                          : 0;
+                } else {
+                    it->write_extent = desc.write_extent;
+                    it->view_stride = desc.view_stride;
+                }
+            }
             it->is_written |= desc.is_written;
             continue;
         }

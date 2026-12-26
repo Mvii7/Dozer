@@ -15,7 +15,7 @@ body:
     attributes:
       label: Affected Build(s)
       description: List the affected build(s) that this issue applies to.
-      placeholder: 0.3.2, or the commit in the window title
+      placeholder: 0.4.0, or the commit in the window title
     validations:
       required: true
   - type: textarea

@@ -20,6 +20,7 @@
 #include "common/nx2_sync_fixes.h"
 #include "common/nx2_sync_serial.h"
 #include "common/range_sets.inc"
+#include "shader_recompiler/ir_opt/table_tracking.h"
 #include "shader_recompiler/shader_info.h"
 #include "video_core/buffer_cache/buffer_cache_base.h"
 #include "video_core/buffer_cache/word_manager.h"
@@ -28,6 +29,7 @@
 #include "video_core/nx2.h"
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_profile.h"
+#include "video_core/nx2_stage_api.h"
 #include "video_core/nx2_stages.h"
 #include "video_core/nx2_uniform_census.h"
 #include "video_core/texture_cache/util.h"
@@ -1525,9 +1527,18 @@ void BufferCache<P>::RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 b
 
 template <class P>
 void BufferCache<P>::BindHostStageBuffers(size_t stage) {
-    BindHostGraphicsUniformBuffers(stage);
-    BindHostGraphicsStorageBuffers(stage);
-    BindHostGraphicsTextureBuffers(stage);
+    {
+        Nx2Profile::FineScope scope{Nx2Profile::Zone::StageUniforms};
+        BindHostGraphicsUniformBuffers(stage);
+    }
+    {
+        Nx2Profile::FineScope scope{Nx2Profile::Zone::StageStorage};
+        BindHostGraphicsStorageBuffers(stage);
+    }
+    {
+        Nx2Profile::FineScope scope{Nx2Profile::Zone::StageTextureBuffers};
+        BindHostGraphicsTextureBuffers(stage);
+    }
 }
 
 template <class P>
@@ -1584,7 +1595,8 @@ void BufferCache<P>::UnbindGraphicsStorageBuffers(size_t stage) {
 template <class P>
 bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index,
                                                u32 cbuf_offset, bool is_written,
-                                               u32 indirect_offset, u32* capture) {
+                                               u32 indirect_offset, u32 indirect_offset2,
+                                               u32* capture) {
     const auto& cbufs = maxwell3d->state.shader_stages[stage];
     const GPUVAddr ssbo_addr = cbufs.const_buffers[cbuf_index].address + cbuf_offset;
     const bool already_enabled =
@@ -1612,10 +1624,20 @@ bool BufferCache<P>::BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, 
         }
     }
 
+    // NVN puts each stage's storage buffer descriptors in bank 0 from 0x110 + stage * 0x100, 16
+    // bytes each: an address and a size.
+    const bool native = maxwell3d->GetNativeMacroEngine().native_turing;
+    const bool table = indirect_offset != ~0U;
+    const u32 nvn_slots = 0x110 + static_cast<u32>(stage) * 0x100;
+    const auto& cbuf = cbufs.const_buffers[cbuf_index];
+    const bool sized = native && !table && !is_written && cbuf_index == 0 &&
+                       cbuf_offset >= nvn_slots && cbuf_offset < nvn_slots + 0x100 &&
+                       (cbuf_offset - nvn_slots) % 0x10 == 0 && cbuf.enabled &&
+                       cbuf.size >= cbuf_offset + 2 * sizeof(u64);
+    const u32 sizing = (native ? STORAGE_NATIVE : 0U) | (sized ? STORAGE_SIZED : 0U);
     channel_state->storage_buffers[stage][ssbo_index] =
-        indirect_offset != ~0U
-            ? IndirectStorageBufferBinding(ssbo_addr, indirect_offset, cbuf_index, is_written, capture)
-            : StorageBufferBinding(ssbo_addr, cbuf_index, is_written, false, capture);
+        ResolveStorageBinding(ssbo_addr, cbuf_index, is_written, indirect_offset, indirect_offset2,
+                              sizing, false, capture);
     return (channel_state->storage_buffers[stage][ssbo_index].buffer_id != NULL_BUFFER_ID);
 }
 
@@ -1652,16 +1674,18 @@ void BufferCache<P>::BindComputeStorageBuffers(
             channel_state->enabled_compute_storage_buffers = layout.enabled;
             channel_state->written_compute_storage_buffers = layout.written;
             channel_state->image_compute_texture_buffers = 0;
+            const u32 sizing =
+                STORAGE_COMPUTE | (kepler_compute->IsNativeMode() ? STORAGE_NATIVE : 0U);
             size_t slot = 0;
             for (const auto& desc : descriptors) {
                 const auto& cbuf = launch.const_buffer_config[desc.cbuf_index];
                 const GPUVAddr ssbo_addr = cbuf.Address() + desc.cbuf_offset;
-                channel_state->compute_storage_buffers[slot++] =
-                    desc.indirect_offset != ~0U
-                        ? IndirectStorageBufferBinding(ssbo_addr, desc.indirect_offset,
-                                                       desc.cbuf_index, desc.is_written)
-                        : StorageBufferBinding(ssbo_addr, desc.cbuf_index, desc.is_written, true,
-                                               nullptr);
+                Binding& binding = channel_state->compute_storage_buffers[slot];
+                binding = ResolveStorageBinding(ssbo_addr, desc.cbuf_index, desc.is_written,
+                                                desc.indirect_offset, desc.indirect_offset2,
+                                                sizing, true, nullptr);
+                channel_state->compute_storage_write_marks[slot++] =
+                    StorageWriteMark(desc, ssbo_addr, binding);
             }
             Nx2Profile::Add(Nx2Profile::Counter::ComputeLayouts, 1);
             return;
@@ -1671,8 +1695,16 @@ void BufferCache<P>::BindComputeStorageBuffers(
     size_t slot = 0;
     for (const auto& desc : descriptors) {
         ASSERT(desc.count == 1);
-        BindComputeStorageBuffer(slot++, desc.cbuf_index, desc.cbuf_offset, desc.is_written,
-                                 desc.indirect_offset);
+        BindComputeStorageBuffer(slot, desc.cbuf_index, desc.cbuf_offset, desc.is_written,
+                                 desc.indirect_offset, desc.indirect_offset2);
+        const auto& launch = kepler_compute->launch_description;
+        if (slot < channel_state->compute_storage_buffers.size() &&
+            desc.cbuf_index < launch.const_buffer_config.size()) {
+            channel_state->compute_storage_write_marks[slot] = StorageWriteMark(
+                desc, launch.const_buffer_config[desc.cbuf_index].Address() + desc.cbuf_offset,
+                channel_state->compute_storage_buffers[slot]);
+        }
+        ++slot;
     }
 }
 
@@ -1691,7 +1723,8 @@ void BufferCache<P>::UnbindComputeStorageBuffers() {
 
 template <class P>
 void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                              bool is_written, u32 indirect_offset) {
+                                              bool is_written, u32 indirect_offset,
+                                              u32 indirect_offset2) {
     if (ssbo_index >= channel_state->compute_storage_buffers.size()) [[unlikely]] {
         LOG_ERROR(HW_GPU, "Storage buffer index {} exceeds maximum storage buffer count",
                   ssbo_index);
@@ -1726,12 +1759,13 @@ void BufferCache<P>::BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index,
     }
     ASSERT(((launch_desc.const_buffer_enable_mask >> cbuf_index) & 1) != 0);
 
+    channel_state->compute_storage_write_marks[ssbo_index] = ~u32{0};
     const auto& cbufs = launch_desc.const_buffer_config;
     const GPUVAddr ssbo_addr = cbufs[cbuf_index].Address() + cbuf_offset;
+    const u32 sizing = STORAGE_COMPUTE | (kepler_compute->IsNativeMode() ? STORAGE_NATIVE : 0U);
     channel_state->compute_storage_buffers[ssbo_index] =
-        indirect_offset != ~0U
-            ? IndirectStorageBufferBinding(ssbo_addr, indirect_offset, cbuf_index, is_written)
-            : StorageBufferBinding(ssbo_addr, cbuf_index, is_written, true, nullptr);
+        ResolveStorageBinding(ssbo_addr, cbuf_index, is_written, indirect_offset, indirect_offset2,
+                              sizing, true, nullptr);
 }
 
 template <class P>
@@ -2869,6 +2903,7 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
 template <class P>
 void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
                                               std::vector<MultiRangeSegment>& pool) {
+    Nx2Profile::FineScope scope{Nx2Profile::Zone::BufStorageRanges};
     binding.segment_first = 0;
     binding.segment_count = 0;
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
@@ -3184,7 +3219,8 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         }
 
         if (is_written) {
-            MarkWrittenBuffer(binding.buffer_id, binding.device_addr, size, true);
+            const u32 mark = channel_state->compute_storage_write_marks[index];
+            MarkWrittenBuffer(binding.buffer_id, binding.device_addr, (std::min)(size, mark), true);
         }
 
         if constexpr (NEEDS_BIND_STORAGE_INDEX) {
@@ -3229,14 +3265,27 @@ template <class P>
 void BufferCache<P>::DoUpdateGraphicsBuffers(bool is_indexed) {
     graphics_segments.clear();
     BufferOperations([&]() {
+        using Nx2Profile::FineScope;
+        using Nx2Profile::Zone;
         if (is_indexed) {
+            FineScope scope{Zone::BufIndex};
             UpdateIndexBuffer();
         }
-        UpdateVertexBuffers();
+        {
+            FineScope scope{Zone::BufVertex};
+            UpdateVertexBuffers();
+        }
         UpdateTransformFeedbackBuffers();
         for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
-            UpdateUniformBuffers(stage);
-            UpdateStorageBuffers(stage);
+            {
+                FineScope scope{Zone::BufUniform};
+                UpdateUniformBuffers(stage);
+            }
+            {
+                FineScope scope{Zone::BufStorage};
+                UpdateStorageBuffers(stage);
+            }
+            FineScope scope{Zone::BufTexture};
             UpdateTextureBuffers(stage);
         }
         if (current_draw_indirect) {
@@ -3463,6 +3512,12 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
                 ++vertex_memo_epoch;
             }
             map_epoch = gpu_memory->MappingEpoch();
+            if (Nx2Profile::Enabled()) {
+                static u64 seen_map_epoch{};
+                if (std::exchange(seen_map_epoch, map_epoch) != map_epoch) {
+                    Nx2Profile::Add(Nx2Profile::Counter::VertexMapEpochs, 1);
+                }
+            }
             // The page_table test is FindBuffer's own: a buffer created at device page 0
             // (ResolveOverlaps skips overlaps there, the inline index buffer) can take over the
             // pages of a buffer that is still alive. EDEN_NX2_VERTEX_FAST: page_table changes
@@ -3512,8 +3567,14 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
         UpdateVertexBufferSlot(index, NULL_BINDING);
         return;
     }
+    Nx2Profile::Add(Nx2Profile::Counter::VertexMemoMisses, 1);
     if (!gpu_memory->IsWithinGPUAddressRange(gpu_addr_end) || size >= 64_MiB) {
-        size = static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr_begin, size));
+        // A native stream can name a whole pool (64 MiB and more): the page walk took ~100 ms a
+        // second of the memory stage in The Duskbloods (EDEN_NX2_RANGE_RUNS).
+        Nx2Profile::Add(Nx2Profile::Counter::VertexWalks, 1);
+        size = Nx2RangeRuns()
+                   ? static_cast<u32>(ContinuousRange(gpu_addr_begin, size))
+                   : static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr_begin, size));
     }
     const BufferId buffer_id = FindBuffer(*device_addr, size, false);
     const Binding binding{
@@ -4010,6 +4071,7 @@ void BufferCache<P>::JoinOverlap(BufferId new_buffer_id, BufferId overlap_id,
 template <class P>
 BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u32 wanted_size,
                                       bool sparse_compatible) {
+    Nx2Profile::FineScope scope{Nx2Profile::Zone::BufCreate};
     DAddr device_addr_end = Common::AlignUp(device_addr + wanted_size, CACHING_PAGESIZE);
     device_addr = Common::AlignDown(device_addr, CACHING_PAGESIZE);
     wanted_size = static_cast<u32>(device_addr_end - device_addr);
@@ -4275,8 +4337,12 @@ bool BufferCache<P>::SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 si
             }
             memo->epoch = sync_epoch;
         }
-        if (memo_missed && total_size_bytes != 0) {
-            Nx2Profile::Add(Nx2Profile::Counter::SyncMemoMissUploaded, 1);
+        if (memo_missed) {
+            Nx2Profile::Add(Nx2Profile::Counter::SyncMemoMissBytes, size);
+            if (total_size_bytes != 0) {
+                Nx2Profile::Add(Nx2Profile::Counter::SyncMemoMissUploaded, 1);
+                Nx2Profile::Add(Nx2Profile::Counter::SyncMemoUploadBytes, total_size_bytes);
+            }
         }
         if (memo_hit && total_size_bytes != 0) {
             static bool reported = false;
@@ -4706,39 +4772,69 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
                                  slot_buffers[buffer_id].SizeBytes());
     }
     ++written_state_epoch;
-    bool dirty_index{false};
-    boost::container::small_vector<u64, NUM_VERTEX_BUFFERS> dirty_vertex_buffers;
     const auto scalar_replace = [buffer_id](Binding& binding) {
         if (binding.buffer_id == buffer_id) {
             binding.buffer_id = BufferId{};
         }
     };
-    const auto replace = [scalar_replace](std::span<Binding> bindings) {
+    const auto replace = [scalar_replace](auto& bindings) {
         std::ranges::for_each(bindings, scalar_replace);
     };
-
-    if (channel_state->index_buffer.buffer_id == buffer_id) {
-        channel_state->index_buffer.buffer_id = BufferId{};
-        dirty_index = true;
-    }
 
     // UpdateVertexBuffer's memo entries naming this id are stale from here on.
     if (buffer_id.Value() < vertex_memo_generations.size()) {
         ++vertex_memo_generations[buffer_id.Value()];
     }
-    for (u32 index = 0; index < channel_state->vertex_buffers.size(); index++) {
-        auto& binding = channel_state->vertex_buffers[index];
-        if (binding.buffer_id == buffer_id) {
+    // Every channel keeps its own bindings, and a resolved uniform buffer id survives across its
+    // draws. A channel left out addressed whatever buffer reused the slot next at the old offset
+    // until the game bound it again (Lichii #1459: Ocarina of Time's flashes of garbage
+    // constants; The Duskbloods draws from several channels too).
+    const auto scrub = [&](BufferCacheChannelInfo& channel) {
+        // The engine this cache reads for that channel: its stage replica while it is staged, as
+        // BindToChannel picks for the current one.
+        Tegra::Engines::Maxwell3D& engine =
+            &channel == channel_state ? *maxwell3d
+            : Nx2Stages::ChannelStaged(channel.channel)
+                ? Nx2Stages::EngineFor(channel.channel, stage_role)
+                : channel.maxwell3d;
+        auto& flags = engine.dirty.flags;
+        if (channel.index_buffer.buffer_id == buffer_id) {
+            channel.index_buffer.buffer_id = BufferId{};
+            flags[Dirty::IndexBuffer] = true;
+        }
+        for (u32 index = 0; index < channel.vertex_buffers.size(); index++) {
+            auto& binding = channel.vertex_buffers[index];
+            if (binding.buffer_id != buffer_id) {
+                continue;
+            }
             binding.buffer_id = BufferId{};
-            UpdateVertexBufferSlot(index, binding);
-            dirty_vertex_buffers.push_back(index);
+            if (&channel == channel_state) {
+                UpdateVertexBufferSlot(index, binding);
+            }
+            flags[Dirty::VertexBuffers] = true;
+            flags[Dirty::VertexBuffer0 + index] = true;
+        }
+        std::ranges::for_each(channel.uniform_buffers, replace);
+        std::ranges::for_each(channel.storage_buffers, replace);
+        std::ranges::for_each(channel.texture_buffers, replace);
+        replace(channel.transform_feedback_buffers);
+        scalar_replace(channel.count_buffer_binding);
+        scalar_replace(channel.indirect_buffer_binding);
+        replace(channel.compute_uniform_buffers);
+        replace(channel.compute_storage_buffers);
+        replace(channel.compute_texture_buffers);
+        if constexpr (HAS_PERSISTENT_UNIFORM_BUFFER_BINDINGS) {
+            channel.dirty_uniform_buffers.fill(~u32{0});
+            channel.uniform_buffer_binding_sizes.fill({});
+        }
+        channel.has_deleted_buffers = true;
+    };
+    scrub(*channel_state);
+    for (const size_t channel_id : active_channel_ids) {
+        if (&channel_storage[channel_id] != channel_state) {
+            scrub(channel_storage[channel_id]);
         }
     }
-    std::ranges::for_each(channel_state->uniform_buffers, replace);
-    std::ranges::for_each(channel_state->storage_buffers, replace);
-    replace(channel_state->transform_feedback_buffers);
-    replace(channel_state->compute_uniform_buffers);
-    replace(channel_state->compute_storage_buffers);
 
     // Mark the whole buffer as CPU written to stop tracking CPU writes
     if (!do_not_mark) {
@@ -4754,24 +4850,119 @@ void BufferCache<P>::DeleteBuffer(BufferId buffer_id, bool do_not_mark) {
         delayed_destruction_ring.Push(std::move(slot_buffers[buffer_id]));
 
     slot_buffers.erase(buffer_id);
+}
 
-    if constexpr (HAS_PERSISTENT_UNIFORM_BUFFER_BINDINGS) {
-        channel_state->dirty_uniform_buffers.fill(~u32{0});
-        channel_state->uniform_buffer_binding_sizes.fill({});
+template <class P>
+GPUVAddr BufferCache<P>::StorageDescriptorAddress(GPUVAddr cbuf_addr, u32 indirect_offset,
+                                                  u32 indirect_offset2) const {
+    GPUVAddr address = cbuf_addr;
+    // The descriptor is an entry of a table the constant buffer points to, or of a table that
+    // table's entry points to
+    for (const u32 offset : {indirect_offset, indirect_offset2}) {
+        if (offset == ~0U) {
+            break;
+        }
+        const GPUVAddr table = gpu_memory->Read<u64>(address);
+        if (table == 0) {
+            return 0;
+        }
+        address = table + offset;
     }
+    return address;
+}
 
-    auto& flags = maxwell3d->dirty.flags;
-    if (dirty_index) {
-        flags[Dirty::IndexBuffer] = true;
+template <class P>
+u32 BufferCache<P>::StorageWriteMark(const Shader::StorageBufferDescriptor& desc,
+                                     GPUVAddr ssbo_addr, const Binding& binding) const {
+    if (!desc.is_written || binding.size == 0 ||
+        !Shader::Optimization::TableTrackingEnabled() || !Nx2WriteMark()) {
+        return ~u32{0};
     }
-
-    if (dirty_vertex_buffers.size() > 0) {
-        flags[Dirty::VertexBuffers] = true;
-        for (auto index : dirty_vertex_buffers) {
-            flags[Dirty::VertexBuffer0 + index] = true;
+    const GPUVAddr descriptor =
+        StorageDescriptorAddress(ssbo_addr, desc.indirect_offset, desc.indirect_offset2);
+    if (descriptor == 0) {
+        return ~u32{0};
+    }
+    const auto& qmd = kepler_compute->launch_description;
+    const std::array<u32, 3> block{qmd.block_dim_x.Value(), qmd.block_dim_y.Value(),
+                                   qmd.block_dim_z.Value()};
+    std::optional<std::array<u32, 3>> grid;
+    if (!kepler_compute->GetIndirectComputeAddress() && !kepler_compute->DeferredGridDispatch()) {
+        grid = {qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z};
+    }
+    std::optional<u64> written = Shader::ResolveStorageWriteExtent(desc.write_extent, block, grid);
+    if (!written && desc.view_stride != 0) {
+        if (const u32 elements = gpu_memory->Read<u32>(descriptor + sizeof(u64)); elements != 0) {
+            // At least a page: the count can be of larger elements than the stride found
+            written = (std::max<u64>)(u64{elements} * desc.view_stride, DEVICE_PAGESIZE);
         }
     }
-    channel_state->has_deleted_buffers = true;
+    if (!written) {
+        return ~u32{0};
+    }
+    // The extent counts from the pointer, the binding from the pointer aligned down.
+    const GPUVAddr pointer = gpu_memory->Read<u64>(descriptor);
+    const u64 pad = pointer >= binding.gpu_addr ? pointer - binding.gpu_addr : 0;
+    const u32 mark = static_cast<u32>((std::min<u64>)(binding.size, pad + *written));
+    static std::unordered_set<u64> reported;
+    const u64 site = (u64{desc.cbuf_offset} << 48) ^ (u64{desc.indirect_offset} << 40) ^
+                     qmd.program_start ^ (static_cast<u64>(std::bit_width(mark)) << 34);
+    if (reported.size() < 64 && reported.insert(site).second) {
+        LOG_INFO(HW_GPU,
+                 "Compute program {:#x} writes {:#x} of its {:#x} bytes bound at {:#x} "
+                 "(c{}+{:#x}, stride {})",
+                 qmd.program_start, mark, binding.size, binding.gpu_addr, desc.cbuf_index,
+                 desc.cbuf_offset, desc.view_stride);
+    }
+    return mark;
+}
+
+template <class P>
+u64 BufferCache<P>::ContinuousRange(GPUVAddr gpu_addr, u64 size) const {
+    return continuous_runs.Query(
+        gpu_memory->GetID(), gpu_memory->MappingEpoch(), gpu_addr, size,
+        [&](u64 addr, u64 length) { return u64{gpu_memory->MaxContinuousRange(addr, length)}; },
+        [&](u64 addr) { return gpu_memory->GpuToCpuAddress(addr); });
+}
+
+template <class P>
+u32 BufferCache<P>::StorageRules(u32 sizing, u32 cbuf_index) {
+    u32 rules = sizing & STORAGE_TABLE;
+    if (Nx2SsboNativeBare()) {
+        rules |= sizing & (STORAGE_NATIVE | STORAGE_COMPUTE | STORAGE_SIZED);
+    }
+    if (Nx2SsboCbuf0Size() && cbuf_index != 0) {
+        rules |= STORAGE_NO_SIZE_WORD;
+    }
+    // A rule without a pointer that is native or from a table changes nothing: one key for both.
+    return (rules & (STORAGE_NATIVE | STORAGE_TABLE)) != 0 ? rules : rules & STORAGE_NO_SIZE_WORD;
+}
+
+template <class P>
+Binding BufferCache<P>::ResolveStorageBinding(GPUVAddr ssbo_addr, u32 cbuf_index, bool is_written,
+                                              u32 indirect_offset, u32 indirect_offset2,
+                                              u32 sizing, bool compute, u32* capture) {
+    if (indirect_offset == ~0U) {
+        return StorageBufferBinding(ssbo_addr, cbuf_index, is_written, compute, capture,
+                                    StorageRules(sizing, cbuf_index));
+    }
+    if (!Shader::Optimization::TableTrackingEnabled()) {
+        return IndirectStorageBufferBinding(ssbo_addr, indirect_offset, cbuf_index, is_written,
+                                            capture);
+    }
+    // EDEN_NX2_TABLE_TRACKING: the descriptor (address, next word) is in the table. The light
+    // draw paths refuse table bindings (HasHandlePrograms); the constant buffer words are captured
+    // as IndirectStorageBufferBinding does.
+    if (capture) {
+        gpu_memory->ReadWordsUnsafe(ssbo_addr, capture, 4);
+    }
+    const GPUVAddr descriptor = StorageDescriptorAddress(ssbo_addr, indirect_offset,
+                                                         indirect_offset2);
+    if (descriptor == 0) {
+        return NULL_BINDING;
+    }
+    return StorageBufferBinding(descriptor, cbuf_index, is_written, compute, nullptr,
+                                StorageRules(sizing | STORAGE_TABLE, cbuf_index));
 }
 
 template <class P>
@@ -4796,7 +4987,8 @@ Binding BufferCache<P>::IndirectStorageBufferBinding(GPUVAddr ssbo_addr, u32 ind
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                             bool is_written, bool compute, u32* capture) {
+                                             bool is_written, bool compute, u32* capture,
+                                             u32 rules) {
     const bool fast = fast_storage && gpu_memory->UsesNativeTiling();
     const auto [gpu_addr, next_qword] =
         ReadStorageDescriptor(*gpu_memory, ssbo_addr, capture, fast);
@@ -4804,10 +4996,11 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
         return NULL_BINDING;
     }
     if (!Nx2SsboMemo()) {
-        return StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written);
+        return StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written, 8U << 20,
+                                      rules);
     }
-    const StorageBindingKey key{gpu_addr, next_qword, gpu_memory->MappingEpoch(),
-                                gpu_memory->GetID(), is_written};
+    const StorageBindingKey key{gpu_addr,           next_qword, gpu_memory->MappingEpoch(),
+                                gpu_memory->GetID(), is_written, rules};
     const Binding* memo = storage_binding_memo.Find(key, fast);
     if (Nx2Profile::Enabled()) {
         auto& stats = Nx2Profile::t_data.storage[compute ? 1 : 0];
@@ -4817,7 +5010,8 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
     if (memo) {
         return *memo;
     }
-    const Binding binding = StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written);
+    const Binding binding =
+        StorageBufferBindingAt(gpu_addr, next_qword, cbuf_index, is_written, 8U << 20, rules);
     if (binding.buffer_id != NULL_BUFFER_ID) {
         storage_binding_memo.Insert(key, binding, fast);
     }
@@ -4826,7 +5020,7 @@ Binding BufferCache<P>::StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
 
 template <class P>
 Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword, u32 cbuf_index,
-                                               bool is_written, u32 max_size) const {
+                                               bool is_written, u32 max_size, u32 rules) const {
     const int fast = Nx2SsboFast();
     const auto layout_size = [&]() -> u64 {
         if (fast == 0) {
@@ -4856,17 +5050,68 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
         layout_runs.Store(owner, epoch, gpu_addr, looked_up);
         return looked_up;
     };
-    const auto size = [&]() {
-        const u32 memory_layout_size = static_cast<u32>(layout_size());
+    // rules is 0 but for The Duskbloods network test's switches (StorageRules): main's sizing.
+    const bool native = (rules & STORAGE_NATIVE) != 0;
+    const bool table = (rules & STORAGE_TABLE) != 0;
+    u32 size = [&]() {
+        const u32 memory_layout_size =
+            static_cast<u32>((std::min)(layout_size(), u64{(std::numeric_limits<u32>::max)()}));
         const u32 packed_size = static_cast<u32>(next_qword);
-        const bool next_qword_is_size = static_cast<u32>(next_qword >> 32) == 0 &&
+        // EDEN_NX2_SSBO_CBUF0_SIZE: only the NVN driver's constant buffer (index 0) packs the size
+        // after the address, as upstream yuzu assumes. Elsewhere the next word can be anything:
+        // The Duskbloods Network Test binds a storage buffer whose next word, 0x3f810000, looks
+        // like the float 1.0078125 and was taken as a 1 GiB size.
+        const bool next_qword_is_size = (rules & STORAGE_NO_SIZE_WORD) == 0 &&
+                                        static_cast<u32>(next_qword >> 32) == 0 &&
                                         packed_size != 0 &&
                                         packed_size <= memory_layout_size;
+        if (rules == 0) {
+            if (next_qword_is_size) {
+                return packed_size;
+            }
+            return (std::min)(memory_layout_size, max_size);
+        }
+        if (packed_size >= 64_MiB) {
+            static u32 reported{};
+            if (reported++ < 16) {
+                LOG_INFO(HW_GPU,
+                         "Storage buffer at 0x{:x} in cbuf {}: next qword 0x{:x} {} as its size",
+                         gpu_addr, cbuf_index, next_qword,
+                         next_qword_is_size ? "taken" : "not taken");
+            }
+        }
+        u64 reach = 1_GiB;
+        if constexpr (requires { runtime.GetMaxStorageBufferRange(); }) {
+            reach = (std::min)(reach, u64{runtime.GetMaxStorageBufferRange()});
+        }
+        const u32 limit = static_cast<u32>(reach - (std::min)(reach, u64{64_KiB}));
+        // A pointer read from a table in memory is the base of an object pool, read anywhere in
+        // it: bound to the end of its mapping. Written pools keep a cap, as a write marks the
+        // whole binding GPU-modified.
+        if (table && !is_written && Nx2TableReach()) {
+            return (std::min)(memory_layout_size, limit);
+        }
+        // EDEN_NX2_SSBO_NATIVE_BARE: a native program's pointer is bare: the word after it is
+        // another parameter (a dimension, stride or count). Taken as a size it cut the binding
+        // short and the reads past it came back zero. A size word only extends a compute binding
+        // or an NVN slot's.
+        if (native) {
+            const u32 bare = (std::min)(memory_layout_size, static_cast<u32>(8_MiB));
+            if ((rules & (STORAGE_COMPUTE | STORAGE_SIZED)) != 0 && next_qword_is_size &&
+                packed_size > bare) {
+                return (std::min)(packed_size, limit);
+            }
+            return bare;
+        }
         if (next_qword_is_size) {
             return packed_size;
         }
         return (std::min)(memory_layout_size, max_size);
     }();
+    if ((native || table) && size != 0) {
+        // Stop where the mapping's device range does: the binding is one device range.
+        size = static_cast<u32>(ContinuousRange(gpu_addr, size));
+    }
 
     // Alignment only applies to the offset of the buffer
     const u32 alignment = runtime.GetStorageBufferAlignment();

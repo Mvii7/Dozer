@@ -27,6 +27,8 @@
 #include "shader_recompiler/frontend/ir/breadth_first_search.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/host_translate_info.h"
+#include "shader_recompiler/ir_opt/carried_value.h"
+#include "shader_recompiler/ir_opt/table_tracking.h"
 #include "shader_recompiler/ir_opt/available_at.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/shader_info.h"
@@ -429,7 +431,32 @@ std::optional<u32> EvaluateHandleAtTranslation(Environment& env, u32 program) {
     return handle;
 }
 
+// The handle behind a constant buffer's pointer, as the memory holds it now. Nothing when unknown.
+std::optional<u32> ReadMemoryHandle(Environment& env, const ConstBufferAddr& cbuf) {
+    try {
+        const u64 pointer{u64{env.ReadCbufValue(cbuf.index, cbuf.offset + 4)} << 32 |
+                          env.ReadCbufValue(cbuf.index, cbuf.offset)};
+        const std::optional<u32> word{
+            pointer != 0 ? env.ReadGpuWord(pointer + cbuf.memory_offset) : std::nullopt};
+        if (!word || *word == 0) {
+            return std::nullopt;
+        }
+        if (!cbuf.has_secondary) {
+            return word;
+        }
+        return *word << cbuf.shift_left |
+               env.ReadCbufValue(cbuf.secondary_index, cbuf.secondary_offset)
+                   << cbuf.secondary_shift_left;
+    } catch (const LogicError&) {
+        // A disk cache environment without a word this needs.
+        return std::nullopt;
+    }
+}
+
 static inline std::optional<u32> HandleOf(Environment& env, const ConstBufferAddr& cbuf) {
+    if (cbuf.memory_offset != ~0U) {
+        return ReadMemoryHandle(env, cbuf);
+    }
     if (cbuf.handle_program == ~0U) {
         return GetTextureHandleCached(env, cbuf);
     }
@@ -437,7 +464,7 @@ static inline std::optional<u32> HandleOf(Environment& env, const ConstBufferAdd
 }
 
 // Cached variants of existing helpers
-// A handle computed per draw whose words are unknown at translation: assume an ordinary
+// A handle computed per draw or read from memory whose words are unknown at translation: assume an ordinary
 // floating-point 2D texture, the instruction's own type deciding the rest.
 static inline TextureType ReadTextureTypeCached(Environment& env, const ConstBufferAddr& cbuf) {
     const std::optional<u32> handle{HandleOf(env, cbuf)};
@@ -445,7 +472,7 @@ static inline TextureType ReadTextureTypeCached(Environment& env, const ConstBuf
         return TextureType::Color2D;
     }
     const TextureType type{env.ReadTextureType(*handle)};
-    if (cbuf.handle_program == ~0U) {
+    if (cbuf.handle_program == ~0U && cbuf.memory_offset == ~0U) {
         return type;
     }
     // An empty descriptor reads as 1D; keep the 2D assumption for it.
@@ -506,10 +533,30 @@ bool IsMemoryLoad(IR::Opcode opcode) {
     }
 }
 
+bool IsFloatValue(const IR::Inst& inst) {
+    constexpr IR::Type floats{IR::Type::F16 | IR::Type::F32 | IR::Type::F64 | IR::Type::F16x2 |
+                              IR::Type::F16x3 | IR::Type::F16x4 | IR::Type::F32x2 |
+                              IR::Type::F32x3 | IR::Type::F32x4 | IR::Type::F64x2 |
+                              IR::Type::F64x3 | IR::Type::F64x4};
+    return (inst.Type() & floats) != IR::Type::Void;
+}
+
+bool ReadsCbufAtDynamicOffset(const IR::Value& value) {
+    const IR::Value resolved{value.Resolve()};
+    if (resolved.IsImmediate()) {
+        return false;
+    }
+    const IR::Inst* const inst{resolved.InstRecursive()};
+    return inst->GetOpcode() == IR::Opcode::GetCbufU32 && !inst->Arg(1).Resolve().IsImmediate();
+}
+
 std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, const HostTranslateInfo& host_info, const IR::Block* block) {
     // A value loaded from memory is not a constant buffer word, whatever its address is built
-    // from: the search does not look into a load's operands (a handle read from a storage
-    // buffer would otherwise be taken from the buffer's address in the constant buffer).
+    // from: the search does not look into a load's operands (a handle read from a storage buffer
+    // would otherwise be taken from the buffer's address in the constant buffer). With
+    // EDEN_NX2_TABLE_TRACKING, nor into a texture instruction or floating-point math, from which no
+    // handle is made (from Lichii).
+    const bool table_tracking{TableTrackingEnabled()};
     const IR::Value start{ResolveConditionalPhi(value, block)};
     if (start.IsImmediate()) {
         return std::nullopt;
@@ -524,7 +571,13 @@ std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, c
         if (const std::optional result = TryGetConstBuffer(inst, env, host_info, block)) {
             return result;
         }
-        if (IsMemoryLoad(inst->GetOpcode())) {
+        // table[dynamic] | word: the word alone is not the handle.
+        if (table_tracking && inst->GetOpcode() == IR::Opcode::BitwiseOr32 &&
+            (ReadsCbufAtDynamicOffset(inst->Arg(0)) || ReadsCbufAtDynamicOffset(inst->Arg(1)))) {
+            return std::nullopt;
+        }
+        if (IsMemoryLoad(inst->GetOpcode()) ||
+            (table_tracking && (IsTextureInstruction(*inst) || IsFloatValue(*inst)))) {
             continue;
         }
         for (size_t arg = inst->NumArgs(); arg--;) {
@@ -1155,6 +1208,137 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
     };
 }
 
+// The constant buffer word a value reads, by index and byte offset.
+std::optional<std::pair<u32, u32>> CbufWord(const IR::Value& value) {
+    const IR::Value resolved{value.Resolve()};
+    if (resolved.IsImmediate()) {
+        return std::nullopt;
+    }
+    const IR::Inst* const inst{resolved.InstRecursive()};
+    const auto read_at = [](const IR::Inst* read, u32 extra) -> std::optional<std::pair<u32, u32>> {
+        const IR::Value index{read->Arg(0).Resolve()};
+        const IR::Value offset{read->Arg(1).Resolve()};
+        if (!index.IsImmediate() || !offset.IsImmediate()) {
+            return std::nullopt;
+        }
+        return std::pair{index.U32(), offset.U32() + extra};
+    };
+    if (inst->GetOpcode() == IR::Opcode::GetCbufU32) {
+        return read_at(inst, 0);
+    }
+    if (inst->GetOpcode() == IR::Opcode::CompositeExtractU32x2) {
+        const IR::Value vector{inst->Arg(0).Resolve()};
+        const IR::Value element{inst->Arg(1).Resolve()};
+        if (vector.IsImmediate() || !element.IsImmediate() ||
+            vector.InstRecursive()->GetOpcode() != IR::Opcode::GetCbufU32x2) {
+            return std::nullopt;
+        }
+        return read_at(vector.InstRecursive(), element.U32() * 4);
+    }
+    return std::nullopt;
+}
+
+// A word plus a constant: the word and the constant.
+std::optional<std::pair<IR::Value, u32>> SplitConstantAdd(const IR::Value& value) {
+    const IR::Value resolved{value.Resolve()};
+    if (!resolved.IsImmediate()) {
+        const IR::Inst* const inst{resolved.InstRecursive()};
+        if (inst->GetOpcode() == IR::Opcode::IAdd32) {
+            const IR::Value lhs{inst->Arg(0).Resolve()};
+            const IR::Value rhs{inst->Arg(1).Resolve()};
+            if (rhs.IsImmediate() && !lhs.IsImmediate()) {
+                return std::pair{lhs, rhs.U32()};
+            }
+            if (lhs.IsImmediate() && !rhs.IsImmediate()) {
+                return std::pair{rhs, lhs.U32()};
+            }
+        }
+    }
+    return std::pair{resolved, 0U};
+}
+
+// A handle read from GPU memory at a pointer in a constant buffer plus a constant, as a storage
+// buffer word (what GlobalMemoryToStorageBufferPass makes of the load) or a global load.
+std::optional<ConstBufferAddr> TrackMemoryHandle(const IR::Value& handle) {
+    const IR::Value resolved{ResolveCarriedValue(handle)};
+    if (resolved.IsImmediate()) {
+        return std::nullopt;
+    }
+    const IR::Inst* const load{resolved.InstRecursive()};
+    std::optional<std::pair<u32, u32>> pointer;
+    u32 memory_offset{};
+    if (load->GetOpcode() == IR::Opcode::LoadStorage32) {
+        // offset = low pointer word + constant - (low pointer word & alignment mask)
+        const IR::Value offset{load->Arg(1).Resolve()};
+        if (offset.IsImmediate() || offset.InstRecursive()->GetOpcode() != IR::Opcode::ISub32) {
+            return std::nullopt;
+        }
+        const IR::Inst* const sub{offset.InstRecursive()};
+        const auto split{SplitConstantAdd(sub->Arg(0))};
+        const IR::Value base{sub->Arg(1).Resolve()};
+        if (!split || base.IsImmediate() ||
+            base.InstRecursive()->GetOpcode() != IR::Opcode::BitwiseAnd32) {
+            return std::nullopt;
+        }
+        const IR::Inst* const mask{base.InstRecursive()};
+        std::optional<std::pair<u32, u32>> base_word{CbufWord(mask->Arg(0))};
+        if (!base_word) {
+            base_word = CbufWord(mask->Arg(1));
+        }
+        pointer = CbufWord(split->first);
+        if (!pointer || pointer != base_word) {
+            return std::nullopt;
+        }
+        memory_offset = split->second;
+    } else if (load->GetOpcode() == IR::Opcode::LoadGlobal32) {
+        IR::Value address{load->Arg(0).Resolve()};
+        if (address.IsImmediate()) {
+            return std::nullopt;
+        }
+        if (address.InstRecursive()->GetOpcode() == IR::Opcode::IAdd64) {
+            const IR::Value added{address.InstRecursive()->Arg(1).Resolve()};
+            if (!added.IsImmediate()) {
+                return std::nullopt;
+            }
+            memory_offset = static_cast<u32>(added.U64());
+            address = address.InstRecursive()->Arg(0).Resolve();
+            if (address.IsImmediate()) {
+                return std::nullopt;
+            }
+        }
+        if (address.InstRecursive()->GetOpcode() == IR::Opcode::PackUint2x32) {
+            address = address.InstRecursive()->Arg(0).Resolve();
+            if (address.IsImmediate()) {
+                return std::nullopt;
+            }
+        }
+        const IR::Inst* const vector{address.InstRecursive()};
+        if (vector->GetOpcode() != IR::Opcode::CompositeConstructU32x2) {
+            return std::nullopt;
+        }
+        pointer = CbufWord(vector->Arg(0));
+        const std::optional<std::pair<u32, u32>> high{CbufWord(vector->Arg(1))};
+        if (!pointer || !high || high->first != pointer->first ||
+            high->second != pointer->second + 4) {
+            return std::nullopt;
+        }
+    } else {
+        return std::nullopt;
+    }
+    return ConstBufferAddr{
+        .index = pointer->first,
+        .offset = pointer->second,
+        .shift_left = 0,
+        .secondary_index = 0,
+        .secondary_offset = 0,
+        .secondary_shift_left = 0,
+        .dynamic_offset = {},
+        .count = 1,
+        .has_secondary = false,
+        .memory_offset = memory_offset,
+    };
+}
+
 // Logs, a limited number of times, how bindless handles that could not be traced to a constant
 // buffer word are given (diagnostics).
 bool IsStorageImage(IR::Opcode opcode) {
@@ -1187,6 +1371,20 @@ void ReportHandle(std::atomic<u32>& reports, fmt::format_string<Args...> format,
 
 TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const HostTranslateInfo& host_info) {
     ConstBufferAddr addr;
+    if (IsBindless(inst) && inst.Flags<IR::TextureInstInfo>().type != TextureType::Buffer &&
+        TableTrackingEnabled()) {
+        // A handle the program reads from GPU memory (The Duskbloods' grading table and lighting
+        // inputs): read at each draw and dispatch, through the pointer.
+        // A word read from memory or'ed with a constant buffer word is the constant buffer word's
+        // sampler bits: Track takes the constant buffer word alone.
+        if (const std::optional<ConstBufferAddr> memory{TrackMemoryHandle(inst.Arg(0))}) {
+            return TextureInst{
+                .cbuf = *memory,
+                .inst = &inst,
+                .block = block,
+            };
+        }
+    }
     if (IsBindless(inst)) {
         const std::optional<ConstBufferAddr> track_addr{TrackCached(inst.Arg(0), env, host_info, block)};
 
@@ -1402,6 +1600,7 @@ public:
                    desc.secondary_cbuf_offset == existing.secondary_cbuf_offset &&
                    desc.secondary_shift_left == existing.secondary_shift_left &&
                    desc.count == existing.count && desc.size_shift == existing.size_shift &&
+                   desc.memory_offset == existing.memory_offset &&
                    desc.handle_program == existing.handle_program;
         })};
         // TODO: Read this from TIC
@@ -1415,7 +1614,8 @@ public:
             return desc.type == existing.type && desc.format == existing.format &&
                    desc.cbuf_index == existing.cbuf_index &&
                    desc.cbuf_offset == existing.cbuf_offset && desc.count == existing.count &&
-                   desc.size_shift == existing.size_shift;
+                   desc.size_shift == existing.size_shift &&
+                   desc.memory_offset == existing.memory_offset;
         })};
         image_descriptors[index].is_written |= desc.is_written;
         image_descriptors[index].is_read |= desc.is_read;
@@ -1540,16 +1740,19 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     u32 last_cbuf_index{};
     u32 last_cbuf_offset{};
     u32 last_handle_program{~0U};
+    u32 last_memory_offset{~0U};
     bool last_is_integer{false};
     const auto is_texture_pixel_format_integer{[&](const ConstBufferAddr& cbuf_addr) {
         if (has_last_is_integer && last_cbuf_index == cbuf_addr.index &&
-            last_cbuf_offset == cbuf_addr.offset && last_handle_program == cbuf_addr.handle_program) {
+            last_cbuf_offset == cbuf_addr.offset && last_handle_program == cbuf_addr.handle_program &&
+            last_memory_offset == cbuf_addr.memory_offset) {
             return last_is_integer;
         }
         last_is_integer = IsTexturePixelFormatIntegerCached(env, cbuf_addr);
         last_cbuf_index = cbuf_addr.index;
         last_cbuf_offset = cbuf_addr.offset;
         last_handle_program = cbuf_addr.handle_program;
+        last_memory_offset = cbuf_addr.memory_offset;
         has_last_is_integer = true;
         return last_is_integer;
     }};
@@ -1559,15 +1762,21 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
         inst->ReplaceOpcode(IndexedInstruction(*inst));
 
         const auto& cbuf{texture_inst.cbuf};
+        // The handle is in GPU memory and may change: what it names at translation is used only
+        // where the instruction itself does not tell the type or format.
+        const bool from_memory{cbuf.memory_offset != ~0U};
         auto flags{inst->Flags<IR::TextureInstInfo>()};
         bool is_multisample{false};
         switch (inst->GetOpcode()) {
         case IR::Opcode::ImageQueryDimensions:
             flags.type.Assign(ReadTextureTypeCached(env, cbuf));
+            if (from_memory && flags.type == TextureType::Buffer) {
+                throw NotImplementedException("Texture buffer handle read from memory");
+            }
             inst->SetFlags(flags);
             break;
         case IR::Opcode::ImageSampleImplicitLod:
-            if (flags.type != TextureType::Color2D) {
+            if (flags.type != TextureType::Color2D || from_memory) {
                 break;
             }
             if (ReadTextureTypeCached(env, cbuf) == TextureType::Color2DRect) {
@@ -1581,7 +1790,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             } else {
                 inst->SetArg(4, IR::U32{});
             }
-            if (flags.type != TextureType::Color1D) {
+            if (flags.type != TextureType::Color1D || from_memory) {
                 break;
             }
             if (ReadTextureTypeCached(env, cbuf) == TextureType::Buffer) {
@@ -1617,7 +1826,13 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             }
             const bool is_written{inst->GetOpcode() != IR::Opcode::ImageRead};
             const bool is_read{inst->GetOpcode() != IR::Opcode::ImageWrite};
-            const bool is_integer{is_texture_pixel_format_integer(cbuf)};
+            // Every typed image format is an integer one
+            const bool is_integer{from_memory && flags.image_format != ImageFormat::Typeless
+                                      ? true
+                                      : is_texture_pixel_format_integer(cbuf)};
+            if (from_memory && flags.type == TextureType::Buffer) {
+                throw NotImplementedException("Image buffer handle read from memory");
+            }
             if (flags.type == TextureType::Buffer) {
                 index = descriptors.Add(ImageBufferDescriptor{
                     .format = flags.image_format,
@@ -1640,6 +1855,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .cbuf_offset = cbuf.offset,
                     .count = count,
                     .size_shift = size_shift,
+                    .memory_offset = cbuf.memory_offset,
                 });
             }
             break;
@@ -1661,7 +1877,11 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                 count = std::min(count, sampled_dynamic_cap);
                 // Depth-compare sampling returns a float in Vulkan, so its image must be float
                 // even when a garbage or unknown descriptor reads as an integer format.
-                const bool is_integer{flags.is_depth == 0 && is_texture_pixel_format_integer(cbuf)};
+                // Behind a memory handle only a fetch can read an integer image: others filter.
+                const bool is_integer{flags.is_depth == 0 &&
+                                      (!from_memory ||
+                                       inst->GetOpcode() == IR::Opcode::ImageFetch) &&
+                                      is_texture_pixel_format_integer(cbuf)};
                 index = descriptors.Add(TextureDescriptor{
                     .type = flags.type,
                     .is_depth = flags.is_depth != 0,
@@ -1676,6 +1896,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
                     .secondary_shift_left = cbuf.secondary_shift_left,
                     .count = count,
                     .size_shift = size_shift,
+                    .memory_offset = cbuf.memory_offset,
                     .handle_program = cbuf.handle_program,
                 });
                 flags.is_integer.Assign(is_integer ? 1 : 0);
@@ -1695,7 +1916,7 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
         }
 
         if (!host_info.support_snorm_render_buffer && inst->GetOpcode() == IR::Opcode::ImageFetch &&
-            flags.type == TextureType::Buffer) {
+            flags.type == TextureType::Buffer && !from_memory) {
             const auto pixel_format = ReadTexturePixelFormatCached(env, cbuf);
             if (IsPixelFormatSNorm(pixel_format)) {
                 PatchTexelFetch(*texture_inst.block, *texture_inst.inst, pixel_format);

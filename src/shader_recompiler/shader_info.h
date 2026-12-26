@@ -15,6 +15,7 @@
 
 #include "common/common_types.h"
 #include "shader_recompiler/frontend/ir/type.h"
+#include "shader_recompiler/storage_write_extent.h"
 #include "shader_recompiler/varying_state.h"
 
 #include <boost/container/small_vector.hpp>
@@ -178,6 +179,14 @@ struct StorageBufferDescriptor {
     /// When not ~0, the buffer's address is the 64-bit word at this byte offset of the memory
     /// the constant buffer word points to (a table of buffer addresses), not that word itself.
     u32 indirect_offset{~0U};
+    /// Not ~0U: the address found there is itself a table, and the buffer's address is this far
+    /// into it (EDEN_NX2_TABLE_TRACKING)
+    u32 indirect_offset2{~0U};
+    /// How far the program's stores reach past the pointer (EDEN_NX2_TABLE_TRACKING)
+    StorageWriteExtent write_extent{};
+    /// Not 0: the pointer is in a view record {address, element count} and the program stores to
+    /// elements of at most this many bytes (EDEN_NX2_TABLE_TRACKING)
+    u32 view_stride{};
 
     auto operator<=>(const StorageBufferDescriptor&) const = default;
 };
@@ -225,6 +234,8 @@ struct TextureDescriptor {
     u32 secondary_shift_left;
     u32 count;
     u32 size_shift;
+    /// Not ~0U: the handle is the word this far past the 64-bit pointer at cbuf_index/cbuf_offset
+    u32 memory_offset{~0U};
     /// Index in Info::handle_programs when the handle is computed at draw time (read from a
     /// storage buffer), ~0 when it is the constant buffer word above.
     u32 handle_program{~0U};
@@ -243,6 +254,8 @@ struct ImageDescriptor {
     u32 cbuf_offset;
     u32 count;
     u32 size_shift;
+    /// Not ~0U: the handle is the word this far past the 64-bit pointer at cbuf_index/cbuf_offset
+    u32 memory_offset{~0U};
 
     auto operator<=>(const ImageDescriptor&) const = default;
 };

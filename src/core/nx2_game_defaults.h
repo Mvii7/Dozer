@@ -77,6 +77,31 @@ inline constexpr auto Table = std::to_array<Row>({
      "tears its GPU context down when its features are denied"},
     {Duskbloods, "EDEN_NX2_GPU_ONLY_BACKED", "1",
      "writes constant buffers in GPU-only regions from the CPU: unbacked, nothing is drawn"},
+    {Duskbloods, "EDEN_NX2_RANGE_RUNS", "1",
+     "runs at about half the frame rate without it"},
+    {Duskbloods, "EDEN_NX2_TABLE_TRACKING", "1",
+     "binds storage buffers through tables of tables and reads texture handles (its grading "
+     "table and lighting inputs) from memory: other games' tracking binds them wrong"},
+    {Duskbloods, "EDEN_NX2_SSBO_CBUF0_SIZE", "1",
+     "a storage buffer's next word outside constant buffer 0, 0x3f810000, was taken as a 1 GiB "
+     "size: a new buffer every few draws"},
+    {Duskbloods, "EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE", "1",
+     "a texture drawn once while its pipeline compiles stays unmade: the start menu misses letters "
+     "on a fresh shader cache"},
+    {Duskbloods, "EDEN_NX2_SSBO_NATIVE_BARE", "1",
+     "the word after a native pointer is another parameter: taken as a size it cut bindings short "
+     "and reads past it came back zero"},
+    {Duskbloods, "EDEN_NX2_JOIN_WRITEBACK", "1",
+     "reuses render target memory for its UI and detail maps, which then showed garbage"},
+    {Duskbloods, "EDEN_NX2_GC_DOWNLOAD_OVERLAPS", "1",
+     "the same, for render targets the texture cache dropped"},
+    {Duskbloods, "EDEN_NX2_MIP_NONE_LODS", "1",
+     "its bloom reads level 1 through a sampler without mipmaps: held to level 0 it read a level "
+     "nothing wrote"},
+    {Duskbloods, "EDEN_NX2_TENSOR_SHADOWED", "0",
+     "its upscaler network's register-heavy layers: the upscale stand-in replaces them"},
+    {Duskbloods, "EDEN_NX2_DLSS_REPLACEMENT", "temporal",
+     "renders a varying part of its frame for DLSS: a plain scale of it shimmers"},
 
     {MarioKartWorld, "EDEN_NX2_PRESENT_CORNER", "1",
      "draws into the top-left corner of its present images"},
