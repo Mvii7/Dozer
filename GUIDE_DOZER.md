@@ -25,7 +25,7 @@ Dozer runs on its own: unzip it into a new, empty folder (see "Install"). It shi
 - **`dozer-cli.exe`**, the program without menus (SDL), with launchers (`start-*.bat`) that start
   it with the same settings.
 
-- This is a preview release (0.3.2). The program does not show the version number: the commit is
+- This is a preview release (0.4.0). The program does not show the version number: the commit is
   in the window title and the log.
 - Source: https://github.com/Mvii7/Dozer (GPLv3, see "License").
 - Changes: `CHANGELOG_DOZER.md`. Every switch: `dist/nx2_switches.txt`. Building from source:
@@ -334,8 +334,8 @@ moves the lower limit (`40`: the game's own, with 30 fps held below it).
 
 It is off by default in dozer-cli; `start-default.bat` turns it on (`DK_DYN=1` at the top), and so does the menu
 program's Tuning tab (the Dynamic frame rate box in Bananza's Properties, on until unticked, no
-preset changes it). With it the game's frame time varies by design (any rate between 40 and 60, in
-steps of 2); below 40 fps its target is 30 fps, and its speed stays right down to 24 fps. While it is applied,
+preset changes it). With it the game's frame time varies by design (any rate between 25 and 60, in steps of 2);
+below 25 fps its target is 30 fps, and its speed stays right down to 24 fps. While it is applied,
 `PRESENT_INTERVAL_WORD` is set aside and presents are paced to every vblank.
 
 ## Donkey Kong Bananza foliage

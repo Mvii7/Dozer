@@ -6,7 +6,42 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
-## Unreleased
+## Dozer 0.4.0 (`v0.4.0`)
+
+The shader cache format changed: saved shaders are built again on the first start.
+
+- **Orbitals is playable** on Vulkan with GPU Mode Fast (`#217`): see-through scenes, a freeze on load and
+  split-screen flicker came from the game reading a GPU counter before it was written
+  (`EDEN_NX2_REPORT_WAIT`, on for Orbitals only). The change also adds shader instructions and fixes 3D
+  texture copies, vertex and index buffer binds and occlusion queries for every game.
+
+- **The Duskbloods Network Test gets in game** (`#219`): it froze the PC while loading, then showed only
+  the UI. Its shaders are now translated, its buffers sized correctly, and a temporal stand-in replaces
+  its DLSS pass. What only this game needs is off for other games. The fog may still flicker.
+
+- **Fixed flicker, wrong objects and stretched triangles in Yoshi and the Mysterious Book on NVIDIA**
+  (`#311`): the game's memory and the GPU's copies of it got out of step. Four of the fixes are on for
+  every game (`EDEN_NX2_MULTI_WATCH`, `_STORE_AFTER`, `_SHARED_PAGE_TRACK`, `_COPYBACK_GUARD`; `=0` turns
+  one off). Yoshi also waits for its shaders instead of skipping draws, so it hitches more while they build.
+
+- **Fixed Zelda: Breath of the Wild (Switch 2 Edition) running at twice the speed** (`#326`).
+
+- **Fixed a GPU hang while Donkey Kong Bananza loads a level** (`#327`): a draw could use an old copy of
+  its parameters (`EDEN_NX2_RECORD_ORDER`, on for Bananza only).
+
+- **Fixed a low frame rate after some level loads** (`#329`), seen in Donkey Kong Bananza: small uniform
+  buffers could get stuck on a much slower path. Switch 2 games now always stream them
+  (`EDEN_NX2_UBO_STREAM=0`: as before).
+
+- **Fewer frame time drops from the GPU threads**: the split GPU back now runs on the third CPU core and
+  the front on the second, where other programs disturbed the back less (`#323`; `EDEN_NX2_BACK_CORE`,
+  `EDEN_NX2_FRONT_CORE`). The GPU now reads the draws its own culling wrote, without the CPU waiting for
+  them (`#330`, Mario Kart World; `EDEN_NX2_HLE_MULTI_DRAW=0`: off).
+
+- **The fixes single games need are in one table** (`#324`, `src/core/nx2_game_defaults.h`). A switch you
+  set yourself still wins over the game's, and the game's own Tuning tab names the ones it uses.
+
+- New opt-in switch: `EDEN_NX2_EVEN_PRESENT=<ms>` shows frames more evenly, for a few milliseconds of delay.
 
 - **Stopping a game frees its memory** without closing the emulator: the emulated console's RAM (up to
   12 GB) stayed in use until the window was closed, and so did the JIT code of games whose process was
