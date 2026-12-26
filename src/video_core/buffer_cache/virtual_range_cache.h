@@ -162,6 +162,10 @@ public:
         // page table unchanged since) is one segment: Query would walk it to find that again.
         if (use_runs && InRun(as_id, epoch, gpu_addr, size)) {
             ++stats.run_hits;
+            // Query is what else fills this: without it a run's range missed it on every bind.
+            if (single) {
+                *single = {gpu_addr, as_id, epoch, serial, size};
+            }
             // Remembered too: a range bound every draw would otherwise search the runs each time.
             front = FrontEntry{
                 .gpu_addr = gpu_addr,
