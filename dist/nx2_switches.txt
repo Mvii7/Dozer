@@ -58,11 +58,13 @@
 #EDEN_NX2_MAP_SNAPSHOT=1
 # For The Duskbloods network test, on for that game only: SPARSE_REMAP (the driver may remap sparse
 # memory), GRANT_FEATURES (the graphics server grants every feature asked for), GPU_ONLY_BACKED
-# (GPU-only memory gets real memory at once), REMOTE_MEMORY (a larger heap and remote memory).
+# (GPU-only memory gets real memory at once), REMOTE_MEMORY (a larger heap and remote memory),
+# DESTROY_RELEASE (memory the game destroys also gives up its device addresses).
 #EDEN_NX2_SPARSE_REMAP=0
 #EDEN_NX2_GRANT_FEATURES=0
 #EDEN_NX2_GPU_ONLY_BACKED=0
 #EDEN_NX2_REMOTE_MEMORY=0
+#EDEN_NX2_DESTROY_RELEASE=0
 # FLUSH_COALESCE (on; =0 off): adjacent device pages of a GPU range are flushed together.
 #EDEN_NX2_FLUSH_COALESCE=0
 # Diagnostics. SYNC_DISPATCH=1: each compute dispatch is submitted on its own GPU tick.
