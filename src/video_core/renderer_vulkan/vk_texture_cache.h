@@ -90,6 +90,14 @@ public:
                    Tegra::Engines::Fermi2D::Filter filter,
                    Tegra::Engines::Fermi2D::Operation operation);
 
+    /// Stands in for a DLSS evaluation: temporal upscale of input_color (render_size on the host)
+    /// into dst, or into its top-left output_size (host pixels). False when dst cannot take it.
+    bool TemporalUpscale(Framebuffer* dst_framebuffer, ImageView& dst, ImageView& input_color,
+                         ImageView& motion_vectors, std::array<u32, 2> render_size,
+                         std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
+                         bool use_history,
+                         std::optional<std::array<u32, 2>> output_size = std::nullopt);
+
     void CopyImage(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
 
     void CopyImageMSAA(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
@@ -175,6 +183,14 @@ public:
     Scheduler& scheduler;
     MemoryAllocator& memory_allocator;
     StagingBufferPool& staging_buffer_pool;
+    struct BrightnessSample {
+        StagingBufferRef staging;
+        u64 tick;
+        u64 frame;
+        size_t texels;
+    };
+    std::deque<BrightnessSample> brightness_samples; ///< EDEN_NX2_BUG_PROBE
+    void SampleBrightness(ImageView& color, std::array<u32, 2> size);
     BlitImageHelper& blit_image_helper;
     RenderPassCache& render_pass_cache;
     std::optional<ASTCDecoderPass> astc_decoder_pass;
@@ -205,6 +221,18 @@ public:
     std::vector<TranscodeScratch> transcode_scratch;
 
     std::optional<BlockLinearUnswizzle3DPass> bl3d_unswizzle_pass;
+
+    /// TemporalUpscale's history: its previous result (images[current]) and the image the next
+    /// result is stored to.
+    struct TemporalHistory {
+        std::array<vk::Image, 2> images;
+        std::array<vk::ImageView, 2> views;
+        size_t current{};
+        VkFormat format{};
+        VkExtent2D extent{};
+    } temporal_history;
+    std::string_view last_upscale_backend;
+    std::string_view last_upscale_reason;
     const Settings::ResolutionScalingInfo& resolution;
     std::array<std::vector<VkFormat>, VideoCore::Surface::MaxPixelFormat> view_formats;
 
@@ -287,6 +315,10 @@ public:
         return render_area;
     }
 
+    [[nodiscard]] u32 Layers() const noexcept {
+        return layers;
+    }
+
     [[nodiscard]] VkSampleCountFlagBits Samples() const noexcept {
         return samples;
     }
@@ -341,6 +373,7 @@ private:
     vk::Framebuffer framebuffer;
     VkRenderPass renderpass{};
     VkExtent2D render_area{};
+    u32 layers = 1;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     u32 num_color_buffers = 0;
     u32 num_images = 0;

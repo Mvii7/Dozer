@@ -125,6 +125,8 @@ struct ImageBase {
     VAddr cpu_addr_end = 0;
 
     u64 modification_tick = 0;
+    /// modification_tick when a join write-back last put this image in guest memory
+    u64 nx2_written_back_tick = ~u64{0};
     /// frame_tick + 1 of the first GPU write since the image last took guest data (0: none).
     u64 first_gpu_write_frame = 0;
     size_t lru_index = SIZE_MAX;

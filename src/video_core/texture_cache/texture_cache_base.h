@@ -31,6 +31,7 @@
 #include "common/hash.h"
 #include "common/literals.h"
 #include "common/lru_cache.h"
+#include "common/nx2_switch.h"
 #include "common/range_sets.h"
 #include "common/range_sets.inc"
 #include "common/settings.h"
@@ -169,6 +170,14 @@ class TextureCache : public VideoCommon::ChannelSetupCaches<TextureCacheChannelI
     u64 gc_deletes{};
     u64 gc_costly_deletes{};
     u64 gc_download_deletes{}; ///< Evictions that downloaded the image first (a full GPU wait)
+    u64 stale_joins{};      ///< New images loaded over GPU-written bad overlaps (periodic log)
+    u64 stale_join_bytes{};
+    u64 join_writebacks{};      ///< Bad overlaps written back before a join loaded guest memory
+    u64 join_writeback_bytes{};
+    u64 gc_writebacks{};        ///< GPU-written bad overlaps the collector wrote back
+    u64 gc_writeback_bytes{};
+    u64 gc_lost{};              ///< GPU-written images the collector dropped without their data
+    u64 gc_lost_bytes{};
     u64 async_decodes_queued{};
     u64 images_created{};
     u64 images_uploaded{};   ///< Image contents uploaded from guest memory (last 600 frames)
@@ -259,11 +268,26 @@ public:
     /// Return a reference to the given image view id
     [[nodiscard]] ImageView& GetImageView(ImageViewId id) noexcept;
 
+    /// Return a constant reference to the given image id
+    [[nodiscard]] const Image& GetImage(ImageId id) const noexcept {
+        return slot_images[id];
+    }
+
     /// Get the imageview from the graphics descriptor table in the specified index
     [[nodiscard]] ImageView& GetImageView(u32 index) noexcept;
 
+    /// Return the layout of the given image
+    [[nodiscard]] const ImageInfo& GetImageInfo(ImageId id) const noexcept {
+        return slot_images[id].info;
+    }
+
     [[nodiscard]] Runtime& GetRuntime() noexcept {
         return runtime;
+    }
+
+    /// The bound render targets
+    [[nodiscard]] const RenderTargets& GetRenderTargets() const noexcept {
+        return render_targets;
     }
 
     /// The views the draw's color targets render into; null for slots it does not use.
@@ -347,6 +371,33 @@ public:
     /// Download contents of host images to guest memory in a region
     void DownloadMemory(DAddr cpu_addr, size_t size);
 
+    /// EDEN_NX2_JOIN_WRITEBACK=1 (Vulkan; The Duskbloods network test, core/nx2_game_defaults.h):
+    /// GPU-written bad overlaps of a new image go to guest memory before it loads from there.
+    [[nodiscard]] static bool JoinWritebackEnabled() noexcept {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return WritebackSwitch(cache, "EDEN_NX2_JOIN_WRITEBACK");
+    }
+    /// EDEN_NX2_GC_DOWNLOAD_OVERLAPS=1 (likewise): GPU-written bad overlaps go to guest memory
+    /// before the collector drops them.
+    [[nodiscard]] static bool CollectorWritebackEnabled() noexcept {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return WritebackSwitch(cache, "EDEN_NX2_GC_DOWNLOAD_OVERLAPS");
+    }
+    [[nodiscard]] static bool WritebackSwitch(Common::Nx2Switch::Cache<bool>& cache,
+                                              const char* name) noexcept {
+        return cache.Get([name] {
+            const char* const value = Common::Nx2Switch::GetEnv(name);
+            return value != nullptr && value[0] != '0' &&
+                   Settings::values.renderer_backend.GetValue() ==
+                       Settings::RendererBackend::Vulkan;
+        });
+    }
+    /// Whether an image's GPU-written data can be written back to guest memory at its address.
+    [[nodiscard]] bool CanWriteBackOverlap(const ImageBase& image) const;
+    void WriteBackBadOverlaps(ImageId new_image_id);
+    /// Guest memory still holds the image as it is now, from a join write-back.
+    [[nodiscard]] bool WrittenBackForJoins(const ImageBase& image) const noexcept;
+
     std::optional<VideoCore::RasterizerDownloadArea> GetFlushArea(DAddr cpu_addr, u64 size);
 
     /// Images a guest CPU read latched forced_flushed and still has (EDEN_NX2_READ_LATCH_AGE or
@@ -371,6 +422,16 @@ public:
     bool BlitImage(const Tegra::Engines::Fermi2D::Surface& dst,
                    const Tegra::Engines::Fermi2D::Surface& src,
                    const Tegra::Engines::Fermi2D::Config& copy);
+
+    /// Stand-in for a DLSS evaluation: temporal upscale of src into dst (see the runtime's
+    /// TemporalUpscale). False when unsupported; the caller keeps its own fallback.
+    bool TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& dst,
+                         const Tegra::Engines::Fermi2D::Surface& src,
+                         const Tegra::Engines::Fermi2D::Surface& motion_vectors,
+                         std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
+                         bool use_history,
+                         std::optional<std::array<u32, 2>> render_region = std::nullopt,
+                         std::optional<std::array<u32, 2>> output_region = std::nullopt);
 
     /// Try to find a cached image view in the given CPU address
     [[nodiscard]] std::pair<ImageView*, bool> TryFindFramebufferImageView(

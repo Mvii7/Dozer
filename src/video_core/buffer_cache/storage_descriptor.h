@@ -131,6 +131,7 @@ struct StorageBindingKey {
     u64 map_epoch;
     size_t owner;
     bool written;
+    u32 rules{}; ///< BufferCache::StorageRules: 0 but for The Duskbloods network test's switches
 
     bool operator==(const StorageBindingKey&) const = default;
 };

@@ -39,6 +39,9 @@
 # =0) takes the stand-in in every title; =stub and =unguarded are the lowering's other modes; any other value
 # emulates them in Yoshi too.
 #EDEN_NX2_TENSOR=off
+# TENSOR_SHADOWED (on; off for The Duskbloods network test): emulates tensor programs that use more
+# registers than the lowering leaves free. =0 takes the upscale stand-in for them.
+#EDEN_NX2_TENSOR_SHADOWED=0
 # TENSOR_SKIP_UNBUILT: skip a tensor program while the driver still compiles it instead of waiting.
 # On for Tears of the Kingdom, whose first movie otherwise stands still for up to 40 s while its
 # sound goes on, unless asynchronous shaders are off or ASYNC_SKIP=0; =1 on for every title,
@@ -431,6 +434,40 @@
 #EDEN_NX2_UBO_STREAM=0
 #EDEN_NX2_SSBO_FAST=0
 #EDEN_NX2_SSBO_MEMO=0
+# RANGE_RUNS (on; =0 off): a buffer range inside a mapping run an earlier walk found is answered
+# without walking the GPU page table.
+#EDEN_NX2_RANGE_RUNS=0
+# JOIN_WRITEBACK / GC_DOWNLOAD_OVERLAPS (on for The Duskbloods network test only, Vulkan): images the
+# GPU drew go back to guest memory before a new image is loaded over them, and before the texture
+# cache drops them.
+#EDEN_NX2_JOIN_WRITEBACK=0
+#EDEN_NX2_GC_DOWNLOAD_OVERLAPS=0
+# MIP_NONE_LODS (on for The Duskbloods network test only): a sampler without mipmap filtering still
+# reads the level the shader asks for.
+#EDEN_NX2_MIP_NONE_LODS=0
+# DLSS_REPLACEMENT (temporal for The Duskbloods network test): what stands in for that game's DLSS.
+# =spatial scales the rendered region without the previous frames.
+#EDEN_NX2_DLSS_REPLACEMENT=spatial
+# TABLE_TRACKING (on for The Duskbloods network test, core/nx2_game_defaults.h): storage buffers
+# and texture handles are tracked through two levels of tables and handles read from memory (from
+# Lichii). Off elsewhere: other games keep main's tracking.
+#EDEN_NX2_TABLE_TRACKING=1
+# WRITE_MARK: with TABLE_TRACKING, a dispatch marks only the bytes its program can store to as
+# GPU-written. =0 marks the whole binding again (up to 8 MiB of the CPU's own data).
+#EDEN_NX2_WRITE_MARK=0
+# BUG_PROBE=<directory> (or 1, log only): looks for The Duskbloods network test's fog flicker and
+# damaged meshes while it runs, and logs what differs ("Fog probe", "Mesh probe", "Bone probe").
+#EDEN_NX2_BUG_PROBE=1
+# TABLE_REACH: with TABLE_TRACKING, a read-only storage pointer read from a table is bound to the
+# end of its device range (at most ~1 GiB; from Lichii). =0 caps it at 8 MiB as other bindings.
+#EDEN_NX2_TABLE_REACH=0
+# SSBO_CBUF0_SIZE / SSBO_NATIVE_BARE: storage buffer sizing made for The Duskbloods network test,
+# on for it (core/nx2_game_defaults.h) and off for other titles. CBUF0_SIZE: the word after a
+# storage buffer's address is its size only in constant buffer 0. NATIVE_BARE: a native program's
+# pointer binds up to 8 MiB of its device range (a size word only extends a compute or NVN slot
+# binding).
+#EDEN_NX2_SSBO_CBUF0_SIZE=0
+#EDEN_NX2_SSBO_NATIVE_BARE=0
 #EDEN_NX2_SYNC_SETS=0
 #EDEN_NX2_SYNC_SKIP=0
 #EDEN_NX2_SYNC_EXACT=0

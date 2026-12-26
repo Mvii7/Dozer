@@ -165,8 +165,18 @@ public:
         return writes_memory;
     }
 
+    /// Whether a stage reads texture handles from GPU memory: its descriptors depend on more than
+    /// the descriptor words, so every draw is set up in full.
+    bool ReadsMemoryHandles() const noexcept {
+        return reads_memory_handles;
+    }
+
     /// Whether a shader computes texture handles per draw from storage buffer words, which no
     /// constant buffer word tracks (light draws may not follow).
+    const Shader::Info& StageInfo(size_t stage) const noexcept {
+        return stage_infos[stage];
+    }
+
     bool HasHandlePrograms() const noexcept {
         return has_handle_programs;
     }
@@ -524,6 +534,7 @@ private:
     u32 num_textures{};
     bool fragment_has_color0_output{};
     bool writes_memory{};
+    bool reads_memory_handles{};
 
     /// A constant buffer word Configure reads descriptors from, in the order ConfigureImpl reads
     /// them: per stage the storage buffer descriptors (4 words each: address and size, see

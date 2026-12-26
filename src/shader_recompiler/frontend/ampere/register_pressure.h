@@ -143,6 +143,12 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         operand(24);
         operand(32);
         break;
+    case 0x38d: // ATOMS.CAS: result in Rd, address in Ra, compare in Rb, new value in Rc
+        operand(16);
+        operand(24);
+        operand(32);
+        operand(64);
+        break;
     case 0x224:
     case 0x223:
         operand(16);
@@ -190,6 +196,7 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
     case 0x9a8: // ATOMG: the address is a uniform register (bits 64-69), data at bit 32
     case 0x304: // F2F.F16.F32: the source is bits 32-39, bits 24-31 must be zero
     case 0x202:
+    case 0x243:
     case 0x245:
     case 0x305:
     case 0x306:

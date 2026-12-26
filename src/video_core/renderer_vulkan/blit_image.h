@@ -35,6 +35,15 @@ struct BlitImagePipelineKey {
     Tegra::Engines::Fermi2D::Operation operation;
 };
 
+struct ClearColorPipelineKey {
+    constexpr auto operator<=>(const ClearColorPipelineKey&) const noexcept = default;
+
+    VkRenderPass renderpass;
+    u32 color_slot;
+    u32 num_slots;
+    VkSampleCountFlagBits samples;
+};
+
 struct BlitDepthStencilPipelineKey {
     constexpr auto operator<=>(const BlitDepthStencilPipelineKey&) const noexcept = default;
 
@@ -43,6 +52,8 @@ struct BlitDepthStencilPipelineKey {
     u8 stencil_mask;
     u32 stencil_compare_mask;
     u32 stencil_ref;
+    u32 num_slots;
+    VkSampleCountFlagBits samples;
 };
 
 enum class MSAACopyFormatClass : u32 {
@@ -82,6 +93,22 @@ public:
                    VkImage src_image, VkSampler src_sampler, const Region2D& dst_region,
                    const Region2D& src_region, const Extent3D& src_size);
 
+    /// Temporal upscale (temporal_upscale.frag) into dst_framebuffer: the jittered input colour,
+    /// accumulated with the history image reprojected along the motion vectors. The result is also
+    /// stored to next_history (a storage image of the output's size).
+    void TemporalUpscale(const Framebuffer* dst_framebuffer, const ImageView& input_color,
+                         const ImageView& motion_vectors, VkImageView history,
+                         VkImageView next_history, const Region2D& dst_region,
+                         std::array<f32, 2> jitter,
+                         std::array<f32, 2> motion_scale, f32 current_weight,
+                         f32 kernel_scale, f32 clip_width, f32 clip_motion,
+                         f32 kernel_motion, std::array<u32, 2> render_size);
+
+    /// RCAS (temporal_sharpen.frag) of source into dst_framebuffer; sharpness in stops as
+    /// FsrRcasCon takes it (0 is the strongest).
+    void TemporalSharpen(const Framebuffer* dst_framebuffer, VkImageView source,
+                         const Region2D& dst_region, f32 sharpness);
+
     void BlitColorMSAA(const Framebuffer* dst_framebuffer, const ImageView& src_image_view,
                        const Region2D& dst_region, const Region2D& src_region);
 
@@ -117,7 +144,7 @@ public:
 
     void ConvertS8D24ToABGR8(const Framebuffer* dst_framebuffer, ImageView& src_image_view);
 
-    void ClearColor(const Framebuffer* dst_framebuffer, u8 color_mask,
+    void ClearColor(const Framebuffer* dst_framebuffer, u32 color_slot, u8 color_mask,
                     const std::array<f32, 4>& clear_color, const Region2D& dst_region);
 
     void ClearDepthStencil(const Framebuffer* dst_framebuffer, bool depth_clear, f32 clear_depth,
@@ -172,7 +199,7 @@ private:
 
     [[nodiscard]] VkPipeline FindOrEmplaceDepthStencilPipeline(const BlitImagePipelineKey& key);
 
-    [[nodiscard]] VkPipeline FindOrEmplaceClearColorPipeline(const BlitImagePipelineKey& key);
+    [[nodiscard]] VkPipeline FindOrEmplaceClearColorPipeline(const ClearColorPipelineKey& key);
     [[nodiscard]] VkPipeline FindOrEmplaceClearStencilPipeline(
         const BlitDepthStencilPipelineKey& key);
     [[nodiscard]] VkPipeline FindOrEmplaceMSAACopyPipeline(const MSAACopyPipelineKey& key);
@@ -185,6 +212,8 @@ private:
     [[nodiscard]] VkPipeline FindOrEmplaceBlitDepthPipeline(VkRenderPass renderpass);
     [[nodiscard]] VkPipeline FindOrEmplaceResolveDepthStencilPipeline(VkRenderPass renderpass,
                                                                       bool resolve_stencil);
+    [[nodiscard]] VkPipeline FindOrEmplaceTemporalUpscalePipeline(VkRenderPass renderpass);
+    [[nodiscard]] VkPipeline FindOrEmplaceTemporalSharpenPipeline(VkRenderPass renderpass);
 
     void ConvertPipeline(vk::Pipeline& pipeline, VkRenderPass renderpass, bool is_target_depth);
 
@@ -207,15 +236,21 @@ private:
 
     vk::DescriptorSetLayout one_texture_set_layout;
     vk::DescriptorSetLayout two_textures_set_layout;
+    vk::DescriptorSetLayout temporal_upscale_set_layout;
     DescriptorAllocator one_texture_descriptor_allocator;
     DescriptorAllocator two_textures_descriptor_allocator;
+    DescriptorAllocator temporal_upscale_descriptor_allocator;
     vk::PipelineLayout one_texture_pipeline_layout;
     vk::PipelineLayout two_textures_pipeline_layout;
+    vk::PipelineLayout temporal_upscale_pipeline_layout;
+    vk::PipelineLayout temporal_sharpen_pipeline_layout;
     vk::PipelineLayout clear_color_pipeline_layout;
     vk::PipelineLayout msaa_copy_pipeline_layout;
     vk::PipelineLayout msaa_copy_depth_stencil_pipeline_layout;
     vk::ShaderModule full_screen_vert;
     vk::ShaderModule blit_color_to_color_frag;
+    vk::ShaderModule temporal_upscale_frag;
+    vk::ShaderModule temporal_sharpen_frag;
     vk::ShaderModule blit_color_msaa_frag;
     vk::ShaderModule blit_depth_stencil_frag;
     vk::ShaderModule blit_depth_frag;
@@ -248,7 +283,7 @@ private:
     std::vector<vk::Pipeline> blit_color_pipelines;
     std::vector<BlitImagePipelineKey> blit_depth_stencil_keys;
     std::vector<vk::Pipeline> blit_depth_stencil_pipelines;
-    std::vector<BlitImagePipelineKey> clear_color_keys;
+    std::vector<ClearColorPipelineKey> clear_color_keys;
     std::vector<vk::Pipeline> clear_color_pipelines;
     std::vector<BlitDepthStencilPipelineKey> clear_stencil_keys;
     std::vector<vk::Pipeline> clear_stencil_pipelines;
@@ -270,6 +305,10 @@ private:
     std::vector<vk::Pipeline> resolve_depth_pipelines;
     std::vector<VkRenderPass> resolve_depth_stencil_keys;
     std::vector<vk::Pipeline> resolve_depth_stencil_pipelines;
+    std::vector<VkRenderPass> temporal_upscale_keys;
+    std::vector<vk::Pipeline> temporal_upscale_pipelines;
+    std::vector<VkRenderPass> temporal_sharpen_keys;
+    std::vector<vk::Pipeline> temporal_sharpen_pipelines;
     struct MSAACopyResources {
         u64 tick;
         vk::ImageView src_view;

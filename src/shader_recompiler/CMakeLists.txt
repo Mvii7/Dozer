@@ -65,6 +65,7 @@ add_library(shader_recompiler STATIC
     frontend/ampere/register_pressure.h
     frontend/ampere/program_override.h
     frontend/ampere/program_address_map.h
+    frontend/ampere/register_pressure.h
     frontend/maxwell/control_flow.cpp
     frontend/maxwell/control_flow.h
     frontend/maxwell/decode.cpp
@@ -175,7 +176,9 @@ add_library(shader_recompiler STATIC
     frontend/maxwell/translate_program.cpp
     frontend/maxwell/translate_program.h
     host_translate_info.h
+    ir_opt/carried_value.h
     ir_opt/available_at.h
+    ir_opt/table_tracking.h
     ir_opt/collect_shader_info_pass.cpp
     ir_opt/conditional_barrier_pass.cpp
     ir_opt/constant_propagation_pass.cpp
@@ -183,6 +186,7 @@ add_library(shader_recompiler STATIC
     ir_opt/dual_vertex_pass.cpp
     ir_opt/geometry_compaction_pass.cpp
     ir_opt/global_memory_to_storage_buffer_pass.cpp
+    ir_opt/global_memory_to_storage_buffer_pass_tables.cpp
     ir_opt/identity_removal_pass.cpp
     ir_opt/layer_pass.cpp
     ir_opt/lower_fp16_to_fp32.cpp
@@ -202,6 +206,7 @@ add_library(shader_recompiler STATIC
     program_header.h
     runtime_info.h
     shader_info.h
+    storage_write_extent.h
     varying_state.h)
 
 if (ENABLE_OPENGL)
