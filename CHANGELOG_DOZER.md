@@ -8,6 +8,12 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
+- **Hyrule Warriors: Age of Imprisonment**: the compute shader behind its black gameplay screen is lowered
+  (half-precision texture gathers), and so are other shader forms known from the game: uniform registers
+  above UR27, shared memory stores with a uniform base, moves to one quad lane and half comparisons with a
+  constant. Shaders that gather and sample through two descriptor buffers read the right textures. Saved
+  shaders of every game are rebuilt once.
+
 - **Stopping a game frees its memory** without closing the emulator: the emulated console's RAM (up to
   12 GB) stayed in use until the window was closed, and so did the JIT code of games whose process was
   still referenced at shutdown (`EDEN_NX2_FREE_ON_STOP=0`: keeps the RAM as before).

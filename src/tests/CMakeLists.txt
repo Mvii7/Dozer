@@ -66,6 +66,7 @@ add_executable(tests
     video_core/texture_header_index.cpp
     video_core/handle_program.cpp
     video_core/ampere_yoshi.cpp
+    video_core/ampere_hyrule_warriors.cpp
     video_core/nx2_mode_gov.cpp
     video_core/nx2_mode_pace.cpp
     video_core/nx2_mode_pace21.cpp
