@@ -24,6 +24,9 @@ and `=0` brings back the 2.0.0 code path.
 - New opt-in switch: `EDEN_NX2_RENDER_CPU=1` gives the recording thread a core of its own (Windows, 8 cores or
   more), so that other programs run there and not beside the two busiest GPU threads. Not tested yet.
 
+- New opt-in switch: `EDEN_NX2_TIMER_SLEEP=1` lets the emulated timers' thread sleep between events instead of
+  occupying one logical processor all the time (Windows). Not tested yet.
+
 - New opt-in switches: `EDEN_NX2_JIT_CHECK_FLAGS=1` shortens the host code of CBZ/TBZ (no clear gain measured),
   and `EDEN_NX2_SDK_HLE_TIMER=1` logs how much time the SDK functions take on each guest thread.
 

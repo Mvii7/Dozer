@@ -5,6 +5,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <algorithm>
+#include <cstdlib>
 #include <limits>
 #include <mutex>
 #include <string>
@@ -16,6 +17,7 @@
 #include "common/windows/timer_resolution.h"
 #endif
 
+#include "common/logging.h"
 #include "common/settings.h"
 #include "common/uint128.h"
 #include "core/core_timing.h"
@@ -89,7 +91,7 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
                         // There are more events left in the queue, wait until the next event.
                         auto const wait_time = *next_time - GetGlobalTimeNs().count();
                         if (wait_time > 0) {
-                            event.WaitFor(std::chrono::nanoseconds(wait_time));
+                            WaitForNextEvent(wait_time);
                         }
                     } else {
                         // Queue is empty, wait until another event is scheduled and signals us to
@@ -104,6 +106,38 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
             }
         });
     }
+}
+
+void CoreTiming::WaitForNextEvent(s64 wait_ns) {
+    // EDEN_NX2_TIMER_SLEEP=1 (off by default): sleep in the OS until shortly before the event, so
+    // that this thread doesn't occupy a logical processor all the time on Windows (Event::WaitFor).
+    // The exact wait at the end gets at most a fifth of the time: with events closer together than
+    // that allows, some come up to about 0.5 ms late.
+    static const bool sleeps = [] {
+        const char* value = std::getenv("EDEN_NX2_TIMER_SLEEP");
+        const bool on = value != nullptr && value[0] == '1';
+        if (on) {
+            LOG_INFO(Core_Timing, "HostTiming sleeps between events (EDEN_NX2_TIMER_SLEEP=1)");
+        }
+        return on;
+    }();
+    if (!sleeps) {
+        event.WaitFor(std::chrono::nanoseconds{wait_ns});
+        return;
+    }
+    constexpr s64 ExactNs = 600'000;
+    constexpr s64 MaxBudgetNs = 2'400'000;
+    const s64 now = GetGlobalTimeNs().count();
+    exact_budget_ns = (std::min)(MaxBudgetNs, exact_budget_ns + (now - last_wait_ns) / 5);
+    last_wait_ns = now;
+    const s64 exact_ns = std::clamp<s64>(exact_budget_ns, 0, ExactNs);
+    if (wait_ns > exact_ns) {
+        // The caller looks at the queue again, then waits here for the rest.
+        event.SleepFor(std::chrono::nanoseconds{wait_ns - exact_ns});
+        return;
+    }
+    event.WaitFor(std::chrono::nanoseconds{wait_ns});
+    exact_budget_ns -= GetGlobalTimeNs().count() - now;
 }
 
 void CoreTiming::ClearPendingEvents() {

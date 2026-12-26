@@ -149,6 +149,9 @@ public:
 
     void Reset();
 
+    /// The timer thread's wait of `wait_ns` for the next event; may end early.
+    void WaitForNextEvent(s64 wait_ns);
+
     using heap_t = boost::heap::fibonacci_heap<CoreTiming::Event, boost::heap::compare<std::greater<>>>;
     heap_t event_queue;
     s64 global_timer = 0;
@@ -157,6 +160,8 @@ public:
 #endif
     u64 event_fifo_id = 0;
     s64 pause_end_time{};
+    s64 last_wait_ns{};    ///< WaitForNextEvent (timer thread only)
+    s64 exact_budget_ns{}; ///< WaitForNextEvent (timer thread only)
     /// Cycle timing
     u64 cpu_ticks{};
     s64 downcount{};
