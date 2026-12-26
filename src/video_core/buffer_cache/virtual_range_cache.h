@@ -40,14 +40,11 @@ using VirtualSegments = boost::container::small_vector<VirtualSegment, 1>;
     return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_SSBO_MEMO");
 }
 
-/// EDEN_NX2_RANGE_RUNS=1 (The Duskbloods network test, core/nx2_game_defaults.h): a range inside a
-/// mapping run an earlier page table walk found is answered without walking it again.
+/// A range inside a mapping run an earlier page table walk found is answered without walking it
+/// again. EDEN_NX2_RANGE_RUNS=0 walks it.
 [[nodiscard]] inline bool Nx2RangeRuns() noexcept {
     static Common::Nx2Switch::Cache<bool> cache;
-    return cache.Get([] {
-        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_RANGE_RUNS");
-        return value != nullptr && value[0] != '0';
-    });
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_RANGE_RUNS");
 }
 
 class VirtualRangeCache {

@@ -396,8 +396,8 @@
 #EDEN_NX2_UBO_STREAM=0
 #EDEN_NX2_SSBO_FAST=0
 #EDEN_NX2_SSBO_MEMO=0
-# RANGE_RUNS (on for The Duskbloods network test only; =1 on for every title, =0 off): a buffer
-# range inside a mapping run an earlier walk found is answered without walking the GPU page table.
+# RANGE_RUNS (on; =0 off): a buffer range inside a mapping run an earlier walk found is answered
+# without walking the GPU page table.
 #EDEN_NX2_RANGE_RUNS=0
 # JOIN_WRITEBACK / GC_DOWNLOAD_OVERLAPS (on for The Duskbloods network test only, Vulkan): images the
 # GPU drew go back to guest memory before a new image is loaded over them, and before the texture

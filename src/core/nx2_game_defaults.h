@@ -85,9 +85,6 @@ inline constexpr auto Table = std::to_array<Row>({
     {Duskbloods, "EDEN_NX2_SSBO_NATIVE_BARE", "1",
      "the word after a native pointer is another parameter: taken as a size it cut bindings short "
      "and reads past it came back zero"},
-    {Duskbloods, "EDEN_NX2_RANGE_RUNS", "1",
-     "binds about 300,000 storage buffers a second from large pools: walking the page table for "
-     "each took hundreds of ms a second"},
     {Duskbloods, "EDEN_NX2_JOIN_WRITEBACK", "1",
      "reuses render target memory for its UI and detail maps, which then showed garbage"},
     {Duskbloods, "EDEN_NX2_GC_DOWNLOAD_OVERLAPS", "1",
