@@ -169,7 +169,6 @@ struct GpuHandler {
             Common::SetCurrentThreadName("GPURec");
             Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
             Common::SetCurrentThreadToPerformanceCores();
-            Nx2BackCpu::StartRender();
             Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Render);
         }
         g_system->RegisterHostThread();
@@ -914,7 +913,7 @@ void Start(Core::System& system) {
     // No light draw follows one from before (S18).
     g_real->NoteEngineWork();
     // EDEN_NX2_BACK_CPU: the front on a core of its own too (S19); before B starts and pins.
-    Nx2BackCpu::StartFront(options.cut_c);
+    Nx2BackCpu::StartFront();
     if (options.cut_c && g_hook_begin != nullptr) {
         g_hook_begin(g_hook_context);
     }

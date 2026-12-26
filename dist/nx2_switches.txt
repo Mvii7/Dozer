@@ -89,6 +89,9 @@
 # PUNCH_HOLE (on, Linux only): HostMemory::ClearBackingRegion punches holes in whole zeroed
 # granules so the kernel frees their RAM instead of zero-filling them. =0 uses memset instead.
 #EDEN_PUNCH_HOLE=0
+# FREE_ON_STOP (on): stopping a game gives the emulated console's RAM back to the system.
+# =0 keeps it until the emulator closes.
+#EDEN_NX2_FREE_ON_STOP=0
 # JIT_SHARED_CACHE (on on x64, multicore only; =0 off): all 6 cores share a single 1 GiB
 # Dynarmic x64 code cache (committed as used) instead of 6 separate 512 MiB per-core caches,
 # cutting ~72-74% of duplicated JIT code and metadata. =0 restores per-core code caches.
@@ -273,12 +276,9 @@
 #EDEN_NX2_BACK_CPU=0
 #EDEN_NX2_BACK_CORE=4
 #EDEN_NX2_FRONT_CORE=2
-# RENDER_CPU=1 (off): with BACK_CPU and cut c, the recording thread gets a core of its own too (from
-# 8 cores). It is mostly idle, so other programs can run there and not beside the back or the front.
-#EDEN_NX2_RENDER_CPU=1
-# TIMER_SLEEP=1 (off, Windows): the emulated timers' thread sleeps until just before the next event.
-# Without it, that thread occupies one logical processor all the time.
-#EDEN_NX2_TIMER_SLEEP=1
+# TIMER_SLEEP=0: the emulated timers' thread occupies one logical processor all the time on Windows
+# (default: it sleeps until just before the next event).
+#EDEN_NX2_TIMER_SLEEP=0
 # EVEN_PRESENT=<ms> (0, at most 12): an image that comes early after a late one is held up to that
 # long, so the images reach the screen evenly. "nx2 even present" in the log counts the uneven ones
 # before and after (also with SLOW_FRAME_MS alone). Not with frame generation.

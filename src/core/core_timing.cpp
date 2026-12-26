@@ -109,18 +109,21 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
 }
 
 void CoreTiming::WaitForNextEvent(s64 wait_ns) {
-    // EDEN_NX2_TIMER_SLEEP=1 (off by default): sleep in the OS until shortly before the event, so
-    // that this thread doesn't occupy a logical processor all the time on Windows (Event::WaitFor).
-    // Only one-shot events (the guest's timers) get an exact wait at the end (HostWaitMargin);
-    // looping ones (polls every 0.5 and 1 ms among them) come up to about a timer tick late.
+#ifdef _WIN32
+    // Sleep in the OS until shortly before the event: Event::WaitFor would occupy a logical
+    // processor all the time (EDEN_NX2_TIMER_SLEEP=0: it does). Only one-shot events (the guest's
+    // timers) get an exact wait at the end (HostWaitMargin); looping ones (polls every 0.5 and
+    // 1 ms among them) come up to about a timer tick late.
     static const bool sleeps = [] {
         const char* value = std::getenv("EDEN_NX2_TIMER_SLEEP");
-        const bool on = value != nullptr && value[0] == '1';
-        if (on) {
-            LOG_INFO(Core_Timing, "HostTiming sleeps between events (EDEN_NX2_TIMER_SLEEP=1)");
-        }
+        const bool on = value == nullptr || value[0] != '0';
+        LOG_INFO(Core_Timing, "HostTiming {} between events (EDEN_NX2_TIMER_SLEEP)",
+                 on ? "sleeps" : "does not sleep");
         return on;
     }();
+#else
+    constexpr bool sleeps = false;
+#endif
     if (!sleeps) {
         event.WaitFor(std::chrono::nanoseconds{wait_ns});
         return;
