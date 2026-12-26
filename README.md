@@ -80,7 +80,7 @@ repository's Issues, not to them.</p>
 <tr>
 <td>The Duskbloods Network Test</td>
 <td>30-60</td>
-<td></td>
+<td>Needs to be launched with <a href="https://github.com/sikoGD/playDB-CNT">sikoGD/playDB-CNT</a>.</td>
 </tr>
 </tbody>
 </table>
