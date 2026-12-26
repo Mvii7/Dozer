@@ -5,6 +5,7 @@
 #include <array>
 #include <cstdlib>
 #include <filesystem>
+#include <iterator>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -52,6 +53,7 @@ struct State {
     std::wstring model_dir;
     std::vector<std::string> instance_extensions;
     std::vector<std::string> device_extensions;
+    std::vector<std::string> device_features;
     bool started{};
     bool attached{};
 };
@@ -387,6 +389,9 @@ bool Start() {
         Names(requirements.vkNumInstanceExtensions, requirements.vkInstanceExtensions);
     state.device_extensions =
         Names(requirements.vkNumDeviceExtensions, requirements.vkDeviceExtensions);
+    state.device_features = Names(requirements.vkNumFeatures12, requirements.vkFeatures12);
+    std::ranges::move(Names(requirements.vkNumFeatures13, requirements.vkFeatures13),
+                      std::back_inserter(state.device_features));
     sl::FeatureVersion version{};
     api.get_feature_version(sl::kFeatureDLSS, version);
     LOG_INFO(Render_Vulkan, "NVIDIA Streamline {} started from {} (DLSS {})",
@@ -419,6 +424,11 @@ std::vector<std::string> DeviceExtensions() {
         std::erase(extensions, VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
     }
     return extensions;
+}
+
+std::vector<std::string> DeviceFeatures() {
+    const State& state = GetState();
+    return state.started ? state.device_features : std::vector<std::string>{};
 }
 
 bool AttachDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device,

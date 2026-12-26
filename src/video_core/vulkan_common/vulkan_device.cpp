@@ -768,6 +768,12 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         descriptor_indexing.runtimeDescriptorArray = false;
     }
 
+#ifdef ENABLE_NVIDIA_DLSS
+    if (streamline_extensions && !EnableStreamlineFeatures()) {
+        streamline_extensions = false;
+    }
+#endif
+
     // VK_EXT_descriptor_buffer requires VK_KHR_buffer_device_address
     if (extensions.descriptor_buffer && !features.buffer_device_address.bufferDeviceAddress) {
         LOG_WARNING(Render_Vulkan, "Descriptor buffer needs buffer device address, disabling.");
@@ -1207,6 +1213,52 @@ bool Device::ShouldBoostClocks() const {
 
     return validated_driver && !is_steam_deck && !is_debugging;
 }
+
+#ifdef ENABLE_NVIDIA_DLSS
+bool Device::EnableStreamlineFeatures() {
+    // VkPhysicalDeviceVulkan12Features can't join the per-extension structs in the device's chain,
+    // and those have no descriptorIndexing: like Streamline's own vkCreateDevice, enable the
+    // extension for it.
+    const auto enable_descriptor_indexing = [this] {
+        if (!supported_extensions.contains(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME)) {
+            return false;
+        }
+        loaded_extensions.insert(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
+        return true;
+    };
+    // The rest are on where the device has them.
+    const std::array<std::pair<std::string_view, VkBool32>, 8> enabled{{
+        {"timelineSemaphore", features.timeline_semaphore.timelineSemaphore},
+        {"bufferDeviceAddress", features.buffer_device_address.bufferDeviceAddress},
+        {"hostQueryReset", features.host_query_reset.hostQueryReset},
+        {"shaderFloat16", features.shader_float16_int8.shaderFloat16},
+        {"shaderInt8", features.shader_float16_int8.shaderInt8},
+        {"synchronization2", features.synchronization2.synchronization2},
+        {"maintenance4", features.maintenance4.maintenance4},
+        {"subgroupSizeControl", features.subgroup_size_control.subgroupSizeControl},
+    }};
+    const std::vector<std::string> wanted = Streamline::DeviceFeatures();
+    std::vector<std::string> missing;
+    for (const std::string& name : wanted) {
+        const auto it = std::ranges::find(enabled, std::string_view{name},
+                                          &std::pair<std::string_view, VkBool32>::first);
+        const bool available = name == "descriptorIndexing"
+                                   ? enable_descriptor_indexing()
+                                   : it != enabled.end() && it->second == VK_TRUE;
+        if (!available) {
+            missing.push_back(name);
+        }
+    }
+    if (!missing.empty()) {
+        LOG_WARNING(Render_Vulkan, "NVIDIA DLSS needs device features that are not enabled ({}); "
+                                   "using FSR 3.1",
+                    fmt::join(missing, ", "));
+        return false;
+    }
+    LOG_INFO(Render_Vulkan, "NVIDIA DLSS device features: enabled ({})", fmt::join(wanted, ", "));
+    return true;
+}
+#endif
 
 bool Device::HasTimelineSemaphore() const {
     if (GetDriverID() == VK_DRIVER_ID_MESA_TURNIP) {

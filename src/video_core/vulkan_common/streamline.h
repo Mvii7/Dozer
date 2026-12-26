@@ -54,6 +54,9 @@ bool Start();
 [[nodiscard]] std::vector<std::string> InstanceExtensions();
 [[nodiscard]] std::vector<std::string> DeviceExtensions();
 
+/// The Vulkan 1.2 and 1.3 device features DLSS needs, by their Vulkan names.
+[[nodiscard]] std::vector<std::string> DeviceFeatures();
+
 /// Hands the renderer's device to Streamline and routes the swapchain calls through it, as
 /// Streamline's manual hooking needs. Stops Streamline and returns false when DLSS can't run.
 bool AttachDevice(VkInstance instance, VkPhysicalDevice physical, VkDevice device,

@@ -307,6 +307,12 @@ bool StreamlineDlssUpscaler::Upscale(const Inputs& in) {
         }
         if (active) {
             scheduler.Finish(); // the old feature and output may still be in use
+            if (active->depth_inverted != config.depth_inverted) {
+                // Streamline makes the feature again for a new mode, size or preset, but not for
+                // this.
+                const auto lock = Streamline::LockStreamline();
+                Streamline::GetApi().free_resources(sl::kFeatureDLSS, sl::ViewportHandle{0u});
+            }
         }
         active = config;
         if (!output_image || output_extent.width != in.upscale_size.width ||

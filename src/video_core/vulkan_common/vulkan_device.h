@@ -1194,6 +1194,11 @@ private:
     void RemoveExtensionFeatureIfUnsuitable(bool is_suitable, Feature& feature,
                                             const std::string& extension_name);
 
+#ifdef ENABLE_NVIDIA_DLSS
+    /// Enables the device features NVIDIA's DLSS asks for. Returns false if one is missing.
+    bool EnableStreamlineFeatures();
+#endif
+
     /// Sets up queue families.
     void SetupFamilies(VkSurfaceKHR surface);
 
