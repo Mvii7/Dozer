@@ -6,14 +6,14 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
-## Unreleased
+## Dozer 0.4.1 (`v0.4.1`)
 
-- **Donkey Kong Bananza: fix for stretched black geometry in 0.4.0** (`#339`): GPU memory a game destroys
-  keeps its device addresses again, as before 0.4.0. `EDEN_NX2_RANGE_RUNS` is now on for The Duskbloods
-  Network Test only, which needs it for its frame rate.
+- **Donkey Kong Bananza: fix for stretched black geometry and some stutter in 0.4.0** (`#339`): GPU memory
+  a game destroys keeps its device addresses again, as before 0.4.0. `EDEN_NX2_RANGE_RUNS` is now on for
+  The Duskbloods Network Test only, which needs it for its frame rate.
 
 - **Less CPU use on Windows**: the emulated timers' thread sleeps between events instead of occupying one
-  logical processor all the time (`EDEN_NX2_TIMER_SLEEP=0`: as before; the wait margin is ported from Lichii).
+  logical processor all the time (`EDEN_NX2_TIMER_SLEEP=0`: as before; the wait margin is ported from Lichii; `#335`).
 
 ## Dozer 0.4.0 (`v0.4.0`)
 
