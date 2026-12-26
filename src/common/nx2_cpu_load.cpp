@@ -36,7 +36,7 @@ std::atomic<u64> g_cache_ns{};
 
 #ifdef NX2_CPU_LOAD_CYCLES
 std::array<std::atomic<HANDLE>, static_cast<size_t>(Thread::Count)> g_threads{};
-std::array<std::atomic<u64>, 2> g_cores{}; ///< SetCore, by Thread::Front and Thread::Back
+std::array<std::atomic<u64>, static_cast<size_t>(Thread::Count)> g_cores{}; ///< SetCore
 std::atomic<u64> g_takes{};
 
 struct Cycles {
@@ -46,8 +46,9 @@ struct Cycles {
     u64 idle{};
     u64 front{};
     u64 back{};
-    std::array<u64, 2> cores{};
-    std::array<u64, 2> core_idle{};
+    u64 render{};
+    std::array<u64, static_cast<size_t>(Thread::Count)> cores{};
+    std::array<u64, static_cast<size_t>(Thread::Count)> core_idle{};
     u32 processors{};
 };
 
@@ -81,6 +82,7 @@ Cycles Read() {
     }
     now.front = ThreadCycles(Thread::Front);
     now.back = ThreadCycles(Thread::Back);
+    now.render = ThreadCycles(Thread::Render);
     now.stamp = ReadTimeStampCounter();
     now.wall_ns = Nx2SlowFrame::NowNs();
     return now;
@@ -292,6 +294,7 @@ Frame Take() {
         frame.other_ms = other > 0.0 ? other : 0.0;
         frame.front_ms = ms(now.front, last.front);
         frame.back_ms = ms(now.back, last.back);
+        frame.render_ms = ms(now.render, last.render);
         const auto core_other = [&](size_t core, double thread_ms) {
             if (now.cores[core] == 0 || now.cores[core] != last.cores[core]) {
                 return 0.0;
@@ -302,6 +305,7 @@ Frame Take() {
         };
         frame.front_core_other_ms = core_other(0, frame.front_ms);
         frame.back_core_other_ms = core_other(1, frame.back_ms);
+        frame.render_core_other_ms = core_other(2, frame.render_ms);
     }
     last = now;
 #endif

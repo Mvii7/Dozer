@@ -273,6 +273,9 @@
 #EDEN_NX2_BACK_CPU=0
 #EDEN_NX2_BACK_CORE=4
 #EDEN_NX2_FRONT_CORE=2
+# RENDER_CPU=1 (off): with BACK_CPU and cut c, the recording thread gets a core of its own too (from
+# 8 cores). It is mostly idle, so other programs can run there and not beside the back or the front.
+#EDEN_NX2_RENDER_CPU=1
 # EVEN_PRESENT=<ms> (0, at most 12): an image that comes early after a late one is held up to that
 # long, so the images reach the screen evenly. "nx2 even present" in the log counts the uneven ones
 # before and after (also with SLOW_FRAME_MS alone). Not with frame generation.
