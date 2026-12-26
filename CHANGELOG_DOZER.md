@@ -13,7 +13,7 @@ and `=0` brings back the 2.0.0 code path.
   The Duskbloods Network Test only, which needs it for its frame rate.
 
 - **Less CPU use on Windows**: the emulated timers' thread sleeps between events instead of occupying one
-  logical processor all the time (`EDEN_NX2_TIMER_SLEEP=0`: as before; the wait margin is ported from Lichii).
+  logical processor all the time (`EDEN_NX2_TIMER_SLEEP=0`: as before; the wait margin is ported from Lichii; `#335`).
 
 ## Dozer 0.4.0 (`v0.4.0`)
 
