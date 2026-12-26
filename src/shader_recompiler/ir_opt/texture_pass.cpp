@@ -809,6 +809,16 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
         if (!element.IsImmediate() || inst->Arg(0).IsImmediate()) return false;
         return load_word(inst->Arg(0).InstRecursive(), element.U32() * 4);
     }
+    case IR::Opcode::CompositeExtractU32x4: {
+        // A word of a 16-byte load (Ocarina of Time's shadow map handles)
+        const IR::Value element{inst->Arg(1)};
+        if (!element.IsImmediate() || inst->Arg(0).IsImmediate() ||
+            inst->Arg(0).InstRecursive()->GetOpcode() != IR::Opcode::LoadStorage128) {
+            g_handle_failure = inst->GetOpcode();
+            return false;
+        }
+        return load_word(inst->Arg(0).InstRecursive(), element.U32() * 4);
+    }
     case IR::Opcode::Phi: {
         // Keep the incoming value that is defined; of two, the one made uniform (the
         // register-to-uniform move a conditional block makes for the handle).

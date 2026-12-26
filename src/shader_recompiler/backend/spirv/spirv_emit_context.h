@@ -368,6 +368,9 @@ public:
     Id write_global_func_u32{};
     Id write_global_func_u32x2{};
     Id write_global_func_u32x4{};
+    /// (address, value) -> old value, in the order of DefineGlobalMemoryFunctions' operations
+    std::array<Id, 9> atomic_global_func_u32{};
+    Id atomic_global_func_add_f32{};
 
     bool need_input_position_indirect{};
     Id input_position{};
@@ -456,7 +459,7 @@ private:
     void DefineImages(const Info& info, u32& binding, u32& scaling_index);
     void DefineAttributeMemAccess(const Info& info);
     void DefineWriteStorageCasLoopFunction(const Info& info);
-    void DefineGlobalMemoryFunctions(const Info& info);
+    void DefineGlobalMemoryFunctions(const IR::Program& program);
     void DefineRescalingInput(const Info& info);
     void DefineRescalingInputPushConstant();
     void DefineRescalingInputUniformConstant();

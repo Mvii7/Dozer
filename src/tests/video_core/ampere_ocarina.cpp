@@ -132,3 +132,26 @@ TEST_CASE("RED.F32 adds through a uniform address", "[ampere][ocarina]") {
     // The other operations have no float form.
     REQUIRE_FALSE(Lowers({{0xff00798e, 0x00000001, 0x0c90e704, 0x000fe800}}));
 }
+
+TEST_CASE("TLD4 gathers from ARRAY_2D", "[ampere][ocarina]") {
+    // (layer, x) in Ra, Ra+1 and y in Rb, handed over as layer, x, y.
+    const auto words = Lower({{0x0a207b63, 0xb0801025, 0x001e0f1a, 0x00034200}});
+    REQUIRE(Has(words, 0x5c98000000070000ULL | 250 | (u64{15} << 39) | (u64{10} << 20)));
+    REQUIRE(Has(words, 0x5c98000000070000ULL | 251 | (u64{15} << 39) | (u64{11} << 20)));
+    REQUIRE(Has(words, 0x5c98000000070000ULL | 252 | (u64{15} << 39) | (u64{37} << 20)));
+    REQUIRE(std::any_of(words.begin(), words.end(), [](u64 word) {
+        return MaxwellOpcode(word) == "TLD4" && ((word >> 28) & 7) == 3;
+    }));
+    // Not with AOFFI or a reference.
+    REQUIRE_FALSE(Lowers({{0x0a207b63, 0xb0801025, 0x001e1f1a, 0x00034200}}));
+    REQUIRE_FALSE(Lowers({{0x0a207b63, 0xb0801025, 0x001e4f1a, 0x00034200}}));
+}
+
+TEST_CASE("UBREV reads the higher uniform registers", "[ampere][ocarina]") {
+    // UBREV UR4, UR20 and UBREV UR13, UR25, as a bit-reversing SHL.
+    constexpr u64 brev = 0x3828000000070000ULL | (u64{1} << 39) | (u64{1} << 40);
+    REQUIRE(Has(Lower({{0x000472be, 0x00000014, 0x08000000, 0x000fc400}}),
+                brev | 220 | (u64{236} << 8)));
+    REQUIRE(Has(Lower({{0x000d72be, 0x00000019, 0x08000000, 0x000fc400}}),
+                brev | 229 | (u64{243} << 8)));
+}
