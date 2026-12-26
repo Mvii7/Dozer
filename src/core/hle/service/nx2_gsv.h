@@ -4106,6 +4106,29 @@ private:
         u32 height;
         u64 pts;
         bool end;
+        std::chrono::steady_clock::time_point done{std::chrono::steady_clock::now()};
+    };
+    // Times of the frames since the last log line, in us (m_mutex).
+    struct FrameTimes {
+        struct Time {
+            u64 sum{};
+            u64 max{};
+            u32 count{};
+            void Add(std::chrono::steady_clock::duration time) {
+                const auto us = static_cast<u64>(
+                    std::chrono::duration_cast<std::chrono::microseconds>(time).count());
+                sum += us;
+                max = (std::max)(max, us);
+                ++count;
+            }
+            u64 Average() const {
+                return count != 0 ? sum / count : 0;
+            }
+        };
+        Time decode; ///< One input
+        Time write;  ///< Conversion and copy to the output image
+        Time taken;  ///< From there to the client's 213
+        u32 late{};  ///< Of those, over 50 ms
     };
     struct FrameTarget {
         Nx2DecoderImageLayout layout;
@@ -4230,8 +4253,7 @@ private:
                 [ready = m_ready, &kernel = system.Kernel()](
                     s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
                     std::scoped_lock lk{ready->mutex};
-                    if (ready->event != nullptr && ready->running &&
-                        ready->room.load(std::memory_order_relaxed)) {
+                    if (ready->event != nullptr && ready->running && ready->Ready()) {
                         ready->event->Signal(kernel);
                     }
                     return std::nullopt;
@@ -4242,7 +4264,7 @@ private:
         bool signalled = false;
         {
             std::scoped_lock lk{m_ready->mutex};
-            if (m_ready->running && m_ready->room.load(std::memory_order_relaxed)) {
+            if (m_ready->running && m_ready->Ready()) {
                 m_event->Signal(system.Kernel());
                 signalled = true;
             }
@@ -4428,7 +4450,11 @@ private:
             if (!m_outputs.empty()) {
                 output = m_outputs.front();
                 m_outputs.pop_front();
+                const auto waited = std::chrono::steady_clock::now() - output->done;
+                m_times.taken.Add(waited);
+                m_times.late += waited > std::chrono::milliseconds{50} ? 1 : 0;
             }
+            m_ready->output.store(!m_outputs.empty(), std::memory_order_relaxed);
         }
         if (!output) {
             LOG_DEBUG(Service, "{} output info: none ready (0x1c286f)", GetServiceName());
@@ -4501,9 +4527,12 @@ private:
                 if (fence) {
                     WaitForRelease(*fence);
                 }
+                const auto write_start = std::chrono::steady_clock::now();
                 const auto [width, height] = WriteImage(decoder.get(), image, frame, bytes);
+                const auto write_time = std::chrono::steady_clock::now() - write_start;
                 m_converted = false;
                 lk.lock();
+                m_times.write.Add(write_time);
                 // Even an image written during a flush counts: the client waits for its value.
                 m_outputs.push_back({image, width, height, frame.pts, frame.end});
                 if (frame.end) {
@@ -4512,6 +4541,7 @@ private:
                     m_ready->room.store(false, std::memory_order_relaxed);
                 }
                 system.Host1x().GetSyncpointManager().IncrementGuest(m_syncpoint);
+                SignalOutput();
                 m_last_output = m_outputs.back();
                 if (frame.end && m_inputs.Empty() && m_decoded.empty() && DrainsEndOfStream()) {
                     DrainFreeAsEndOfStream();
@@ -4522,9 +4552,16 @@ private:
                     m_frames_out, frame.pts, frame.end ? " (end of stream)" : "", image, m_syncpoint,
                     system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(m_syncpoint));
                 if (m_frames_out == 1 || (m_frames_out % 600) == 0 || frame.end) {
-                    LOG_INFO(Service, "{} frame {} ({}x{}, pts {} us{}) in image {}",
+                    const auto& [decode, write, taken, late] = m_times;
+                    LOG_INFO(Service,
+                             "{} frame {} ({}x{}, pts {} us{}) in image {}; average (max) us: "
+                             "decode {} ({}), write {} ({}), taken by the game after {} ({}), {} "
+                             "of {} after over 50 ms; {} inputs queued",
                              GetServiceName(), m_frames_out, width, height, frame.pts,
-                             frame.end ? ", end of stream" : "", image);
+                             frame.end ? ", end of stream" : "", image, decode.Average(),
+                             decode.max, write.Average(), write.max, taken.Average(), taken.max,
+                             late, taken.count, m_inputs.Size());
+                    m_times = {};
                 }
                 continue;
             }
@@ -4544,14 +4581,17 @@ private:
                 decoder = std::make_unique<Tegra::Host1x::Nx2VideoDecoder>(codec);
             }
             pictures.clear();
+            const auto decode_start = std::chrono::steady_clock::now();
             decoder->Decode(input.data, input.pts, pictures);
             if (input.end) {
                 decoder->Drain(pictures);
             }
+            const auto decode_time = std::chrono::steady_clock::now() - decode_start;
             if (!pictures.empty()) {
                 system.GPU().RecordNx2VideoFrame();
             }
             lk.lock();
+            m_times.decode.Add(decode_time);
             Common::Nx2VdecRecorder::Record("vdec#{} input pts {} us ({} bytes{}): {} pictures{}",
                                             m_id, input.pts, input.data.size(),
                                             input.end ? ", end of stream" : "", pictures.size(),
@@ -4575,6 +4615,29 @@ private:
                     m_decoded.back().end = true;
                 }
             }
+        }
+    }
+
+    // EDEN_NX2_VDEC_OUTPUT_WAKE=1 (off by default, after Lichii): the ready event is also signalled
+    // while finished frames wait. The client waits on it for input room and for frames, so with a
+    // full input queue it otherwise finds a frame only at its own 100 ms timeout.
+    static bool WakesForOutput() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_VDEC_OUTPUT_WAKE");
+            return value != nullptr && value[0] != '0';
+        });
+    }
+
+    // A frame was added to m_outputs (m_mutex held).
+    void SignalOutput() {
+        m_ready->output.store(true, std::memory_order_relaxed);
+        if (!WakesForOutput()) {
+            return;
+        }
+        std::scoped_lock lk{m_ready->mutex};
+        if (m_ready->event != nullptr && m_ready->running) {
+            m_ready->event->Signal(system.Kernel());
         }
     }
 
@@ -4604,6 +4667,7 @@ private:
             Common::Nx2VdecRecorder::Record(
                 "vdec#{} image {} handed back as an end-of-stream frame, syncpoint {} = {}", m_id,
                 image, m_syncpoint, syncpoints.GetGuestSyncpointValue(m_syncpoint));
+            SignalOutput();
         }
         return static_cast<u32>(syncpoints.GetGuestSyncpointValue(m_syncpoint));
     }
@@ -4777,7 +4841,13 @@ private:
         std::mutex mutex;
         Kernel::KEvent* event{};
         std::atomic<bool> room{true}; ///< The input queue takes more frames
+        std::atomic<bool> output{};   ///< Finished frames wait for 213
         bool running{true};           ///< Between Start and Stop/Finalize
+
+        bool Ready() const {
+            return room.load(std::memory_order_relaxed) ||
+                   (output.load(std::memory_order_relaxed) && WakesForOutput());
+        }
     };
 
     static u32 NextSessionId() {
@@ -4799,7 +4869,7 @@ private:
         {
             std::scoped_lock lk{m_ready->mutex};
             m_ready->running = true;
-            if (m_ready->event != nullptr && m_ready->room.load(std::memory_order_relaxed)) {
+            if (m_ready->event != nullptr && m_ready->Ready()) {
                 m_ready->event->Signal(system.Kernel());
             }
         }
@@ -4832,6 +4902,7 @@ private:
     std::deque<u32> m_free;            ///< Output images, in the order the client acquires them
     std::map<u32, Fence> m_release_fences;
     std::deque<Output> m_outputs;      ///< Finished, for 213
+    FrameTimes m_times;
     Output m_last_output{};            ///< Size and pts for synthetic end-of-stream frames
     bool m_stream_ended{};             ///< End-of-stream frame handed out, nothing submitted since
     bool m_end_queued{};               ///< End of stream submitted, not yet handed out

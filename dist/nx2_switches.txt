@@ -848,6 +848,9 @@
 #EDEN_NX2_VDEC_EOS_DRAIN=0
 # VDEC_EOS_RELEASE_NOW=1: after the end of a video stream, image releases complete at once.
 #EDEN_NX2_VDEC_EOS_RELEASE_NOW=1
+# VDEC_OUTPUT_WAKE=1: a finished video frame wakes the game at once, not only room for more input.
+# For videos that stutter (Ocarina of Time). Off by default, being tested.
+#EDEN_NX2_VDEC_OUTPUT_WAKE=1
 
 # --- diagnostics and unattended runs (logging only; leave them off for play) ---
 # PIPELINE_BUILD_TRACE=<file>: a BEGIN and an END line, flushed at once, around each driver build
