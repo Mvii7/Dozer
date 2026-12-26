@@ -126,7 +126,7 @@ World options, and frame generation.
 - Changes: [`CHANGELOG_DOZER.md`](CHANGELOG_DOZER.md). Every switch: `dist/nx2_switches.txt`.
 - Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md). Contributing:
   [`CONTRIBUTING.md`](CONTRIBUTING.md).
-- This is an experimental preview release (0.4.0) with no warranty. The commit is in the window
+- This is an experimental preview release (0.4.1) with no warranty. The commit is in the window
   title and the log.
 
 ## AI disclosure
