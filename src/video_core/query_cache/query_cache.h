@@ -64,6 +64,12 @@ public:
         return new_id;
     }
 
+    size_t WriteSyncedCounter(VAddr address, bool has_timestamp, u32 value) override {
+        const size_t new_id = BuildQuery(has_timestamp, address, static_cast<u64>(value));
+        slot_queries[new_id].flags |= QueryFlagBits::IsHostSynced;
+        return new_id;
+    }
+
     bool HasPendingSync() const override {
         return !pending_sync.empty();
     }
@@ -237,7 +243,8 @@ void QueryCacheBase<Traits>::BindToChannel(s32 id) {
 
 template <typename Traits>
 void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type,
-                                           QueryPropertiesFlags flags, u32 payload, u32 subreport) {
+                                           QueryPropertiesFlags flags, u32 payload, u32 subreport,
+                                           bool host_synced) {
     const bool has_timestamp = True(flags & QueryPropertiesFlags::HasTimeout);
     const bool is_fence = True(flags & QueryPropertiesFlags::IsAFence);
     // EDEN_NX2_MODE_DIAG (nx2_mode_diag.h): the engine that reported, and when.
@@ -275,7 +282,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     if (VideoCommon::Nx2Stages::GpuPages().Checking()) [[unlikely]] {
         VideoCommon::Nx2Stages::GpuPages().NoteUntracked(cpu_addr, 16);
     }
-    const size_t new_query_id = streamer->WriteCounter(cpu_addr, has_timestamp, payload, subreport);
+    const size_t new_query_id =
+        host_synced ? streamer->WriteSyncedCounter(cpu_addr, has_timestamp, payload)
+                    : streamer->WriteCounter(cpu_addr, has_timestamp, payload, subreport);
     auto* query = streamer->GetQuery(new_query_id);
     if (is_fence) {
         query->flags |= QueryFlagBits::IsFence;

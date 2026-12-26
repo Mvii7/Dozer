@@ -2908,8 +2908,11 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
     if (type == VideoCommon::QueryType::Payload && !Settings::IsGPULevelHigh() &&
         Common::Nx2SyncFixes::ReportWait()) {
         // A release written at once would be overwritten by an older one still in a fence.
+        // One HoldPayload sent may not have reached the query cache yet.
         if (const auto cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr);
-            cpu_addr && query_cache.PendingRelease(*cpu_addr)) {
+            cpu_addr && (query_cache.PendingRelease(*cpu_addr) ||
+                         (Common::Nx2SyncFixes::ReportWaitSplit() && SplitOnB() &&
+                          stage_query_later.Overlaps(*cpu_addr, *cpu_addr + 4, 0)))) {
             flags |= VideoCommon::QueryPropertiesFlags::IsAFence;
         }
     }
@@ -2922,6 +2925,14 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
         if (const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr)) {
             ReleasePayload(*cpu_addr, True(flags & VideoCommon::QueryPropertiesFlags::HasTimeout),
                            True(flags & VideoCommon::QueryPropertiesFlags::IsAFence), payload);
+        }
+        return;
+    }
+    if (type == VideoCommon::QueryType::Payload && through_cache &&
+        Common::Nx2SyncFixes::ReportWaitSplit() && SplitOnB() && SplitsFencesNow()) {
+        NoteLightWork();
+        if (const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr)) {
+            HoldPayload(gpu_addr, *cpu_addr, flags, payload);
         }
         return;
     }
@@ -3736,6 +3747,11 @@ void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
         });
         return;
     }
+    if (held_fence_commit) {
+        // HoldPayload's record: B made its half.
+        fence_manager.SignalFence(std::move(func), *std::exchange(held_fence_commit, std::nullopt));
+        return;
+    }
     NoteLightWork();
     SyncPayloads(true);
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::FencesSignaled, 1);
@@ -3745,8 +3761,14 @@ void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
 void RasterizerVulkan::SignalFenceWrite(GPUVAddr addr, std::function<void()>&& func) {
     if (Common::Nx2SyncFixes::ReportWait()) {
         // It reads the word: the releases still in fences land first.
-        if (const auto cpu_addr = gpu_memory->GpuToCpuAddress(addr);
-            cpu_addr && query_cache.OrderAfterPending(*cpu_addr, func)) {
+        const auto cpu_addr = gpu_memory->GpuToCpuAddress(addr);
+        if (cpu_addr && Common::Nx2SyncFixes::ReportWaitSplit() && SplitOnB() &&
+            stage_query_later.Overlaps(*cpu_addr, *cpu_addr + 4, 0)) {
+            // One C may not have reported yet: C parked, it has.
+            JoinB([&] { SignalFenceWrite(addr, std::move(func)); });
+            return;
+        }
+        if (cpu_addr && query_cache.OrderAfterPending(*cpu_addr, func)) {
             VideoCore::g_signaling_query_report_fence = true;
             SignalFence(std::move(func));
             VideoCore::g_signaling_query_report_fence = false;
@@ -6107,14 +6129,7 @@ void RasterizerVulkan::ReleasePayload(DAddr addr, bool has_timestamp, bool is_fe
     // CounterReport's mark (see Query).
     Tegra::Nx2MarkUntrackedWrite(addr, 16);
     const u64 size = has_timestamp ? sizeof(u64) : sizeof(u32);
-    const auto same = std::ranges::find(stage_payloads, addr, &StagePayload::address);
-    if (same != stage_payloads.end()) {
-        // The last value; an earlier one's upper half was zero as this one's is.
-        same->value = payload;
-        same->size = (std::max)(same->size, size);
-    } else {
-        stage_payloads.push_back({.address = addr, .value = payload, .size = size});
-    }
+    NoteStagePayload(addr, payload, size);
     const u64 ticket = ++releases_sent;
     const auto write_value = [this, addr, has_timestamp, is_fence, payload, ticket] {
         if (Stages::GpuPages().Checking()) [[unlikely]] {
@@ -6144,6 +6159,41 @@ void RasterizerVulkan::ReleasePayload(DAddr addr, bool has_timestamp, bool is_fe
     stage_query_writes.Note(addr, addr + 16, NextStageSeq(), Stages::GpuPages().RanSeq());
     stage_query_writes.SetRelease(addr, payload, size, ticket);
     StageToC(write_value);
+}
+
+void RasterizerVulkan::NoteStagePayload(DAddr addr, u32 payload, u64 size) {
+    const auto same = std::ranges::find(stage_payloads, addr, &StagePayload::address);
+    if (same != stage_payloads.end()) {
+        // The last value; an earlier one's upper half was zero as this one's is.
+        same->value = payload;
+        same->size = (std::max)(same->size, size);
+    } else {
+        stage_payloads.push_back({.address = addr, .value = payload, .size = size});
+    }
+}
+
+void RasterizerVulkan::HoldPayload(GPUVAddr gpu_addr, DAddr addr,
+                                   VideoCommon::QueryPropertiesFlags flags, u32 payload) {
+    // CounterReport's mark (see Query).
+    Tegra::Nx2MarkUntrackedWrite(addr, 16);
+    const bool has_timestamp = True(flags & VideoCommon::QueryPropertiesFlags::HasTimeout);
+    NoteStagePayload(addr, payload, has_timestamp ? sizeof(u64) : sizeof(u32));
+    const auto report = [this, gpu_addr, flags, payload] {
+        query_cache.CounterReport(gpu_addr, VideoCommon::QueryType::Payload, flags, payload, 0,
+                                  true);
+    };
+    StageFence(report,
+               [this, report](bool committed) {
+                   held_fence_commit = committed;
+                   report();
+                   if (held_fence_commit) [[unlikely]] {
+                       // No fence (the address was unmapped since): B's commit still needs one.
+                       SignalFence([] {});
+                   }
+               },
+               addr);
+    // Written from its fence, as a counter: B's reads and writes there join until it landed.
+    stage_query_later.Note(addr, addr + 16, NextStageSeq(), 0);
 }
 
 template <typename Joined, typename Record>

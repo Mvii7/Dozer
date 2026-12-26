@@ -420,6 +420,14 @@ private:
     [[nodiscard]] bool SplitsFencesNow();
     /// AB: a semaphore release: noted here, written by C, from a fence where it carries one.
     void ReleasePayload(DAddr addr, bool has_timestamp, bool is_fence, u32 payload);
+
+    /// EDEN_NX2_REPORT_WAIT=2, B outside a join: a payload release a fence carries. C reports it to
+    /// the query cache and makes its fence, which writes it.
+    void HoldPayload(GPUVAddr gpu_addr, DAddr addr, VideoCommon::QueryPropertiesFlags flags,
+                     u32 payload);
+
+    /// B: notes the value of a release for the next RecordPayloadSync.
+    void NoteStagePayload(DAddr addr, u32 payload, u64 size);
     /// B: the buffer cache's part of a fence here, then `record(committed)` on C. After a counter
     /// report or reset `joined`, the old body, in a join. `writes`: what C writes from the fence.
     template <typename Joined, typename Record>
@@ -691,6 +699,8 @@ private:
         u64 size;
     };
     std::vector<StagePayload> stage_payloads;
+    /// C, in HoldPayload's record: what B committed for the fence the report signals.
+    std::optional<bool> held_fence_commit;
     u64 stage_fences_split{};  ///< B: fences sent to C (logged)
     u64 stage_fences_joined{}; ///< B: the ones that joined all the same
     u64 cond_asked{};          ///< B: RecordsSpareMemory's answers (logged)
