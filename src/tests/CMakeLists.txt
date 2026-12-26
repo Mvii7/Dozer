@@ -24,6 +24,7 @@ add_executable(tests
     common/unique_function.cpp
     common/zstd_compression.cpp
     core/core_timing.cpp
+    core/host_wait_margin.cpp
     core/ldn.cpp
     core/internal_network/network.cpp
     core/internal_network/socket_proxy.cpp

@@ -11,7 +11,9 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 
+#include "common/thread.h"
 #include "core/core.h"
 #include "core/core_timing.h"
 
@@ -52,6 +54,24 @@ u64 TestTimerSpeed(Core::Timing::CoreTiming& core_timing) {
 }
 
 } // Anonymous namespace
+
+TEST_CASE("Event::SleepFor times out and is woken by Set", "[core]") {
+    Common::Event event;
+    const auto start = std::chrono::steady_clock::now();
+    REQUIRE_FALSE(event.SleepFor(std::chrono::milliseconds{5}));
+    REQUIRE(std::chrono::steady_clock::now() - start >= std::chrono::milliseconds{4});
+
+    event.Set();
+    REQUIRE(event.SleepFor(std::chrono::seconds{10}));
+    REQUIRE_FALSE(event.IsSet());
+
+    std::jthread setter{[&event] {
+        std::this_thread::sleep_for(std::chrono::milliseconds{5});
+        event.Set();
+    }};
+    REQUIRE(event.SleepFor(std::chrono::seconds{10}));
+    REQUIRE_FALSE(event.IsSet());
+}
 
 TEST_CASE("CoreTiming[BasicOrder]", "[core]") {
     ScopeInit guard;

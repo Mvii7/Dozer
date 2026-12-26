@@ -20,6 +20,7 @@
 #include "common/common_types.h"
 #include "common/thread.h"
 #include "common/cpu_features.h"
+#include "core/host_wait_margin.h"
 
 namespace Core::Timing {
 
@@ -149,6 +150,9 @@ public:
 
     void Reset();
 
+    /// The timer thread's wait of `wait_ns` for the next event; may end early.
+    void WaitForNextEvent(s64 wait_ns);
+
     using heap_t = boost::heap::fibonacci_heap<CoreTiming::Event, boost::heap::compare<std::greater<>>>;
     heap_t event_queue;
     s64 global_timer = 0;
@@ -157,6 +161,10 @@ public:
 #endif
     u64 event_fifo_id = 0;
     s64 pause_end_time{};
+    HostWaitMargin wait_margin; ///< WaitForNextEvent (timer thread only)
+    /// The end of the timer thread's last sleep plus its margin: a one-shot event due before this
+    /// has to wake the thread, or it gets no exact wait. Guarded by basic_lock.
+    s64 wake_before_ns{};
     /// Cycle timing
     u64 cpu_ticks{};
     s64 downcount{};
