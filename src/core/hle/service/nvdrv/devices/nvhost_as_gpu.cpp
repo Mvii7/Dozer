@@ -224,7 +224,7 @@ void nvhost_as_gpu::Nx2Map(u64 gpu_address, u64 cpu_address, u64 size) {
                        ? std::make_shared<Kernel::KScopedAutoObject<Kernel::KProcess>>(
                              system.Kernel(), session->process)
                        : nullptr;
-    gmmu->BeginPendingMap(gpu_address, size);
+    gmmu->BeginPendingMap(gpu_address, size, cpu_address, &session->process->GetMemory());
     system.GPU().RunInOrder(
         [gmmu = gmmu.get(), &smmu = system.Host1x().MemoryManager(), process = std::move(process),
          asid = session->asid, gpu_address, cpu_address, device_address, size] {

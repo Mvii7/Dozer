@@ -20,6 +20,10 @@ and `=0` brings back the 2.0.0 code path.
 - **Less CPU use on Windows**: the emulated timers' thread sleeps between events instead of occupying one
   logical processor all the time (`EDEN_NX2_TIMER_SLEEP=0`: as before; the wait margin is ported from Lichii).
 
+- **Test switch for the drops in Mario Kart World** (`EDEN_NX2_MAP_SNAPSHOT=1`, off by default): large
+  command lists in memory the game has just mapped are copied when they are submitted, like all others,
+  so the GPU thread's front no longer stops for everything queued before them.
+
 - **Donkey Kong Bananza's dynamic frame rate now goes below 40 fps**: the game dropped to 30 whenever it could
   not hold 40; it now runs at what it can reach, down to 25 (`EDEN_NX2_DK_DYN_MIN_FPS`; `=40`: as before).
   Setting that switch lower had no such effect before, because the game checks for 40 fps in a second place.

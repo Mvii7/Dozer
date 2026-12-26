@@ -5,6 +5,8 @@
 // SPDX-FileCopyrightText: Copyright 2018 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
+#include <bit>
 #include <cstdlib>
 #include <cstring>
 #include <vector>
@@ -458,11 +460,25 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
         if (snapshot && channel_state->memory_manager) {
             auto& mem = *channel_state->memory_manager;
             std::scoped_lock map_lock{mem.MapMutex()};
+            // A list in memory whose GPU map is still queued can't be read through it yet. Without
+            // a copy the split's front stops until the back ran everything queued before the list
+            // (first read of its pages). EDEN_NX2_MAP_SNAPSHOT=1: large lists are copied from the
+            // CPU memory the map will show; the small ones a dispatch may fill in still wait.
+            static const bool map_snapshot = [] {
+                const char* value = std::getenv("EDEN_NX2_MAP_SNAPSHOT");
+                return value != nullptr && value[0] == '1';
+            }();
+            constexpr size_t LargeListBytes = 32 * 1024;
+            const auto find_queued_map = [&](GPUVAddr address, size_t bytes) {
+                return map_snapshot && bytes > LargeListBytes
+                           ? mem.FindPendingMapLocked(address, bytes)
+                           : nullptr;
+            };
             entries.submitted_offsets.reserve(entries.command_lists.size());
             size_t words = 0;
             for (const auto& entry : entries.command_lists) {
                 const size_t bytes = entry.size * sizeof(u32);
-                if (entry.size == 0 ||
+                if (entry.size == 0 || find_queued_map(entry.addr, bytes) != nullptr ||
                     (!mem.OverlapsPendingMapLocked(entry.addr, bytes) &&
                      mem.IsFullyMappedRange(entry.addr, bytes))) {
                     entries.submitted_offsets.push_back(static_cast<u32>(words));
@@ -479,8 +495,25 @@ NvResult nvhost_gpu::SubmitGPFIFOImpl(IoctlSubmitGpfifo& params, Tegra::CommandL
                     if (offset == Tegra::CommandList::UnsnapshottedOffset || entry.size == 0) {
                         continue;
                     }
-                    mem.ReadBlockUnsafe(entry.addr, entries.submitted_words.data() + offset,
-                                        entry.size * sizeof(u32));
+                    const size_t bytes = entry.size * sizeof(u32);
+                    if (const auto* const map = find_queued_map(entry.addr, bytes)) {
+                        if (!map->guest->ReadBlockUnsafe(
+                                map->cpu_address + (entry.addr.Value() - map->start),
+                                entries.submitted_words.data() + offset, bytes)) {
+                            entries.submitted_offsets[i] = Tegra::CommandList::UnsnapshottedOffset;
+                            continue;
+                        }
+                        static std::atomic<u64> copied{};
+                        if (const u64 count = copied.fetch_add(1, std::memory_order_relaxed) + 1;
+                            std::has_single_bit(count)) {
+                            LOG_INFO(Service_NVDRV,
+                                     "nx2 map snapshot: {} large command lists copied before "
+                                     "their GPU map ran",
+                                     count);
+                        }
+                        continue;
+                    }
+                    mem.ReadBlockUnsafe(entry.addr, entries.submitted_words.data() + offset, bytes);
                 }
             }
         }

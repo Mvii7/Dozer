@@ -33,6 +33,10 @@ namespace Core {
 class System;
 } // namespace Core
 
+namespace Core::Memory {
+class Memory;
+} // namespace Core::Memory
+
 namespace Tegra {
 
 class MemoryManager final {
@@ -84,20 +88,27 @@ public:
     [[nodiscard]] std::mutex& MapMutex() const noexcept {
         return map_mutex;
     }
-    void BeginPendingMap(GPUVAddr start, u64 size) {
+    /// A Map or Unmap queued on the GPU thread. A Map of guest memory also names what it will show.
+    struct PendingMap {
+        GPUVAddr start;
+        GPUVAddr end;
+        u64 cpu_address;
+        Core::Memory::Memory* guest;
+    };
+    void BeginPendingMap(GPUVAddr start, u64 size, u64 cpu_address = 0,
+                         Core::Memory::Memory* guest = nullptr) {
         if (size == 0) {
             return;
         }
         std::scoped_lock lock{map_mutex};
-        pending_map_ranges.emplace_back(start, start + size);
+        pending_map_ranges.push_back({start, start + size, cpu_address, guest});
     }
     void EndPendingMapLocked(GPUVAddr start, u64 size) {
         if (size == 0) {
             return;
         }
-        const std::pair<GPUVAddr, GPUVAddr> target{start, start + size};
         for (auto it = pending_map_ranges.begin(); it != pending_map_ranges.end(); ++it) {
-            if (*it == target) {
+            if (it->start == start && it->end == start + size) {
                 pending_map_ranges.erase(it);
                 return;
             }
@@ -108,12 +119,24 @@ public:
             return false;
         }
         const GPUVAddr end = start + size;
-        for (const auto& [range_start, range_end] : pending_map_ranges) {
-            if (range_start < end && start < range_end) {
+        for (const auto& range : pending_map_ranges) {
+            if (range.start < end && start < range.end) {
                 return true;
             }
         }
         return false;
+    }
+    /// The queued Map of guest memory that will show all of the range, or nullptr. The change
+    /// queued last on any part of the range decides.
+    [[nodiscard]] const PendingMap* FindPendingMapLocked(GPUVAddr start, u64 size) const noexcept {
+        const GPUVAddr end = start + size;
+        for (auto it = pending_map_ranges.rbegin(); it != pending_map_ranges.rend(); ++it) {
+            if (it->start < end && start < it->end) {
+                const bool whole = it->start <= start && end <= it->end;
+                return whole && it->guest != nullptr ? &*it : nullptr;
+            }
+        }
+        return nullptr;
     }
 
     [[nodiscard]] std::optional<DAddr> GpuToCpuAddress(GPUVAddr addr) const;
@@ -341,7 +364,7 @@ private:
     std::atomic<GPUVAddr> native_syncpoint_shim{};
     std::atomic<u64> mapping_epoch{};
     mutable std::mutex map_mutex;
-    std::vector<std::pair<GPUVAddr, GPUVAddr>> pending_map_ranges;
+    std::vector<PendingMap> pending_map_ranges; ///< In the order they were queued
     Core::System& system;
     MaxwellDeviceMemoryManager& memory;
 
