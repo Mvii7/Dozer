@@ -737,6 +737,10 @@ u32 BufferCacheRuntime::GetStorageBufferAlignment() const {
     return static_cast<u32>(device.GetStorageBufferAlignment());
 }
 
+u64 BufferCacheRuntime::GetMaxStorageBufferRange() const {
+    return device.GetMaxStorageBufferRange();
+}
+
 void BufferCacheRuntime::TickFrame(Common::SlotVector<Buffer>& slot_buffers) noexcept {
     const bool upload_ahead = !staged && UploadAheadEnabled();
     for (auto it = slot_buffers.begin(); it != slot_buffers.end(); it++) {

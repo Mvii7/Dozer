@@ -94,6 +94,18 @@ enum class Zone : u32 {
     UniformUpdate,  ///< A uniform light draw's UpdateGraphicsBuffers
     UniformBinds,   ///< A uniform light draw's stage buffers bound and image entries added
     UniformRecord,  ///< A uniform light draw's descriptor queue acquired and recorded
+    // UpdateGraphicsBuffers in parts (FineScope):
+    BufIndex,         ///< UpdateIndexBuffer
+    BufVertex,        ///< UpdateVertexBuffers
+    BufUniform,       ///< UpdateUniformBuffers
+    BufStorage,       ///< UpdateStorageBuffers (the buffer lookups)
+    BufStorageRanges, ///< ResolveMultiRangeStorage (a storage range's GPU page segments)
+    BufTexture,       ///< UpdateTextureBuffers
+    BufCreate,        ///< CreateBuffer (overlaps joined, a buffer made)
+    // BindHostStageBuffers in parts (FineScope):
+    StageUniforms,       ///< BindHostGraphicsUniformBuffers
+    StageStorage,        ///< BindHostGraphicsStorageBuffers
+    StageTextureBuffers, ///< BindHostGraphicsTextureBuffers
     Dispatch,       ///< Ring traversal and writes outside timed methods and callbacks
     OwnerCall,
     EngineCall,
@@ -141,7 +153,9 @@ inline constexpr std::array<const char*, static_cast<size_t>(Zone::Count)> zone_
     "packet build", "list replay", "light repair", "light geometry", "light uniform",
     "mark streams", "light decide", "stage presets", "packet send", "join op", "cb data",
     "index bind", "vertex bind", "light queries", "uniform storage", "uniform update",
-    "uniform binds", "uniform record", "ring dispatch", "cache callback", "engine callback",
+    "uniform binds", "uniform record", "buf index", "buf vertex", "buf uniform", "buf storage",
+    "buf storage ranges", "buf texture", "buf create", "stage uniforms", "stage storage",
+    "stage texture buffers", "ring dispatch", "cache callback", "engine callback",
     "ordered callback", "release callback", "list end", "sync requests", "composite other",
     "GPU tick wait", "worker drain", "frame acquire", "present fence",
     "compute storage setup", "compute textures", "compute buffer other",
@@ -815,7 +829,9 @@ inline void Report(const char* thread_name = "GPU thread") {
         };
         line += fmt::format(" | vertex streams per draw: {:.2f} enabled, {:.2f} buffers, {:.2f} "
                             "dirty, {:.2f} sync skipped ({:.2f} would skip, {:.2f} guarded); per "
-                            "update {:.2f} resolved ({:.2f} to nothing) in {:.0f} updates/s",
+                            "update {:.2f} resolved ({:.2f} to nothing) in {:.0f} updates/s; "
+                            "{:.0f}/s resolved in full ({:.0f} walked), {:.0f} page table "
+                            "changes/s",
                             per(Counter::VertexEnabled, draws), per(Counter::VertexBuffers, draws),
                             per(Counter::VertexDirtyEnabled, draws),
                             per(Counter::VertexSyncSkipped, draws),
@@ -823,7 +839,8 @@ inline void Report(const char* thread_name = "GPU thread") {
                             per(Counter::VertexSyncGuarded, draws),
                             per(Counter::VertexResolved, updates),
                             per(Counter::VertexResolvedDisabled, updates),
-                            counter(Counter::VertexUpdates));
+                            counter(Counter::VertexUpdates), counter(Counter::VertexMemoMisses),
+                            counter(Counter::VertexWalks), counter(Counter::VertexMapEpochs));
     }
     if (const u64 sync_total = data.counters[static_cast<size_t>(Counter::SyncMemoHits)] +
                                data.counters[static_cast<size_t>(Counter::SyncMemoMissEmpty)] +
@@ -833,13 +850,16 @@ inline void Report(const char* thread_name = "GPU thread") {
         sync_total != 0) {
         line += fmt::format(
             " | buffer sync memo {:.0f}: hits {:.1f}%, misses empty {:.0f}, other range {:.0f}, "
-            "partial {:.0f}, stamped {:.0f} ({:.0f} uploaded)",
+            "partial {:.0f}, stamped {:.0f} ({:.0f} uploaded); misses walked {:.0f} MiB/s, "
+            "uploaded {:.1f} MiB/s",
             static_cast<double>(sync_total) * 1e9 / window,
             100.0 * static_cast<double>(data.counters[static_cast<size_t>(Counter::SyncMemoHits)]) /
                 static_cast<double>(sync_total),
             counter(Counter::SyncMemoMissEmpty), counter(Counter::SyncMemoMissOther),
             counter(Counter::SyncMemoMissPartial), counter(Counter::SyncMemoMissStamped),
-            counter(Counter::SyncMemoMissUploaded));
+            counter(Counter::SyncMemoMissUploaded),
+            counter(Counter::SyncMemoMissBytes) / 1048576.0,
+            counter(Counter::SyncMemoUploadBytes) / 1048576.0);
     }
     // Back stages and the diagnostics for them: each group only when it counted anything.
     const auto any = [&](Counter first, Counter last) {
