@@ -45,7 +45,7 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Yoshi and the Mysterious Book</td>
 <td>60</td>
-<td>Breaks after some time. Fix is being worked on.</td>
+<td></td>
 </tr>
 <tr>
 <td>Nintendo Switch Sports Resort</td>
@@ -65,6 +65,21 @@ repository's Issues, not to them.</p>
 <tr>
 <td>The Legend of Zelda: Tears of the Kingdom (Nintendo Switch 2 Edition)</td>
 <td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>The Legend of Zelda: Breath of the Wild (Nintendo Switch 2 Edition)</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Orbitals</td>
+<td>30-60</td>
+<td></td>
+</tr>
+<tr>
+<td>The Duskbloods Network Test</td>
+<td>30-60</td>
 <td></td>
 </tr>
 </tbody>
