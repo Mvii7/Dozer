@@ -7,7 +7,9 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <deque>
+#include <memory>
 #include <span>
 
 #include "video_core/texture_cache/texture_cache_base.h"
@@ -38,6 +40,7 @@ class Device;
 class Image;
 class ImageView;
 class Framebuffer;
+class Fsr3Upscaler;
 class RenderPassCache;
 class StagingBufferPool;
 class Scheduler;
@@ -49,8 +52,9 @@ public:
                                  StagingBufferPool& staging_buffer_pool_,
                                  BlitImageHelper& blit_image_helper_,
                                  RenderPassCache& render_pass_cache_,
-                                 DescriptorPool& descriptor_pool,
-                                 ComputePassDescriptorQueue& compute_pass_descriptor_queue);
+                                 DescriptorPool& descriptor_pool_,
+                                 ComputePassDescriptorQueue& compute_pass_descriptor_queue_);
+    ~TextureCacheRuntime();
 
     void Finish();
 
@@ -91,12 +95,17 @@ public:
                    Tegra::Engines::Fermi2D::Operation operation);
 
     /// Stands in for a DLSS evaluation: temporal upscale of input_color (render_size on the host)
-    /// into dst, or into its top-left output_size (host pixels). False when dst cannot take it.
+    /// into dst, or into its top-left output_size (host pixels). FSR 3.1 draws when there is a depth
+    /// and the device can run it, the temporal stand-in otherwise. False when dst cannot take it.
     bool TemporalUpscale(Framebuffer* dst_framebuffer, ImageView& dst, ImageView& input_color,
-                         ImageView& motion_vectors, std::array<u32, 2> render_size,
+                         ImageView& motion_vectors, ImageView* depth, bool depth_inverted,
+                         std::array<u32, 2> render_size,
                          std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
                          bool use_history,
                          std::optional<std::array<u32, 2>> output_size = std::nullopt);
+
+    /// Whether TemporalUpscale has a use for the depth.
+    [[nodiscard]] bool WantsUpscaleDepth() const;
 
     void CopyImage(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
 
@@ -231,6 +240,21 @@ public:
         VkFormat format{};
         VkExtent2D extent{};
     } temporal_history;
+
+    /// TemporalUpscale through FSR 3.1. False when it cannot run: the stand-in then draws.
+    bool UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageView& input_color,
+                         ImageView& motion_vectors, ImageView& depth, bool depth_inverted,
+                         std::array<u32, 2> render_size, VkExtent2D output_extent,
+                         std::array<f32, 2> jitter, std::array<f32, 2> motion_scale);
+    /// Draws an upscaler's result (RGBA16F, `extent` large) into the output's top-left.
+    void DrawUpscaledOutput(Framebuffer* dst_framebuffer, VkImageView view, VkImage image,
+                            VkSampler sampler, VkExtent2D extent);
+    DescriptorPool& descriptor_pool;
+    ComputePassDescriptorQueue& compute_pass_descriptor_queue;
+    std::unique_ptr<Fsr3Upscaler> fsr3_upscaler;
+    bool fsr3_unsupported{};
+    std::optional<std::chrono::steady_clock::time_point> last_upscale_time;
+
     std::string_view last_upscale_backend;
     std::string_view last_upscale_reason;
     const Settings::ResolutionScalingInfo& resolution;

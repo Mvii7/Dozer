@@ -42,6 +42,7 @@
 #include "video_core/texture_cache/pending_download.h"
 #include "common/thread_worker.h"
 #include "video_core/compatible_formats.h"
+#include "video_core/dlss_replacement.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/delayed_destruction_ring.h"
 #include "video_core/engines/fermi_2d.h"
@@ -431,7 +432,8 @@ public:
                          std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
                          bool use_history,
                          std::optional<std::array<u32, 2>> render_region = std::nullopt,
-                         std::optional<std::array<u32, 2>> output_region = std::nullopt);
+                         std::optional<std::array<u32, 2>> output_region = std::nullopt,
+                         const UpscaleDepth* depth = nullptr);
 
     /// Try to find a cached image view in the given CPU address
     [[nodiscard]] std::pair<ImageView*, bool> TryFindFramebufferImageView(

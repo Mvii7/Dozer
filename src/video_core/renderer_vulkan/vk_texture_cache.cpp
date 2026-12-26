@@ -24,6 +24,8 @@
 #include "common/nx2_switch.h"
 #include "common/settings.h"
 
+#include "video_core/dlss_replacement.h"
+#include "video_core/fsr.h"
 #include "video_core/nx2_bug_probe.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "video_core/nx2.h"
@@ -33,6 +35,7 @@
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
 #include "video_core/renderer_vulkan/vk_compute_pass.h"
+#include "video_core/renderer_vulkan/vk_fsr3_upscaler.h"
 #include "video_core/renderer_vulkan/vk_render_pass_cache.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_staging_buffer_pool.h"
@@ -1155,11 +1158,13 @@ TextureCacheRuntime::TextureCacheRuntime(const Device& device_, Scheduler& sched
                                          StagingBufferPool& staging_buffer_pool_,
                                          BlitImageHelper& blit_image_helper_,
                                          RenderPassCache& render_pass_cache_,
-                                         DescriptorPool& descriptor_pool,
-                                         ComputePassDescriptorQueue& compute_pass_descriptor_queue)
+                                         DescriptorPool& descriptor_pool_,
+                                         ComputePassDescriptorQueue& compute_pass_descriptor_queue_)
     : device{device_}, scheduler{scheduler_}, memory_allocator{memory_allocator_},
       staging_buffer_pool{staging_buffer_pool_}, blit_image_helper{blit_image_helper_},
-      render_pass_cache{render_pass_cache_}, resolution{Settings::values.resolution_info} {
+      render_pass_cache{render_pass_cache_}, descriptor_pool{descriptor_pool_},
+      compute_pass_descriptor_queue{compute_pass_descriptor_queue_},
+      resolution{Settings::values.resolution_info} {
     // Before anything below reads astc_recompression (passes, view formats).
     UseBc3ForSwitch2OnSmallCards(device);
     // Huge ASTC arrays always decode on the GPU (IsHugeAstcArray), whatever the decode setting.
@@ -1742,8 +1747,108 @@ void TextureCacheRuntime::SampleBrightness(ImageView& color, std::array<u32, 2> 
     brightness_samples.push_back({staging, scheduler.CurrentTick(), frame, texels});
 }
 
+TextureCacheRuntime::~TextureCacheRuntime() = default;
+
+bool TextureCacheRuntime::WantsUpscaleDepth() const {
+    return !fsr3_unsupported &&
+           VideoCommon::GetDlssReplacement() != VideoCommon::DlssReplacement::Standin;
+}
+
+bool TextureCacheRuntime::UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageView& input_color,
+                                          ImageView& motion_vectors, ImageView& depth,
+                                          bool depth_inverted, std::array<u32, 2> render_size,
+                                          VkExtent2D output_extent, std::array<f32, 2> jitter,
+                                          std::array<f32, 2> motion_scale) {
+    if (!WantsUpscaleDepth()) {
+        return false;
+    }
+    // A gap in the evaluations (a menu, a movie, a load) starts the history again.
+    const auto now = std::chrono::steady_clock::now();
+    const f32 frame_time_ms =
+        last_upscale_time
+            ? std::chrono::duration<f32, std::milli>(now - *last_upscale_time).count()
+            : 1000.0f / 30.0f;
+    const bool reset = !last_upscale_time || frame_time_ms > 250.0f;
+    last_upscale_time = now;
+    const auto failed = [this](std::string_view reason) {
+        LOG_WARNING(Render_Vulkan, "FSR 3.1 cannot run ({}); using the temporal stand-in", reason);
+        fsr3_unsupported = true;
+        return false;
+    };
+    if (fsr3_upscaler && fsr3_upscaler->IsDepthInverted() != depth_inverted) {
+        scheduler.Finish(); // its images may still be in use
+        fsr3_upscaler.reset();
+    }
+    // The slider stores RCAS's stops x 100; 0% (stored 200) turns it off.
+    const int slider = Settings::values.fsr_sharpening_slider.GetValue();
+    try {
+        if (!fsr3_upscaler) {
+            if (!Fsr3Upscaler::IsSupported(device)) {
+                return failed("the device lacks formats or features it needs");
+            }
+            fsr3_upscaler = std::make_unique<Fsr3Upscaler>(
+                device, scheduler, memory_allocator, staging_buffer_pool, descriptor_pool,
+                compute_pass_descriptor_queue, depth_inverted);
+        }
+        fsr3_upscaler->Upscale({
+            .color = input_color.Handle(Shader::TextureType::Color2D),
+            .depth = depth.DepthView(),
+            .motion_vectors = motion_vectors.Handle(Shader::TextureType::Color2D),
+            .render_size = {render_size[0], render_size[1]},
+            .upscale_size = output_extent,
+            .jitter = jitter,
+            .motion_vector_scale = {motion_scale[0] * static_cast<f32>(render_size[0]),
+                                    motion_scale[1] * static_cast<f32>(render_size[1])},
+            .frame_time_ms = frame_time_ms,
+            .reset = reset,
+            .sharpen = slider < 200,
+            .sharpness = FSR::RcasSharpnessFromStops(static_cast<f32>(slider) / 100.0f),
+        });
+    } catch (const vk::Exception& exception) {
+        return failed(exception.what());
+    }
+    DrawUpscaledOutput(dst_framebuffer, fsr3_upscaler->OutputView(), fsr3_upscaler->OutputImage(),
+                       fsr3_upscaler->PointSampler(), output_extent);
+    return true;
+}
+
+void TextureCacheRuntime::DrawUpscaledOutput(Framebuffer* dst_framebuffer, VkImageView view,
+                                             VkImage image, VkSampler sampler, VkExtent2D extent) {
+    const Region2D region{
+        .start = {0, 0},
+        .end = {static_cast<s32>(extent.width), static_cast<s32>(extent.height)},
+    };
+    blit_image_helper.BlitColor(dst_framebuffer, view, image, sampler, region, region,
+                                {extent.width, extent.height, 1});
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.Record([image](vk::CommandBuffer cmdbuf) {
+        // The blit left the image in SHADER_READ_ONLY_OPTIMAL; the next evaluation takes GENERAL.
+        const VkImageMemoryBarrier barrier{
+            .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+            .pNext = nullptr,
+            .srcAccessMask = VK_ACCESS_SHADER_READ_BIT,
+            .dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+            .oldLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+            .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = image,
+            .subresourceRange{
+                .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                .baseMipLevel = 0,
+                .levelCount = 1,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            },
+        };
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
+                               VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, barrier);
+    });
+}
+
 bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageView& dst,
                                           ImageView& input_color, ImageView& motion_vectors,
+                                          ImageView* depth, bool depth_inverted,
                                           std::array<u32, 2> render_size,
                                           std::array<f32, 2> jitter,
                                           std::array<f32, 2> motion_scale, bool use_history,
@@ -1826,6 +1931,17 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
                         !same_size(motion_vectors))) {
         return declined("motion vectors");
     }
+    if (VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
+        SampleBrightness(input_color, render_size);
+    }
+    if (use_history && depth && plain(*depth) && fits(*depth, render_size) &&
+        UpscaleWithFsr3(dst_framebuffer, input_color, motion_vectors, *depth, depth_inverted,
+                        render_size, output_extent, jitter, motion_scale)) {
+        report("FSR 3.1", depth_inverted ? "inverted depth" : "standard depth");
+        return true;
+    }
+    // After FSR 3.1 the stand-in's history is of an older frame.
+    const bool stale = last_upscale_backend == "FSR 3.1";
     const VkFormat format =
         MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, false, dst.format).format;
     // The part of the output drawn, on the host (scaled with resolution scaling).
@@ -1938,13 +2054,10 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
     constexpr f32 clip_width = 1.5f;
     constexpr f32 clip_motion = 1.0f;
     constexpr f32 kernel_motion = 1.0f;
-    if (VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
-        SampleBrightness(input_color, render_size);
-    }
     blit_image_helper.TemporalUpscale(dst_framebuffer, input_color, motion_vectors,
                                       *temporal_history.views[read_index],
                                       *temporal_history.views[write_index], dst_region, jitter,
-                                      motion_scale, !use_history ? -1.0f : reset ? 1.0f : current_weight, kernel_scale,
+                                      motion_scale, !use_history ? -1.0f : reset || stale ? 1.0f : current_weight, kernel_scale,
                                       clip_width, clip_motion, kernel_motion, render_size);
     // RCAS on the output, set by the FSR sharpness slider (stops as FSR takes them, 0% = stored 200
     // turns it off). It reads the unsharpened result just stored, which stays the history.
@@ -1994,7 +2107,10 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
                                           dst_region, sharpness);
     }
     temporal_history.current = write_index;
-    report("the temporal stand-in", use_history ? "with history" : "no history");
+    report("the temporal stand-in", !use_history             ? "no history"
+                                    : fsr3_unsupported       ? "with history, FSR 3.1 cannot run"
+                                    : !WantsUpscaleDepth()   ? "with history, forced"
+                                                             : "with history, no usable depth");
     return true;
 }
 

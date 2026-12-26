@@ -1779,7 +1779,8 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
                                       std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
                                       bool use_history,
                                       std::optional<std::array<u32, 2>> render_region,
-                                      std::optional<std::array<u32, 2>> output_region) {
+                                      std::optional<std::array<u32, 2>> output_region,
+                                      const UpscaleDepth* depth) {
     if constexpr (FRAMEBUFFER_BLITS) {
         return false;
     } else {
@@ -1815,6 +1816,12 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
         has_deleted_images = false;
         const ImageId motion_id =
             FindOrInsertImage(motion_info, motion_surface.Address(), RelaxedOptions{});
+        // Only FSR 3.1 reads the depth: without a usable one the stand-in draws.
+        ImageId depth_id{};
+        if (use_history && depth && runtime.WantsUpscaleDepth()) {
+            depth_id = FindOrInsertImage(ImageInfo(depth->tic), depth->tic.Address(),
+                                         RelaxedOptions{});
+        }
         if (has_deleted_images || !motion_id) {
             return declined(__LINE__);
         }
@@ -1828,17 +1835,29 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
                 return declined(__LINE__);
             }
         }
+        if (depth_id) {
+            PrepareImage(depth_id, false, false);
+            if (slot_images[depth_id].info.num_samples != 1 ||
+                !IsUpscaleDepthFormat(slot_images[depth_id].info.format)) {
+                depth_id = {};
+            }
+        }
         // With resolution scaling, bring the images that can follow to the same scale, as BlitImage
         // does; the stand-in reads each image at its own size, so any left behind still work.
         const auto rescaled = [&](ImageId id) {
             return True(slot_images[id].flags & ImageFlagBits::Rescaled);
         };
         if (rescaled(src_id) || rescaled(motion_id) || rescaled(dst_id)) {
-            for (const ImageId id : {src_id, motion_id, dst_id}) {
-                if (!rescaled(id) && ImageCanRescale(slot_images[id])) {
+            for (const ImageId id : {src_id, motion_id, dst_id, depth_id}) {
+                if (id && !rescaled(id) && ImageCanRescale(slot_images[id])) {
                     ScaleUp(slot_images[id]);
                 }
             }
+        }
+        // FSR 3.1 reads colour, motion and depth texel for texel: all at the colour's scale.
+        if (depth_id && (rescaled(depth_id) != rescaled(src_id) ||
+                         rescaled(motion_id) != rescaled(src_id))) {
+            depth_id = {};
         }
         const Extent3D src_size = slot_images[src_id].info.size;
         if (src_size.width != src.width || src_size.height != src.height) {
@@ -1879,12 +1898,22 @@ bool TextureCache<P>::TemporalUpscale(const Tegra::Engines::Fermi2D::Surface& ds
         if (!src_view || !motion_view || !dst_view) {
             return declined(__LINE__);
         }
+        ImageViewId depth_view{};
+        if (depth_id) {
+            if (const std::optional base = slot_images[depth_id].TryFindBase(depth->tic.Address())) {
+                const SubresourceRange range{.base = *base, .extent = {1, 1}};
+                depth_view = FindOrEmplaceImageView(
+                    depth_id, ImageViewInfo(ImageViewType::e2D, slot_images[depth_id].info.format,
+                                            range));
+            }
+        }
         // After the views: creating them may reallocate the framebuffer slots.
         Framebuffer* const dst_framebuffer = &slot_framebuffers[dst_view->first];
         return runtime.TemporalUpscale(
             dst_framebuffer, slot_image_views[dst_view->second], slot_image_views[src_view->second],
-            slot_image_views[motion_view->second], render_size, jitter, motion_scale,
-            use_history, output_size);
+            slot_image_views[motion_view->second],
+            depth_view ? &slot_image_views[depth_view] : nullptr, depth && depth->inverted,
+            render_size, jitter, motion_scale, use_history, output_size);
     }
 }
 
