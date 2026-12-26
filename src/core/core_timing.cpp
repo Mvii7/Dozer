@@ -111,8 +111,8 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
 void CoreTiming::WaitForNextEvent(s64 wait_ns) {
     // EDEN_NX2_TIMER_SLEEP=1 (off by default): sleep in the OS until shortly before the event, so
     // that this thread doesn't occupy a logical processor all the time on Windows (Event::WaitFor).
-    // Only one-shot events (the guest's timers) get an exact wait at the end, at most a fifth of
-    // the time; looping ones (polls every 0.5 and 1 ms among them) come up to about 0.5 ms late.
+    // Only one-shot events (the guest's timers) get an exact wait at the end (HostWaitMargin);
+    // looping ones (polls every 0.5 and 1 ms among them) come up to about a timer tick late.
     static const bool sleeps = [] {
         const char* value = std::getenv("EDEN_NX2_TIMER_SLEEP");
         const bool on = value != nullptr && value[0] == '1';
@@ -125,28 +125,27 @@ void CoreTiming::WaitForNextEvent(s64 wait_ns) {
         event.WaitFor(std::chrono::nanoseconds{wait_ns});
         return;
     }
-    constexpr s64 ExactNs = 600'000;
-    constexpr s64 MaxBudgetNs = 2'400'000;
-    const s64 now = GetGlobalTimeNs().count();
-    exact_budget_ns = (std::min)(MaxBudgetNs, exact_budget_ns + (now - last_wait_ns) / 5);
-    last_wait_ns = now;
-    const s64 exact_ns = std::clamp<s64>(exact_budget_ns, 0, ExactNs);
+    const s64 start = GetGlobalTimeNs().count();
+    const s64 margin = wait_margin.Get(start);
     s64 until_exact = (std::numeric_limits<s64>::max)();
     {
         std::scoped_lock lock{basic_lock};
         for (const Event& e : event_queue) {
             if (e.reschedule_time == 0) {
-                until_exact = (std::min)(until_exact, e.time - exact_ns - now);
+                until_exact = (std::min)(until_exact, e.time - margin - start);
             }
         }
     }
-    if (until_exact > 0) {
-        // The caller looks at the queue again, then waits here for the rest.
-        event.SleepFor(std::chrono::nanoseconds{(std::min)(wait_ns, until_exact)});
+    if (until_exact <= 0) {
+        event.WaitFor(std::chrono::nanoseconds{wait_ns});
+        wait_margin.OnPreciseWait(GetGlobalTimeNs().count() - start);
         return;
     }
-    event.WaitFor(std::chrono::nanoseconds{wait_ns});
-    exact_budget_ns -= GetGlobalTimeNs().count() - now;
+    // The caller looks at the queue again, then waits here for the rest.
+    const s64 sleep_ns = (std::min)(wait_ns, until_exact);
+    if (!event.SleepFor(std::chrono::nanoseconds{sleep_ns})) {
+        wait_margin.OnOversleep(GetGlobalTimeNs().count() - start - sleep_ns);
+    }
 }
 
 void CoreTiming::ClearPendingEvents() {

@@ -20,6 +20,7 @@
 #include "common/common_types.h"
 #include "common/thread.h"
 #include "common/cpu_features.h"
+#include "core/host_wait_margin.h"
 
 namespace Core::Timing {
 
@@ -160,8 +161,7 @@ public:
 #endif
     u64 event_fifo_id = 0;
     s64 pause_end_time{};
-    s64 last_wait_ns{};    ///< WaitForNextEvent (timer thread only)
-    s64 exact_budget_ns{}; ///< WaitForNextEvent (timer thread only)
+    HostWaitMargin wait_margin; ///< WaitForNextEvent (timer thread only)
     /// Cycle timing
     u64 cpu_ticks{};
     s64 downcount{};
