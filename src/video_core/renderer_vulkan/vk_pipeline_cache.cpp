@@ -527,6 +527,15 @@ bool WaitsForUnskippablePipelines() {
     });
 }
 
+// EDEN_NX2_ASYNC_SKIP_COMPUTE=1 (off by default): a dispatch with an output the GPU has not written
+// yet is skipped too, once the wait budget is spent, while its pipeline compiles. Otherwise the
+// render thread waits for the driver: 3-4 s at once in Hyrule Warriors: Age of Imprisonment. What a
+// program dispatched only once writes is then missing.
+bool SkipsUnwrittenDispatches() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return Common::Nx2SwitchMode("EDEN_NX2_ASYNC_SKIP_COMPUTE", 0) != 0; });
+}
+
 // EDEN_NX2_TENSOR_SKIP_UNBUILT=1 (off by default; =2, for Tears of the Kingdom: not when native
 // draws wait in full for their pipelines): dispatches of a tensor (HMMA) program are skipped while
 // the driver compiles it, instead of waiting. That compile took 37 s for Tears of the Kingdom's
@@ -636,6 +645,10 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
     case NativeDrawWait::Skip:
         LOG_INFO(Render_Vulkan, "Native draws with a pipeline still compiling are skipped");
         break;
+    }
+    if (native_draw_wait != NativeDrawWait::Full && SkipsUnwrittenDispatches()) {
+        LOG_INFO(Render_Vulkan, "Native dispatches still compiling are skipped whatever their "
+                                "outputs hold (EDEN_NX2_ASYNC_SKIP_COMPUTE)");
     }
     LOG_INFO(Render_Vulkan, "Graphics pipelines {} the shaders of earlier pipelines that fit them",
              use_shader_reuse ? "reuse" : "do not reuse (EDEN_NX2_SHADER_REUSE=0)");
@@ -924,6 +937,9 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key) {
         if (pipeline && shader->lowered_native && shader->lowered_native->matrix_multiply) {
             pipeline->skip_unbuilt =
                 SkipsUnbuiltTensorPrograms(native_draw_wait == NativeDrawWait::Full);
+        }
+        if (pipeline) {
+            pipeline->skip_unwritten = SkipsUnwrittenDispatches();
         }
     }
     // A program with an emulated HMMA that fails to build (CreateComputePipeline logs why) gets

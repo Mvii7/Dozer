@@ -127,7 +127,8 @@ public:
     void TickFrame() noexcept;
 
     /// A native dispatch whose pipeline is still compiling, with outputs that already hold GPU
-    /// writes: whether to go on with it (built in time, or EDEN_NX2_ASYNC_SKIP=0) or skip it.
+    /// writes (or any, with EDEN_NX2_ASYNC_SKIP_COMPUTE): whether to go on with it (built in time,
+    /// or EDEN_NX2_ASYNC_SKIP=0) or skip it.
     [[nodiscard]] bool WaitForUnbuiltDispatch(ComputePipeline& pipeline);
 
     /// Counts a skipped native draw or dispatch for the log.

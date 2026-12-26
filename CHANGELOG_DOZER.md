@@ -14,6 +14,10 @@ and `=0` brings back the 2.0.0 code path.
   constant. Shaders that gather and sample through two descriptor buffers read the right textures. Saved
   shaders of every game are rebuilt once.
 
+- New opt-in switch: `EDEN_NX2_ASYNC_SKIP_COMPUTE=1` skips compute shaders while the driver compiles them
+  even when nothing has written their outputs yet. This targets the 3-4 s freezes on new shaders in Hyrule
+  Warriors: Age of Imprisonment; effects may be missing until their shader is built.
+
 ## Dozer 0.4.1 (`v0.4.1`)
 
 - **Donkey Kong Bananza: fix for stretched black geometry and some stutter in 0.4.0** (`#339`): GPU memory

@@ -58,7 +58,7 @@ public:
     enum class ConfigureResult {
         Ready,
         Failed,
-        Skipped, ///< Still compiling, and its outputs keep what the GPU wrote before.
+        Skipped, ///< Still compiling; its outputs keep what they held before.
     };
 
     struct BindHeader {
@@ -74,7 +74,8 @@ public:
     };
 
     /// With unbuilt_policy, a dispatch whose pipeline is still compiling may be skipped when
-    /// every output already holds GPU writes (PipelineCache::WaitForUnbuiltDispatch).
+    /// every output already holds GPU writes, or skip_unwritten is set
+    /// (PipelineCache::WaitForUnbuiltDispatch).
     [[nodiscard]] ConfigureResult Configure(Tegra::Engines::KeplerCompute& kepler_compute,
                                             Tegra::MemoryManager& gpu_memory,
                                             Scheduler& scheduler, BufferCache& buffer_cache,
@@ -155,6 +156,10 @@ public:
     /// Skip every dispatch while still compiling, whatever its outputs hold (GPU thread only).
     bool skip_unbuilt{};
 
+    /// Skip dispatches while still compiling even if an output holds no GPU writes yet
+    /// (EDEN_NX2_ASYNC_SKIP_COMPUTE, GPU thread only).
+    bool skip_unwritten{};
+
     [[nodiscard]] bool UsesDescriptorBuffer() const noexcept {
         return uses_descriptor_buffer;
     }
@@ -165,6 +170,10 @@ public:
     }
 
 private:
+    /// Logs the first dispatch after some with unwritten outputs were skipped. A program without
+    /// this line never ran again: what it writes is missing.
+    void NoteRunsAfterSkips();
+
     /// The image and sampler indices of one handle of `desc`, from guest memory.
     template <typename Desc>
     [[nodiscard]] std::pair<u32, u32> ReadHandle(
@@ -204,6 +213,8 @@ private:
     vk::Pipeline pipeline;
 
     VideoCommon::SampledTextureMemo texture_memo;
+
+    u32 unwritten_skips{}; ///< Skipped dispatches that had an output without GPU writes.
 
     std::condition_variable build_condvar;
     std::mutex build_mutex;

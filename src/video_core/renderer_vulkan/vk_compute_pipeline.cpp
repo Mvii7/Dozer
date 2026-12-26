@@ -485,11 +485,20 @@ ComputePipeline::ConfigureResult ComputePipeline::Configure(
             return ConfigureResult::Skipped;
         }
         // Asked before BindHostComputeBuffers and PushImageDescriptors mark the outputs written.
-        if (unbuilt_policy && !IsBuilt() &&
-            OutputsHoldGpuData(buffer_cache, texture_cache, std::span(views.data(), views.size())) &&
-            !unbuilt_policy->WaitForUnbuiltDispatch(*this)) {
-            return ConfigureResult::Skipped;
+        if (unbuilt_policy && !IsBuilt()) {
+            const bool written = OutputsHoldGpuData(buffer_cache, texture_cache,
+                                                    std::span(views.data(), views.size()));
+            if ((written || skip_unwritten) && !unbuilt_policy->WaitForUnbuiltDispatch(*this)) {
+                if (!written && unwritten_skips++ == 0) {
+                    LOG_INFO(Render_Vulkan,
+                             "Compute pipeline {:016x} still compiling: skipping dispatches whose "
+                             "outputs the GPU has not written yet",
+                             shader_hash);
+                }
+                return ConfigureResult::Skipped;
+            }
         }
+        NoteRunsAfterSkips();
         buffer_cache.BindHostComputeBuffers();
     }
 
@@ -556,6 +565,15 @@ ComputePipeline::ConfigureResult ComputePipeline::FinishBinds(
     return ConfigureResult::Ready;
 }
 
+void ComputePipeline::NoteRunsAfterSkips() {
+    if (unwritten_skips == 0) [[likely]] {
+        return;
+    }
+    LOG_INFO(Render_Vulkan, "Compute pipeline {:016x} runs after {} skipped dispatches", shader_hash,
+             unwritten_skips);
+    unwritten_skips = 0;
+}
+
 bool ComputePipeline::SplitJoins() const noexcept {
     return !IsBuilt() || num_texel_buffers != 0;
 }
@@ -571,6 +589,7 @@ void ComputePipeline::ConfigureBuffers(const Tegra::Engines::KeplerCompute& kepl
                                        BufferCache& buffer_cache, StageDispatch& head,
                                        std::vector<u64>& tail) {
     namespace Profile = VideoCommon::Nx2Profile;
+    NoteRunsAfterSkips();
     UpdateDescriptorQueue& scratch = buffer_cache.runtime.DescriptorScratch();
     scratch.Restart(uses_descriptor_buffer);
     {

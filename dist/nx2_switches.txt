@@ -519,6 +519,11 @@
 # (before 0.1.7; freezes on new scenery), =1 skips at once (more pop-in).
 #EDEN_NX2_ASYNC_SKIP=0
 #EDEN_NX2_ASYNC_DRAW_WAIT_MS=8
+# ASYNC_SKIP_COMPUTE (off; =1 on): also skips a dispatch still compiling when the GPU has not written
+# its outputs yet, instead of waiting for the driver (3-4 s freezes on new shaders in Hyrule Warriors:
+# Age of Imprisonment). Effects may be missing until the shader is built; what a shader that runs only
+# once writes stays missing. No effect with ASYNC_SKIP=0.
+#EDEN_NX2_ASYNC_SKIP_COMPUTE=1
 # ASTC_BC1=1|0: re-compressed ASTC images with no alpha go to BC1 (half the memory of BC3), found by
 # reading every block of each new image on the GPU thread (hitches when many textures stream in).
 # Unset: on only when the driver's memory budget is under 12 GiB.
