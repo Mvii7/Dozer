@@ -30,7 +30,7 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Mario Kart World</td>
 <td>60</td>
-<td>May dip to 50 in heavier scenes. Multiplayer via rooms is working.</td>
+<td>May dip to 50 in heavier scenes.<br>Multiplayer via rooms is working.</td>
 </tr>
 <tr>
 <td>Splatoon Raiders</td>
