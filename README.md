@@ -53,6 +53,16 @@ repository's Issues, not to them.</p>
 <td></td>
 </tr>
 <tr>
+<td>Orbitals</td>
+<td>30-60</td>
+<td></td>
+</tr>
+<tr>
+<td>The Duskbloods Network Test</td>
+<td>30-60</td>
+<td>Needs to be launched with <a href="https://github.com/sikoGD/playDB-CNT">sikoGD/playDB-CNT</a>.</td>
+</tr>
+<tr>
 <td>Super Mario Bros. Wonder (Nintendo Switch 2 Edition)</td>
 <td>60</td>
 <td></td>
@@ -71,16 +81,6 @@ repository's Issues, not to them.</p>
 <td>The Legend of Zelda: Tears of the Kingdom (Nintendo Switch 2 Edition)</td>
 <td>60</td>
 <td></td>
-</tr>
-<tr>
-<td>Orbitals</td>
-<td>30-60</td>
-<td></td>
-</tr>
-<tr>
-<td>The Duskbloods Network Test</td>
-<td>30-60</td>
-<td>Needs to be launched with <a href="https://github.com/sikoGD/playDB-CNT">sikoGD/playDB-CNT</a>.</td>
 </tr>
 </tbody>
 </table>
