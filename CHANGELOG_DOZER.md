@@ -8,6 +8,10 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
+- **Stopping a game frees its memory** without closing the emulator: the emulated console's RAM (up to
+  12 GB) stayed in use until the window was closed, and so did the JIT code of games whose process was
+  still referenced at shutdown (`EDEN_NX2_FREE_ON_STOP=0`: keeps the RAM as before).
+
 - **Fewer frame rate drops in Mario Kart World**, both on by default for every Switch 2 game: the back thread
   no longer waits for the recording thread to write a value it sent there itself
   (`EDEN_NX2_COND_KNOWN=0`: off), and the game's presents, which wait for the vblank, no longer hold up its

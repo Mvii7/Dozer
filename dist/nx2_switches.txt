@@ -89,6 +89,9 @@
 # PUNCH_HOLE (on, Linux only): HostMemory::ClearBackingRegion punches holes in whole zeroed
 # granules so the kernel frees their RAM instead of zero-filling them. =0 uses memset instead.
 #EDEN_PUNCH_HOLE=0
+# FREE_ON_STOP (on): stopping a game gives the emulated console's RAM back to the system.
+# =0 keeps it until the emulator closes.
+#EDEN_NX2_FREE_ON_STOP=0
 # JIT_SHARED_CACHE (on on x64, multicore only; =0 off): all 6 cores share a single 1 GiB
 # Dynarmic x64 code cache (committed as used) instead of 6 separate 512 MiB per-core caches,
 # cutting ~72-74% of duplicated JIT code and metadata. =0 restores per-core code caches.
