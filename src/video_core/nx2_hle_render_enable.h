@@ -10,6 +10,7 @@
 
 #include "common/cityhash.h"
 #include "common/common_types.h"
+#include "common/nx2_switch.h"
 
 // EDEN_NX2_HLE_RENDER_ENABLE (Maxwell3D's split front, FrontRunMacro): NVN's render enable
 // macro, {parameter, address high, address low}, reads a ReportSemaphore::Compare at the address
@@ -51,6 +52,17 @@ inline constexpr u32 ReadWords = 6;
 inline constexpr u32 ModeFor(u32 parameter, const std::array<u32, ReadWords>& words) {
     const bool differ = ((words[0] ^ words[4]) | (words[1] ^ words[5])) != 0;
     return differ ? parameter ^ 1 : parameter;
+}
+
+/// EDEN_NX2_COND_WAIT=1 (off by default): counters still on the host GPU are waited for before the
+/// macro's words are read, as the console's GPU has them there. Without it the mode follows the
+/// values an earlier frame left.
+inline bool WaitsForCounters() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_COND_WAIT");
+        return value != nullptr && value[0] != '\0' && value[0] != '0';
+    });
 }
 
 } // namespace VideoCommon::Nx2HleRenderEnable

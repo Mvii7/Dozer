@@ -18,6 +18,7 @@
 
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_switch.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "video_core/gpu_logging/gpu_logging.h"
@@ -569,7 +570,14 @@ void Scheduler::InvalidateState() {
 }
 
 void Scheduler::EndPendingOperations() {
-    query_cache->CounterReset(VideoCommon::QueryType::ZPassPixelCount64);
+    // A submission can fall between the game's counter reset and its report: a reset here loses the
+    // samples counted so far, and what the game draws only if visible drops out for a frame.
+    static Common::Nx2Switch::Cache<bool> carry_cache;
+    if (Common::Nx2Switch::DefaultOnCached(carry_cache, "EDEN_NX2_QUERY_CARRY")) {
+        query_cache->CounterClose(VideoCommon::QueryType::ZPassPixelCount64);
+    } else {
+        query_cache->CounterReset(VideoCommon::QueryType::ZPassPixelCount64);
+    }
     EndRenderPass();
 }
 

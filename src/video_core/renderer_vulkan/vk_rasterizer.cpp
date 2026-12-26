@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <condition_variable>
 #include <limits>
 #include <memory>
 #include <cstdio>
@@ -5534,6 +5535,37 @@ bool RasterizerVulkan::RecordsSpareMemory(DAddr addr, u64 size) {
                  cond_spared, cond_asked, cond_images, cond_releases, cond_counters, cond_known);
     }
     return spared;
+}
+
+bool RasterizerVulkan::HoldsCounterReports(DAddr addr, u64 size) {
+    // One C has yet to run is not in the query cache; it leaves that in the fence that writes it.
+    return (SplitOnB() && stage_query_later.Overlaps(addr, addr + size, 0)) ||
+           query_cache.HoldsQueries(addr, size);
+}
+
+void RasterizerVulkan::WaitCounterReports(DAddr addr, u64 size) {
+    if (SplitOnB()) [[unlikely]] {
+        if (stage_query_later.Overlaps(addr, addr + size, 0)) {
+            JoinB([&] { WaitCounterReports(addr, size); });
+        }
+        return;
+    }
+    if (!query_cache.HoldsQueries(addr, size)) {
+        return;
+    }
+    // Below high accuracy a fence runs its own callback at once: wait for an operation queued
+    // behind the reports' writes, which runs once the host GPU passed the fence.
+    std::mutex wait_mutex;
+    std::condition_variable wait_cv;
+    bool written{};
+    SyncOperation([&] {
+        std::scoped_lock lock{wait_mutex};
+        written = true;
+        wait_cv.notify_all();
+    });
+    SignalFence([] {});
+    std::unique_lock lock{wait_mutex};
+    wait_cv.wait(lock, [&written] { return written; });
 }
 
 bool RasterizerVulkan::QueuedReleaseWords(DAddr addr, std::span<std::optional<u32>> words) {

@@ -201,6 +201,12 @@
 # textures whose header asks for the Switch 1 block order: read that way by default in the Zelda
 # Switch 2 Editions; 0 = never, 1 = every Switch 2 title
 #EDEN_NX2_GOB_HINT=0
+# with GOB_HINT, for pictures the game draws and then samples (lighting, reflections):
+# MIP_ALIAS (on; =0 off): a texture with mip levels follows the render target its first level is
+# drawn in. GOB_READBACK (on; =0 off): a render target the CPU read is not decoded again in the
+# Switch 1 order.
+#EDEN_NX2_MIP_ALIAS=0
+#EDEN_NX2_GOB_READBACK=0
 # the vi2 session's vblank rate in Hz (the vsync events; the pacing grid stays at 60 Hz): by default 60, or
 # the FPS Limit setting when it is 20-60 with NVIDIA Reflex running; read again on every tick
 #EDEN_NX2_VSYNC_HZ=57
@@ -455,6 +461,9 @@
 #EDEN_NX2_RANGE_SKIP=0
 #EDEN_NX2_SLOT_SKIP=0
 #EDEN_NX2_QUERY_BOUNDS=0
+# QUERY_CARRY=0: a submission to the GPU resets the samples counter, as before (default: it goes on
+# after it, so what a game draws only if visible does not drop out for a frame).
+#EDEN_NX2_QUERY_CARRY=0
 #EDEN_NX2_SHADER_BOUNDS=0
 #EDEN_NX2_DESC_REUSE=0
 #EDEN_NX2_TEXTURE_MEMO=0
@@ -861,6 +870,10 @@
 # HLE_RENDER_ENABLE: NVN's render enable macro without the front waiting for the back (the back
 # reads the counters and sets the mode in order). =2 runs the macro and logs differences. Default: 1 (0: off).
 #EDEN_NX2_HLE_RENDER_ENABLE=0
+# COND_WAIT=1: a render enable waits for the visibility counters it reads when the GPU has yet to
+# write them, instead of using an earlier frame's (off: untested, and the waits may cost speed).
+# "nx2 cond wait" in the log counts the waits and the draws' modes that were wrong before.
+#EDEN_NX2_COND_WAIT=1
 # COND_POST=1 (back stages): a render enable that reads no memory (always/never, True/False)
 # without parking the stages. Off.
 #EDEN_NX2_COND_POST=1

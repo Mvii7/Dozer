@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2023 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+#include <bit>
 #include <cstddef>
 #include <limits>
 #include <map>
@@ -16,6 +17,7 @@
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
 #include "common/bit_util.h"
 #include "common/common_types.h"
+#include "common/logging.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
 #include "video_core/nx2_stages.h"
@@ -210,8 +212,20 @@ public:
         last_accumulation_checkpoint = (std::max)(last_accumulation_checkpoint, num_slots_used);
     }
 
+    /// At each submission (Scheduler::EndPendingOperations): the running query goes on after it.
     void CloseCounter() override {
         PauseCounter();
+        // A game that counts without resetting or reporting adds a slot per submission and render
+        // pass, and the query keeps all its banks alive: drop the count, as a reset does.
+        static constexpr size_t MAX_RUNNING_SLOTS = 4 * SamplesQueryBank::BANK_SIZE;
+        if (current_query && current_query->size_slots > MAX_RUNNING_SLOTS) {
+            if (std::has_single_bit(++dropped_counts)) {
+                LOG_WARNING(Render_Vulkan,
+                            "Samples query ran {} slots with no reset or report, dropped (drop {})",
+                            current_query->size_slots, dropped_counts);
+            }
+            ResetCounter();
+        }
     }
 
     bool HasPendingSync() const override {
@@ -451,8 +465,10 @@ private:
         for (size_t i = 0; i < banks_set; i++) {
             auto& the_bank = bank_pool.GetBank(bank_id);
             size_t amount = (std::min)(the_bank.Size() - start_slot, size_slots);
+            // Read first: func may drop the bank's last references, and it is reused then.
+            const size_t next_id = i + 1 < banks_set ? the_bank.next_bank - 1 : 0;
             func(&the_bank, start_slot, amount);
-            bank_id = the_bank.next_bank - 1;
+            bank_id = next_id;
             start_slot = 0;
             size_slots -= amount;
         }
@@ -638,6 +654,7 @@ private:
     size_t first_accumulation_checkpoint{};
     size_t last_accumulation_checkpoint{};
     bool accumulation_since_last_sync{};
+    u64 dropped_counts{};
     VideoCommon::HostQueryBase* current_query;
     bool has_started{};
     std::mutex flush_guard;

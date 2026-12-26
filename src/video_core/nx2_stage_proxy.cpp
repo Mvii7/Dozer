@@ -418,6 +418,13 @@ void Nx2StageProxy::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType whi
     JoinFromA(JoinReason::Flush, [&] { real.FlushRegion(addr, size, which); });
 }
 
+void Nx2StageProxy::WaitCounterReports(DAddr addr, u64 size) {
+    if (!Forwarding()) {
+        return real.WaitCounterReports(addr, size);
+    }
+    JoinFromA(JoinReason::Flush, [&] { real.WaitCounterReports(addr, size); });
+}
+
 bool Nx2StageProxy::MustFlushRegion(DAddr addr, u64 size, VideoCommon::CacheType which) {
     if (!Forwarding()) {
         return real.MustFlushRegion(addr, size, which);

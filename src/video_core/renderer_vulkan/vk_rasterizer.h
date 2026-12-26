@@ -125,6 +125,8 @@ public:
         return buffer_cache.DefinitelyClean(addr, size);
     }
     bool RecordsSpareMemory(DAddr addr, u64 size) override;
+    bool HoldsCounterReports(DAddr addr, u64 size) override;
+    void WaitCounterReports(DAddr addr, u64 size) override;
     bool QueuedReleaseWords(DAddr addr, std::span<std::optional<u32>> words) override;
     bool MustFlushRegion(DAddr addr, u64 size,
                          VideoCommon::CacheType which = VideoCommon::CacheType::All) override;

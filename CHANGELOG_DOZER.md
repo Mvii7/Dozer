@@ -8,6 +8,21 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
+- **Tears of the Kingdom (Switch 2 Edition), a candidate fix for flickering lights and reflections**, not
+  yet confirmed on the game: a texture with mip levels could keep an old picture of the scene when the
+  game draws its first level through a target of another size (`EDEN_NX2_MIP_ALIAS=0`: as before; the case
+  was found by Eglantine), and a render target the CPU had read could be decoded in the wrong block order
+  (`EDEN_NX2_GOB_READBACK=0`: as before). Also applies to Breath of the Wild's Switch 2 Edition.
+
+- **Fixed visibility counts lost at each submission to the GPU**, in every game: samples counted between
+  a game's counter reset and its report were dropped when a submission fell in between, so what a game
+  draws only if visible could drop out for a frame. A candidate for the same flicker in Tears of the
+  Kingdom, not yet confirmed (`EDEN_NX2_QUERY_CARRY=0`: as before; the fix is Lichii's).
+
+- **A switch to wait for the visibility counts a game decides its draws with**, instead of using an
+  earlier frame's when the GPU has not written them yet (`EDEN_NX2_COND_WAIT=1`; off, not yet tested;
+  Lichii fixed the same in Ocarina of Time).
+
 - **Fewer frame rate drops in Mario Kart World**, both on by default for every Switch 2 game: the back thread
   no longer waits for the recording thread to write a value it sent there itself
   (`EDEN_NX2_COND_KNOWN=0`: off), and the game's presents, which wait for the vblank, no longer hold up its

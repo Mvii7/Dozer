@@ -80,6 +80,9 @@ struct ImageBase {
 
     [[nodiscard]] bool IsSafeGpuCopy() const noexcept;
 
+    /// Whether the GPU wrote this image last, read back to guest memory since or not.
+    [[nodiscard]] bool HoldsGpuOutput() const noexcept;
+
     [[nodiscard]] bool Overlaps(VAddr overlap_cpu_addr, size_t overlap_size) const noexcept {
         const VAddr overlap_end = overlap_cpu_addr + overlap_size;
         return cpu_addr < overlap_end && overlap_cpu_addr < cpu_addr_end;

@@ -50,6 +50,26 @@ inline bool Nx2HonorsGobHint() {
     });
 }
 
+// Whether what the GPU drew without the hint is still used for a hinted texture after it was read
+// back to guest memory, which then holds it in the Switch 2 order (EDEN_NX2_GOB_READBACK=0: not).
+inline bool Nx2KeepsReadBackGobs() {
+    static const bool enabled = [] {
+        const char* text = std::getenv("EDEN_NX2_GOB_READBACK");
+        return text == nullptr || text[0] != '0';
+    }();
+    return enabled;
+}
+
+// Whether a hinted texture with mip levels shares its first level with a render target at the same
+// address whose layer stride differs (EDEN_NX2_MIP_ALIAS=0: not).
+inline bool Nx2AliasesFirstMip() {
+    static const bool enabled = [] {
+        const char* text = std::getenv("EDEN_NX2_MIP_ALIAS");
+        return text == nullptr || text[0] != '0';
+    }();
+    return enabled;
+}
+
 // Device pages the GPU has written through the buffer cache (shader stores, copies), ever. Title 1
 // runs command lists the GPU writes each frame (20-byte entries its culling fills in); read
 // without a flush they are stale and the draws behind them (trees) go missing. The bits never

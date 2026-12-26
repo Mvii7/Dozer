@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -3457,6 +3458,11 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
             words[i] = memory_manager.Read<u32>(address + u64{i} * sizeof(u32));
         }
     };
+    const bool wait_counters = Hle::WaitsForCounters();
+    const auto counters_pending = [&] {
+        const auto device = memory_manager.GpuToCpuAddress(address);
+        return device && rasterizer->HoldsCounterReports(*device, bytes);
+    };
     std::array<std::optional<u32>, Hle::ReadWords> queued{};
     bool gpu_dirty = false;
     const auto read = [&] {
@@ -3466,6 +3472,23 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
             memory_manager.FlushRegion(address, bytes, VideoCommon::CacheType::BufferCache);
         }
         load_words();
+        if (wait_counters && counters_pending()) {
+            const u32 stale_mode = Hle::ModeFor(parameter, words);
+            const auto start = std::chrono::steady_clock::now();
+            rasterizer->WaitCounterReports(*memory_manager.GpuToCpuAddress(address), bytes);
+            load_words();
+            static u64 waits{};
+            static u64 changed{};
+            static std::chrono::nanoseconds waited{};
+            waited += std::chrono::steady_clock::now() - start;
+            changed += Hle::ModeFor(parameter, words) != stale_mode;
+            if (++waits % 1024 == 1) {
+                LOG_INFO(HW_GPU,
+                         "nx2 cond wait: {} reads waited for their counters, {} us on average, {} "
+                         "had the wrong mode before",
+                         waits, waited.count() / 1000 / static_cast<s64>(waits), changed);
+            }
+        }
     };
     const bool direct_ab = Stages::OnDirectAB();
     if (direct_ab || (stage_capture && Stages::Forwarding())) {
@@ -3501,7 +3524,8 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
                 const bool forwarded = known && ahead && held && !retired &&
                                        rasterizer->QueuedReleaseWords(*device, queued);
                 clean = mapped && (!held || retired || forwarded) &&
-                        rasterizer->BufferDefinitelyClean(*device, bytes);
+                        rasterizer->BufferDefinitelyClean(*device, bytes) &&
+                        !(wait_counters && (held || direct_ab) && counters_pending());
                 if (profile) {
                     stats.downstream += held && !retired && !forwarded;
                     stats.retired += retired && clean;
