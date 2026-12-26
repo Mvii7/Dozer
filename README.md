@@ -25,7 +25,7 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Donkey Kong Bananza</td>
 <td>60</td>
-<td>Performance preset. May dip to 40, or even 30 in heavier scenes such as the Void Kong battle in The Junction.</td>
+<td>Performance preset. May dip to 40 or lower in heavier scenes such as the Void Kong battle in The Junction.</td>
 </tr>
 <tr>
 <td>Mario Kart World</td>
@@ -111,7 +111,7 @@ World options, and frame generation.
 - Changes: [`CHANGELOG_DOZER.md`](CHANGELOG_DOZER.md). Every switch: `dist/nx2_switches.txt`.
 - Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md). Contributing:
   [`CONTRIBUTING.md`](CONTRIBUTING.md).
-- This is an experimental preview release (0.3.2) with no warranty. The commit is in the window
+- This is an experimental preview release (0.4.0) with no warranty. The commit is in the window
   title and the log.
 
 ## AI disclosure
