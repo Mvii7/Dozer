@@ -276,7 +276,7 @@
 # RENDER_CPU=1 (off): with BACK_CPU and cut c, the recording thread gets a core of its own too (from
 # 8 cores). It is mostly idle, so other programs can run there and not beside the back or the front.
 #EDEN_NX2_RENDER_CPU=1
-# TIMER_SLEEP=1 (off, Windows): the emulated timers' thread sleeps until 0.6 ms before the next event.
+# TIMER_SLEEP=1 (off, Windows): the emulated timers' thread sleeps until just before the next event.
 # Without it, that thread occupies one logical processor all the time.
 #EDEN_NX2_TIMER_SLEEP=1
 # EVEN_PRESENT=<ms> (0, at most 12): an image that comes early after a late one is held up to that

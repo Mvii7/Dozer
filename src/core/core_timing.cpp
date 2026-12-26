@@ -111,8 +111,8 @@ void CoreTiming::Initialize(std::function<void()>&& on_thread_init_) {
 void CoreTiming::WaitForNextEvent(s64 wait_ns) {
     // EDEN_NX2_TIMER_SLEEP=1 (off by default): sleep in the OS until shortly before the event, so
     // that this thread doesn't occupy a logical processor all the time on Windows (Event::WaitFor).
-    // The exact wait at the end gets at most a fifth of the time: with events closer together than
-    // that allows, some come up to about 0.5 ms late.
+    // Only one-shot events (the guest's timers) get an exact wait at the end, at most a fifth of
+    // the time; looping ones (polls every 0.5 and 1 ms among them) come up to about 0.5 ms late.
     static const bool sleeps = [] {
         const char* value = std::getenv("EDEN_NX2_TIMER_SLEEP");
         const bool on = value != nullptr && value[0] == '1';
@@ -131,9 +131,18 @@ void CoreTiming::WaitForNextEvent(s64 wait_ns) {
     exact_budget_ns = (std::min)(MaxBudgetNs, exact_budget_ns + (now - last_wait_ns) / 5);
     last_wait_ns = now;
     const s64 exact_ns = std::clamp<s64>(exact_budget_ns, 0, ExactNs);
-    if (wait_ns > exact_ns) {
+    s64 until_exact = (std::numeric_limits<s64>::max)();
+    {
+        std::scoped_lock lock{basic_lock};
+        for (const Event& e : event_queue) {
+            if (e.reschedule_time == 0) {
+                until_exact = (std::min)(until_exact, e.time - exact_ns - now);
+            }
+        }
+    }
+    if (until_exact > 0) {
         // The caller looks at the queue again, then waits here for the rest.
-        event.SleepFor(std::chrono::nanoseconds{wait_ns - exact_ns});
+        event.SleepFor(std::chrono::nanoseconds{(std::min)(wait_ns, until_exact)});
         return;
     }
     event.WaitFor(std::chrono::nanoseconds{wait_ns});
