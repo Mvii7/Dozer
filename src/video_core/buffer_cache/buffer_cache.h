@@ -4906,7 +4906,7 @@ u32 BufferCache<P>::StorageWriteMark(const Shader::StorageBufferDescriptor& desc
     const u32 mark = static_cast<u32>((std::min<u64>)(binding.size, pad + *written));
     static std::unordered_set<u64> reported;
     const u64 site = (u64{desc.cbuf_offset} << 48) ^ (u64{desc.indirect_offset} << 40) ^
-                     qmd.program_start ^ (u64{std::bit_width(mark)} << 34);
+                     qmd.program_start ^ (static_cast<u64>(std::bit_width(mark)) << 34);
     if (reported.size() < 64 && reported.insert(site).second) {
         LOG_INFO(HW_GPU,
                  "Compute program {:#x} writes {:#x} of its {:#x} bytes bound at {:#x} "
