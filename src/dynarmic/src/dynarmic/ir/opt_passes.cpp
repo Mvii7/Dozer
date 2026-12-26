@@ -1504,7 +1504,7 @@ void Optimize(IR::Block& block, const A64::UserConfig& conf, const Optimization:
     Optimization::NamingPass(block);
     if (conf.HasOptimization(OptimizationFlag::GetSetElimination) && !conf.check_halt_on_memory_access) {
         Optimization::A64GetSetElimination(block, conf.scalar_vector_forwarding);
-        if (conf.scalar_vector_forwarding && conf.scalar_element_forwarding) {
+        if (conf.scalar_vector_forwarding) {
             Optimization::A64ScalarElementForwarding(block);
         }
         Optimization::DeadCodeElimination(block);

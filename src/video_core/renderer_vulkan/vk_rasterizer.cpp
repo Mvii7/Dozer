@@ -26,7 +26,6 @@
 #include <fmt/format.h>
 
 #include "video_core/nx2_bug_probe.h"
-#include "video_core/nx2_high_parts.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 
 #include <boost/container/static_vector.hpp>
@@ -53,7 +52,6 @@
 #include "video_core/textures/texture.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
-#include "video_core/renderer_vulkan/nx2_vertex_check.h"
 #include "video_core/renderer_vulkan/blit_image.h"
 #include "video_core/renderer_vulkan/fixed_pipeline_state.h"
 #include "video_core/renderer_vulkan/maxwell_to_vk.h"
@@ -458,7 +456,6 @@ RasterizerVulkan::RasterizerVulkan(Core::Frontend::EmuWindow& emu_window_, Tegra
       fence_manager(*this, gpu, texture_cache, buffer_cache, query_cache, device, scheduler),
       wfi_event(device.GetLogical().CreateEvent()) {
     scheduler.SetQueryCache(query_cache);
-    Nx2VertexCheck::Init(device, memory_allocator);
     // Back stages, cut c (T7): the buffer cache and the pipeline lookup are B's (its replica),
     // the rest C's (Role::Record, the default).
     const VideoCommon::Nx2Stages::Config& stages = VideoCommon::Nx2Stages::Get();
@@ -597,13 +594,6 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
     }
     if (VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
         NoteSkinning(*pipeline, *maxwell3d);
-    }
-    if (Nx2VertexCheck::Enabled()) [[unlikely]] {
-        const auto& regs = maxwell3d->regs;
-        Nx2VertexCheck::NoteDraw(
-            pipeline->Key().unique_hashes, pipeline_cache.BoundNativeProgramKeys(),
-            (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1],
-            (u64{regs.pipelines[5].reserved[0] & 0xff} << 32) | regs.pipelines[5].reserved[1]);
     }
     std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
     // Donkey Kong Bananza's terrain: a GPU program run over points resets each rock/dirt piece's
@@ -3235,7 +3225,7 @@ bool RasterizerVulkan::MustFlushRegion(DAddr addr, u64 size, VideoCommon::CacheT
             return true;
         }
     }
-    if (!VideoCommon::HighPartOn(VideoCommon::HighPart::TextureFlush)) {
+    if (!Settings::IsGPULevelHigh()) {
         return false;
     }
     if (True(which & VideoCommon::CacheType::TextureCache) && MayHoldGpuModifiedImages(addr, size)) {
@@ -3852,7 +3842,7 @@ void RasterizerVulkan::ReleaseFences(bool force) {
 
 void RasterizerVulkan::FlushAndInvalidateRegion(DAddr addr, u64 size,
                                                 VideoCommon::CacheType which) {
-    if (VideoCommon::HighPartOn(VideoCommon::HighPart::TextureFlush)) {
+    if (Settings::IsGPULevelHigh()) {
         FlushRegion(addr, size, which);
     }
     InvalidateRegion(addr, size, which);
@@ -4123,9 +4113,6 @@ void RasterizerVulkan::TickRecording() {
     NoteLightWork();
     ReleaseMeshEmulationBuffers();
     draw_counter = 0;
-    if (Nx2VertexCheck::Enabled()) [[unlikely]] {
-        Nx2VertexCheck::Check();
-    }
     namespace Profile = VideoCommon::Nx2Profile;
     {
         Profile::Scope timer{Profile::Zone::FrameDescriptors};
@@ -4222,16 +4209,6 @@ bool RasterizerVulkan::AccelerateConditionalRendering() {
     NoteLightWork();
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::ConditionalRenderings, 1);
     gpu_memory->FlushCaching();
-    // EDEN_NX2_IGNORE_RENDER_ENABLE=1 (draw_manager.cpp): the condition is evaluated on the CPU,
-    // where draws it turns off still run.
-    static const bool ignore_render_enable = [] {
-        const char* value = std::getenv("EDEN_NX2_IGNORE_RENDER_ENABLE");
-        return value != nullptr && value[0] == '1';
-    }();
-    if (ignore_render_enable) {
-        query_cache.EndHostConditionalRendering();
-        return false;
-    }
     return query_cache.AccelerateHostConditionalRendering();
 }
 
@@ -7503,7 +7480,7 @@ bool RasterizerVulkan::MustFlushRegionB(DAddr addr, u64 size, VideoCommon::Cache
             return true;
         }
     }
-    if (!VideoCommon::HighPartOn(VideoCommon::HighPart::TextureFlush) || False(which & VideoCommon::CacheType::TextureCache)) {
+    if (!Settings::IsGPULevelHigh() || False(which & VideoCommon::CacheType::TextureCache)) {
         return false;
     }
     const DAddr begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);

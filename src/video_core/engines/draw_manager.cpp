@@ -17,9 +17,8 @@
 #include "video_core/rasterizer_interface.h"
 
 namespace {
-// Whether a draw or clear runs under render enable (conditional rendering).
-// EDEN_NX2_IGNORE_RENDER_ENABLE=1 runs those it turned off too (debug aid: shows geometry that a
-// wrong query result hides). The draw trace after an upscale logs each one turned off.
+// Whether a draw or clear runs under render enable (conditional rendering). The draw trace after
+// an upscale logs each one turned off.
 bool ExecuteUnderRenderEnable(const Tegra::Engines::Maxwell3D& maxwell3d, const char* what) {
     if (maxwell3d.ShouldExecute()) {
         return true;
@@ -29,19 +28,15 @@ bool ExecuteUnderRenderEnable(const Tegra::Engines::Maxwell3D& maxwell3d, const 
     } else {
         VideoCommon::Nx2CondDiag::NoteSkippedDraw();
     }
-    static const bool ignore = [] {
-        const char* value = std::getenv("EDEN_NX2_IGNORE_RENDER_ENABLE");
-        return value != nullptr && value[0] == '1';
-    }();
     if (Tegra::Engines::g_nx2_trace_draws_after_upscale > 0) {
         const auto& regs = maxwell3d.regs;
         const u64 vs = (u64{regs.pipelines[1].reserved[0] & 0xff} << 32) | regs.pipelines[1].reserved[1];
-        LOG_INFO(HW_GPU, "after upscale: {} turned off by render enable: override {} mode {} at {:#x}, vs {:#x}, rt0 {:#x}{}",
+        LOG_INFO(HW_GPU, "after upscale: {} turned off by render enable: override {} mode {} at {:#x}, vs {:#x}, rt0 {:#x}",
                  what, static_cast<u32>(regs.render_enable_override),
                  static_cast<u32>(regs.render_enable.mode), regs.render_enable.Address(), vs,
-                 regs.rt[0].Address(), ignore ? " (run anyway)" : "");
+                 regs.rt[0].Address());
     }
-    return ignore;
+    return false;
 }
 } // namespace
 

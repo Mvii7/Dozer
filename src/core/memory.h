@@ -140,9 +140,6 @@ public:
      */
     [[nodiscard]] bool IsValidVirtualAddressRange(Common::ProcessAddress base, u64 size) const;
 
-    /// Whether any page of a valid range is cached by the GPU.
-    [[nodiscard]] bool IsRangeRasterizerCached(Common::ProcessAddress base, u64 size) const;
-
     /**
      * Gets a pointer to the given address.
      *

@@ -3,10 +3,8 @@
 
 #include <algorithm>
 #include <mutex>
-#include <string>
 #include <utility>
 
-#include "common/logging.h"
 #include "video_core/buffer_cache/storage_descriptor.h"
 #include "video_core/renderer_vulkan/vk_multi_range_buffer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -166,57 +164,17 @@ void MultiRangeBufferCache::RetireEntry(Scheduler& scheduler, Entry& entry) {
     if (!entry.sparse_handle && !entry.gathered) {
         return;
     }
-    const VkDeviceSize gathered_size = entry.gathered ? entry.size : 0;
-    gathered_bytes -= gathered_size;
-    retired_gathered_bytes += gathered_size;
     retired.push_back(Retired{
         .handle = std::move(entry.sparse_handle),
         .gathered = std::move(entry.gathered),
-        .gathered_size = gathered_size,
         .tick = scheduler.CurrentTick(),
     });
-}
-
-void MultiRangeBufferCache::EvictGathered(Scheduler& scheduler, VkDeviceSize wanted) {
-    while (gathered_bytes + wanted > GATHER_BUDGET) {
-        auto oldest = entries.end();
-        for (auto it = entries.begin(); it != entries.end(); ++it) {
-            if (it->second.gathered &&
-                (oldest == entries.end() || it->second.last_use < oldest->second.last_use)) {
-                oldest = it;
-            }
-        }
-        if (oldest == entries.end()) {
-            return;
-        }
-        RetireEntry(scheduler, oldest->second);
-        entries.erase(oldest);
-    }
-}
-
-void MultiRangeBufferCache::EvictSparse(Scheduler& scheduler) {
-    size_t count = 0;
-    auto oldest = entries.end();
-    for (auto it = entries.begin(); it != entries.end(); ++it) {
-        if (!it->second.sparse_handle) {
-            continue;
-        }
-        ++count;
-        if (oldest == entries.end() || it->second.last_use < oldest->second.last_use) {
-            oldest = it;
-        }
-    }
-    if (count >= SPARSE_LIMIT && oldest != entries.end()) {
-        RetireEntry(scheduler, oldest->second);
-        entries.erase(oldest);
-    }
 }
 
 void MultiRangeBufferCache::DrainRetired(Scheduler& scheduler) {
     size_t index = 0;
     while (index < retired.size()) {
         if (scheduler.IsFree(retired[index].tick)) {
-            retired_gathered_bytes -= retired[index].gathered_size;
             if (index + 1 != retired.size()) {
                 retired[index] = std::move(retired.back());
             }
@@ -243,7 +201,7 @@ void MultiRangeBufferCache::TickFrame(Scheduler& scheduler) {
 MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& scheduler,
                                          MemoryAllocator& memory_allocator, u64 key,
                                          std::span<const MultiRangeSource> sources,
-                                         VkDeviceSize total, bool allow_gather) {
+                                         VkDeviceSize total) {
     if (sources.empty() || total == 0) {
         return MultiRangeRef{};
     }
@@ -255,7 +213,6 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
     const auto it = entries.find(key);
     if (it != entries.end() && it->second.geometry == geometry && it->second.size == total) {
         Entry& entry = it->second;
-        entry.last_use = ++use_counter;
         entry.last_used = frame;
         if (entry.content != content) {
             entry.content = content;
@@ -280,61 +237,19 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
         entries.erase(it);
     }
 
-    const bool can_bind_sparse = CanBindSparse(sources);
-    if (!can_bind_sparse && !allow_gather) {
-        return MultiRangeRef{};
-    }
     Entry entry{};
-    entry.last_use = ++use_counter;
     entry.geometry = geometry;
     entry.content = content;
     entry.size = total;
     entry.last_used = frame;
-    if (can_bind_sparse) {
-        EvictSparse(scheduler);
-        entry.sparse_handle = CreateSparse(device, scheduler, sources, total);
-        if (entry.sparse_handle) {
-            entry.owners.reserve(sources.size());
-            for (const MultiRangeSource& source : sources) {
-                entry.owners.push_back(source.handle);
-            }
-        }
+    entry.owners.reserve(sources.size());
+    for (const MultiRangeSource& source : sources) {
+        entry.owners.push_back(source.handle);
     }
-    if (!entry.sparse_handle && !allow_gather) {
-        return MultiRangeRef{};
+    if (CanBindSparse(sources)) {
+        entry.sparse_handle = CreateSparse(device, scheduler, sources, total);
     }
     if (!entry.sparse_handle) {
-        // A storage buffer spanning a large pool would otherwise get a full copy per binding
-        // address, and none of them were ever freed.
-        EvictGathered(scheduler, total);
-        if (gathered_bytes + retired_gathered_bytes + total > GATHER_LIMIT) {
-            static u32 reported{};
-            if (reported++ < 16) {
-                LOG_WARNING(Render_Vulkan,
-                            "Multi-range storage buffer of {} MiB not gathered: {} MiB of copies "
-                            "in use, {} MiB waiting on the GPU",
-                            total >> 20, gathered_bytes >> 20, retired_gathered_bytes >> 20);
-            }
-            return MultiRangeRef{};
-        }
-        if (total >= (64ULL << 20)) {
-            static u32 reported{};
-            if (reported++ < 16) {
-                std::string why = use_sparse ? "" : "no sparse binding";
-                for (const MultiRangeSource& e : sources) {
-                    const VkDeviceSize memory_offset = e.memory_offset + e.offset;
-                    why += fmt::format(" [memory {} type {} offset 0x{:x} size 0x{:x}]",
-                                       e.memory != VK_NULL_HANDLE, e.memory_type, memory_offset,
-                                       e.size);
-                }
-                LOG_INFO(Render_Vulkan,
-                         "Multi-range storage buffer: gathering {} MiB from {} ranges (sparse "
-                         "block 0x{:x}, types 0x{:x}, sparse {}):{}",
-                         total >> 20, sources.size(), block_size, sparse_memory_type_bits,
-                         can_bind_sparse ? "creation failed" : "refused",
-                         why);
-            }
-        }
         VkBufferUsageFlags flags = VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
                                    VK_BUFFER_USAGE_TRANSFER_DST_BIT |
                                    VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
@@ -353,12 +268,6 @@ MultiRangeRef MultiRangeBufferCache::Get(const Device& device, Scheduler& schedu
         };
         entry.gathered = memory_allocator.CreateBuffer(gather_ci, MemoryUsage::DeviceLocal);
         entry.dirty = true;
-        gathered_bytes += total;
-        // Dropped with any source buffer, as sparse entries are.
-        entry.owners.reserve(sources.size());
-        for (const MultiRangeSource& source : sources) {
-            entry.owners.push_back(source.handle);
-        }
     }
     if (device.IsBufferDeviceAddressSupported()) {
         VkBuffer address_handle = *entry.sparse_handle;

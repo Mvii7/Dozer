@@ -9,7 +9,6 @@
 #include <atomic>
 #include <deque>
 #include <span>
-#include <string_view>
 
 #include "video_core/texture_cache/texture_cache_base.h"
 

@@ -25,7 +25,6 @@
 #include <vector>
 #include <boost/container/static_vector.hpp>
 #include "common/assert.h"
-#include "common/cityhash.h"
 #include "common/scope_exit.h"
 #include "common/logging.h"
 #include "common/nx2_switch.h"
@@ -1064,54 +1063,6 @@ constexpr std::array<u32, 4> UpscaleFormats{
 };
 } // Anonymous namespace
 
-// The bank 0 byte offsets of the texture handles a native program reads (TEX, TLD, TLD4, TXD)
-// and the surface handles it stores to (SUST.P), from its code up to the first unconditional EXIT
-// (from Eglantine).
-// Remembered per program address, with a hash of its first 4 KiB in case other code is put there.
-const std::pair<std::vector<u32>, std::vector<u32>>& KeplerCompute::NativeImageHandles(
-    GPUVAddr program) {
-    std::array<u32, 0x400> block{};
-    u64 head_hash = 0;
-    if (memory_manager.IsFullyMappedRange(program, sizeof(block))) {
-        memory_manager.ReadBlock(program, block.data(), sizeof(block));
-        head_hash = Common::CityHash64(reinterpret_cast<const char*>(block.data()), sizeof(block));
-    }
-    if (const auto it = native_image_handles.find(program);
-        it != native_image_handles.end() && it->second.head_hash == head_hash) {
-        return it->second.handles;
-    }
-    std::pair<std::vector<u32>, std::vector<u32>> handles;
-    const auto add = [](std::vector<u32>& list, u32 offset) {
-        if (std::find(list.begin(), list.end(), offset) == list.end()) list.push_back(offset);
-    };
-    bool exited = false;
-    for (u64 offset = 0; offset < 0x40000 && !exited; offset += sizeof(block)) {
-        if (!memory_manager.IsFullyMappedRange(program + offset, sizeof(block))) break;
-        memory_manager.ReadBlock(program + offset, block.data(), sizeof(block));
-        for (size_t word = 0; word < block.size() && !exited; word += 4) {
-            const u32 opcode = block[word] & 0xfff;
-            const u32 binding = (block[word + 1] >> 22) & 0x1f;
-            const u32 handle = ((block[word + 1] >> 8) & 0x3fff) * 4;
-            switch (opcode) {
-            case 0xb60: case 0xb63: case 0xb66: case 0xb6d:
-                if (binding == 0) add(handles.first, handle);
-                break;
-            case 0xb9b:
-                if (binding == 0) add(handles.second, handle);
-                break;
-            case 0x94d: // EXIT, unconditional when guarded by PT
-                exited = ((block[word] >> 12) & 0xf) == 7;
-                break;
-            default:
-                break;
-            }
-        }
-    }
-    auto& entry = native_image_handles[program];
-    entry = NativeHandles{.head_hash = head_hash, .handles = std::move(handles)};
-    return entry.handles;
-}
-
 // The Duskbloods' DLSS prepass (Lichii's capture) has its colour at cbuf0+0x278, its motion vectors
 // (R16G16 float, on the colour's pixel grid) at +0x290 and this frame's camera jitter (x, y; input
 // pixels) at +0x1b0. The output pass's stand-in accumulates the jittered frames with them.
@@ -1168,6 +1119,23 @@ void KeplerCompute::NoteNativeProgram(u64 native_key) {
     dlss_prepass = prepass;
 }
 
+namespace {
+/// EDEN_NX2_DLSS_REPLACEMENT (The Duskbloods network test, core/nx2_game_defaults.h): what stands in
+/// for its DLSS output pass. temporal: an upscale along the prepass's motion vectors; spatial: a
+/// blit of the rendered region, for comparisons. Unset: the generic stand-in of other titles.
+enum class DlssReplacement { None, Spatial, Temporal };
+DlssReplacement GetDlssReplacement() {
+    static Common::Nx2Switch::Cache<DlssReplacement> cache;
+    return cache.Get([] {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_DLSS_REPLACEMENT");
+        const std::string_view mode{value != nullptr ? value : ""};
+        return mode == "temporal"  ? DlssReplacement::Temporal
+               : mode == "spatial" ? DlssReplacement::Spatial
+                                   : DlssReplacement::None;
+    });
+}
+} // Anonymous namespace
+
 // Title 4's upscaler reads the tonemapped frame through the texture handle at cbuf0+0x90 and
 // writes the output resolution image through the surface handle at cbuf0+0xa0 (from its
 // TLD/SUST operands). Blit one to the other with bilinear filtering when both are plain 2D images
@@ -1189,32 +1157,26 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         if (tic_index > regs.tic.limit) return std::nullopt;
         return GetTICEntry(tic_index);
     };
-    // An upscale keeps the aspect ratio and scales by at most 4: anything else (a lookup table, a
-    // small luminance image) is another image the program happens to use.
-    const auto upscale_pair = [](const std::optional<Texture::TICEntry>& from,
-                                 const std::optional<Texture::TICEntry>& to, bool same_format) {
-        if (!from || !to || (same_format && from->format != to->format) || from->Address() == 0 ||
-            to->Address() == 0 || from->Address() == to->Address() || !from->IsBlockLinear() ||
-            !to->IsBlockLinear() || !BlitFormat(from->format) || !BlitFormat(to->format))
-            return false;
-        const u64 from_width = from->Width(), from_height = from->Height();
-        const u64 to_width = to->Width(), to_height = to->Height();
-        const u64 cross_a = to_width * from_height, cross_b = to_height * from_width;
-        return from_width >= 64 && to_width > from_width && to_width <= from_width * 4 &&
-               (cross_a > cross_b ? cross_a - cross_b : cross_b - cross_a) * 32 <= cross_a;
+    using RTFormat = Tegra::RenderTargetFormat;
+    // The blit format of one image of a converting pair: as ScannedBlitFormat, with sRGB A8B8G8R8
+    // kept as such.
+    const auto pair_format = [](const Texture::TICEntry& tic) -> std::optional<RTFormat> {
+        if (tic.format == Texture::TextureFormat::A8B8G8R8 && tic.srgb_conversion != 0 &&
+            tic.r_type == Texture::ComponentType::UNORM &&
+            tic.g_type == Texture::ComponentType::UNORM &&
+            tic.b_type == Texture::ComponentType::UNORM) {
+            return RTFormat::A8B8G8R8_SRGB;
+        }
+        return ScannedBlitFormat(tic);
     };
-    // Title 4's slots first. Then, as Eglantine does for Yoshi and the Mysterious Book, the
-    // images the program itself reads and stores to through bank 0 handles (the largest read
-    // image the stored one upscales, same format first), then named slot pairs of different
-    // formats, then any two handles in bank 0 bytes 0x80-0x11c that form a pair.
     std::optional<Texture::TICEntry> input = image(0x90), output = image(0xa0);
-    bool have_pair = upscale_pair(input, output, true);
-    // The Duskbloods (from Lichii and Eglantine's catalog): colour at +0x328, output at +0x348.
-    // The game renders a varying region of the colour, whose last column and row are at +0x39c
-    // and +0x394. In handheld mode the colour stays 1920x1080 and the output is smaller: the
-    // region only has to fit the colour, as in Lichii.
+    std::optional<RTFormat> input_format, output_format;
+    // The Duskbloods network test (EDEN_NX2_DLSS_REPLACEMENT, from Lichii and Eglantine's catalog):
+    // colour at +0x328, output at +0x348. The game renders a varying region of the colour, whose
+    // last column and row are at +0x39c and +0x394. In handheld mode the colour stays 1920x1080 and
+    // the output is smaller: the region only has to fit the colour, as in Lichii.
     std::optional<std::pair<u32, u32>> region;
-    if (!have_pair && cbuf.size.Value() >= 0x3a0) {
+    if (GetDlssReplacement() != DlssReplacement::None && cbuf.size.Value() >= 0x3a0) {
         const auto in = image(0x328), out = image(0x348);
         if (in && out && in->Address() != 0 && out->Address() != 0 &&
             in->Address() != out->Address() && in->IsBlockLinear() && out->IsBlockLinear() &&
@@ -1225,92 +1187,51 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             if (width >= 64 && height >= 64 && width <= in->Width() && height <= in->Height()) {
                 input = in;
                 output = out;
+                input_format = BlitFormat(in->format);
+                output_format = BlitFormat(out->format);
                 region = std::pair{width, height};
-                have_pair = true;
             }
         }
     }
-    const auto& [reads, stores] = NativeImageHandles(regs.code_loc.Address());
-    if (!have_pair) {
+    if (region) {
+        // Found above
+    } else if (input && output && input->format == output->format && input->Address() != 0 &&
+        output->Address() != 0 && output->Width() > input->Width() && input->IsBlockLinear() &&
+        output->IsBlockLinear()) {
+        input_format = output_format = BlitFormat(input->format);
+        if (!input_format) {
+            return false;
+        }
+    } else {
+        // Named slots holding images of different formats (Yoshi and the Mysterious Book pairs its
+        // 960x540 frame with a 1920x1080 image of another format; from Eglantine 3378e4d74).
         input.reset();
         output.reset();
-        for (const u32 store : stores) {
-            const auto to = image(store);
-            for (const bool same_format : {true, false}) {
-                for (const u32 read : reads) {
-                    const auto from = image(read);
-                    if (upscale_pair(from, to, same_format) &&
-                        (!input || u64{from->Width()} * from->Height() >
-                                       u64{input->Width()} * input->Height())) {
-                        input = from;
-                        output = to;
-                    }
-                }
-                if (input) break;
-            }
-            if (input) break;
-        }
-        have_pair = input.has_value();
-    }
-    for (const auto& [from, to] : {std::pair{0x90U, 0xa0U}, std::pair{0x328U, 0x348U}, std::pair{0x60U, 0x70U}}) {
-        if (have_pair) break;
-        const auto in = image(from), out = image(to);
-        if (upscale_pair(in, out, false)) {
-            input = in;
-            output = out;
-            have_pair = true;
-        }
-    }
-    for (u32 first = 0x80; first < 0x120 && !have_pair; first += 4) {
-        const auto from = memory_manager.Read<u32>(cbuf_address + first) != 0 ? image(first)
-                                                                                : std::nullopt;
-        for (u32 second = first + 4; from && second < 0x120; second += 4) {
-            if (memory_manager.Read<u32>(cbuf_address + second) == 0) continue;
-            const auto to = image(second);
-            if (to && to->Width() >= 1024 && upscale_pair(from, to, true)) {
-                input = from;
-                output = to;
-                have_pair = true;
+        for (const auto& [from, to] : {std::pair{0x90U, 0xa0U}, {0x328U, 0x348U}, {0x60U, 0x70U}}) {
+            const auto in = image(from), out = image(to);
+            if (in && out && in->format != out->format && pair_format(*in) && pair_format(*out) &&
+                in->Address() != 0 && out->Address() != 0 && in->Address() != out->Address() &&
+                in->IsBlockLinear() && out->IsBlockLinear() && in->Width() >= 64 &&
+                out->Width() >= in->Width() && out->Height() >= in->Height() &&
+                out->Width() <= in->Width() * 4) {
+                input = in;
+                output = out;
+                input_format = pair_format(*in);
+                output_format = pair_format(*out);
                 break;
             }
         }
-    }
-    if (!have_pair) {
-        // Describe what was there, so a new game's pair can be told apart from its other images.
-        static std::unordered_set<GPUVAddr> described;
-        if (described.insert(regs.code_loc.Address()).second && described.size() <= 32) {
-            const auto describe = [&](u32 offset) {
-                const auto tic = image(offset);
-                return tic && tic->Address() != 0
-                           ? fmt::format(" +{:#x}:{:#x} {}x{} f{:#x}{}", offset, tic->Address(),
-                                         tic->Width(), tic->Height(),
-                                         static_cast<u32>(tic->format.Value()),
-                                         tic->IsBlockLinear() ? "" : " pitch")
-                           : std::string{};
-            };
-            std::string reads_text, stores_text, slots_text;
-            for (const u32 read : reads) reads_text += describe(read);
-            for (const u32 store : stores) stores_text += describe(store);
-            for (u32 offset = 0x60; offset < 0x120; offset += 0x10) slots_text += describe(offset);
-            slots_text += describe(0x328) + describe(0x348);
-            LOG_INFO(HW_GPU, "Upscale fallback candidates for {:#x} (bank 0 {:#x} bytes): reads[{} ] stores[{} ] slots[{} ]",
-                     regs.code_loc.Address(), cbuf.size.Value(), reads_text, stores_text, slots_text);
+        if (!input) {
+            return UpscaleBySizes(qmd);
         }
-        return UpscaleBySizes(qmd);
-    }
-    using RTFormat = Tegra::RenderTargetFormat;
-    // A pair of different formats keeps sRGB A8B8G8R8 as such, so the blit converts to it (from
-    // Eglantine 3378e4d74, via main).
-    const bool converting = input->format != output->format;
-    const auto surface = [&](const Texture::TICEntry& tic) {
-        if (converting && tic.format == Texture::TextureFormat::A8B8G8R8 &&
-            tic.srgb_conversion != 0 && tic.r_type == Texture::ComponentType::UNORM &&
-            tic.g_type == Texture::ComponentType::UNORM &&
-            tic.b_type == Texture::ComponentType::UNORM) {
-            return BlitSurface(tic, RTFormat::A8B8G8R8_SRGB);
+        static u32 logged_pairs{};
+        if (logged_pairs++ < 4) {
+            LOG_INFO(HW_GPU, "Upscale stand-in: converting pair {:#x} {}x{} f{:#x} -> {:#x} {}x{} f{:#x}",
+                     input->Address(), input->Width(), input->Height(),
+                     static_cast<u32>(input->format.Value()), output->Address(), output->Width(),
+                     output->Height(), static_cast<u32>(output->format.Value()));
         }
-        return BlitSurface(tic, *BlitFormat(tic.format));
-    };
+    }
     // The Duskbloods' motion target is as large as its render region can be, and that is also the
     // DLSS output's size: 1920x1080 docked, 1536x864 in handheld, where a later pass scales the
     // top-left 1536x864 of the output to the 1080p panel; filling all of the output showed
@@ -1388,7 +1309,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             (void)fake;
         }
     }
-    auto source = surface(*input);
+    auto source = BlitSurface(*input, *input_format);
     // EDEN_NX2_UPSCALE_SOURCE=<gpu address>: blit from another same-sized image (debug aid).
     if (static const u64 override_source = [] {
             const char* value = std::getenv("EDEN_NX2_UPSCALE_SOURCE");
@@ -1404,15 +1325,10 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     // The Duskbloods: accumulate the jittered frames along the prepass's motion vectors (Lichii's
     // temporal stand-in), as a plain scale of the region shimmers. Without this frame's jitter or
     // motion, the region is still de-jittered without history; then the blit.
-    // EDEN_NX2_DLSS_REPLACEMENT=spatial keeps the blit for comparisons.
-    static const bool spatial_only = [] {
-        const char* value = std::getenv("EDEN_NX2_DLSS_REPLACEMENT");
-        return value != nullptr && std::string_view{value} == "spatial";
-    }();
     bool temporal = false;
     if (region) {
         const auto prepass = std::exchange(dlss_prepass, std::nullopt);
-        if (!spatial_only && source.Address() == input->Address() &&
+        if (GetDlssReplacement() == DlssReplacement::Temporal && source.Address() == input->Address() &&
             input->format == Texture::TextureFormat::B10G11R11 && output->format == input->format) {
             const auto& [width, height] = *region;
             const bool use_history = prepass && prepass->jitter && prepass->motion &&
@@ -1427,13 +1343,13 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             const std::array jitter = prepass && prepass->jitter ? *prepass->jitter
                                                                  : std::array{0.0f, 0.0f};
             temporal = use_history &&
-                       rasterizer->AccelerateTemporalUpscale(source, surface(*output), motion,
+                       rasterizer->AccelerateTemporalUpscale(source, BlitSurface(*output, *output_format), motion,
                                                              jitter, motion_scale, true,
                                                              std::array{width, height},
                                                              output_region);
             if (!temporal) {
                 temporal = rasterizer->AccelerateTemporalUpscale(
-                    source, surface(*output), Fermi2D::Surface{}, jitter, {0.0f, 0.0f}, false,
+                    source, BlitSurface(*output, *output_format), Fermi2D::Surface{}, jitter, {0.0f, 0.0f}, false,
                     std::array{width, height}, output_region);
             }
             // The sizes change with the docked mode; logged on each change, with this region.
@@ -1472,7 +1388,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         }
     }
     const bool done =
-        temporal || rasterizer->AccelerateSurfaceCopy(source, surface(*output), config);
+        temporal || rasterizer->AccelerateSurfaceCopy(source, BlitSurface(*output, *output_format), config);
     // The Duskbloods' output pass writes a second image at +0x350 (Eglantine's catalog): an
     // RGBA16F image, not the frame, which Lichii leaves alone too. Only described.
     const auto second_output = region ? image(0x350) : std::nullopt;

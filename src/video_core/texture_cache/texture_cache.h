@@ -172,17 +172,6 @@ void Nx2UnmarkImagePages(ImageBase& image, ImageId image_id, const SparseViews& 
 template <class P>
 TextureCache<P>::TextureCache(Runtime& runtime_, Tegra::MaxwellDeviceMemoryManager& device_memory_)
     : runtime{runtime_}, device_memory{device_memory_} {
-    // EDEN_NX2_JOIN_WRITEBACK and EDEN_NX2_GC_DOWNLOAD_OVERLAPS: 1 on, 0 off; unset, on for The
-    // Duskbloods network test on Vulkan (as Lichii's collector write-backs).
-    const auto title_writeback = [](const char* name) {
-        if (const char* value = std::getenv(name)) {
-            return value[0] != '0';
-        }
-        return Settings::GetCurrentProgramID() == 0x0400D1D02399A000ULL &&
-               Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
-    };
-    join_writeback = title_writeback("EDEN_NX2_JOIN_WRITEBACK");
-    collector_writeback = title_writeback("EDEN_NX2_GC_DOWNLOAD_OVERLAPS");
     // Configure null sampler
     TSCEntry sampler_descriptor{};
     sampler_descriptor.min_filter.Assign(Tegra::Texture::TextureFilter::Linear);
@@ -331,8 +320,9 @@ void TextureCache<P>::RunGarbageCollector() {
     // Each pass gets its own looks: the first pass skips costly images, and sharing the cap
     // used those looks up before the pass that is allowed to delete them.
     size_t examined = 0;
-    // GPU-written bad overlaps aren't downloaded as other GPU-written images are: an image made
-    // over them later loads guest memory without their data. Their copies are recorded as they
+    // EDEN_NX2_GC_DOWNLOAD_OVERLAPS: GPU-written bad overlaps aren't downloaded as other GPU-written
+    // images are, and an image made over them later loads guest memory without their data. Their
+    // copies are recorded as they
     // go and written back after one wait, oldest first, with the pass's downloads: a download
     // swizzled at once could be overwritten by an older write-back, and its wait would free the
     // staging buffers the queued ones still hold.
@@ -373,7 +363,7 @@ void TextureCache<P>::RunGarbageCollector() {
             (must_download && downloads_left == 0)) {
             return false;
         }
-        const bool lost_data = !must_download && True(image.flags & ImageFlagBits::GpuModified) &&
+        const bool lost_data = write_back_overlaps && !must_download && True(image.flags & ImageFlagBits::GpuModified) &&
                                !WrittenBackForJoins(image);
         // Not over newer data an overlap already wrote back: that stays in guest memory.
         const auto newer_written_back = [&] {
@@ -383,7 +373,7 @@ void TextureCache<P>::RunGarbageCollector() {
                        overlap.nx2_written_back_tick > image.modification_tick;
             });
         };
-        const bool write_back = write_back_overlaps && lost_data &&
+        const bool write_back = lost_data &&
                                 False(image.flags & ImageFlagBits::CpuModified) &&
                                 CanWriteBackOverlap(image) && !newer_written_back();
         if (write_back &&
@@ -392,7 +382,15 @@ void TextureCache<P>::RunGarbageCollector() {
             return false;
         }
         --num_iterations;
-        if (must_download || write_back) {
+        if (must_download && !write_back_overlaps) {
+            --downloads_left;
+            auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes);
+            const auto copies = FullDownloadCopies(image.info);
+            image.DownloadMemory(map, copies);
+            runtime.Finish();
+            SwizzleImage(*gpu_memory, image.gpu_addr, image.info, copies, map.mapped_span, swizzle_data_buffer);
+            ++gc_download_deletes;
+        } else if (must_download || write_back) {
             auto map = runtime.DownloadStagingBuffer(image.unswizzled_size_bytes);
             auto copies = FullDownloadCopies(image.info);
             image.DownloadMemory(map, copies);
@@ -416,7 +414,8 @@ void TextureCache<P>::RunGarbageCollector() {
         ++(True(image.flags & ImageFlagBits::CostlyLoad) ? gc_costly_deletes : gc_deletes);
         UnregisterImage(image_id);
         // A queued write-back still copies from it on the GPU.
-        DeleteImage(image_id, !write_back && !must_download && image.scale_tick > frame_tick + 5);
+        const bool queued = write_back || (must_download && write_back_overlaps);
+        DeleteImage(image_id, !queued && image.scale_tick > frame_tick + 5);
         gc_deleted_any = true;
         if (aggressive_mode && total_used_memory < critical_memory) {
             num_iterations >>= 2;
@@ -626,10 +625,17 @@ void TextureCache<P>::TickFrame() {
                  images_created, images_deleted, gc_deletes + gc_costly_deletes, gc_costly_deletes,
                  gc_download_deletes,
                  async_decodes_queued, astc_opaque_images, astc_alpha_images);
-        LOG_INFO(HW_GPU, "Texture cache last 600 frames: {} uploads from guest memory, {} MiB (largest {} MiB, {} by layer); {} made over GPU-written images without their data ({} KiB); {} images written back for joins ({} KiB); collector wrote back {} GPU-written images ({} KiB), dropped {} without their data ({} KiB)",
-                 images_uploaded, uploaded_bytes >> 20, largest_upload >> 20, layer_uploads,
-                 stale_joins, stale_join_bytes >> 10, join_writebacks, join_writeback_bytes >> 10,
-                 gc_writebacks, gc_writeback_bytes >> 10, gc_lost, gc_lost_bytes >> 10);
+        LOG_INFO(HW_GPU, "Texture cache last 600 frames: {} uploads from guest memory, {} MiB (largest {} MiB, {} by layer)",
+                 images_uploaded, uploaded_bytes >> 20, largest_upload >> 20, layer_uploads);
+        if (JoinWritebackEnabled() || CollectorWritebackEnabled()) {
+            LOG_INFO(HW_GPU,
+                     "GPU-written images last 600 frames: {} written back for a new image ({} KiB), {} "
+                     "new images without their data ({} KiB); the collector wrote back {} ({} KiB), "
+                     "dropped {} without their data ({} KiB)",
+                     join_writebacks, join_writeback_bytes >> 10, stale_joins,
+                     stale_join_bytes >> 10, gc_writebacks, gc_writeback_bytes >> 10, gc_lost,
+                     gc_lost_bytes >> 10);
+        }
         stale_joins = stale_join_bytes = 0;
         join_writebacks = join_writeback_bytes = 0;
         gc_writebacks = gc_writeback_bytes = gc_lost = gc_lost_bytes = 0;
@@ -3508,11 +3514,9 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     // A new image loads guest memory, which holds none of what bad overlaps (kept, not copied
     // in) drew on the GPU. The Duskbloods reuses render target memory for other images (its UI
     // and detail maps), which then showed garbage: write those overlaps back first (Lichii's
-    // join write-back, synchronous here). Elsewhere, count how often it happens.
-    if (True(new_image.flags & ImageFlagBits::CpuModified)) {
-        if (JoinWritebackEnabled()) {
-            WriteBackBadOverlaps(new_image_id);
-        }
+    // join write-back, synchronous here).
+    if (JoinWritebackEnabled() && True(new_image.flags & ImageFlagBits::CpuModified)) {
+        WriteBackBadOverlaps(new_image_id);
         u32 written_overlaps = 0;
         for (const ImageId overlap_id : join_bad_overlap_ids) {
             const ImageBase& overlap = slot_images[overlap_id];

@@ -15,7 +15,6 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_set>
@@ -376,26 +375,10 @@ int ReadMode(const char* name) {
     return Common::Nx2SwitchMode(name, Default);
 }
 
-// EDEN_NX2_MEMCPY_GPU=0: memcpy and memmove run as guest code when either range touches memory
-// the GPU caches.
-bool CopiesGpuMemory() {
-    static const bool enabled = Common::Nx2SwitchMode("EDEN_NX2_MEMCPY_GPU", 1) != 0;
-    return enabled;
-}
-
 int Mode(Function function) {
     static const int memset_mode = ReadMode("EDEN_NX2_MEMSET_HLE");
     static const int memcpy_mode = ReadMode("EDEN_NX2_MEMCPY_HLE");
-    // EDEN_NX2_MEMMOVE_HLE: memmove on its own (follows EDEN_NX2_MEMCPY_HLE by default).
-    static const int memmove_mode = Common::Nx2SwitchMode("EDEN_NX2_MEMMOVE_HLE", memcpy_mode);
-    switch (function) {
-    case Function::Memset:
-        return memset_mode;
-    case Function::Memmove:
-        return memmove_mode;
-    default:
-        return memcpy_mode;
-    }
+    return function == Function::Memset ? memset_mode : memcpy_mode;
 }
 
 // memset: its first 32 instructions and its 32-byte loop through the RET (+0xC0..+0xD8).
@@ -501,12 +484,12 @@ std::optional<Function> Identify(Core::Memory::Memory& memory, u64 pc, u32 word)
     if (Mode(Function::Memset) == 2) {
         LogMemsetCandidate(memory, pc, word);
     }
-    if (Mode(Function::Memmove) != 0 && word == MemmoveHead[0] && WordsAt(memory, pc, MemmoveHead)) {
-        LogFound(memory, Function::Memmove, pc, pc, 0x180);
-        return Function::Memmove;
-    }
     if (Mode(Function::Memcpy) == 0) {
         return std::nullopt;
+    }
+    if (word == MemmoveHead[0] && WordsAt(memory, pc, MemmoveHead)) {
+        LogFound(memory, Function::Memmove, pc, pc, 0x180);
+        return Function::Memmove;
     }
     if (IsBranch(word) && memory.IsValidVirtualAddressRange(pc, MemcpySlot) &&
         memory.Read32(pc + 4) == 0 && WordsAt(memory, pc + MemcpySlot, MemmoveHead)) {
@@ -820,9 +803,7 @@ void DynarmicCallbacks64::RunSdkFunction(u32 svc) {
     }
     const bool overlap = dst < src + size && src < dst + size;
     if (!can_host || (function == SdkHle::Function::Memcpy && overlap) ||
-        !m_memory.IsValidVirtualAddressRange(dst, size) || !m_memory.IsValidVirtualAddressRange(src, size) ||
-        (!SdkHle::CopiesGpuMemory() && (m_memory.IsRangeRasterizerCached(dst, size) ||
-                                        m_memory.IsRangeRasterizerCached(src, size)))) {
+        !m_memory.IsValidVirtualAddressRange(dst, size) || !m_memory.IsValidVirtualAddressRange(src, size)) {
         SdkHle::Note(function, size, true, overlap && function == SdkHle::Function::Memcpy);
         run_guest();
         return;
@@ -1131,9 +1112,6 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         // EDEN_NX2_JIT_SCALAR_FWD (on; =0 off): scalar FP results stay in host vector registers
         // between instructions instead of round-tripping through the guest state and a GPR.
         config.scalar_vector_forwarding = Common::Nx2SwitchMode("EDEN_NX2_JIT_SCALAR_FWD", 1) != 0;
-        // EDEN_NX2_JIT_SCALAR_ELEM=0: of that, keep only the vector reads of a scalar just written,
-        // and extract element 0 again (to tell which half breaks The Duskbloods' skinning).
-        config.scalar_element_forwarding = Common::Nx2SwitchMode("EDEN_NX2_JIT_SCALAR_ELEM", 1) != 0;
         // EDEN_NX2_JIT_FCMP_FLAGS=1: FCMP also leaves its result in the host flags for an FCSEL,
         // CSEL or B.cond right after it, which then skip reloading NZCV from the guest state.
         config.fp_compare_host_flags = Common::Nx2SwitchMode("EDEN_NX2_JIT_FCMP_FLAGS", 0) == 1;
@@ -1141,13 +1119,11 @@ void ArmDynarmic64::MakeJit(Common::PageTable* page_table, std::size_t address_s
         std::call_once(jit_switches_logged, [&] {
             LOG_INFO(Core_ARM,
                      "JIT switches: EDEN_NX2_JIT_SHARED_CACHE={} EDEN_NX2_JIT_SCALAR_FWD={} "
-                     "EDEN_NX2_JIT_SCALAR_ELEM={} EDEN_NX2_JIT_FCMP_FLAGS={} EDEN_NX2_MEMSET_HLE={} "
-                     "EDEN_NX2_MEMCPY_HLE={} EDEN_NX2_MEMMOVE_HLE={} EDEN_NX2_MEMCPY_GPU={} "
+                     "EDEN_NX2_JIT_FCMP_FLAGS={} EDEN_NX2_MEMSET_HLE={} EDEN_NX2_MEMCPY_HLE={} "
                      "(shared cache {}, host flag reuse {}, SDK functions as host code {})",
                      SharedCacheEnabled() ? 1 : 0, config.scalar_vector_forwarding ? 1 : 0,
-                     config.scalar_element_forwarding ? 1 : 0, config.fp_compare_host_flags ? 1 : 0,
-                     SdkHle::Mode(SdkHle::Function::Memset), SdkHle::Mode(SdkHle::Function::Memcpy),
-                     SdkHle::Mode(SdkHle::Function::Memmove), SdkHle::CopiesGpuMemory() ? 1 : 0,
+                     config.fp_compare_host_flags ? 1 : 0, SdkHle::Mode(SdkHle::Function::Memset),
+                     SdkHle::Mode(SdkHle::Function::Memcpy),
                      m_uses_shared_code_cache ? "on" : "off",
                      config.reuse_host_flags ? "on" : "off",
                      m_uses_wall_clock ? "on" : "off with cycle counting");

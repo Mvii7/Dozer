@@ -257,17 +257,12 @@ struct Binding {
     BufferId buffer_id;
     u32 segment_first{};
     u32 segment_count{};
-    u32 segment_offset{}; ///< Where the binding starts in its first segment (widened for sparse)
 };
 
 struct MultiRangeSegment {
     BufferId buffer_id;
     DAddr device_addr{};
     u32 size{};
-    /// The binding's own bytes in the segment: the ends widened to sparse blocks are only
-    /// mapped, never uploaded or marked written (they may be another allocation's or unmapped).
-    DAddr data_addr{};
-    u32 data_size{};
 };
 
 struct TextureBufferBinding : Binding {
@@ -422,8 +417,7 @@ public:
     }
 
     bool BindMultiRangeStorage(const Binding& binding, bool is_written,
-                               std::span<const MultiRangeSegment> pool,
-                               u32 write_mark = ~u32{0});
+                               std::span<const MultiRangeSegment> pool);
 
     void ResolveMultiRangeStorage(Binding& binding, bool is_written,
                                   std::vector<MultiRangeSegment>& pool);
@@ -1046,6 +1040,9 @@ private:
         STORAGE_SIZED = 1U << 3,   ///< In an NVN descriptor slot, which declares a size
         STORAGE_NO_SIZE_WORD = 1U << 4, ///< Not constant buffer 0 under EDEN_NX2_SSBO_CBUF0_SIZE
     };
+
+    /// MaxContinuousRange answered from the runs earlier calls found (ContinuousRunIndex)
+    [[nodiscard]] u64 ContinuousRange(GPUVAddr gpu_addr, u64 size) const;
 
     /// The StorageSizing bits of sizing the running game's switches use
     [[nodiscard]] static u32 StorageRules(u32 sizing, u32 cbuf_index);

@@ -18,6 +18,7 @@
 #include "shader_recompiler/frontend/ir/value.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/ir_opt/predicate_mask.h"
+#include "shader_recompiler/ir_opt/table_tracking.h"
 
 namespace Shader::Optimization {
 namespace {
@@ -382,17 +383,18 @@ void FoldAdd(IR::Block& block, IR::Inst& inst) {
         if (FoldXmadMultiplyAdd(block, inst)) {
             return;
         }
-        if (FoldHalvesRecombine(inst)) {
+        if (TableTrackingEnabled() && FoldHalvesRecombine(inst)) {
             return;
         }
     }
 }
 
 /// Folds products by 0 and 1. An XMAD multiplication by a 16-bit immediate leaves them behind, and
-/// The Duskbloods' pointer + offset sums then hid one pointer from storage buffer tracking. From
-/// Lichii.
+/// The Duskbloods' pointer + offset sums then hid one pointer from storage buffer tracking (only
+/// with EDEN_NX2_TABLE_TRACKING: other games keep the tracking they were tested with). From Lichii.
 void FoldIMul32(IR::Inst& inst) {
-    if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a * b; })) {
+    if (FoldWhenAllImmediates(inst, [](u32 a, u32 b) { return a * b; }) ||
+        !TableTrackingEnabled()) {
         return;
     }
     for (size_t arg = 0; arg < 2; ++arg) {

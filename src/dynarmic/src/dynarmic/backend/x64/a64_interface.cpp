@@ -125,7 +125,6 @@ struct SharedCodeCache final {
             ASSERT(jit_conf.page_table == conf->page_table && jit_conf.fastmem_pointer == conf->fastmem_pointer);
             ASSERT(!jit_conf.enable_cycle_counting && jit_conf.compact_block_exits && HostCallReturn(jit_conf));
             ASSERT(jit_conf.scalar_vector_forwarding == conf->scalar_vector_forwarding &&
-                   jit_conf.scalar_element_forwarding == conf->scalar_element_forwarding &&
                    jit_conf.fp_compare_host_flags == conf->fp_compare_host_flags);
         }
         jit_states.push_back(&jit_state);

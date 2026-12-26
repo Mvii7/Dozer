@@ -21,7 +21,6 @@
 #include "common/nx2_sync_fixes.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
-#include "video_core/nx2_high_parts.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/gpu.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
@@ -294,9 +293,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     const bool report_wait = Common::Nx2SyncFixes::ReportWait();
     const bool is_synced =
         is_fence && !report_wait &&
-        (Settings::IsGPUFenceBehaviorDefault()
-             ? !VideoCommon::HighPartOn(VideoCommon::HighPart::Queries)
-             : !Settings::IsGPUFenceBehaviorBalanced() && !Settings::IsGPUFenceBehaviorAccurate());
+        (Settings::IsGPUFenceBehaviorDefault() ? !Settings::IsGPULevelHigh()
+                                               : !Settings::IsGPUFenceBehaviorBalanced() &&
+                                                     !Settings::IsGPUFenceBehaviorAccurate());
     std::function<void()> operation([this, is_synced, streamer, query_base = query, query_location,
                                      pointer, pointer_timestamp, cpu_addr, addr, is_fence,
                                      diag_source, diag_issued] {
@@ -341,7 +340,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
             impl->pending_unregister.push_back(query_location);
         }
     });
-    if (counter_type == QueryType::Payload && (is_fence || VideoCommon::HighPartOn(VideoCommon::HighPart::Queries))) {
+    if (counter_type == QueryType::Payload && (is_fence || Settings::IsGPULevelHigh())) {
         // Written later, from the fence: remembered until then for GPU acquires (PendingRelease).
         {
             std::scoped_lock lock{pending_releases_mutex};
@@ -368,7 +367,7 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         impl->rasterizer.SignalFence(std::move(operation));
         VideoCore::g_signaling_query_report_fence = false;
     } else {
-        if (!VideoCommon::HighPartOn(VideoCommon::HighPart::Queries) && counter_type == QueryType::Payload) {
+        if (!Settings::IsGPULevelHigh() && counter_type == QueryType::Payload) {
             const u64 timestamp = WritePayload(cpu_addr, has_timestamp, payload, false);
             if (has_timestamp && diag_issued != 0) [[unlikely]] {
                 Nx2ModeDiag::Timestamp(addr, timestamp, payload, false, diag_source, diag_issued);

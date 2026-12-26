@@ -31,6 +31,7 @@
 #include "common/hash.h"
 #include "common/literals.h"
 #include "common/lru_cache.h"
+#include "common/nx2_switch.h"
 #include "common/range_sets.h"
 #include "common/range_sets.inc"
 #include "common/settings.h"
@@ -370,19 +371,27 @@ public:
     /// Download contents of host images to guest memory in a region
     void DownloadMemory(DAddr cpu_addr, size_t size);
 
-    /// Join write-back (EDEN_NX2_JOIN_WRITEBACK): GPU-written bad overlaps of a new image go to
-    /// guest memory before it loads from there.
-    [[nodiscard]] bool JoinWritebackEnabled() const noexcept {
-        return join_writeback;
+    /// EDEN_NX2_JOIN_WRITEBACK=1 (Vulkan; The Duskbloods network test, core/nx2_game_defaults.h):
+    /// GPU-written bad overlaps of a new image go to guest memory before it loads from there.
+    [[nodiscard]] static bool JoinWritebackEnabled() noexcept {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return WritebackSwitch(cache, "EDEN_NX2_JOIN_WRITEBACK");
     }
-    /// Collector write-back (EDEN_NX2_GC_DOWNLOAD_OVERLAPS): GPU-written bad overlaps go to guest
-    /// memory before the collector drops them.
-    [[nodiscard]] bool CollectorWritebackEnabled() const noexcept {
-        return collector_writeback;
+    /// EDEN_NX2_GC_DOWNLOAD_OVERLAPS=1 (likewise): GPU-written bad overlaps go to guest memory
+    /// before the collector drops them.
+    [[nodiscard]] static bool CollectorWritebackEnabled() noexcept {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return WritebackSwitch(cache, "EDEN_NX2_GC_DOWNLOAD_OVERLAPS");
     }
-    /// Both decided per emulation session, when the cache is made.
-    bool join_writeback = false;
-    bool collector_writeback = false;
+    [[nodiscard]] static bool WritebackSwitch(Common::Nx2Switch::Cache<bool>& cache,
+                                              const char* name) noexcept {
+        return cache.Get([name] {
+            const char* const value = Common::Nx2Switch::GetEnv(name);
+            return value != nullptr && value[0] != '0' &&
+                   Settings::values.renderer_backend.GetValue() ==
+                       Settings::RendererBackend::Vulkan;
+        });
+    }
     /// Whether an image's GPU-written data can be written back to guest memory at its address.
     [[nodiscard]] bool CanWriteBackOverlap(const ImageBase& image) const;
     void WriteBackBadOverlaps(ImageId new_image_id);

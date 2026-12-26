@@ -88,6 +88,18 @@ inline constexpr auto Table = std::to_array<Row>({
     {Duskbloods, "EDEN_NX2_SSBO_NATIVE_BARE", "1",
      "the word after a native pointer is another parameter: taken as a size it cut bindings short "
      "and reads past it came back zero"},
+    {Duskbloods, "EDEN_NX2_RANGE_RUNS", "1",
+     "binds about 300,000 storage buffers a second from large pools: walking the page table for "
+     "each took hundreds of ms a second"},
+    {Duskbloods, "EDEN_NX2_JOIN_WRITEBACK", "1",
+     "reuses render target memory for its UI and detail maps, which then showed garbage"},
+    {Duskbloods, "EDEN_NX2_GC_DOWNLOAD_OVERLAPS", "1",
+     "the same, for render targets the texture cache dropped"},
+    {Duskbloods, "EDEN_NX2_MIP_NONE_LODS", "1",
+     "its bloom reads level 1 through a sampler without mipmaps: held to level 0 it read a level "
+     "nothing wrote"},
+    {Duskbloods, "EDEN_NX2_DLSS_REPLACEMENT", "temporal",
+     "renders a varying part of its frame for DLSS: a plain scale of it shimmers"},
 
     {MarioKartWorld, "EDEN_NX2_PRESENT_CORNER", "1",
      "draws into the top-left corner of its present images"},

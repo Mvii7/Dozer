@@ -12,7 +12,6 @@
 #include <memory>
 #include <optional>
 #include <span>
-#include <unordered_map>
 #include <utility>
 #include <vector>
 #include "common/bit_field.h"
@@ -312,12 +311,6 @@ private:
     /// The size of the last prepass's motion target, the DLSS output's size (see
     /// UpscaleInsteadOfNativeProgram).
     std::array<u32, 2> dlss_motion_size{};
-    const std::pair<std::vector<u32>, std::vector<u32>>& NativeImageHandles(GPUVAddr program);
-    struct NativeHandles {
-        u64 head_hash;
-        std::pair<std::vector<u32>, std::vector<u32>> handles;
-    };
-    std::unordered_map<GPUVAddr, NativeHandles> native_image_handles;
     bool UpscaleBySizes(const NativeQmdScheduler::Descriptor& qmd);
     void SampleTracedTargets();
     /// The words of a bound constant bank of the current launch, at most max_bytes of them.

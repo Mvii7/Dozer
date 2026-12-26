@@ -11,7 +11,6 @@
 
 #include "common/common_types.h"
 #include "common/settings.h"
-#include "video_core/nx2_high_parts.h"
 #include "video_core/cache_types.h"
 #include "video_core/nx2_stage_draw.h"
 #include "video_core/query_cache/types.h"
@@ -34,7 +33,7 @@ namespace VideoCommon::Nx2Stages {
     return !(type == QueryType::Payload && gpu_level_high);
 }
 [[nodiscard]] inline bool QueryGoesToC(QueryType type, QueryPropertiesFlags flags) {
-    return QueryGoesToC(type, flags, VideoCommon::HighPartOn(VideoCommon::HighPart::Queries));
+    return QueryGoesToC(type, flags, Settings::IsGPULevelHigh());
 }
 
 /// For a report that goes to C (QueryGoesToC): whether C writes it at once (a payload release:

@@ -14,9 +14,6 @@
 #include <vector>
 #include <bit>
 #include <optional>
-#include <queue>
-#include <vector>
-#include <unordered_set>
 #include "common/container/unordered_map.h"
 #include <tuple>
 #include <limits>
@@ -497,27 +494,13 @@ std::optional<ConstBufferAddr> TryGetConstBuffer(const IR::Inst* inst, Environme
 
 bool IsMemoryLoad(IR::Opcode opcode) {
     switch (opcode) {
-    case IR::Opcode::LoadGlobalU8:
-    case IR::Opcode::LoadGlobalS8:
-    case IR::Opcode::LoadGlobalU16:
-    case IR::Opcode::LoadGlobalS16:
-    case IR::Opcode::LoadGlobal32:
-    case IR::Opcode::LoadGlobal64:
-    case IR::Opcode::LoadGlobal128:
-    case IR::Opcode::LoadStorageU8:
-    case IR::Opcode::LoadStorageS8:
-    case IR::Opcode::LoadStorageU16:
-    case IR::Opcode::LoadStorageS16:
-    case IR::Opcode::LoadStorage32:
-    case IR::Opcode::LoadStorage64:
-    case IR::Opcode::LoadStorage128:
-    case IR::Opcode::LoadLocal:
-    case IR::Opcode::LoadSharedU8:
-    case IR::Opcode::LoadSharedS8:
-    case IR::Opcode::LoadSharedU16:
-    case IR::Opcode::LoadSharedS16:
-    case IR::Opcode::LoadSharedU32:
-    case IR::Opcode::LoadSharedU64:
+    case IR::Opcode::LoadGlobalU8: case IR::Opcode::LoadGlobalS8: case IR::Opcode::LoadGlobalU16:
+    case IR::Opcode::LoadGlobalS16: case IR::Opcode::LoadGlobal32: case IR::Opcode::LoadGlobal64:
+    case IR::Opcode::LoadGlobal128: case IR::Opcode::LoadStorageU8: case IR::Opcode::LoadStorageS8:
+    case IR::Opcode::LoadStorageU16: case IR::Opcode::LoadStorageS16: case IR::Opcode::LoadStorage32:
+    case IR::Opcode::LoadStorage64: case IR::Opcode::LoadStorage128: case IR::Opcode::LoadLocal:
+    case IR::Opcode::LoadSharedU8: case IR::Opcode::LoadSharedS8: case IR::Opcode::LoadSharedU16:
+    case IR::Opcode::LoadSharedS16: case IR::Opcode::LoadSharedU32: case IR::Opcode::LoadSharedU64:
     case IR::Opcode::LoadSharedU128:
         return true;
     default:
@@ -553,9 +536,10 @@ std::optional<ConstBufferAddr> Track(const IR::Value& value, Environment& env, c
     if (start.IsImmediate()) {
         return std::nullopt;
     }
-    std::unordered_set<const IR::Inst*> visited{start.InstRecursive()};
+    std::unordered_set<const IR::Inst*> visited;
     std::queue<const IR::Inst*> queue;
     queue.push(start.InstRecursive());
+    visited.insert(start.InstRecursive());
     while (!queue.empty()) {
         const IR::Inst* const inst{queue.front()};
         queue.pop();
@@ -1329,7 +1313,6 @@ std::optional<ConstBufferAddr> TrackMemoryHandle(const IR::Value& handle) {
         .memory_offset = memory_offset,
     };
 }
-
 
 // Logs, a limited number of times, how bindless handles that could not be traced to a constant
 // buffer word are given (diagnostics).

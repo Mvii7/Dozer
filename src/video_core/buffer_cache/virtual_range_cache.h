@@ -40,6 +40,16 @@ using VirtualSegments = boost::container::small_vector<VirtualSegment, 1>;
     return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_SSBO_MEMO");
 }
 
+/// EDEN_NX2_RANGE_RUNS=1 (The Duskbloods network test, core/nx2_game_defaults.h): a range inside a
+/// mapping run an earlier page table walk found is answered without walking it again.
+[[nodiscard]] inline bool Nx2RangeRuns() noexcept {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_RANGE_RUNS");
+        return value != nullptr && value[0] != '0';
+    });
+}
+
 class VirtualRangeCache {
 public:
     // Bananza's heavy areas bind more than 8192 distinct storage ranges a frame; with that
@@ -126,8 +136,9 @@ public:
         // Like Lichii, retain single-range results across unrelated map insertions.
         // Only store values here. Pointers into entries still require the changes check.
         SingleStorageRange* single = nullptr;
+        const bool use_runs = Nx2RangeRuns();
         // Read before resolving: a change meanwhile leaves an answer no later call matches.
-        const u64 epoch = memory.MappingEpoch();
+        const u64 epoch = reuse_single || use_runs ? memory.MappingEpoch() : 0;
         const u64 serial = unmaps;
         if (reuse_single) {
             single = &single_ranges[(gpu_addr * 0x9e3779b97f4a7c15ULL) >> 55];
@@ -139,7 +150,9 @@ public:
         FrontEntry& front =
             front_entries[static_cast<size_t>((gpu_addr >> 8) ^ (gpu_addr >> 20)) &
                           (FRONT_SIZE - 1)];
-        CountQuery();
+        if (use_runs) {
+            CountQuery();
+        }
         // A run's answer holds only while the page table does: no entry stands for it, so an
         // unmap over it doesn't move the change count.
         if (front.changes == changes && front.gpu_addr == gpu_addr && front.as_id == as_id &&
@@ -150,9 +163,6 @@ public:
         }
         // A range inside a run an earlier walk found (one GPU range mapped to one device range, the
         // page table unchanged since) is one segment: Query would walk it to find that again.
-        // EDEN_NX2_RANGE_RUNS=0 walks every range the memo missed, as before the runs.
-        static Common::Nx2Switch::Cache<bool> use_runs_cache;
-        const bool use_runs = Common::Nx2Switch::DefaultOnCached(use_runs_cache, "EDEN_NX2_RANGE_RUNS");
         if (use_runs && InRun(as_id, epoch, gpu_addr, size)) {
             ++stats.run_hits;
             // Remembered too: a range bound every draw would otherwise search the runs each time.
@@ -173,7 +183,7 @@ public:
         }
         const VirtualSegments* const multi =
             found != nullptr && found->size() >= 2 ? found : nullptr;
-        if (changes != changes_before) {
+        if (use_runs && changes != changes_before) {
             ++stats.walks;
             stats.walked_bytes += size;
             stats.multi += multi != nullptr;
@@ -343,7 +353,7 @@ private:
                  "with several segments) | other lookups {}",
                  stats.queries, stats.front_hits, stats.run_hits, stats.walks,
                  stats.walked_bytes >> 20, stats.multi,
-                 stats.queries - 1 - stats.front_hits - stats.run_hits - stats.walks);
+                 stats.queries - stats.front_hits - stats.run_hits - stats.walks);
         stats = Stats{};
     }
 

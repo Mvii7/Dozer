@@ -2903,7 +2903,6 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
     Nx2Profile::FineScope scope{Nx2Profile::Zone::BufStorageRanges};
     binding.segment_first = 0;
     binding.segment_count = 0;
-    binding.segment_offset = 0;
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
         if (binding.gpu_addr == 0 || binding.size == 0) {
             return;
@@ -2935,50 +2934,20 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
         if (!found) {
             return;
         }
-        VirtualSegments segments = *found;
-        const DAddr data_begin = segments.front().device_addr;
-        const DAddr data_end = segments.back().device_addr + segments.back().size;
+        const VirtualSegments& segments = *found; // FindBuffer does not touch virtual_ranges
         const u32 first = static_cast<u32>(pool.size());
         const bool prefer_sparse = runtime.PrefersSparseSources();
-        // Sparse binding maps whole blocks (64 KiB): the ends are widened to blocks, the binding
-        // starting at segment_offset. Where two segments meet off a block boundary they can only
-        // be gathered. The Duskbloods network test binds about 1 GiB of heap pieces this way;
-        // gathered, each binding was a 1 GiB copy.
-        if (const u64 block = runtime.SparseAlignmentFor(prefer_sparse); block > 1) {
-            const bool inner_aligned = std::ranges::all_of(
-                std::span(segments).first(segments.size() - 1), [block](const VirtualSegment& s) {
-                    return (s.device_addr + s.size) % block == 0;
-                });
-            if (inner_aligned) {
-                VirtualSegment& head = segments.front();
-                const u32 head_offset = static_cast<u32>(head.device_addr % block);
-                head.device_addr -= head_offset;
-                head.size += head_offset;
-                VirtualSegment& tail = segments.back();
-                const DAddr tail_end = tail.device_addr + tail.size;
-                tail.size += static_cast<u32>(Common::AlignUp(tail_end, block) - tail_end);
-                binding.segment_offset = head_offset;
-            }
-        }
-        for (size_t index = 0; index < segments.size(); ++index) {
-            const VirtualSegment& segment = segments[index];
+        for (const VirtualSegment& segment : segments) {
             const BufferId buffer_id =
                 FindBuffer(segment.device_addr, segment.size, prefer_sparse);
             if (!buffer_id) {
                 pool.resize(first);
                 return;
             }
-            // The widened head and tail keep only the binding's own bytes as data.
-            const DAddr data_addr = index == 0 ? data_begin : segment.device_addr;
-            const DAddr data_end_here = index + 1 == segments.size()
-                                            ? data_end
-                                            : segment.device_addr + segment.size;
             pool.push_back(MultiRangeSegment{
                 .buffer_id = buffer_id,
                 .device_addr = segment.device_addr,
                 .size = segment.size,
-                .data_addr = data_addr,
-                .data_size = static_cast<u32>(data_end_here - data_addr),
             });
         }
         binding.segment_first = first;
@@ -2988,8 +2957,7 @@ void BufferCache<P>::ResolveMultiRangeStorage(Binding& binding, bool is_written,
 
 template <class P>
 bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_written,
-                                           std::span<const MultiRangeSegment> pool,
-                                           u32 write_mark) {
+                                           std::span<const MultiRangeSegment> pool) {
     if constexpr (requires { runtime.BindMultiRangeStorageBuffer(u64{}, bool{}); }) {
         if (binding.segment_count < 2) {
             return false;
@@ -2997,30 +2965,24 @@ bool BufferCache<P>::BindMultiRangeStorage(const Binding& binding, bool is_writt
         if (binding.segment_first + binding.segment_count > pool.size()) {
             return false;
         }
-        const u64 key = (static_cast<u64>(gpu_memory->GetID()) << 48) ^
-                        (binding.gpu_addr - binding.segment_offset);
+        const u64 key = (static_cast<u64>(gpu_memory->GetID()) << 48) ^ binding.gpu_addr;
         runtime.ResetMultiRange();
         for (u32 index = 0; index < binding.segment_count; ++index) {
             const MultiRangeSegment& segment = pool[binding.segment_first + index];
             Buffer& buffer = slot_buffers[segment.buffer_id];
             TouchBuffer(buffer, segment.buffer_id);
             // SynchronizeBuffer returns false when it uploaded new CPU bytes.
-            if (!SynchronizeBuffer(buffer, segment.data_addr, segment.data_size)) {
+            if (!SynchronizeBuffer(buffer, segment.device_addr, segment.size)) {
                 runtime.InvalidateMultiRange(key);
             }
-            buffer.MarkUsage(buffer.Offset(segment.data_addr), segment.data_size);
-            if (is_written && write_mark != 0) {
-                // The mark spread over the segments in order
-                const u32 mark = (std::min)(segment.data_size, write_mark);
-                MarkWrittenBuffer(segment.buffer_id, segment.data_addr, mark);
-                if (write_mark != ~u32{0}) {
-                    write_mark -= mark;
-                }
+            const u32 offset = buffer.Offset(segment.device_addr);
+            buffer.MarkUsage(offset, segment.size);
+            if (is_written) {
+                MarkWrittenBuffer(segment.buffer_id, segment.device_addr, segment.size);
             }
-            runtime.PushMultiRangeSource(buffer, buffer.Offset(segment.device_addr), segment.size);
+            runtime.PushMultiRangeSource(buffer, offset, segment.size);
         }
-        return runtime.BindMultiRangeStorageBuffer(key, is_written, binding.segment_offset,
-                                                   binding.size);
+        return runtime.BindMultiRangeStorageBuffer(key, is_written);
     } else {
         return false;
     }
@@ -3241,8 +3203,7 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         const Binding& binding = channel_state->compute_storage_buffers[index];
         const bool is_written =
             ((channel_state->written_compute_storage_buffers >> index) & 1) != 0;
-        const u32 write_mark = channel_state->compute_storage_write_marks[index];
-        if (BindMultiRangeStorage(binding, is_written, compute_segments, write_mark)) {
+        if (BindMultiRangeStorage(binding, is_written, compute_segments)) {
             return;
         }
         Buffer& buffer = slot_buffers[binding.buffer_id];
@@ -3255,8 +3216,8 @@ void BufferCache<P>::BindHostComputeStorageBuffers() {
         }
 
         if (is_written) {
-            MarkWrittenBuffer(binding.buffer_id, binding.device_addr, (std::min)(size, write_mark),
-                              true);
+            const u32 mark = channel_state->compute_storage_write_marks[index];
+            MarkWrittenBuffer(binding.buffer_id, binding.device_addr, (std::min)(size, mark), true);
         }
 
         if constexpr (NEEDS_BIND_STORAGE_INDEX) {
@@ -3606,12 +3567,11 @@ void BufferCache<P>::UpdateVertexBuffer(u32 index) {
     Nx2Profile::Add(Nx2Profile::Counter::VertexMemoMisses, 1);
     if (!gpu_memory->IsWithinGPUAddressRange(gpu_addr_end) || size >= 64_MiB) {
         // A native stream can name a whole pool (64 MiB and more): the page walk took ~100 ms a
-        // second of the memory stage in The Duskbloods. Its answer from the storage buffers' index.
+        // second of the memory stage in The Duskbloods (EDEN_NX2_RANGE_RUNS).
         Nx2Profile::Add(Nx2Profile::Counter::VertexWalks, 1);
-        size = static_cast<u32>(continuous_runs.Query(
-            gpu_memory->GetID(), gpu_memory->MappingEpoch(), gpu_addr_begin, size,
-            [&](u64 addr, u64 length) { return u64{gpu_memory->MaxContinuousRange(addr, length)}; },
-            [&](u64 addr) { return gpu_memory->GpuToCpuAddress(addr); }));
+        size = Nx2RangeRuns()
+                   ? static_cast<u32>(ContinuousRange(gpu_addr_begin, size))
+                   : static_cast<u32>(gpu_memory->MaxContinuousRange(gpu_addr_begin, size));
     }
     const BufferId buffer_id = FindBuffer(*device_addr, size, false);
     const Binding binding{
@@ -4118,13 +4078,6 @@ BufferId BufferCache<P>::CreateBuffer(DAddr device_addr, u32 wanted_size,
         DeleteBuffer(cut_id);
     }
     const u32 size = static_cast<u32>(overlap.end - overlap.begin);
-    // A buffer joined from a sparse-compatible one stays sparse-compatible, or the storage
-    // bindings that made it so would be gathered again.
-    if constexpr (requires(Buffer& b) { b.IsSparseCompatible(); }) {
-        for (const BufferId overlap_id : overlap.ids) {
-            sparse_compatible = sparse_compatible || slot_buffers[overlap_id].IsSparseCompatible();
-        }
-    }
     const BufferId new_buffer_id =
         slot_buffers.insert(runtime, overlap.begin, size, sparse_compatible);
     frame_created_buffers.push_back(new_buffer_id);
@@ -4963,6 +4916,14 @@ u32 BufferCache<P>::StorageWriteMark(const Shader::StorageBufferDescriptor& desc
 }
 
 template <class P>
+u64 BufferCache<P>::ContinuousRange(GPUVAddr gpu_addr, u64 size) const {
+    return continuous_runs.Query(
+        gpu_memory->GetID(), gpu_memory->MappingEpoch(), gpu_addr, size,
+        [&](u64 addr, u64 length) { return u64{gpu_memory->MaxContinuousRange(addr, length)}; },
+        [&](u64 addr) { return gpu_memory->GpuToCpuAddress(addr); });
+}
+
+template <class P>
 u32 BufferCache<P>::StorageRules(u32 sizing, u32 cbuf_index) {
     u32 rules = sizing & STORAGE_TABLE;
     if (Nx2SsboNativeBare()) {
@@ -5147,13 +5108,7 @@ Binding BufferCache<P>::StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword
     }();
     if ((native || table) && size != 0) {
         // Stop where the mapping's device range does: the binding is one device range.
-        const size_t owner = gpu_memory->GetID();
-        const u64 epoch = gpu_memory->MappingEpoch();
-        const u64 continuous = continuous_runs.Query(
-            owner, epoch, gpu_addr, size,
-            [&](u64 addr, u64 length) { return u64{gpu_memory->MaxContinuousRange(addr, length)}; },
-            [&](u64 addr) { return gpu_memory->GpuToCpuAddress(addr); });
-        size = static_cast<u32>(continuous);
+        size = static_cast<u32>(ContinuousRange(gpu_addr, size));
     }
 
     // Alignment only applies to the offset of the buffer

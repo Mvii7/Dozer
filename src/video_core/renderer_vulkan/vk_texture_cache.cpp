@@ -10,19 +10,18 @@
 #include <cstdlib>
 #include <optional>
 #include <span>
-#include <string_view>
 #include <memory>
 #include <utility>
 #include <vector>
 #include <boost/container/small_vector.hpp>
 #include <bit>
-#include <cmath>
 #include <numeric>
 #include "common/alignment.h"
 #include "common/bit_util.h"
 #include "common/div_ceil.h"
 #include "common/literals.h"
 #include "common/nx2_slow_frame.h"
+#include "common/nx2_switch.h"
 #include "common/settings.h"
 
 #include "video_core/nx2_bug_probe.h"
@@ -1934,17 +1933,11 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
     // the pixel; the neighbourhood clip limits what older samples contribute). Still pixels use a
     // sample kernel a third as wide as for moving ones (the jittered frames fill in the detail) and
     // a clip of 1.5 deviations instead of 1.
-    // EDEN_NX2_TEMPORAL_WEIGHT / _KERNEL / _CLIP / _CLIP_MOTION / _KERNEL_MOTION
-    // override them (all 1 = the previous stand-in's filter).
-    const auto tuned = [](const char* name, f32 fallback) {
-        const char* value = std::getenv(name);
-        return value ? static_cast<f32>(std::strtod(value, nullptr)) : fallback;
-    };
-    static const f32 current_weight = tuned("EDEN_NX2_TEMPORAL_WEIGHT", 0.1f);
-    static const f32 kernel_scale = tuned("EDEN_NX2_TEMPORAL_KERNEL", 3.0f);
-    static const f32 clip_width = tuned("EDEN_NX2_TEMPORAL_CLIP", 1.5f);
-    static const f32 clip_motion = tuned("EDEN_NX2_TEMPORAL_CLIP_MOTION", 1.0f);
-    static const f32 kernel_motion = tuned("EDEN_NX2_TEMPORAL_KERNEL_MOTION", 1.0f);
+    constexpr f32 current_weight = 0.1f;
+    constexpr f32 kernel_scale = 3.0f;
+    constexpr f32 clip_width = 1.5f;
+    constexpr f32 clip_motion = 1.0f;
+    constexpr f32 kernel_motion = 1.0f;
     if (VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
         SampleBrightness(input_color, render_size);
     }
@@ -1955,15 +1948,9 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
                                       clip_width, clip_motion, kernel_motion, render_size);
     // RCAS on the output, set by the FSR sharpness slider (stops as FSR takes them, 0% = stored 200
     // turns it off). It reads the unsharpened result just stored, which stays the history.
-    // EDEN_NX2_TEMPORAL_SHARPEN=<stops>|off overrides the slider.
-    static const char* const sharpen_override = std::getenv("EDEN_NX2_TEMPORAL_SHARPEN");
     const int slider = Settings::values.fsr_sharpening_slider.GetValue();
-    bool sharpen = slider < 200;
-    f32 sharpness = static_cast<f32>(slider) / 100.0f;
-    if (sharpen_override) {
-        sharpen = std::string_view{sharpen_override} != "off";
-        sharpness = static_cast<f32>(std::strtod(sharpen_override, nullptr));
-    }
+    const bool sharpen = slider < 200;
+    const f32 sharpness = static_cast<f32>(slider) / 100.0f;
     const VkImage output = dst.ImageHandle();
     const u32 output_level = static_cast<u32>(dst.range.base.level);
     const u32 output_layer = static_cast<u32>(dst.range.base.layer);
@@ -3925,14 +3912,16 @@ Sampler::Sampler(TextureCacheRuntime& runtime, const Tegra::Texture::TSCEntry& t
 
     f32 min_lod = 0.0f;
     f32 max_lod = 0.25f;
-    // The Duskbloods: a sampler without mipmap filtering still reads the level an explicit LOD
-    // selects, as on the console (its bloom reads level 1 with textureLod through one; clamped
-    // to level 0 it read a level nothing wrote). Its LOD clamps then apply with nearest level
-    // selection, to implicit LODs too. From Lichii.
-    constexpr u64 DuskbloodsNetworkTestProgramId = 0x0400D1D02399A000ULL;
-    const bool mip_none_lods = tsc.mipmap_filter == TextureMipmapFilter::None &&
-                               Settings::GetCurrentProgramID() == DuskbloodsNetworkTestProgramId;
-    if (tsc.mipmap_filter != TextureMipmapFilter::None || mip_none_lods) {
+    // EDEN_NX2_MIP_NONE_LODS=1 (The Duskbloods network test, core/nx2_game_defaults.h): a sampler
+    // without mipmap filtering still reads the level an explicit LOD selects, as on the console
+    // (its bloom reads level 1 with textureLod through one; clamped to level 0 it read a level
+    // nothing wrote). Its LOD clamps then apply with nearest level selection, to implicit LODs
+    // too. From Lichii.
+    static Common::Nx2Switch::Cache<bool> mip_none_lods;
+    if (tsc.mipmap_filter != TextureMipmapFilter::None || mip_none_lods.Get([] {
+            const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_MIP_NONE_LODS");
+            return value != nullptr && value[0] != '0';
+        })) {
         min_lod = tsc.MinLod();
         max_lod = tsc.MaxLod();
         // EDEN_NX2_FORCE_LOD0: sample only the top mip level (debug aid for mip layout problems).
