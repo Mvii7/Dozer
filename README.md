@@ -63,12 +63,12 @@ repository's Issues, not to them.</p>
 <td></td>
 </tr>
 <tr>
-<td>The Legend of Zelda: Tears of the Kingdom (Nintendo Switch 2 Edition)</td>
+<td>The Legend of Zelda: Breath of the Wild (Nintendo Switch 2 Edition)</td>
 <td>60</td>
 <td></td>
 </tr>
 <tr>
-<td>The Legend of Zelda: Breath of the Wild (Nintendo Switch 2 Edition)</td>
+<td>The Legend of Zelda: Tears of the Kingdom (Nintendo Switch 2 Edition)</td>
 <td>60</td>
 <td></td>
 </tr>
