@@ -576,6 +576,9 @@ public:
 
     void Finalize(KernelCore& kernel) override;
 
+    /// Frees the CPU emulation (JIT code caches). The process can't run afterwards.
+    void ReleaseInterfaces();
+
     u64 GetIdImpl() const {
         return this->GetProcessId();
     }

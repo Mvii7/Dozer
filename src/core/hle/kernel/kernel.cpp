@@ -149,6 +149,7 @@ struct KernelCore::Impl {
 
         CloseServices();
 
+        KProcess* leaked_process = nullptr;
         if (application_process) {
             // A process still referenced here is never finalized, so its memory stays mapped in
             // the fastmem arena, and the next game's mappings at the same addresses failed: it ran
@@ -157,12 +158,14 @@ struct KernelCore::Impl {
             // finalize can't unmap the next game's memory, and clear the arena.
             const u32 references = application_process->GetReferenceCount();
             application_process->GetPageTable().GetImpl().fastmem_arena = nullptr;
-            application_process->Close(system.Kernel());
-            application_process = nullptr;
             if (references > 1) {
                 LOG_WARNING(Kernel, "Application process still had {} references at shutdown",
                             references);
+                leaked_process = application_process; // closed below
+            } else {
+                application_process->Close(system.Kernel());
             }
+            application_process = nullptr;
             auto& arena = system.DeviceMemory().buffer;
             arena.Unmap(0, arena.VirtualSize(), false);
         }
@@ -208,6 +211,15 @@ struct KernelCore::Impl {
                 }
                 registered_in_use_objects.clear();
             }
+        }
+
+        // Still referenced now, the process will never be finalized: free its JIT here, or every
+        // game played leaves its code caches behind.
+        if (leaked_process) {
+            if (leaked_process->GetReferenceCount() > 1) {
+                leaked_process->ReleaseInterfaces();
+            }
+            leaked_process->Close(kernel);
         }
 
         // Track kernel objects that were not freed on shutdown

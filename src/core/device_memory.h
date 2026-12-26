@@ -69,10 +69,14 @@ public:
         return reinterpret_cast<T*>(buffer.BackingBasePointer() + addr);
     }
 
+    /// Gives the guest's RAM back to the host once a game has stopped; see HostMemory::Discard.
+    [[nodiscard]] bool Discard(size_t keep);
+
     Common::HostMemory buffer;
 
 #ifdef _WIN32
 private:
+    void StartZeroTrim();
     void TrimZeroPages(std::stop_token stop);
 
     std::jthread zero_trim_thread;
