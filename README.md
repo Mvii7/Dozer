@@ -60,7 +60,7 @@ repository's Issues, not to them.</p>
 <tr>
 <td>The Duskbloods Network Test</td>
 <td>60</td>
-<td>May dip to 40.<br>Needs to be launched with <a href="https://github.com/sikoGD/playDB-CNT">sikoGD/playDB-CNT</a>.</td>
+<td>May dip to 40.<br>Launch with <a href="https://github.com/sikoGD/playDB-CNT">sikoGD/playDB-CNT</a>.</td>
 </tr>
 <tr>
 <td>Super Mario Bros. Wonder (Nintendo Switch 2 Edition)</td>
