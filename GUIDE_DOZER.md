@@ -334,7 +334,7 @@ moves the lower limit (`40`: the game's own, with 30 fps held below it).
 
 It is off by default in dozer-cli; `start-default.bat` turns it on (`DK_DYN=1` at the top), and so does the menu
 program's Tuning tab (the Dynamic frame rate box in Bananza's Properties, on until unticked, no
-preset changes it). With it the game's frame time varies by design (any rate between 25 and 60);
+preset changes it). With it the game's frame time varies by design (any rate between 25 and 60, in steps of 2);
 below 25 fps its target is 30 fps, and its speed stays right down to 24 fps. While it is applied,
 `PRESENT_INTERVAL_WORD` is set aside and presents are paced to every vblank.
 
