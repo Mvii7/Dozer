@@ -623,35 +623,7 @@ private:
             LOG_DEBUG(Service, "nx2:gpu 102 destroy handle={} [{:#x}, +{:#x}] slot={}", handle,
                       address, size, w[3]);
             if (size != 0) {
-                // Registry calls queue GPU work and can wait for the GPU thread, which takes
-                // m_region_mutex in BackSparseWrite: the lock is held only for the lookups.
-                auto& registry = Nvidia::Devices::Nx2GpuMemoryRegistry::Get();
-                const auto leftovers = registry.UnmapMemory(address, size);
-                std::vector<std::optional<u64>> backings(leftovers.size());
-                {
-                    std::scoped_lock lk{m_region_mutex};
-                    for (size_t i = 0; i < leftovers.size(); ++i) {
-                        backings[i] = OwnBackingOf(leftovers[i].first, leftovers[i].second);
-                    }
-                }
-                for (size_t i = 0; i < leftovers.size(); ++i) {
-                    const auto [gpu_address, range_size] = leftovers[i];
-                    // A range of a GPU-only region shows the region's own memory again.
-                    if (backings[i]) {
-                        registry.MapAt(gpu_address, *backings[i], range_size);
-                    }
-                    // The first 32, then every 1000th.
-                    if (++m_destroy_leftovers <= 32 || m_destroy_leftovers % 1000 == 0) {
-                        LOG_WARNING(Service,
-                                    "nx2:gpu 102 destroy of memory {} [{:#x}, +{:#x}] also unmapped "
-                                    "GPU range [{:#x}, +{:#x}] still mapped into it ({} so far)",
-                                    handle, address, size, gpu_address, range_size,
-                                    m_destroy_leftovers);
-                    }
-                }
-                // No GPU range reaches the memory any more: free its device ranges, so registering
-                // the address again gets new ones on the pages it has then.
-                registry.ReleaseBacking(address, size);
+                Nvidia::Devices::Nx2GpuMemoryRegistry::Get().Unmap(address, size);
             }
             if (size == 0x2000) {
                 Tegra::Nx2RemoveSemaphoreRegion(address);
@@ -1069,19 +1041,6 @@ private:
         }
     }
 
-    // The region's own memory behind [gpu_address, +size) when a GPU-only region holds all of it.
-    std::optional<u64> OwnBackingOf(u64 gpu_address, u64 size) const {
-        auto it = m_gpu_only_regions.upper_bound(gpu_address);
-        if (it == m_gpu_only_regions.begin()) {
-            return std::nullopt;
-        }
-        --it;
-        if (size > it->second.size || gpu_address - it->first > it->second.size - size) {
-            return std::nullopt;
-        }
-        return it->second.cpu_address + (gpu_address - it->first);
-    }
-
     // Memory for a GPU-only region or a block of one, mapped in the process's alias code region.
     // Takes the kernel's locks: call it without m_region_mutex (see FreeReleasedRegions).
     std::optional<GpuOnlyRegion> AllocateBacking(u64 size, bool log_failure, bool clear) {
@@ -1314,7 +1273,6 @@ private:
     std::map<u64, SparseRegion> m_sparse_regions; ///< By GPU address
     u64 m_sparse_blocks{};       ///< Sparse blocks backed so far
     u64 m_sparse_backed_bytes{}; ///< Sparse region memory given out so far
-    u64 m_destroy_leftovers{}; ///< GPU ranges 102 unmapped besides the memory's own address
     u64 m_sparse_released_bytes{}; ///< Blocks given back once the game mapped its own tiles
     u64 m_tile_calls{};
     u64 m_tile_requests{};
