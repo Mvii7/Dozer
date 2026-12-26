@@ -54,6 +54,7 @@ add_executable(tests
     video_core/syncpoint_mirror.cpp
     video_core/native_qmd.cpp
     video_core/ampere_returns.cpp
+    video_core/dlss_mode.cpp
     video_core/nx2_present.cpp
     video_core/ampere_branch_flag.cpp
     video_core/ampere_register_pressure.cpp

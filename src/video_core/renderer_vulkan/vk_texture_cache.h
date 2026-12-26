@@ -41,6 +41,7 @@ class Image;
 class ImageView;
 class Framebuffer;
 class Fsr3Upscaler;
+class StreamlineDlssUpscaler;
 class RenderPassCache;
 class StagingBufferPool;
 class Scheduler;
@@ -95,8 +96,8 @@ public:
                    Tegra::Engines::Fermi2D::Operation operation);
 
     /// Stands in for a DLSS evaluation: temporal upscale of input_color (render_size on the host)
-    /// into dst, or into its top-left output_size (host pixels). FSR 3.1 draws when there is a depth
-    /// and the device can run it, the temporal stand-in otherwise. False when dst cannot take it.
+    /// into dst, or into its top-left output_size (host pixels). NVIDIA DLSS (when it is on) or FSR
+    /// 3.1 draws when there is a depth and the device can run it, the temporal stand-in otherwise. False when dst cannot take it.
     bool TemporalUpscale(Framebuffer* dst_framebuffer, ImageView& dst, ImageView& input_color,
                          ImageView& motion_vectors, ImageView* depth, bool depth_inverted,
                          std::array<u32, 2> render_size,
@@ -245,7 +246,14 @@ public:
     bool UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageView& input_color,
                          ImageView& motion_vectors, ImageView& depth, bool depth_inverted,
                          std::array<u32, 2> render_size, VkExtent2D output_extent,
-                         std::array<f32, 2> jitter, std::array<f32, 2> motion_scale);
+                         std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
+                         f32 frame_time_ms, bool reset);
+    /// The same through NVIDIA DLSS. False when it is off or cannot run: FSR 3.1 is next.
+    bool UpscaleWithDlss(Framebuffer* dst_framebuffer, ImageView& input_color,
+                         ImageView& motion_vectors, ImageView& depth, bool depth_inverted,
+                         std::array<u32, 2> render_size, VkExtent2D output_extent,
+                         std::array<f32, 2> jitter, std::array<f32, 2> motion_scale, bool reset);
+    [[nodiscard]] bool WantsDlss() const;
     /// Draws an upscaler's result (RGBA16F, `extent` large) into the output's top-left.
     void DrawUpscaledOutput(Framebuffer* dst_framebuffer, VkImageView view, VkImage image,
                             VkSampler sampler, VkExtent2D extent);
@@ -253,6 +261,10 @@ public:
     ComputePassDescriptorQueue& compute_pass_descriptor_queue;
     std::unique_ptr<Fsr3Upscaler> fsr3_upscaler;
     bool fsr3_unsupported{};
+#ifdef ENABLE_NVIDIA_DLSS
+    std::unique_ptr<StreamlineDlssUpscaler> dlss_upscaler;
+#endif
+    bool dlss_unsupported{};
     std::optional<std::chrono::steady_clock::time_point> last_upscale_time;
 
     std::string_view last_upscale_backend;

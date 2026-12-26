@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include "common/assert.h"
 #include "common/fs/fs.h"
@@ -36,6 +37,9 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/gpu_logging/gpu_logging.h"
+#ifdef ENABLE_NVIDIA_DLSS
+#include "video_core/vulkan_common/streamline.h"
+#endif
 
 #if defined(__ANDROID__) && defined(ARCHITECTURE_arm64)
 #include <adrenotools/bcenabler.h>
@@ -770,7 +774,12 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         RemoveExtensionFeature(extensions.descriptor_buffer, features.descriptor_buffer,
                                VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME);
     }
-    if (!extensions.descriptor_buffer) {
+    if (!extensions.descriptor_buffer && streamline_extensions &&
+        features.buffer_device_address.bufferDeviceAddress) {
+        // NVIDIA's DLSS uses buffer device addresses: the feature stays enabled for it, but our own
+        // buffers do without.
+        extensions.buffer_device_address = false;
+    } else if (!extensions.descriptor_buffer) {
         RemoveExtensionFeature(extensions.buffer_device_address, features.buffer_device_address,
                                VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
     }
@@ -800,6 +809,15 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
 
     graphics_queue = logical.GetQueue(graphics_family);
     present_queue = logical.GetQueue(present_family);
+
+#ifdef ENABLE_NVIDIA_DLSS
+    if (streamline_extensions) {
+        streamline_attached =
+            Streamline::AttachDevice(instance, physical, *logical, graphics_family, dld);
+    } else if (Streamline::WantsDevice()) {
+        Streamline::Stop();
+    }
+#endif
 
     VmaVulkanFunctions functions{};
     functions.vkGetInstanceProcAddr = dld.vkGetInstanceProcAddr;
@@ -857,6 +875,11 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
 }
 
 Device::~Device() {
+#ifdef ENABLE_NVIDIA_DLSS
+    if (streamline_attached) {
+        Streamline::Stop();
+    }
+#endif
     SaveStaticPipelineCache();
     ShutdownGPULogging();
     vmaDestroyAllocator(allocator);
@@ -1271,6 +1294,21 @@ bool Device::GetSuitability(bool requires_swapchain) {
     } else {
         extensions.robustness_2 = false;
     }
+
+#ifdef ENABLE_NVIDIA_DLSS
+    // The extensions NVIDIA's DLSS asks for, where the device has them all.
+    if (Streamline::WantsDevice()) {
+        const std::vector<std::string> wanted = Streamline::DeviceExtensions();
+        streamline_extensions = std::ranges::all_of(wanted, [this](const std::string& name) {
+            return supported_extensions.contains(name);
+        });
+        if (streamline_extensions) {
+            loaded_extensions.insert(wanted.begin(), wanted.end());
+        }
+        LOG_INFO(Render_Vulkan, "NVIDIA DLSS device extensions: {} ({})",
+                 streamline_extensions ? "enabled" : "unavailable", fmt::join(wanted, ", "));
+    }
+#endif
 
 #undef FEATURE_EXTENSION
 #undef EXTENSION

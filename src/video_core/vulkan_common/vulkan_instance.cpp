@@ -4,6 +4,7 @@
 // SPDX-FileCopyrightText: Copyright 2020 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <future>
@@ -11,6 +12,7 @@
 #include <mutex>
 #include <optional>
 #include <span>
+#include <string>
 #include <vector>
 
 #include "common/common_types.h"
@@ -124,7 +126,8 @@ void RemoveUnavailableLayers(const vk::InstanceDispatch& dld, std::vector<const 
 
 vk::Instance CreateInstance(const Common::DynamicLibrary& library, vk::InstanceDispatch& dld,
                             u32 required_version, Core::Frontend::WindowSystemType window_type,
-                            bool enable_validation) {
+                            bool enable_validation,
+                            std::span<const std::string> optional_extensions) {
     if (!library.IsOpen()) {
         LOG_ERROR(Render_Vulkan, "Vulkan library not available");
         throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
@@ -147,8 +150,15 @@ vk::Instance CreateInstance(const Common::DynamicLibrary& library, vk::InstanceD
         LOG_ERROR(Render_Vulkan, "Failed to query instance extension properties");
         throw vk::Exception(VK_ERROR_EXTENSION_NOT_PRESENT);
     }
-    std::vector<const char*> const extensions =
+    std::vector<const char*> extensions =
         RequiredExtensions(dld, *properties, window_type, enable_validation);
+    for (const std::string& name : optional_extensions) {
+        const auto same = [&name](const char* other) { return name == other; };
+        if (std::ranges::none_of(extensions, same) &&
+            AreExtensionsSupported(dld, *properties, std::array{name.c_str()})) {
+            extensions.push_back(name.c_str());
+        }
+    }
     if (!AreExtensionsSupported(dld, *properties, extensions))
         throw vk::Exception(VK_ERROR_EXTENSION_NOT_PRESENT);
     std::vector<const char*> layers = Layers(enable_validation);
@@ -174,7 +184,8 @@ vk::Instance CreateInstance(const Common::DynamicLibrary& library, vk::InstanceD
 
 std::shared_ptr<SharedInstance> GetOrCreateInstance(
     std::shared_ptr<Common::DynamicLibrary> library, u32 required_version,
-    Core::Frontend::WindowSystemType window_type, bool enable_validation) {
+    Core::Frontend::WindowSystemType window_type, bool enable_validation,
+    const std::vector<std::string>& optional_extensions) {
     if (!library || !library->IsOpen()) {
         LOG_ERROR(Render_Vulkan, "Vulkan library not available");
         throw vk::Exception(VK_ERROR_INITIALIZATION_FAILED);
@@ -183,13 +194,14 @@ std::shared_ptr<SharedInstance> GetOrCreateInstance(
     auto shared = std::make_shared<SharedInstance>();
     shared->library = std::move(library);
     shared->instance = CreateInstance(*shared->library, shared->dld, required_version, window_type,
-                                      enable_validation);
+                                      enable_validation, optional_extensions);
     return shared;
 #else
     struct Entry {
         u32 required_version;
         Core::Frontend::WindowSystemType window_type;
         bool enable_validation;
+        std::vector<std::string> optional_extensions;
         std::shared_ptr<SharedInstance> shared;
     };
     struct InstanceCache {
@@ -201,7 +213,8 @@ std::shared_ptr<SharedInstance> GetOrCreateInstance(
     std::scoped_lock lock{cache->mutex};
     for (const Entry& entry : cache->entries) {
         if (entry.required_version == required_version && entry.window_type == window_type &&
-            entry.enable_validation == enable_validation && entry.shared &&
+            entry.enable_validation == enable_validation &&
+            entry.optional_extensions == optional_extensions && entry.shared &&
             entry.shared->library == library) {
             LOG_INFO(Render_Vulkan, "Reusing cached Vulkan instance ({:#x})",
                      static_cast<u64>(reinterpret_cast<uintptr_t>(*entry.shared->instance)));
@@ -211,11 +224,12 @@ std::shared_ptr<SharedInstance> GetOrCreateInstance(
     auto shared = std::make_shared<SharedInstance>();
     shared->library = std::move(library);
     shared->instance = CreateInstance(*shared->library, shared->dld, required_version, window_type,
-                                      enable_validation);
+                                      enable_validation, optional_extensions);
     cache->entries.push_back(Entry{
         .required_version = required_version,
         .window_type = window_type,
         .enable_validation = enable_validation,
+        .optional_extensions = optional_extensions,
         .shared = shared,
     });
     return shared;

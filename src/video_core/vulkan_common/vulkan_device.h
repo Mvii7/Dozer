@@ -1322,6 +1322,8 @@ private:
     u32 sets_per_pool{};                       ///< Sets per Description Pool
     NvidiaArchitecture nvidia_arch{NvidiaArchitecture::Arch_AmpereOrNewer};
     bool nx2_reflex{};                         ///< EDEN_NX2_REFLEX
+    bool streamline_extensions{};              ///< NVIDIA DLSS's extensions are enabled
+    bool streamline_attached{};                ///< NVIDIA Streamline runs on this device
 
     // Telemetry parameters
     std::set<std::string, std::less<>> supported_extensions; ///< Reported Vulkan extensions.

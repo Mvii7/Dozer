@@ -443,10 +443,13 @@
 # reads the level the shader asks for.
 #EDEN_NX2_MIP_NONE_LODS=0
 # DLSS_REPLACEMENT (temporal for The Duskbloods network test): what stands in for that game's DLSS.
-# temporal: FSR 3.1, or the temporal stand-in where that cannot run. =standin: the temporal stand-in
-# only. =spatial scales the rendered region without the previous frames. The log names what drew
+# temporal: NVIDIA DLSS (with its Graphics setting on), then FSR 3.1, then the temporal stand-in
+# where those cannot run. =fsr: the same without DLSS. =standin: the temporal stand-in only. =spatial scales the rendered region without the previous frames. The log names what drew
 # ("DLSS replacement drawn by").
 #EDEN_NX2_DLSS_REPLACEMENT=spatial
+# DLSS_LOG: =1 logs NVIDIA Streamline's own messages, =2 its verbose ones. Its warnings and errors
+# are always logged.
+#EDEN_NX2_DLSS_LOG=1
 # TABLE_TRACKING (on for The Duskbloods network test, core/nx2_game_defaults.h): storage buffers
 # and texture handles are tracked through two levels of tables and handles read from memory (from
 # Lichii). Off elsewhere: other games keep main's tracking.

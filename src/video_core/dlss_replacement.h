@@ -16,12 +16,14 @@ namespace VideoCommon {
 enum class DlssReplacement {
     None,
     Spatial,  ///< A blit of the rendered region, for comparisons
-    Temporal, ///< The best temporal upscaler that runs: FSR 3.1, then the temporal stand-in
+    Temporal, ///< The best that runs: NVIDIA DLSS (with its setting on), FSR 3.1, the stand-in
+    Fsr,      ///< FSR 3.1, then the temporal stand-in
     Standin,  ///< The temporal stand-in only
 };
 
 constexpr DlssReplacement ParseDlssReplacement(std::string_view mode) {
     return mode == "temporal"  ? DlssReplacement::Temporal
+           : mode == "fsr"     ? DlssReplacement::Fsr
            : mode == "standin" ? DlssReplacement::Standin
            : mode == "spatial" ? DlssReplacement::Spatial
                                : DlssReplacement::None;

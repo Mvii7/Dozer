@@ -28,6 +28,10 @@
 #include "video_core/fsr.h"
 #include "video_core/nx2_bug_probe.h"
 #include "video_core/renderer_vulkan/vk_texture_cache.h"
+#ifdef ENABLE_NVIDIA_DLSS
+#include "video_core/renderer_vulkan/vk_streamline_dlss.h"
+#include "video_core/vulkan_common/streamline.h"
+#endif
 #include "video_core/nx2.h"
 #include "video_core/gpu_logging/gpu_logging.h"
 
@@ -1750,26 +1754,83 @@ void TextureCacheRuntime::SampleBrightness(ImageView& color, std::array<u32, 2> 
 TextureCacheRuntime::~TextureCacheRuntime() = default;
 
 bool TextureCacheRuntime::WantsUpscaleDepth() const {
-    return !fsr3_unsupported &&
-           VideoCommon::GetDlssReplacement() != VideoCommon::DlssReplacement::Standin;
+    return WantsDlss() ||
+           (!fsr3_unsupported &&
+            VideoCommon::GetDlssReplacement() != VideoCommon::DlssReplacement::Standin);
+}
+
+bool TextureCacheRuntime::WantsDlss() const {
+#ifdef ENABLE_NVIDIA_DLSS
+    return !dlss_unsupported && Streamline::IsDlssAvailable() &&
+           VideoCommon::GetDlssReplacement() == VideoCommon::DlssReplacement::Temporal;
+#else
+    return false;
+#endif
+}
+
+bool TextureCacheRuntime::UpscaleWithDlss(
+    [[maybe_unused]] Framebuffer* dst_framebuffer, [[maybe_unused]] ImageView& input_color,
+    [[maybe_unused]] ImageView& motion_vectors, [[maybe_unused]] ImageView& depth,
+    [[maybe_unused]] bool depth_inverted, [[maybe_unused]] std::array<u32, 2> render_size,
+    [[maybe_unused]] VkExtent2D output_extent, [[maybe_unused]] std::array<f32, 2> jitter,
+    [[maybe_unused]] std::array<f32, 2> motion_scale, [[maybe_unused]] bool reset) {
+#ifdef ENABLE_NVIDIA_DLSS
+    if (!WantsDlss()) {
+        return false;
+    }
+    const auto input = [this](ImageView& view, VkImageView handle) {
+        const bool rescaled = view.BackingImage()->IsRescaled();
+        return StreamlineDlssUpscaler::Image{
+            .view = handle,
+            .image = view.ImageHandle(),
+            .format =
+                MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, false, view.format).format,
+            .size{rescaled ? resolution.ScaleUp(view.size.width) : view.size.width,
+                  rescaled ? resolution.ScaleUp(view.size.height) : view.size.height},
+            .barrier_aspect = ImageAspectMask(view.format),
+        };
+    };
+    try {
+        if (!dlss_upscaler) {
+            dlss_upscaler =
+                std::make_unique<StreamlineDlssUpscaler>(device, scheduler, memory_allocator);
+        }
+        if (dlss_upscaler->Upscale({
+                .color = input(input_color, input_color.Handle(Shader::TextureType::Color2D)),
+                .depth = input(depth, depth.DepthView()),
+                .motion_vectors =
+                    input(motion_vectors, motion_vectors.Handle(Shader::TextureType::Color2D)),
+                .render_size = {render_size[0], render_size[1]},
+                .upscale_size = output_extent,
+                .jitter = jitter,
+                .motion_vector_scale = motion_scale,
+                .reset = reset,
+                .depth_inverted = depth_inverted,
+            })) {
+            DrawUpscaledOutput(dst_framebuffer, dlss_upscaler->OutputView(),
+                               dlss_upscaler->OutputImage(), dlss_upscaler->PointSampler(),
+                               output_extent);
+            return true;
+        }
+        dlss_unsupported = dlss_upscaler->Failed();
+    } catch (const vk::Exception& exception) {
+        LOG_WARNING(Render_Vulkan, "NVIDIA DLSS cannot run ({}); using FSR 3.1", exception.what());
+        dlss_unsupported = true;
+    }
+#endif
+    return false;
 }
 
 bool TextureCacheRuntime::UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageView& input_color,
                                           ImageView& motion_vectors, ImageView& depth,
                                           bool depth_inverted, std::array<u32, 2> render_size,
                                           VkExtent2D output_extent, std::array<f32, 2> jitter,
-                                          std::array<f32, 2> motion_scale) {
-    if (!WantsUpscaleDepth()) {
+                                          std::array<f32, 2> motion_scale, f32 frame_time_ms,
+                                          bool reset) {
+    if (fsr3_unsupported ||
+        VideoCommon::GetDlssReplacement() == VideoCommon::DlssReplacement::Standin) {
         return false;
     }
-    // A gap in the evaluations (a menu, a movie, a load) starts the history again.
-    const auto now = std::chrono::steady_clock::now();
-    const f32 frame_time_ms =
-        last_upscale_time
-            ? std::chrono::duration<f32, std::milli>(now - *last_upscale_time).count()
-            : 1000.0f / 30.0f;
-    const bool reset = !last_upscale_time || frame_time_ms > 250.0f;
-    last_upscale_time = now;
     const auto failed = [this](std::string_view reason) {
         LOG_WARNING(Render_Vulkan, "FSR 3.1 cannot run ({}); using the temporal stand-in", reason);
         fsr3_unsupported = true;
@@ -1934,14 +1995,32 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
     if (VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
         SampleBrightness(input_color, render_size);
     }
-    if (use_history && depth && plain(*depth) && fits(*depth, render_size) &&
-        UpscaleWithFsr3(dst_framebuffer, input_color, motion_vectors, *depth, depth_inverted,
-                        render_size, output_extent, jitter, motion_scale)) {
-        report("FSR 3.1", depth_inverted ? "inverted depth" : "standard depth");
-        return true;
+    if (use_history && depth && plain(*depth) && fits(*depth, render_size)) {
+        // A gap in the evaluations (a menu, a movie, a load) starts the history again, and so does
+        // another upscaler's frame.
+        const auto now = std::chrono::steady_clock::now();
+        const f32 frame_time_ms =
+            last_upscale_time
+                ? std::chrono::duration<f32, std::milli>(now - *last_upscale_time).count()
+                : 1000.0f / 30.0f;
+        const bool gap = !last_upscale_time || frame_time_ms > 250.0f;
+        last_upscale_time = now;
+        const std::string_view conventions = depth_inverted ? "inverted depth" : "standard depth";
+        if (UpscaleWithDlss(dst_framebuffer, input_color, motion_vectors, *depth, depth_inverted,
+                            render_size, output_extent, jitter, motion_scale,
+                            gap || last_upscale_backend != "NVIDIA DLSS")) {
+            report("NVIDIA DLSS", conventions);
+            return true;
+        }
+        if (UpscaleWithFsr3(dst_framebuffer, input_color, motion_vectors, *depth, depth_inverted,
+                            render_size, output_extent, jitter, motion_scale, frame_time_ms,
+                            gap || last_upscale_backend != "FSR 3.1")) {
+            report("FSR 3.1", conventions);
+            return true;
+        }
     }
-    // After FSR 3.1 the stand-in's history is of an older frame.
-    const bool stale = last_upscale_backend == "FSR 3.1";
+    // After another upscaler the stand-in's history is of an older frame.
+    const bool stale = last_upscale_backend == "FSR 3.1" || last_upscale_backend == "NVIDIA DLSS";
     const VkFormat format =
         MaxwellToVK::SurfaceFormat(device, FormatType::Optimal, false, dst.format).format;
     // The part of the output drawn, on the host (scaled with resolution scaling).

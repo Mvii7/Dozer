@@ -35,6 +35,9 @@
 #include "ui_configure_graphics.h"
 #include "yuzu/configuration/configuration_shared.h"
 #include "yuzu/configuration/configure_graphics.h"
+#ifdef ENABLE_NVIDIA_DLSS
+#include "yuzu/configuration/nvidia_dlss_panel.h"
+#endif
 #include "yuzu/configuration/shared_widget.h"
 
 #ifdef HAS_RESHADE
@@ -219,10 +222,18 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
     std::map<u32, QWidget*> hold_graphics;
     std::vector<QWidget*> hold_api;
     std::vector<ConfigurationShared::Widget*> frame_gen_rows;
+    std::vector<ConfigurationShared::Widget*> dlss_rows;
+    QCheckBox* dlss_box = nullptr;
 
     for (const auto setting : Settings::values.linkage.by_category[Settings::Category::Renderer]) {
 #ifndef HAS_RESHADE
         if (setting->Id() == Settings::values.post_shader_enabled.Id()) {
+            continue;
+        }
+#endif
+#ifndef ENABLE_NVIDIA_DLSS
+        if (setting->Id() == Settings::values.nvidia_dlss.Id() ||
+            setting->PairedSetting() == &Settings::values.nvidia_dlss) {
             continue;
         }
 #endif
@@ -252,6 +263,9 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
         }
         if (setting->PairedSetting() == &Settings::values.frame_gen) {
             frame_gen_rows.push_back(widget);
+        }
+        if (setting->PairedSetting() == &Settings::values.nvidia_dlss) {
+            dlss_rows.push_back(widget);
         }
         if (setting->Id() == Settings::values.hdr_mode.Id() ||
             setting->Id() == Settings::values.hdr_swapchain.Id() ||
@@ -337,6 +351,20 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
 
             hold_graphics.emplace(setting->Id(), widget);
 #endif
+#ifdef ENABLE_NVIDIA_DLSS
+        } else if (setting->Id() == Settings::values.nvidia_dlss.Id()) {
+            // NVIDIA's files and their download button go under the checkbox.
+            QWidget* group = new QWidget(this);
+            QVBoxLayout* group_layout = new QVBoxLayout(group);
+            group_layout->setContentsMargins(0, 0, 0, 0);
+            group_layout->addWidget(widget);
+            NvidiaDlssPanel* panel = new NvidiaDlssPanel(group);
+            group_layout->addWidget(panel);
+            dlss_box = widget->checkbox;
+            panel->setVisible(dlss_box->isChecked());
+            connect(dlss_box, &QCheckBox::toggled, panel, &QWidget::setVisible);
+            hold_graphics.emplace(setting->Id(), group);
+#endif
         } else {
             hold_graphics.emplace(setting->Id(), widget);
         }
@@ -358,6 +386,14 @@ void ConfigureGraphics::Setup(const ConfigurationShared::Builder& builder) {
                 connect(main_box, &QCheckBox::toggled, row,
                         [row](bool checked) { row->SetDataEnabled(checked); });
             }
+        }
+    }
+
+    if (dlss_box != nullptr) {
+        for (ConfigurationShared::Widget* const row : dlss_rows) {
+            row->SetDataEnabled(dlss_box->isChecked());
+            connect(dlss_box, &QCheckBox::toggled, row,
+                    [row](bool checked) { row->SetDataEnabled(checked); });
         }
     }
 

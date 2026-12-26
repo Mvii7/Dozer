@@ -176,6 +176,19 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
            tr("Bilinear while HDR output is active."));
     INSERT(Settings, fsr_sharpening_slider, tr("FSR Sharpness:"),
            tr("Determines how sharpened the image will look using FSR's or SGSR's dynamic contrast."));
+    INSERT(Settings, nvidia_dlss, tr("Use NVIDIA DLSS in place of a game's DLSS (experimental)"),
+           tr("Runs NVIDIA DLSS on GeForce RTX cards where FSR 3.1 stands in for a game's own DLSS "
+              "(The Duskbloods). Vulkan on Windows only.\nNeeds NVIDIA's Streamline and DLSS "
+              "files, which are not included: the button below downloads them from NVIDIA. "
+              "Without them, or if DLSS fails, FSR 3.1 is used and the log says why.\nTakes "
+              "effect when a game starts."));
+    INSERT(Settings, nvidia_dlss_quality, tr("NVIDIA DLSS Quality:"),
+           tr("The DLSS mode. It does not change the resolution the game renders at.\nAutomatic "
+              "picks one from the game's render and output sizes, and also stands in when the "
+              "chosen mode does not take them."));
+    INSERT(Settings, nvidia_dlss_preset, tr("NVIDIA DLSS Preset:"),
+           tr("The model DLSS uses.\nNVIDIA recommends K for DLAA, Quality and Balanced, M for "
+              "Performance and L for Ultra Performance. L and M cost more on RTX 20 and 30 cards."));
     INSERT(Settings, anti_aliasing, tr("Anti-Aliasing Method:"),
            tr("The anti-aliasing method to use.\nSMAA offers the best quality.\nFXAA "
               "can produce a more stable picture in lower resolutions.\nOff while HDR output "
@@ -515,6 +528,25 @@ std::unique_ptr<ComboboxTranslationMap> ComboboxEnumeration(QObject* parent) {
                               PAIR(NvidiaReflex, Off, tr("Off")),
                               PAIR(NvidiaReflex, On, tr("On")),
                               PAIR(NvidiaReflex, OnBoost, tr("On + Boost")),
+                          }});
+    translations->insert({Settings::EnumMetadata<Settings::NvidiaDlssQuality>::Index(),
+                          {
+                              PAIR(NvidiaDlssQuality, Automatic, tr("Automatic")),
+                              PAIR(NvidiaDlssQuality, Native, tr("DLAA")),
+                              PAIR(NvidiaDlssQuality, Quality, tr("Quality")),
+                              PAIR(NvidiaDlssQuality, Balanced, tr("Balanced")),
+                              PAIR(NvidiaDlssQuality, Performance, tr("Performance")),
+                              PAIR(NvidiaDlssQuality, UltraPerformance, tr("Ultra Performance")),
+                          }});
+    translations->insert({Settings::EnumMetadata<Settings::NvidiaDlssPreset>::Index(),
+                          {
+                              PAIR(NvidiaDlssPreset, M, tr("M (Default)")),
+                              PAIR(NvidiaDlssPreset, NvidiaDefault, tr("Chosen by NVIDIA")),
+                              PAIR(NvidiaDlssPreset, E, tr("E")),
+                              PAIR(NvidiaDlssPreset, F, tr("F")),
+                              PAIR(NvidiaDlssPreset, J, tr("J")),
+                              PAIR(NvidiaDlssPreset, K, tr("K")),
+                              PAIR(NvidiaDlssPreset, L, tr("L")),
                           }});
     translations->insert(
         {Settings::EnumMetadata<Settings::ResolutionSetup>::Index(),

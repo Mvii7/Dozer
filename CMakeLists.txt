@@ -85,6 +85,9 @@ option(ENABLE_WERROR "Enable -Werror diagnostics" ON)
 # Lossless Scaling frame generation. Only Android.
 option(ENABLE_LSFG "Enable frame generation (LSFG and built-in Optical Flow)" ON)
 
+# MSVC is also true for clang-cl.
+cmake_dependent_option(ENABLE_NVIDIA_DLSS "Enable NVIDIA DLSS through NVIDIA Streamline" ON "MSVC AND ARCHITECTURE_x86_64" OFF)
+
 option(ENABLE_RESHADE "Enable ReShade FX post-processing effects" ON)
 
 # non-linux bundled qt are static

@@ -518,11 +518,12 @@ void Widget::SetupComponent(const QString& label, std::function<void()>& load_fu
         other_setting = setting.PairedSetting();
     }
 
-    // "Enable Frame Generation" has a row of its own: the frame generation rows have no checkbox
-    // for it, they are only enabled while it is (ConfigureGraphics).
-    const bool follows_frame_gen = other_setting == &Settings::values.frame_gen;
+    // "Enable Frame Generation" and NVIDIA DLSS have a row of their own: the rows that belong to
+    // them have no checkbox for it, they are only enabled while it is (ConfigureGraphics).
+    const bool follows_own_row = other_setting == &Settings::values.frame_gen ||
+                                 other_setting == &Settings::values.nvidia_dlss;
     const bool require_checkbox =
-        other_setting != nullptr && other_setting->TypeId() == "bool" && !follows_frame_gen;
+        other_setting != nullptr && other_setting->TypeId() == "bool" && !follows_own_row;
     const bool writes_other = require_checkbox;
     if (other_setting != nullptr && other_setting->TypeId() != "bool") {
         LOG_WARNING(
@@ -586,7 +587,7 @@ void Widget::SetupComponent(const QString& label, std::function<void()>& load_fu
         QLabel* qt_label = CreateLabel(label);
         label_widget = qt_label;
         layout->addWidget(qt_label, 1);
-    } else if (follows_frame_gen) {
+    } else if (follows_own_row) {
         // A box in the column of the other rows' values
         layout->addStretch(1);
     }

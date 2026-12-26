@@ -48,6 +48,9 @@
 #include "video_core/vulkan_common/vulkan_memory_allocator.h"
 #include "video_core/vulkan_common/vulkan_surface.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
+#ifdef ENABLE_NVIDIA_DLSS
+#include "video_core/vulkan_common/streamline.h"
+#endif
 #ifdef __ANDROID__
 #include <jni.h>
 #endif
@@ -58,6 +61,17 @@ constexpr VkExtent2D CaptureImageSize{
     .width = VideoCore::Capture::LinearWidth,
     .height = VideoCore::Capture::LinearHeight,
 };
+
+/// Starts NVIDIA Streamline where DLSS is wanted: it has to run before the instance is made.
+/// Returns the instance extensions it asks for.
+std::vector<std::string> StartStreamline() {
+#ifdef ENABLE_NVIDIA_DLSS
+    if (Streamline::Start()) {
+        return Streamline::InstanceExtensions();
+    }
+#endif
+    return {};
+}
 
 #ifdef HAS_LSFG
 [[nodiscard]] VkExtent2D GuestExtent(std::span<const Tegra::FramebufferConfig> framebuffers) {
@@ -165,7 +179,8 @@ try
     , shared_instance(GetOrCreateInstance(OpenLibrary(context.get()),
                                           VK_API_VERSION_1_1,
                                           render_window.GetWindowInfo().type,
-                                          Settings::values.renderer_debug.GetValue()))
+                                          Settings::values.renderer_debug.GetValue(),
+                                          StartStreamline()))
     , dld(shared_instance->dld)
     , instance(shared_instance->instance)
     // Create debug messenger if debug is enabled

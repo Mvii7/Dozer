@@ -40,6 +40,7 @@ add_library(video_core STATIC
     delayed_destruction_ring.h
     dirty_flags.cpp
     dirty_flags.h
+    dlss_mode.h
     dlss_replacement.h
     dma_pusher.cpp
     dma_pusher.h
@@ -567,6 +568,22 @@ endif()
 
 if (ANDROID AND ARCHITECTURE_arm64)
     target_link_libraries(video_core PRIVATE adrenotools)
+endif()
+
+# Only Streamline's MIT-licensed headers are compiled in and nothing of NVIDIA's is linked or
+# copied: sl.interposer.dll and the DLSS plugins are loaded at run time from the user's PC.
+if (ENABLE_NVIDIA_DLSS)
+    AddJsonPackage(NAME streamline DOWNLOAD_ONLY)
+    target_sources(video_core PRIVATE
+        renderer_vulkan/vk_streamline_dlss.cpp
+        renderer_vulkan/vk_streamline_dlss.h
+        vulkan_common/streamline.cpp
+        vulkan_common/streamline.h
+        vulkan_common/streamline_api.h
+    )
+    target_include_directories(video_core PRIVATE "${streamline_SOURCE_DIR}/include")
+    target_link_libraries(video_core PRIVATE version wintrust crypt32)
+    target_compile_definitions(video_core PUBLIC ENABLE_NVIDIA_DLSS)
 endif()
 
 create_target_directory_groups(video_core)
