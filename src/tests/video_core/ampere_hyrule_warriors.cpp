@@ -16,6 +16,8 @@ constexpr Instruction Exit{{0x0000794d, 0, 0x03800000, 0x000fea00}};
 constexpr Instruction HalfGather{{0x04357b63, 0x3000083b, 0x041e83ff, 0x000fc200}};
 // TEX R0, R4, R5, buffer 2, 2D, RG.
 constexpr Instruction Sample{{0x04007b60, 0x30800805, 0x000e03ff, 0}};
+// SUST.P.2D.IGN [R4], R8, buffer 2, RGBA.
+constexpr Instruction Store{{0x04ff7b9b, 0x60800408, 0x00100f00, 0}};
 
 u64 Find(const LoweredProgram& program, u64 opcode, u32 shift) {
     const auto found = std::ranges::find_if(
@@ -60,6 +62,22 @@ TEST_CASE("Gathers and samples from two descriptor buffers keep their own",
     REQUIRE(sample_first);
     CHECK(sample_first.required_texture_buffer == 2);
     CHECK(Find(sample_first, 0xdec0000000000000ULL, 54) != 0);
+}
+
+TEST_CASE("The buffer of an operation without a handle form is the bound one",
+          "[video_core][ampere][hyrule]") {
+    const auto lowered = LowerToMaxwell(std::array{HalfGather, Sample, Store, Exit});
+    INFO(lowered.error);
+    REQUIRE(lowered);
+    CHECK(lowered.required_texture_buffer == 2);
+    CHECK(Find(lowered, 0xdec0000000000000ULL, 54) != 0); // the gather, through its handle
+    CHECK(Find(lowered, 0xde80000000000000ULL, 54) == 0);
+    CHECK(Find(lowered, 0xeb20000000000000ULL, 53) != 0);
+
+    // Two such operations with different buffers still reject.
+    auto other = Store;
+    other.words[1] = 0x60c00408;
+    CHECK_FALSE(LowerToMaxwell(std::array{Store, other, Exit}));
 }
 
 TEST_CASE("Uniform registers above UR27 lower below the uniform bank",

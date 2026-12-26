@@ -31,6 +31,9 @@ struct LoweredProgram {
     std::vector<u32> source_instruction_offsets;
     u32 source_size{};
     u32 required_texture_buffer = ~0U;
+    /// Descriptor buffer of an operation that needs it bound when another one was. LowerToMaxwell
+    /// then lowers the program again with this one bound from the start.
+    u32 texture_buffer_conflict = ~0U;
     /// Registers below R216 the program needs reserved for UR28 and up, when it was lowered with
     /// fewer. LowerToMaxwell then lowers it again.
     u32 high_uniform_registers{};
@@ -97,9 +100,12 @@ inline bool SecondTextureBufferEnabled() {
 /// compact_hmma: HMMA's emulation stays inside the lowering's own R246-R254 (set by the lowering
 /// itself, for programs that also use R240-R245).
 /// high_uniforms: how many registers just below R216 hold UR28 and up, a multiple of 4 up to 36.
+/// texture_buffer: the descriptor buffer to bind, or ~0U for the first one a texture operation uses.
 inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 high_uniforms,
-                                         TessellationStage tessellation_stage, bool compact_hmma) {
+                                         u32 texture_buffer, TessellationStage tessellation_stage,
+                                         bool compact_hmma) {
     LoweredProgram result;
+    result.required_texture_buffer = texture_buffer;
     const u32 high_uniform_base = 216 - high_uniforms;
     struct Relocation { u32 output_index; s64 target; u32 output_target = ~0U; };
     std::vector<Relocation> relocations;
@@ -139,7 +145,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
     };
     const auto finish = [&](u32 index) {
         if (hmma_index != ~0U && touches_hmma_scratch && !compact_hmma)
-            return LowerToMaxwellWith(code, high_uniforms, tessellation_stage, true);
+            return LowerToMaxwellWith(code, high_uniforms, texture_buffer, tessellation_stage, true);
         // The Duskbloods' last upscaler network (HSET2) drew stripes when emulated, and so may its
         // register-heavy inputs (shadowed registers, EDEN_NX2_TENSOR_SHADOWED=0 for that game):
         // KeplerCompute stands in. EDEN_NX2_TENSOR=native runs them emulated anyway (to debug the
@@ -509,6 +515,12 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 return false;
             result.required_texture_buffer = binding;
             return true;
+        };
+        // For operations that cannot load their handle from another buffer.
+        const auto claim_texture_buffer = [&](u32 binding) {
+            if (bind_texture_buffer(binding)) return true;
+            result.texture_buffer_conflict = binding;
+            return false;
         };
         // P(guard slot) while a uniform guard is swapped in; P6 for lowerings that use it as
         // scratch (R2UR, MATCH, HFMA2.RELU), which save and restore it with the defaults below.
@@ -1402,9 +1414,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 (high != 255 && ((channels > 3 && (high & 1)) || high >= 248)) ||
                 coordinates >= 248 || derivatives >= 247)
                 return fail(index, "native gradient texture mode");
-            if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
+            if (!claim_texture_buffer(binding))
                 return fail(index, "native texture descriptor buffer conflict");
-            result.required_texture_buffer = binding;
             // Maxwell writes the channels to consecutive registers: when the second destination
             // doesn't follow Rd (Splatoon Raiders: R12/R18, R18/R44), write them to scratch and move
             // each into place.
@@ -1460,9 +1471,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 offset > 0x1fff || insn.Bits(59, 2) || data + data_registers > limit ||
                 coordinate + coordinates > limit || (insn.words[3] & 0xc00001ffU))
                 return fail(index, "native raw surface store mode");
-            if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
+            if (!claim_texture_buffer(binding))
                 return fail(index, "native surface descriptor buffer conflict");
-            result.required_texture_buffer = binding;
             if (strong) emit(0xef98000000000000ULL | predicate | (u64{1} << 8)); // MEMBAR.GL
             emit(0xeb20000000000000ULL | predicate | data | (u64{coordinate} << 8) |
                  (u64{size} << 20) | (u64{byte_address} << 23) | (u64{dimension} << 33) |
@@ -1674,9 +1684,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 if (channels == 0 || binding >= 18 || offset > 0x1fff || insn.Bits(59, 2) || dest == 255 ||
                     coordinate > (dimension == 4 ? 252U : 253U))
                     return fail(index, "native formatted surface load mode");
-                if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
+                if (!claim_texture_buffer(binding))
                     return fail(index, "native surface descriptor buffer conflict");
-                result.required_texture_buffer = binding;
                 emit(base(0xeb00000000000000ULL) | (u64{coordinate} << 8) | (u64{channels} << 20) |
                      (u64{dimension} << 33) | (u64{offset} << 36) | (u64{1} << 51));
                 break;
@@ -1693,9 +1702,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 (dimension < 2 && (coordinate >= reserved || dest + count > reserved ||
                                    dest % (count == 3 ? 4U : count))))
                 return fail(index, "native formatted surface load mode");
-            if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
+            if (!claim_texture_buffer(binding))
                 return fail(index, "native surface descriptor buffer conflict");
-            result.required_texture_buffer = binding;
             emit(base(0xeb00000000000000ULL) | (u64{coordinate} << 8) |
                 (u64{channels} << 20) | (u64{dimension} << 33) | (u64{offset} << 36) | (u64{1} << 51));
             break;
@@ -1715,9 +1723,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                                    data + static_cast<u32>(std::popcount(mask)) > reserved ||
                                    (mask != 1 && mask != 3 && mask != 15))))
                 return fail(index, "native formatted surface store mode");
-            if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
+            if (!claim_texture_buffer(binding))
                 return fail(index, "native surface descriptor buffer conflict");
-            result.required_texture_buffer = binding;
             if (strong) emit(0xef98000000000000ULL | predicate | (u64{1} << 8)); // MEMBAR.GL
             emit(0xeb20000000000000ULL | predicate | data | (u64{coordinate} << 8) |
                 (u64{mask} << 20) | (u64{dimension} << 33) | (u64{offset} << 36) | (u64{1} << 51));
@@ -1740,9 +1747,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 coordinate + coordinates > reserved || (data != 255 && data >= reserved))
                 return fail(index, "native surface reduction mode");
             if (!register_handle) {
-                if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
+                if (!claim_texture_buffer(binding))
                     return fail(index, "native surface descriptor buffer conflict");
-                result.required_texture_buffer = binding;
             }
             // Maxwell SURED: operand 0-7, coordinates 8-15, op 24, U32 zero at 20,
             // type 33 (1 = buffer, 3 = 2D, 5 = 3D), bound offset 36, bound 51, else handle register 39.
@@ -1768,9 +1774,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 (insn.words[3] & 0xc00001ffU))
                 return fail(index, "native formatted surface atomic mode");
             if (!register_handle) {
-                if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
+                if (!claim_texture_buffer(binding))
                     return fail(index, "native surface descriptor buffer conflict");
-                result.required_texture_buffer = binding;
             }
             // Maxwell SUATOM: bindless 54 with the handle register at 39, else bound offset 36.
             emit(base(0xea00000000000000ULL) | (u64{coordinate} << 8) | (u64{data} << 20) |
@@ -2453,9 +2458,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 insn.Bits(40, 14) > 0x1fff || (direct && components == 2 && (dest & 1)) || dest >= 254)
                 return fail(index, "native texture dimension query mode");
             if (!bindless) {
-                if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
+                if (!claim_texture_buffer(binding))
                     return fail(index, "native texture descriptor buffer conflict");
-                result.required_texture_buffer = binding;
             }
             if (uniform_handle) {
                 emit(0x5c98000000000000ULL | predicate | 253 | (u64{15} << 39) | (u64{insn.Bits(24, 8)} << 20));
@@ -2481,9 +2485,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 if (insn.Bits(59, 5) != 6 || binding >= 18 || offset > 0x1fff ||
                     a + 1 >= limit || b >= limit || (dest != 255 && dest >= limit) ||
                     (high != 255 && high >= limit) ||
-                    (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding))
+                    !claim_texture_buffer(binding))
                     return fail(index, "native half explicit texel fetch mode");
-                result.required_texture_buffer = binding;
                 for (u32 i = 0; i < 2; ++i)
                     emit(0x5c98000000000000ULL | predicate | (250 + i) |
                          (u64{15} << 39) | (u64{a + i} << 20));
@@ -2553,8 +2556,10 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             // TLDS has no array form with a level. TLD.B loads the handle itself, so such a fetch
             // does not claim the program's one bound descriptor buffer.
             if (explicit_lod || !bind_texture_buffer(binding)) {
-                if ((level && !explicit_lod) || offsets || half)
+                if ((level && !explicit_lod) || offsets || half) {
+                    result.texture_buffer_conflict = binding;
                     return fail(index, "native texture descriptor buffer conflict");
+                }
                 // TLD.B with the coordinates in R250.. (array index or Z after Ra) and the handle,
                 // loaded from its buffer, in R246, the level after it.
                 const auto copy = [&](u32 target, u32 source) {
@@ -2610,9 +2615,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             const u32 binding = insn.Bits(54, 5);
             if (insn.Bits(61, 3) != 1 || insn.Bits(76, 4) || insn.Bits(80, 10) || insn.Bits(59, 1) ||
                 insn.Bits(40, 14) > 0x1fff || binding >= 18 || mask == 0 || source_a >= 246 ||
-                (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding))
+                !claim_texture_buffer(binding))
                 return fail(index, "native texture LOD query mode");
-            result.required_texture_buffer = binding;
             // Coordinates: (Ra, Ra+1) when Rb is RZ, else (Ra, Rb).
             emit(0x5c98000000000000ULL | predicate | 250 | (u64{15} << 39) | (u64{source_a} << 20));
             emit(0x5c98000000000000ULL | predicate | 251 | (u64{15} << 39) |
@@ -2780,9 +2784,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 (second_dest == 255 ||
                  ((components < 4 || !(second_dest & 1)) && second_dest + 1 < 246)) &&
                 source_a + 1 < 246 && source_b + 1 < 246) {
-                if (result.required_texture_buffer != ~0U && result.required_texture_buffer != binding)
+                if (!claim_texture_buffer(binding))
                     return fail(index, "native texture descriptor buffer conflict");
-                result.required_texture_buffer = binding;
                 // The components come back packed from R250 in mask order.
                 emit(0xc800000000000000ULL | (u64{insn.Bits(87, 2)} << 56) | (u64{2} << 54) |
                      predicate | 250 | (u64{source_a} << 8) | (u64{source_b} << 20) | (u64{2} << 28) |
@@ -3021,7 +3024,10 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 (split && mask == 15 && ((second_dest & 1) || second_dest >= 254)) ||
                 (depth_compare && (dimension != 1 || split || mask != 1 || (source_a & 1) || source_a >= 249)) ||
                 (dimension == 5 && ((source_a & 1) || source_a >= 249))) {
-                if (!general_tex()) return fail(index, "native texture mode or descriptor binding");
+                if (!general_tex()) {
+                    if (!bindless) (void)claim_texture_buffer(insn.Bits(54, 5));
+                    return fail(index, "native texture mode or descriptor binding");
+                }
                 break;
             }
             result.required_texture_buffer = 2;
@@ -4217,10 +4223,18 @@ inline LoweredProgram LowerToMaxwell(std::span<const Instruction> code,
                                     TessellationStage tessellation_stage = TessellationStage::None) {
     // Only programs that use UR28 or higher give up more registers for the uniform mirrors.
     u32 high_uniforms = 0;
+    u32 texture_buffer = ~0U;
     while (true) {
-        LoweredProgram lowered = LowerToMaxwellWith(code, high_uniforms, tessellation_stage, false);
-        if (lowered || lowered.high_uniform_registers <= high_uniforms) return lowered;
-        high_uniforms = lowered.high_uniform_registers;
+        LoweredProgram lowered =
+            LowerToMaxwellWith(code, high_uniforms, texture_buffer, tessellation_stage, false);
+        if (lowered) return lowered;
+        if (lowered.high_uniform_registers > high_uniforms) {
+            high_uniforms = lowered.high_uniform_registers;
+        } else if (texture_buffer == ~0U && lowered.texture_buffer_conflict != ~0U) {
+            texture_buffer = lowered.texture_buffer_conflict;
+        } else {
+            return lowered;
+        }
     }
 }
 
