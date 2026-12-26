@@ -172,10 +172,21 @@ void BufferCache<P>::TickFrame() {
     channel_state->uniform_cache_hits[0] = 0;
     channel_state->uniform_cache_shots[0] = 0;
 
-    const bool skip_preferred = hits * 256 < shots * 251;
-    channel_state->uniform_buffer_skip_cache_size = skip_preferred ? DEFAULT_SKIP_CACHE_SIZE : 0;
-
     const bool native_tiling = gpu_memory != nullptr && gpu_memory->UsesNativeTiling();
+    const bool skip_preferred = hits * 256 < shots * 251;
+    const bool stream = skip_preferred || (native_tiling && Nx2UniformStream());
+    channel_state->uniform_buffer_skip_cache_size = stream ? DEFAULT_SKIP_CACHE_SIZE : 0;
+    if (native_tiling && skip_preferred != uniform_skip_preferred) {
+        uniform_skip_preferred = skip_preferred;
+        if (++uniform_skip_changes <= 64) {
+            LOG_INFO(HW_GPU,
+                     "Uniform buffers: cache hits {} of {} binds prefer {}; small ones are {} "
+                     "(EDEN_NX2_UBO_STREAM)",
+                     hits, shots, skip_preferred ? "streaming" : "the buffer cache",
+                     stream ? "streamed" : "bound from the buffer cache");
+        }
+    }
+
     // If we can obtain the memory info, use it instead of the estimate. Not with native tiling,
     // which collects by the buffers' own size below.
     if (!native_tiling && runtime.CanReportMemoryUsage()) {
@@ -1499,6 +1510,20 @@ void BufferCache<P>::BindHostGeometryBuffers(bool is_indexed) {
 }
 
 template <class P>
+void BufferCache<P>::RebindHostGeometryBuffersIfSubmitted(bool is_indexed, u64 bound_tick) {
+    if constexpr (!IS_OPENGL) {
+        if (runtime.CurrentTick() == bound_tick) {
+            return;
+        }
+        BindHostGeometryBuffers(is_indexed);
+        if (any_buffer_uploaded) {
+            runtime.PostCopyBarrier();
+            any_buffer_uploaded = false;
+        }
+    }
+}
+
+template <class P>
 void BufferCache<P>::BindHostStageBuffers(size_t stage) {
     BindHostGraphicsUniformBuffers(stage);
     BindHostGraphicsStorageBuffers(stage);
@@ -1863,7 +1888,6 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
                 }
                 Nx2Profile::Add(Nx2Profile::Counter::DownloadBytesOnDmaPages, on_dma_pages);
             }
-            async_downloads.Add(orig_device_addr, copy.size);
             rewritten_downloads.Subtract(orig_device_addr, copy.size);
             buffer.MarkUsage(copy.src_offset, copy.size);
             batch_copies.push_back(copy);
@@ -1873,6 +1897,10 @@ void BufferCache<P>::CommitAsyncFlushesHigh() {
         runtime.CopyBuffer(download_staging.buffer, buffer, batch_copies, false);
     }
     runtime.PostCopyBarrier();
+    async_downloads.AddMany(normalized_copies.size(), [&normalized_copies](size_t i) {
+        const BufferCopy& copy = normalized_copies[i];
+        return std::pair<DAddr, size_t>{static_cast<DAddr>(copy.src_offset), copy.size};
+    });
     pending_downloads.emplace_back(std::move(normalized_copies));
     pending_download_read_seqs.push_back(read_download_seq);
     async_buffers.emplace_back(download_staging);

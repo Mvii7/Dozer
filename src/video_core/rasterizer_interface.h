@@ -39,6 +39,10 @@ enum class LoadCallbackStage {
 };
 using DiskResourceLoadCallback = std::function<void(LoadCallbackStage, std::size_t, std::size_t)>;
 
+/// Set while the query cache signals the fence that writes a fence-flagged report, so the fence
+/// manager makes that fence even when it is empty (FenceManager::SignalFence).
+inline thread_local bool g_signaling_query_report_fence = false;
+
 class RasterizerInterface {
 public:
     virtual ~RasterizerInterface() = default;
@@ -120,6 +124,13 @@ public:
 
     /// Waits until the counter reports in the area are in guest memory.
     virtual void WaitCounterReports(DAddr, u64) {}
+
+    /// Back stages, AB: whether semaphore releases with known payloads are all C has yet to write
+    /// from `addr` on. Fills in their payloads' words, the other words stay empty. Asked before
+    /// guest memory is read: a release C ran by then is left to that read.
+    virtual bool QueuedReleaseWords(DAddr, std::span<std::optional<u32>>) {
+        return false;
+    }
 
     /// Check if the the specified memory area requires flushing to CPU Memory.
     virtual bool MustFlushRegion(DAddr addr, u64 size,

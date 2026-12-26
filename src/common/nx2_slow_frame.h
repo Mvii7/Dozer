@@ -10,6 +10,7 @@
 #include <cstdlib>
 
 #include "common/common_types.h"
+#include "common/nx2_frame_timeline.h"
 
 /// EDEN_NX2_SLOW_FRAME_MS=<ms>: one "nx2 slow frame:" line for each present that came more than
 /// <ms> after the previous one, with what happened in between (images, uploads, pipelines, waits
@@ -73,6 +74,9 @@ enum class Counter : size_t {
     ReflexNs,    ///< The driver's Reflex sleep, on the back
     LimiterNs,   ///< The FPS limit's sleep, on the back
     BackSleepNs, ///< Of BackIdleNs: blocked in the OS
+    BackJoins,   ///< Back stages: the back (AB) waits until GPURender (C) caught up
+    BackJoinNs,
+    BackJoinMaxNs,
     ProtectClose,   ///< Page protection calls that take write access away (the GPU caches pages)
     ProtectCloseNs,
     ProtectOpen,    ///< Ones that give it back (mostly the game's first write to such a page)
@@ -174,6 +178,9 @@ inline void AddWait(Counter count, Counter total, Counter longest, s64 start_ns)
 
 inline void AddGpuWait(GpuWaitSource source, s64 start_ns) {
     const bool fence = source == GpuWaitSource::Fence;
+    if (!fence && start_ns != 0) {
+        Nx2FrameTimeline::Add(Nx2FrameTimeline::Kind::GpuWait, start_ns, NowNs());
+    }
     AddWait(fence ? Counter::FenceWaits : Counter::GpuWaits,
             g_gpu_wait_ns[static_cast<size_t>(source)],
             fence ? Counter::FenceWaitMaxNs : Counter::GpuWaitMaxNs, start_ns);
@@ -185,8 +192,23 @@ public:
     explicit Timer(Counter counter_) : counter{counter_}, start{Enabled() ? NowNs() : 0} {}
     ~Timer() {
         if (start != 0) {
-            g_counters[static_cast<size_t>(counter)].fetch_add(static_cast<u64>(NowNs() - start),
+            const s64 end = NowNs();
+            g_counters[static_cast<size_t>(counter)].fetch_add(static_cast<u64>(end - start),
                                                                std::memory_order_relaxed);
+            using Nx2FrameTimeline::Kind;
+            switch (counter) {
+            case Counter::BackIdleNs:
+                Nx2FrameTimeline::Add(Kind::BackIdle, start, end);
+                break;
+            case Counter::FrontIdleNs:
+                Nx2FrameTimeline::Add(Kind::FrontIdle, start, end);
+                break;
+            case Counter::FrontHeldNs:
+                Nx2FrameTimeline::Add(Kind::FrontHeld, start, end);
+                break;
+            default:
+                break;
+            }
         }
     }
     Timer(const Timer&) = delete;

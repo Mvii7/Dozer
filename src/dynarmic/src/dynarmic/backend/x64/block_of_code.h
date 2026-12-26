@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <functional>
 #include <memory>
@@ -187,6 +188,13 @@ public:
     // only use is the address of a fastmem access. The Add is not emitted (its value is the base);
     // the access adds disp in its addressing mode.
     std::vector<std::pair<const void*, s32>> folded_address_adds;
+
+    // A64 scalars_in_xmm, per block: the VectorGetElement32/64 and ZeroExtendWordToLong
+    // instructions whose value stays in a vector register.
+    std::vector<const void*> xmm_scalars;
+    bool StaysInXmm(const void* inst) const noexcept {
+        return std::find(xmm_scalars.begin(), xmm_scalars.end(), inst) != xmm_scalars.end();
+    }
 
     /// A64 elide_redundant_zext.
     bool elide_redundant_zext = false;

@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstddef>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -134,6 +135,8 @@ public:
             Range& range = ranges[i];
             if (range.begin == begin && range.end == end) {
                 range.seq = (std::max)(range.seq, seq);
+                range.renewed = true;
+                range.release_size = 0;
                 return true;
             }
         }
@@ -186,6 +189,47 @@ public:
         return std::ranges::any_of(ranges, meets);
     }
 
+    /// The range last noted at `begin` is a semaphore release of `payload` over `size` bytes (4 or
+    /// 8). `ticket` grows with each release, in the order C writes them.
+    void SetRelease(u64 begin, u32 payload, u64 size, u64 ticket) {
+        const auto range = std::find_if(ranges.rbegin(), ranges.rend(), [begin](const Range& entry) {
+            return entry.begin == begin;
+        });
+        // A short one leaves the upper half to whatever came before it.
+        if (range == ranges.rend() || (range->renewed && size != sizeof(u64))) {
+            return;
+        }
+        range->payload = payload;
+        range->release_size = size;
+        range->ticket = ticket;
+    }
+
+    /// Whether the ranges in flight that meet the words from `begin` on are all releases at a
+    /// multiple of 16 bytes from it. Fills in the words of their payloads, but for those C wrote
+    /// already (up to ticket `written`).
+    [[nodiscard]] bool ReleaseWords(u64 begin, std::span<std::optional<u32>> words, u64 ran,
+                                    u64 written) {
+        Drop(ran);
+        const u64 end = begin + words.size() * sizeof(u32);
+        for (const Range& range : ranges) {
+            if (range.end <= begin || end <= range.begin) {
+                continue;
+            }
+            if (range.release_size == 0 || range.begin < begin || (range.begin - begin) % 16 != 0) {
+                return false;
+            }
+            if (range.ticket <= written) {
+                continue;
+            }
+            const size_t word = (range.begin - begin) / sizeof(u32);
+            words[word] = range.payload;
+            if (range.release_size == sizeof(u64) && word + 1 < words.size()) {
+                words[word + 1] = 0;
+            }
+        }
+        return true;
+    }
+
     /// Whether any range may be in flight.
     [[nodiscard]] bool Any(u64 ran) {
         Drop(ran);
@@ -220,6 +264,10 @@ private:
         u64 begin;
         u64 end;
         u64 seq;
+        u64 ticket{};
+        u64 release_size{}; ///< 0: not a release, or its payload is not known
+        u32 payload{};
+        bool renewed{};
     };
     static constexpr size_t RecentLooks = 2;
     static constexpr size_t MinPrune = 16;

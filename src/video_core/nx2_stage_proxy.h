@@ -69,6 +69,9 @@ public:
         return real.HoldsCounterReports(addr, size);
     }
     void WaitCounterReports(DAddr addr, u64 size) override;
+    bool QueuedReleaseWords(DAddr addr, std::span<std::optional<u32>> words) override {
+        return real.QueuedReleaseWords(addr, words);
+    }
     bool MustFlushRegion(DAddr addr, u64 size,
                          VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     bool HoldsGpuWrittenData(DAddr addr, u64 size) override;

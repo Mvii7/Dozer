@@ -45,7 +45,7 @@ public:
                             RootResult* root = nullptr, bool indirect_root = false) {
         struct Pending { Address address; Word action; Word count; };
         std::string_view error;
-        std::array<Pending, 256> pending{};
+        std::array<Pending, 256> pending; // 4 KiB: only the first `count` are set
         std::size_t count = 1;
         pending[0] = {address, argument & 15, ((argument >> 14) & 0x3ff) + 1};
         // DK Bananza also writes a second layout (moceure/eden-nx2-android fc4464409f, which

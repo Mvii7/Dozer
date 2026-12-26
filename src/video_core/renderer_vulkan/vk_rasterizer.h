@@ -127,6 +127,7 @@ public:
     bool RecordsSpareMemory(DAddr addr, u64 size) override;
     bool HoldsCounterReports(DAddr addr, u64 size) override;
     void WaitCounterReports(DAddr addr, u64 size) override;
+    bool QueuedReleaseWords(DAddr addr, std::span<std::optional<u32>> words) override;
     bool MustFlushRegion(DAddr addr, u64 size,
                          VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     bool HoldsGpuWrittenData(DAddr addr, u64 size) override;
@@ -674,6 +675,9 @@ private:
     u64 cond_images{};
     u64 cond_releases{};
     u64 cond_counters{};
+    u64 cond_known{};       ///< B: QueuedReleaseWords' answers (logged)
+    u64 releases_sent{};    ///< B: ReleasePayload's tickets
+    std::atomic<u64> releases_ran{}; ///< The last ticket whose payload is in guest memory
     u64 stage_dispatches_split{};         ///< B: dispatches sent to C (logged)
     u64 stage_dispatches_joined{};        ///< B: the ones made in a join
     std::vector<u64> stage_dispatch_tail; ///< B: scratch for DispatchComputeB

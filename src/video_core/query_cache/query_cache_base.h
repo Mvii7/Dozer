@@ -73,6 +73,8 @@ public:
         });
         if (result) {
             RequestGuestHostSync();
+            // The read that got here disarmed the page: its next read must flush again.
+            ArmReadTrap(addr, size);
         }
     }
 
@@ -126,6 +128,10 @@ public:
     /// guest write still waits for the host GPU to finish the work before it (fences, and every
     /// release in accurate GPU mode).
     std::optional<u32> PendingRelease(DAddr cpu_addr);
+
+    /// EDEN_NX2_REPORT_WAIT: counts `write`, a read-modify-write of the word, among the releases
+    /// still pending there. False when none is: the word is up to date and `write` can run now.
+    [[nodiscard]] bool OrderAfterPending(DAddr cpu_addr, std::function<void()>& write);
 
     // Async downloads
     void CommitAsyncFlushes();
@@ -206,7 +212,9 @@ protected:
     bool IsQueryDirty(QueryLocation location);
     bool SemiFlushQueryDirty(QueryLocation location);
     void RequestGuestHostSync();
+    void ArmReadTrap(VAddr addr, std::size_t size);
     void UnregisterPending();
+    void FinishPendingWrite(DAddr cpu_addr);
 
     ::Common::unordered_map<u64, ::Common::unordered_map<u32, QueryLocation>> cached_queries;
     std::mutex cache_mutex;
@@ -217,7 +225,11 @@ protected:
 
     /// Releases not written to guest memory yet (PendingRelease). Written on the GPU thread,
     /// erased by the fence that writes them.
-    ::Common::unordered_map<DAddr, u32> pending_releases;
+    struct PendingWrites {
+        u32 payload{}; ///< The newest release's
+        u32 writes{};  ///< Not landed yet
+    };
+    ::Common::unordered_map<DAddr, PendingWrites> pending_releases;
     std::mutex pending_releases_mutex;
 
     struct QueryCacheBaseImpl;

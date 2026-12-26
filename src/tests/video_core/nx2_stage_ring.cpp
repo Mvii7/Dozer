@@ -3646,13 +3646,16 @@ TEST_CASE("Nx2TargetRanges: walks a set again only when its pages may have moved
     using Ranges = std::vector<std::pair<u64, u64>>;
     auto cache = std::make_unique<TargetRanges>();
     u64 offset = 0x100000;
-    const auto translate = [&](u64 page) -> std::optional<u64> {
-        // Page 3 is not mapped, page 5 and up lie elsewhere.
+    u32 calls = 0;
+    const auto translate = [&](u64 page) -> std::pair<std::optional<u64>, u64> {
+        // Page 3 is not mapped, page 5 and up lie elsewhere, big pages from 0x20000 on.
+        ++calls;
         const u64 index = page / TargetRanges::PageSize;
         if (index == 3) {
-            return std::nullopt;
+            return {std::nullopt, TargetRanges::PageSize};
         }
-        return page + offset + (index >= 5 ? 0x800000 : 0);
+        const u64 bytes = page >= 0x20000 ? 0x10000 - (page & 0xffff) : TargetRanges::PageSize;
+        return {page + offset + (index >= 5 ? 0x800000 : 0), bytes};
     };
     TargetRanges::Key key{};
     key[0] = {0x1000, 0x6000};
@@ -3688,4 +3691,10 @@ TEST_CASE("Nx2TargetRanges: walks a set again only when its pages may have moved
         }
     }
     REQUIRE(cache->Get({}, 2, 8, translate, walked).ranges.empty());
+
+    // A big page is one step, from its middle and up to its middle too.
+    calls = 0;
+    REQUIRE(cache->Get({{{0x2f123, 0x21000}}}, 2, 8, translate, walked).ranges ==
+            Ranges{{0xa2f000, 0x22000}});
+    REQUIRE(calls == 4);
 }
