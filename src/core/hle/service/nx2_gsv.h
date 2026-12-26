@@ -4106,6 +4106,7 @@ private:
         u32 height;
         u64 pts;
         bool end;
+        bool after_drop{}; ///< Late frames were dropped just before this one
         std::chrono::steady_clock::time_point done{std::chrono::steady_clock::now()};
     };
     // Times of the frames since the last log line, in us (m_mutex).
@@ -4129,6 +4130,7 @@ private:
         Time write;  ///< Conversion and copy to the output image
         Time taken;  ///< From there to the client's 213
         u32 late{};  ///< Of those, over 50 ms
+        s64 behind{}; ///< Most the frames taken were behind the movie clock, in us
     };
     struct FrameTarget {
         Nx2DecoderImageLayout layout;
@@ -4142,6 +4144,10 @@ private:
     };
 
     static constexpr u32 NoSyncpoint = ~0U;
+    static constexpr s64 PauseGap = 1'000'000;   // us, see AnchorClock
+    static constexpr s64 MaxCatchUp = 3'000'000; // us
+    static constexpr u32 MaxDroppedInARow = 30;
+    static constexpr size_t MaxHeldForPacing = 2;
     static constexpr size_t MaxDecodedAhead = 2; // decoded frames held while no image is free
     static constexpr u32 HostSyncpoints = 192;   // Tegra::Host1x::SyncpointManager
 
@@ -4230,6 +4236,7 @@ private:
             m_codec = std::move(codec);
             m_width = w[5];
             m_height = w[6];
+            m_clock_offset.reset();
         }
         if (!m_worker.joinable()) {
             m_worker = std::thread{[this] { DecodeLoop(); }};
@@ -4291,6 +4298,7 @@ private:
         {
             std::scoped_lock lk{m_mutex};
             m_free.push_back(image);
+            m_registered.insert(image);
             if (release_fence) {
                 m_release_fences[image] = *release_fence;
             }
@@ -4346,6 +4354,7 @@ private:
         {
             std::scoped_lock lk{m_mutex};
             std::erase(m_free, image);
+            m_registered.erase(image);
             m_release_fences.erase(image);
         }
         TipcReplyWords(ctx, {});
@@ -4397,6 +4406,7 @@ private:
             m_end_queued = false;
             m_inputs.Clear();
             m_flush = true;
+            m_clock_offset.reset();
             m_stream_ended = false;
             m_ready->room.store(true, std::memory_order_relaxed);
             // Only Stop: Bananza flushes (8) after its movies end and treats every completed
@@ -4422,6 +4432,7 @@ private:
         {
             std::scoped_lock lk{m_mutex};
             CompleteHandedFences();
+            m_clock_offset.reset();
         }
         TipcReplyWords(ctx, {});
     }
@@ -4453,6 +4464,7 @@ private:
                 const auto waited = std::chrono::steady_clock::now() - output->done;
                 m_times.taken.Add(waited);
                 m_times.late += waited > std::chrono::milliseconds{50} ? 1 : 0;
+                AnchorClock(*output);
             }
             m_ready->output.store(!m_outputs.empty(), std::memory_order_relaxed);
         }
@@ -4506,6 +4518,8 @@ private:
                                                 m_decoded.size());
                 m_decoded.clear();
                 m_converted = false;
+                m_last_decoded_pts = 0;
+                m_dropped_in_a_row = 0;
                 if (decoder) {
                     lk.unlock();
                     decoder->Reset();
@@ -4513,7 +4527,8 @@ private:
                 }
                 continue;
             }
-            if (!m_decoded.empty() && !m_free.empty()) {
+            if (!m_decoded.empty() && !m_free.empty() && !DropOvertakenFrames()) {
+                const bool after_drop = std::exchange(m_dropped_in_a_row, 0U) != 0;
                 Decoded frame = std::move(m_decoded.front());
                 m_decoded.pop_front();
                 const u32 image = m_free.front();
@@ -4534,7 +4549,7 @@ private:
                 lk.lock();
                 m_times.write.Add(write_time);
                 // Even an image written during a flush counts: the client waits for its value.
-                m_outputs.push_back({image, width, height, frame.pts, frame.end});
+                m_outputs.push_back({image, width, height, frame.pts, frame.end, after_drop});
                 if (frame.end) {
                     m_stream_ended = true;
                     m_end_queued = false;
@@ -4552,15 +4567,17 @@ private:
                     m_frames_out, frame.pts, frame.end ? " (end of stream)" : "", image, m_syncpoint,
                     system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(m_syncpoint));
                 if (m_frames_out == 1 || (m_frames_out % 600) == 0 || frame.end) {
-                    const auto& [decode, write, taken, late] = m_times;
+                    const auto& [decode, write, taken, late, behind] = m_times;
                     LOG_INFO(Service,
                              "{} frame {} ({}x{}, pts {} us{}) in image {}; average (max) us: "
                              "decode {} ({}), write {} ({}), taken by the game after {} ({}), {} "
-                             "of {} after over 50 ms; {} inputs queued",
+                             "of {} after over 50 ms; {} inputs queued; picture up to {} ms late, "
+                             "{} late frames dropped so far, game holds {} of {} images",
                              GetServiceName(), m_frames_out, width, height, frame.pts,
                              frame.end ? ", end of stream" : "", image, decode.Average(),
                              decode.max, write.Average(), write.max, taken.Average(), taken.max,
-                             late, taken.count, m_inputs.Size());
+                             late, taken.count, m_inputs.Size(), behind / 1000,
+                             m_frames_dropped, HeldImages(), m_registered.size());
                     m_times = {};
                 }
                 continue;
@@ -4601,6 +4618,10 @@ private:
             }
             for (auto& picture : pictures) {
                 const u64 pts = picture.pts;
+                if (pts > m_last_decoded_pts && pts - m_last_decoded_pts <= 100'000) {
+                    m_frame_interval = pts - m_last_decoded_pts;
+                }
+                m_last_decoded_pts = pts;
                 m_decoded.push_back({std::move(picture), pts, false});
             }
             if (input.end) {
@@ -4616,6 +4637,78 @@ private:
                 }
             }
         }
+    }
+
+    // EDEN_NX2_VDEC_PACE=1 (off by default, after Eglantine): late movie frames are dropped.
+    static bool PacingEnabled() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_VDEC_PACE");
+            return value != nullptr && value[0] != '0';
+        });
+    }
+
+    static s64 HostTimeUs() {
+        return std::chrono::duration_cast<std::chrono::microseconds>(
+                   std::chrono::steady_clock::now().time_since_epoch())
+            .count();
+    }
+
+    // Starts or corrects the movie clock from a frame the client takes (m_mutex held). The clock
+    // never runs behind such a frame, except one that is early only because of a drop. A long gap
+    // is a pause and a long lag a jump in the stream: both restart it.
+    void AnchorClock(const Output& output) {
+        const s64 now = HostTimeUs();
+        const s64 offset = now - static_cast<s64>(output.pts);
+        if (!m_clock_offset || now - m_last_acquire > PauseGap ||
+            output.pts < m_last_acquired_pts ||
+            (offset < *m_clock_offset && !output.after_drop) ||
+            offset - *m_clock_offset > MaxCatchUp) {
+            m_clock_offset = offset;
+        }
+        m_times.behind = (std::max)(m_times.behind, offset - *m_clock_offset);
+        m_last_acquire = now;
+        m_last_acquired_pts = output.pts;
+    }
+
+    // Output images the client has taken and not given back yet (m_mutex held).
+    size_t HeldImages() const {
+        const size_t ours = m_free.size() + m_outputs.size();
+        return m_registered.size() > ours ? m_registered.size() - ours : 0;
+    }
+
+    // Ocarina of Time shows one decoded frame per frame it draws and never skips one, while the
+    // sound plays in real time: below the movie's frame rate the picture falls behind for good.
+    // Drops decoded frames a later one has overtaken on the movie clock (m_mutex held). Returns
+    // true when the only frame left is late too and more input is queued: decode on first.
+    bool DropOvertakenFrames() {
+        if (!PacingEnabled() || !m_clock_offset) {
+            return false;
+        }
+        const s64 now = HostTimeUs();
+        const s64 due = now - *m_clock_offset;
+        // Not while paused, nor after a loop or jump back until the client takes a frame of it, nor
+        // for clients that queue frames and show each at its own time.
+        if (due < 0 || now - m_last_acquire > PauseGap ||
+            m_decoded.front().pts < m_last_acquired_pts || HeldImages() > MaxHeldForPacing) {
+            return false;
+        }
+        while (m_decoded.size() >= 2 && m_dropped_in_a_row < MaxDroppedInARow) {
+            const Decoded& front = m_decoded[0];
+            const Decoded& next = m_decoded[1];
+            if (front.end || !front.picture || next.pts <= front.pts ||
+                static_cast<s64>(next.pts) > due) {
+                break;
+            }
+            m_decoded.pop_front();
+            m_converted = false;
+            ++m_frames_dropped;
+            ++m_dropped_in_a_row;
+        }
+        const Decoded& front = m_decoded.front();
+        return m_decoded.size() == 1 && !m_inputs.Empty() && !front.end &&
+               m_dropped_in_a_row < MaxDroppedInARow &&
+               static_cast<s64>(front.pts + m_frame_interval) < due;
     }
 
     // EDEN_NX2_VDEC_OUTPUT_WAKE=1 (off by default, after Lichii): the ready event is also signalled
@@ -4902,6 +4995,14 @@ private:
     std::deque<u32> m_free;            ///< Output images, in the order the client acquires them
     std::map<u32, Fence> m_release_fences;
     std::deque<Output> m_outputs;      ///< Finished, for 213
+    std::set<u32> m_registered;        ///< Output images the client has registered
+    std::optional<s64> m_clock_offset; ///< Host time minus pts (us) of the frames the client takes
+    s64 m_last_acquire{};              ///< Host time (us)
+    u64 m_last_acquired_pts{};
+    u64 m_last_decoded_pts{};
+    u64 m_frame_interval{16667}; ///< us
+    u64 m_frames_dropped{};
+    u32 m_dropped_in_a_row{};
     FrameTimes m_times;
     Output m_last_output{};            ///< Size and pts for synthetic end-of-stream frames
     bool m_stream_ended{};             ///< End-of-stream frame handed out, nothing submitted since
