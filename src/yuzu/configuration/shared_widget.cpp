@@ -519,7 +519,8 @@ void Widget::SetupComponent(const QString& label, std::function<void()>& load_fu
     }
 
     // "Enable Frame Generation" and NVIDIA DLSS have a row of their own: the rows that belong to
-    // them have no checkbox for it, they are only enabled while it is (ConfigureGraphics).
+    // them have no checkbox for it, they are only enabled while it is (ConfigureGraphics,
+    // ConfigureGraphicsAdvanced).
     const bool follows_own_row = other_setting == &Settings::values.frame_gen ||
                                  other_setting == &Settings::values.nvidia_dlss;
     const bool require_checkbox =

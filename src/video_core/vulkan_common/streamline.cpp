@@ -314,8 +314,8 @@ bool Start() {
         const DlssFiles files = FindDlssFiles();
         if (!files.Ready()) {
             LOG_WARNING(Render_Vulkan,
-                        "NVIDIA DLSS is on, but NVIDIA's files in {} are {} (the Graphics settings "
-                        "can download them); using FSR 3.1",
+                        "NVIDIA DLSS is on, but NVIDIA's files in {} are {} (the advanced "
+                        "graphics settings can download them); using FSR 3.1",
                         Common::FS::PathToUTF8String(files.folder),
                         files.missing.empty()
                             ? std::string{"from different releases"}
@@ -371,8 +371,8 @@ bool Start() {
         result != sl::Result::eOk) {
         LOG_WARNING(Render_Vulkan,
                     "Streamline found no DLSS plugin (result {}); put sl.common.dll and "
-                    "sl.dlss.dll next to sl.interposer.dll (the Graphics settings can download "
-                    "them) or install the NVIDIA app. Using FSR 3.1",
+                    "sl.dlss.dll next to sl.interposer.dll (the advanced graphics settings "
+                    "can download them) or install the NVIDIA app. Using FSR 3.1",
                     static_cast<int>(result));
         api.shutdown();
         return false;

@@ -391,24 +391,6 @@ struct Values {
                                                            Specialization::Percentage,
                                                        true,
                                                        true};
-    // NVIDIA DLSS (through NVIDIA Streamline) in place of a game's DLSS.
-    SwitchableSetting<bool> nvidia_dlss{linkage, false, "nvidia_dlss", Category::Renderer};
-    SwitchableSetting<NvidiaDlssQuality> nvidia_dlss_quality{linkage,
-                                                             NvidiaDlssQuality::Automatic,
-                                                             "nvidia_dlss_quality",
-                                                             Category::Renderer,
-                                                             Specialization::Default,
-                                                             true,
-                                                             true,
-                                                             &nvidia_dlss};
-    SwitchableSetting<NvidiaDlssPreset> nvidia_dlss_preset{linkage,
-                                                           NvidiaDlssPreset::M,
-                                                           "nvidia_dlss_preset",
-                                                           Category::Renderer,
-                                                           Specialization::Default,
-                                                           true,
-                                                           true,
-                                                           &nvidia_dlss};
     SwitchableSetting<AspectRatio, true> aspect_ratio{linkage,
                                                       AspectRatio::R16_9,
                                                       "aspect_ratio",
@@ -667,6 +649,26 @@ struct Values {
                                                          Specialization::Countable,
                                                          true,
                                                          true};
+
+    // NVIDIA DLSS (through NVIDIA Streamline) in place of a game's DLSS.
+    SwitchableSetting<bool> nvidia_dlss{linkage, false, "nvidia_dlss",
+                                        Category::RendererAdvanced};
+    SwitchableSetting<NvidiaDlssQuality> nvidia_dlss_quality{linkage,
+                                                             NvidiaDlssQuality::Automatic,
+                                                             "nvidia_dlss_quality",
+                                                             Category::RendererAdvanced,
+                                                             Specialization::Default,
+                                                             true,
+                                                             true,
+                                                             &nvidia_dlss};
+    SwitchableSetting<NvidiaDlssPreset> nvidia_dlss_preset{linkage,
+                                                           NvidiaDlssPreset::M,
+                                                           "nvidia_dlss_preset",
+                                                           Category::RendererAdvanced,
+                                                           Specialization::Default,
+                                                           true,
+                                                           true,
+                                                           &nvidia_dlss};
 
 #ifdef __ANDROID__
     SwitchableSetting<bool> use_optimized_vertex_buffers{linkage,
