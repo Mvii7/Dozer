@@ -788,6 +788,8 @@ bool Event::SleepFor(const std::chrono::nanoseconds time) {
     WaitForMultipleObjects(2, handles, FALSE, INFINITE);
     std::scoped_lock lk{mutex};
     sleeping = false;
+    // A Set() between the timer and this lock left it signalled: the next sleep would end at once.
+    ResetEvent(sleep_wake);
     return is_set.exchange(false);
 }
 #else

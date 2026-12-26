@@ -162,6 +162,9 @@ public:
     u64 event_fifo_id = 0;
     s64 pause_end_time{};
     HostWaitMargin wait_margin; ///< WaitForNextEvent (timer thread only)
+    /// The end of the timer thread's last sleep plus its margin: a one-shot event due before this
+    /// has to wake the thread, or it gets no exact wait. Guarded by basic_lock.
+    s64 wake_before_ns{};
     /// Cycle timing
     u64 cpu_ticks{};
     s64 downcount{};

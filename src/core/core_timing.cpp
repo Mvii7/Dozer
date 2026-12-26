@@ -131,6 +131,7 @@ void CoreTiming::WaitForNextEvent(s64 wait_ns) {
     const s64 start = GetGlobalTimeNs().count();
     const s64 margin = wait_margin.Get(start);
     s64 until_exact = (std::numeric_limits<s64>::max)();
+    s64 sleep_ns = wait_ns;
     {
         std::scoped_lock lock{basic_lock};
         for (const Event& e : event_queue) {
@@ -138,14 +139,15 @@ void CoreTiming::WaitForNextEvent(s64 wait_ns) {
                 until_exact = (std::min)(until_exact, e.time - margin - start);
             }
         }
+        // The caller looks at the queue again after the sleep, then waits here for the rest.
+        sleep_ns = (std::min)(wait_ns, until_exact);
+        wake_before_ns = start + sleep_ns + margin;
     }
     if (until_exact <= 0) {
         event.WaitFor(std::chrono::nanoseconds{wait_ns});
         wait_margin.OnPreciseWait(GetGlobalTimeNs().count() - start);
         return;
     }
-    // The caller looks at the queue again, then waits here for the rest.
-    const s64 sleep_ns = (std::min)(wait_ns, until_exact);
     if (!event.SleepFor(std::chrono::nanoseconds{sleep_ns})) {
         wait_margin.OnOversleep(GetGlobalTimeNs().count() - start - sleep_ns);
     }
@@ -245,7 +247,7 @@ void CoreTiming::RescheduleEvent(std::chrono::nanoseconds ns_into_future,
                 Event{target_ns, event_fifo_id++, event_type, 0, target_ptr, *existing_handle});
             updated = true;
             should_wake = wait_set.load(std::memory_order_relaxed) || target_ns < prev_top ||
-                          target_ns < previous_time;
+                          target_ns < previous_time || target_ns < wake_before_ns;
         }
         if (!updated) {
             const bool was_empty = event_queue.empty();
@@ -255,7 +257,8 @@ void CoreTiming::RescheduleEvent(std::chrono::nanoseconds ns_into_future,
                 Event{target_ns, event_fifo_id++, event_type, 0, target_ptr})};
             (*h).handle = h;
             should_wake =
-                was_empty || wait_set.load(std::memory_order_relaxed) || target_ns < prev_top;
+                was_empty || wait_set.load(std::memory_order_relaxed) || target_ns < prev_top ||
+                target_ns < wake_before_ns;
         }
     }
 
