@@ -77,10 +77,8 @@ inline constexpr auto Table = std::to_array<Row>({
      "tears its GPU context down when its features are denied"},
     {Duskbloods, "EDEN_NX2_GPU_ONLY_BACKED", "1",
      "writes constant buffers in GPU-only regions from the CPU: unbacked, nothing is drawn"},
-    {Duskbloods, "EDEN_NX2_DESTROY_RELEASE", "1",
-     "frees GPU memory and reuses it as heap: tested with its device ranges freed too"},
     {Duskbloods, "EDEN_NX2_RANGE_RUNS", "1",
-     "looks up about 100,000 storage ranges a second, most of them in a few large pools"},
+     "runs at about half the frame rate without it"},
     {Duskbloods, "EDEN_NX2_TABLE_TRACKING", "1",
      "binds storage buffers through tables of tables and reads texture handles (its grading "
      "table and lighting inputs) from memory: other games' tracking binds them wrong"},
