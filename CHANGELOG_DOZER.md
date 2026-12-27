@@ -6,6 +6,23 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Unreleased
+
+- **Hyrule Warriors: Age of Imprisonment**: the compute shader behind its black gameplay screen is lowered
+  (half-precision texture gathers), and so are other shader forms known from the game: uniform registers
+  above UR27, shared memory stores with a uniform base, moves to one quad lane and half comparisons with a
+  constant. Shaders that gather and sample through two descriptor buffers read the right textures. Saved
+  shaders of every game are rebuilt once.
+
+## Dozer 0.4.1 (`v0.4.1`)
+
+- **Donkey Kong Bananza: fix for stretched black geometry and some stutter in 0.4.0** (`#339`): GPU memory
+  a game destroys keeps its device addresses again, as before 0.4.0. `EDEN_NX2_RANGE_RUNS` is now on for
+  The Duskbloods Network Test only, which needs it for its frame rate.
+
+- **Less CPU use on Windows**: the emulated timers' thread sleeps between events instead of occupying one
+  logical processor all the time (`EDEN_NX2_TIMER_SLEEP=0`: as before; the wait margin is ported from Lichii; `#335`).
+
 ## Dozer 0.4.0 (`v0.4.0`)
 
 The shader cache format changed: saved shaders are built again on the first start.

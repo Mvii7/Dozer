@@ -11,6 +11,9 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "core/core.h"
+#ifdef HAVE_DAV1D
+#include "video_core/host1x/av1_decoder.h"
+#endif
 #include "video_core/host1x/ffmpeg.h"
 #include "video_core/host1x/h264_packet.h"
 #include "video_core/host1x/nx2_video_decoder.h"
@@ -38,6 +41,10 @@ std::optional<NvdecCommon::VideoCodec> CodecFromMime(std::string_view mime) {
     }
     if (mime.find("vp8") != std::string_view::npos) {
         return NvdecCommon::VideoCodec::VP8;
+    }
+    // "video/av1" (Ocarina of Time) or "video/av01"
+    if (mime.find("av1") != std::string_view::npos || mime.find("av01") != std::string_view::npos) {
+        return NvdecCommon::VideoCodec::AV1;
     }
     if (mime.find("avc") != std::string_view::npos || mime.find("264") != std::string_view::npos) {
         return NvdecCommon::VideoCodec::H264;
@@ -74,6 +81,9 @@ bool IsH264Stream(std::span<const u8> data) {
 
 struct Nx2VideoDecoder::Impl {
     std::string name;
+#ifdef HAVE_DAV1D
+    std::optional<Av1Decoder> av1; ///< In place of the FFmpeg decoder below
+#endif
     std::optional<FFmpeg::Decoder> decoder;
     std::optional<FFmpeg::HardwareContext> hardware;
     std::optional<FFmpeg::DecoderContext> context;
@@ -113,13 +123,21 @@ struct Nx2VideoDecoder::Impl {
     }
 };
 
-Nx2VideoDecoder::Nx2VideoDecoder(std::string_view mime) : impl{std::make_unique<Impl>()} {
+Nx2VideoDecoder::Nx2VideoDecoder(std::string_view mime, [[maybe_unused]] bool ahead)
+    : impl{std::make_unique<Impl>()} {
     impl->name = std::string{mime};
     const auto codec = CodecFromMime(mime);
     if (!codec) {
         LOG_ERROR(HW_GPU, "nx2 video: no decoder for codec \"{}\"", mime);
         return;
     }
+#ifdef HAVE_DAV1D
+    if (*codec == NvdecCommon::VideoCodec::AV1) {
+        impl->av1.emplace(ahead);
+        impl->open = impl->av1->IsOpen();
+        return;
+    }
+#endif
     impl->vp9 = *codec == NvdecCommon::VideoCodec::VP9;
     impl->decoder.emplace(*codec);
     if (impl->decoder->GetCodec() == nullptr) {
@@ -149,6 +167,12 @@ void Nx2VideoDecoder::Decode(std::span<const u8> data, u64 pts, std::vector<Nx2P
     if (!impl->open || data.empty()) {
         return;
     }
+#ifdef HAVE_DAV1D
+    if (impl->av1) {
+        impl->av1->Decode(data, pts, pictures);
+        return;
+    }
+#endif
     if (impl->vp9) {
         Core::g_nx2_vp9_decode_ns.store(
             std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -175,16 +199,39 @@ void Nx2VideoDecoder::Decode(std::span<const u8> data, u64 pts, std::vector<Nx2P
     impl->Receive(pictures);
 }
 
+void Nx2VideoDecoder::TakeHeld([[maybe_unused]] std::vector<Nx2Picture>& pictures) {
+#ifdef HAVE_DAV1D
+    if (impl->open && impl->av1) {
+        impl->av1->Drain(pictures);
+    }
+#endif
+}
+
 void Nx2VideoDecoder::Drain(std::vector<Nx2Picture>& pictures) {
     if (!impl->open) {
         return;
     }
+#ifdef HAVE_DAV1D
+    if (impl->av1) {
+        impl->av1->Drain(pictures);
+        Reset();
+        return;
+    }
+#endif
     avcodec_send_packet(impl->context->GetCodecContext(), nullptr);
     impl->Receive(pictures);
     Reset();
 }
 
 void Nx2VideoDecoder::Reset() {
+#ifdef HAVE_DAV1D
+    if (impl->av1) {
+        if (impl->open) {
+            impl->av1->Reset();
+        }
+        return;
+    }
+#endif
     if (impl->open) {
         avcodec_flush_buffers(impl->context->GetCodecContext());
     }

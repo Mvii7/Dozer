@@ -65,6 +65,9 @@ public:
     bool RecordsSpareMemory(DAddr addr, u64 size) override {
         return real.RecordsSpareMemory(addr, size);
     }
+    bool CounterMayBePending(DAddr addr, u64 size) override {
+        return real.CounterMayBePending(addr, size);
+    }
     bool QueuedReleaseWords(DAddr addr, std::span<std::optional<u32>> words) override {
         return real.QueuedReleaseWords(addr, words);
     }
@@ -110,7 +113,8 @@ public:
         const Tegra::Engines::Fermi2D::Surface& motion_vectors, std::array<f32, 2> jitter,
         std::array<f32, 2> motion_scale, bool use_history,
         std::optional<std::array<u32, 2>> render_region,
-        std::optional<std::array<u32, 2>> output_region) override;
+        std::optional<std::array<u32, 2>> output_region,
+        const VideoCommon::UpscaleDepth* depth) override;
     [[nodiscard]] Tegra::Engines::AccelerateDMAInterface& AccessAccelerateDMA() override;
     void AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
                                   std::span<const u8> memory) override;

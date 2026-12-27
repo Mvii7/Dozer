@@ -25,7 +25,8 @@ namespace VideoCommon::Nx2Stages {
 /// whose CommitCacheFlushes and query sync take the buffer cache mutex (C takes it only inside a
 /// ParkB, K3), or, a payload release with high GPU accuracy, queues the write for the next fence
 /// and keeps the release for PendingSemaphoreRelease. Every other report goes to C: those are the
-/// releases that go to C (§7/19 counts them with this).
+/// releases that go to C (§7/19 counts them with this). Not asked for the releases
+/// EDEN_NX2_REPORT_WAIT=2 and 3 hold (RasterizerVulkan::HoldPayload), whose fence C signals.
 [[nodiscard]] constexpr bool QueryGoesToC(QueryType type, QueryPropertiesFlags flags,
                                           bool gpu_level_high) noexcept {
     if (True(flags & QueryPropertiesFlags::IsAFence)) {
