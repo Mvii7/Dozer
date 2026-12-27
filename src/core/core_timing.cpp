@@ -20,6 +20,7 @@
 #include "common/logging.h"
 #include "common/settings.h"
 #include "common/uint128.h"
+#include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hardware_properties.h"
 
@@ -340,11 +341,19 @@ u64 CoreTiming::GetClockTicksIn(std::chrono::nanoseconds ahead) const {
         fres += Common::MultiplyAndDivide64(static_cast<u64>(ahead.count()),
                                             Common::g_wall_clock.GetGuestCNTFRQ(), 1'000'000'000ULL);
     }
-    if (const u32 target = CpuClockTargetMhz(Settings::values.cpu_clock.GetValue());
-        target != CPU_CLOCK_BASE_MHZ) {
+    const u32 target = CpuClockTargetMhz(Settings::values.cpu_clock.GetValue());
+    const bool sync_core_speed = ::Settings::values.sync_core_speed.GetValue();
+    // Ocarina of Time's frame rate patch and Mario Kart World's minimum fps code take their speed
+    // from this counter: real time only.
+    if ((target != CPU_CLOCK_BASE_MHZ || sync_core_speed) &&
+        (g_nx2_oot_dyn_applied.load(std::memory_order_relaxed) ||
+         g_nx2_mkw_dyn_counts.load(std::memory_order_relaxed) != 0)) {
+        return fres;
+    }
+    if (target != CPU_CLOCK_BASE_MHZ) {
         fres = fres * target / CPU_CLOCK_BASE_MHZ;
     }
-    if (::Settings::values.sync_core_speed.GetValue()) {
+    if (sync_core_speed) {
         auto const ticks = f64(fres);
         auto const speed_limit = f64(Settings::SpeedLimit()) * 0.01;
         return u64(ticks / speed_limit);

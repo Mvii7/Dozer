@@ -15,6 +15,7 @@
 #include "common/hex_util.h"
 #include "common/logging.h"
 #include "common/lz4_compression.h"
+#include "common/nx2_switch.h"
 #include "common/zbic_compression.h"
 #include "common/settings.h"
 #include "common/swap.h"
@@ -30,6 +31,7 @@
 #include "core/loader/nx2_dk_reflections.h"
 #include "core/loader/nx2_dk_shadow.h"
 #include "core/loader/nx2_mkw_dynamic_fps.h"
+#include "core/loader/nx2_oot_dynamic_fps.h"
 #include "core/memory.h"
 
 #ifdef HAS_NCE
@@ -166,6 +168,20 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 
     for (std::size_t i = 0; i < nso_header.segments.size(); ++i) {
         codeset.segments[i].size = PageAlignSize(codeset.segments[i].size);
+    }
+
+    // EDEN_NX2_MKW_DYN_MIN_FPS's code and state (nx2_mkw_dynamic_fps.h) get two pages of their own
+    // after the main module. Both passes reserve them; the first does not know the title yet, and
+    // the switch is only set for Mario Kart World. Not with NCE, whose patches also go there.
+    const char* const mkw_dyn_switch = std::getenv("EDEN_NX2_MKW_DYN");
+    const char* const mkw_dyn_min_fps = std::getenv("EDEN_NX2_MKW_DYN_MIN_FPS");
+    const u32 mkw_extra_at = image_size;
+    u32 mkw_extra = 0;
+    if (nso_file.GetName() == "main" && Nx2MkwDynamicFps::Enabled(mkw_dyn_switch) &&
+        Nx2MkwDynamicFps::MaxSteps(mkw_dyn_min_fps) != 0 && !Settings::IsNceEnabled()) {
+        mkw_extra = Nx2MkwDynamicFps::ExtraBytes;
+        image_size += mkw_extra;
+        codeset.memory.resize(image_size);
     }
 
     // Apply patches if necessary
@@ -331,14 +347,16 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 
     // EDEN_NX2_MKW_DYN=1 (off by default): Mario Kart World's dynamic frame rate
     // (nx2_mkw_dynamic_fps.h). Off, no module is touched.
-    const char* const mkw_dyn_switch = std::getenv("EDEN_NX2_MKW_DYN");
+    // EDEN_NX2_MKW_DYN_MIN_FPS=<15|20|30> (unset: 15; 30: off): full speed down to it.
     {
         const auto& text = nso_header.segments[0];
         const size_t text_start = module_start + text.location;
         const std::span<u8> image{codeset.memory};
+        const u64 cave = mkw_extra != 0 ? mkw_extra_at - text_start : 0;
         const auto mkw_dyn = Nx2MkwDynamicFps::ApplyIfEnabled(
             mkw_dyn_switch, process.GetProgramId(), name,
-            text_start <= image.size() ? image.subspan(text_start) : std::span<u8>{}, text.size);
+            text_start <= image.size() ? image.subspan(text_start) : std::span<u8>{}, text.size,
+            cave, cave != 0 ? cave + 0x1000 : 0, Nx2MkwDynamicFps::MaxSteps(mkw_dyn_min_fps));
         if (mkw_dyn) {
             Core::g_nx2_mkw_dyn_applied.store(mkw_dyn->applied, std::memory_order_relaxed);
             if (mkw_dyn->applied) {
@@ -348,6 +366,24 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
                          text.location + mkw_dyn->mode * sizeof(u32),
                          text.location + mkw_dyn->frame_time * sizeof(u32),
                          text.location + mkw_dyn->vblank_wait * sizeof(u32));
+                if (mkw_dyn->max_steps != 0) {
+                    if (load_into_process) {
+                        Core::g_nx2_mkw_dyn_counts.store(load_base + mkw_extra_at + 0x1000 +
+                                                             Nx2MkwDynamicFps::CountsOffset,
+                                                         std::memory_order_relaxed);
+                    }
+                    LOG_INFO(Loader,
+                             "Mario Kart World: up to {} vblanks a frame, full speed down to {} fps "
+                             "(EDEN_NX2_MKW_DYN_MIN_FPS)",
+                             mkw_dyn->max_steps, 60 / mkw_dyn->max_steps);
+                } else if (mkw_dyn->min_fps_missed) {
+                    LOG_WARNING(Loader, "Mario Kart World: EDEN_NX2_MKW_DYN_MIN_FPS not applied: "
+                                        "not with NCE");
+                } else if (!Nx2MkwDynamicFps::KnownMinFps(mkw_dyn_min_fps)) {
+                    LOG_WARNING(Loader, "EDEN_NX2_MKW_DYN_MIN_FPS=\"{}\": not 20, 15 or 30, "
+                                        "full speed only down to 30 fps",
+                                mkw_dyn_min_fps);
+                }
             } else {
                 LOG_WARNING(Loader,
                             "Mario Kart World: dynamic FPS not applied (mode {}, frame time {}, "
@@ -355,6 +391,29 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
                             mkw_dyn->mode_matches, mkw_dyn->frame_time_matches,
                             mkw_dyn->vblank_wait_matches);
             }
+        }
+    }
+
+    // EDEN_NX2_OOT_DYN=1 (the Tuning tab and the launchers set it): Ocarina of Time keeps its
+    // speed below 60 fps (nx2_oot_dynamic_fps.h). Off, no module is touched.
+    if (const char* const oot_dyn = Common::Nx2Switch::GetEnv("EDEN_NX2_OOT_DYN");
+        oot_dyn != nullptr && oot_dyn[0] == '1' && name == "main" &&
+        process.GetProgramId() == Nx2OotDynamicFps::ProgramId) {
+        const auto& text = nso_header.segments[0];
+        switch (Nx2OotDynamicFps::Apply(std::span<u8>{codeset.memory}.subspan(module_start),
+                                        size_t{text.location} + text.size, nso_header.build_id)) {
+        case Nx2OotDynamicFps::Result::Applied:
+            Core::g_nx2_oot_dyn_applied.store(true, std::memory_order_relaxed);
+            LOG_INFO(Loader, "Ocarina of Time: dynamic FPS on (EDEN_NX2_OOT_DYN)");
+            break;
+        case Nx2OotDynamicFps::Result::OtherBuild:
+            LOG_WARNING(Loader, "Ocarina of Time: dynamic FPS not applied, it is for another build "
+                                "of the game (EDEN_NX2_OOT_DYN)");
+            break;
+        case Nx2OotDynamicFps::Result::Changed:
+            LOG_WARNING(Loader, "Ocarina of Time: dynamic FPS not applied, the code or memory it "
+                                "uses is not as expected, maybe another mod's (EDEN_NX2_OOT_DYN)");
+            break;
         }
     }
 
@@ -440,6 +499,12 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         .dynstr = rodata + nso_header.dynstr_extent.data_offset,
         .dynstr_size = nso_header.dynstr_extent.size,
     });
+    if (mkw_extra != 0) {
+        codeset.ExtraCodeSegment().addr = mkw_extra_at;
+        codeset.ExtraCodeSegment().size = 0x1000;
+        codeset.ExtraDataSegment().addr = mkw_extra_at + 0x1000;
+        codeset.ExtraDataSegment().size = 0x1000;
+    }
     process.LoadModule(system.Kernel(), std::move(codeset), load_base);
     return load_base + image_size;
 }
