@@ -347,7 +347,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 
     // EDEN_NX2_MKW_DYN=1 (off by default): Mario Kart World's dynamic frame rate
     // (nx2_mkw_dynamic_fps.h). Off, no module is touched.
-    // EDEN_NX2_MKW_DYN_MIN_FPS=<20|15|30> (unset: 20; 30: off): full speed down to it.
+    // EDEN_NX2_MKW_DYN_MIN_FPS=<15|20|30> (unset: 15; 30: off): full speed down to it.
     {
         const auto& text = nso_header.segments[0];
         const size_t text_start = module_start + text.location;

@@ -150,12 +150,12 @@ TEST_CASE("Nx2MkwDynamicFps: SkipVblankWait needs exactly one match", "[core]") 
     REQUIRE(!SkipVblankWait(two.Bytes().first(TextSize / 2), TextSize).applied);
 }
 
-TEST_CASE("Nx2MkwDynamicFps: the minimum fps is 20 unless set", "[core]") {
-    for (const char* value : {static_cast<const char*>(nullptr), "", "20"}) {
-        REQUIRE(MaxSteps(value) == 3);
+TEST_CASE("Nx2MkwDynamicFps: the minimum fps is 15 unless set", "[core]") {
+    for (const char* value : {static_cast<const char*>(nullptr), "", "15"}) {
+        REQUIRE(MaxSteps(value) == 4);
         REQUIRE(KnownMinFps(value));
     }
-    REQUIRE(MaxSteps("15") == 4);
+    REQUIRE(MaxSteps("20") == 3);
     REQUIRE(MaxSteps("30") == 0);
     REQUIRE(KnownMinFps("30"));
     for (const char* value : {"25", "200", "1"}) {
