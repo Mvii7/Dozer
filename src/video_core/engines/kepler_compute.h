@@ -17,6 +17,7 @@
 #include "common/bit_field.h"
 #include "common/common_funcs.h"
 #include "common/common_types.h"
+#include "video_core/dlss_replacement.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/engines/engine_upload.h"
 #include "video_core/macro.h"
@@ -306,6 +307,7 @@ private:
     struct DlssPrepass {
         std::optional<std::array<f32, 2>> jitter;
         std::optional<Texture::TICEntry> motion;
+        std::optional<VideoCommon::UpscaleDepth> depth;
     };
     std::optional<DlssPrepass> dlss_prepass;
     /// The size of the last prepass's motion target, the DLSS output's size (see

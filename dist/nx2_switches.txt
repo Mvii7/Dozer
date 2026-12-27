@@ -446,8 +446,14 @@
 # reads the level the shader asks for.
 #EDEN_NX2_MIP_NONE_LODS=0
 # DLSS_REPLACEMENT (temporal for The Duskbloods network test): what stands in for that game's DLSS.
-# =spatial scales the rendered region without the previous frames.
+# temporal: NVIDIA DLSS (on in the GraphicsAdvanced tab), then FSR 3.1, then the temporal stand-in
+# where those cannot run. =fsr: the same without DLSS. =standin: the temporal stand-in only.
+# =spatial scales the rendered region without the previous frames. The log names what drew
+# ("DLSS replacement drawn by").
 #EDEN_NX2_DLSS_REPLACEMENT=spatial
+# DLSS_LOG: =1 logs NVIDIA Streamline's own messages, =2 its verbose ones. Its warnings and errors
+# are always logged.
+#EDEN_NX2_DLSS_LOG=1
 # TABLE_TRACKING (on for The Duskbloods network test and Ocarina of Time, core/nx2_game_defaults.h): storage buffers
 # and texture handles are tracked through two levels of tables and handles read from memory (from
 # Lichii). Off elsewhere: other games keep main's tracking.
@@ -848,9 +854,9 @@
 #EDEN_NX2_VDEC_EOS_DRAIN=0
 # VDEC_EOS_RELEASE_NOW=1: after the end of a video stream, image releases complete at once.
 #EDEN_NX2_VDEC_EOS_RELEASE_NOW=1
-# VDEC_AHEAD=1: AV1 videos are decoded on a thread of their own, up to 16 frames ahead. For videos
-# that stutter or fall behind their sound (Ocarina of Time). Off by default, being tested.
-#EDEN_NX2_VDEC_AHEAD=1
+# VDEC_AHEAD: AV1 videos are decoded on a thread of their own, up to 16 frames ahead. For videos
+# that stutter or fall behind their sound. On for Ocarina of Time only; =1 on for every title, =0 off.
+#EDEN_NX2_VDEC_AHEAD=0
 
 # --- diagnostics and unattended runs (logging only; leave them off for play) ---
 # PIPELINE_BUILD_TRACE=<file>: a BEGIN and an END line, flushed at once, around each driver build

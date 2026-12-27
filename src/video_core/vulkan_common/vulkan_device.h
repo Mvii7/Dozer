@@ -550,6 +550,11 @@ FN_MAX_LIMIT_LIST
         return features.features.shaderStorageImageReadWithoutFormat;
     }
 
+    /// Returns true if storage images of the extended formats (R8, R16F, RG16F...) are supported.
+    bool IsStorageImageExtendedFormatsSupported() const {
+        return features.features.shaderStorageImageExtendedFormats;
+    }
+
     /// Returns true if shader int64 is supported.
     bool IsShaderInt64Supported() const {
         return features.features.shaderInt64;
@@ -1189,6 +1194,11 @@ private:
     void RemoveExtensionFeatureIfUnsuitable(bool is_suitable, Feature& feature,
                                             const std::string& extension_name);
 
+#ifdef ENABLE_NVIDIA_DLSS
+    /// Enables the device features NVIDIA's DLSS asks for. Returns false if one is missing.
+    bool EnableStreamlineFeatures();
+#endif
+
     /// Sets up queue families.
     void SetupFamilies(VkSurfaceKHR surface);
 
@@ -1317,6 +1327,8 @@ private:
     u32 sets_per_pool{};                       ///< Sets per Description Pool
     NvidiaArchitecture nvidia_arch{NvidiaArchitecture::Arch_AmpereOrNewer};
     bool nx2_reflex{};                         ///< EDEN_NX2_REFLEX
+    bool streamline_extensions{};              ///< NVIDIA DLSS's extensions are enabled
+    bool streamline_attached{};                ///< NVIDIA Streamline runs on this device
 
     // Telemetry parameters
     std::set<std::string, std::less<>> supported_extensions; ///< Reported Vulkan extensions.
