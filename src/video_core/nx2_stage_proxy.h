@@ -59,6 +59,10 @@ public:
     void FlushAll() override;
     void FlushRegion(DAddr addr, u64 size,
                      VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
+    /// Only as B (RunAsB): it reads the buffer cache.
+    IndirectRecord ReadIndirectRecord(DAddr addr, std::array<u32, 2>& counts) override {
+        return real.ReadIndirectRecord(addr, counts);
+    }
     bool BufferDefinitelyClean(DAddr addr, u64 size) const override {
         return real.BufferDefinitelyClean(addr, size);
     }

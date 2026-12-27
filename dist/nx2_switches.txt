@@ -353,8 +353,9 @@
 # records follow each other share one host draw).
 #EDEN_NX2_INDIRECT_BATCH=0
 # SKIP_EMPTY_INDIRECT=1 (off by default): NVN's indirect draws whose records have no indices or no
-# instances (culled objects) are dropped before their setup, when the GPU has not written the
-# records since they last reached guest memory. "nx2 empty indirect draws" in the log counts them.
+# instances (culled objects) are dropped before their setup. Records the GPU writes are copied back
+# once after the compute work that wrote them; a draw never waits for the copy, it is set up as
+# before when the copy is not there yet. "nx2 empty indirect draws" in the log counts them.
 #EDEN_NX2_SKIP_EMPTY_INDIRECT=1
 # STATE_RUNS=0: every state register write goes through all of a method call's steps (default: the
 # ones that only set a register are stored in one loop).

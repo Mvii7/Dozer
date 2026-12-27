@@ -43,6 +43,7 @@
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/nx2.h"
+#include "video_core/nx2_indirect_records.h"
 #include "video_core/rasterizer_download_area.h"
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_reactive_flush.h"
@@ -794,6 +795,7 @@ public:
     Runtime& runtime;
     bool any_buffer_uploaded = false;
     bool written_since_indirect = false; ///< See TakeIndirectBarrier
+    Nx2IndirectRecords indirect_records;
     /// EDEN_NX2_LIGHT_SYNC_SKIP: set by the rasterizer around a plain light draw's
     /// BindHostGeometryBuffers only.
     bool plain_light_draw = false;

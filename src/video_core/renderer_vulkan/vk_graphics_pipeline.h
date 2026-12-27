@@ -164,6 +164,10 @@ public:
     bool WritesMemory() const noexcept {
         return writes_memory;
     }
+    /// Stores at addresses the buffer cache does not see.
+    bool StoresGlobalMemory() const noexcept {
+        return stores_global_memory;
+    }
 
     /// Whether a stage reads texture handles from GPU memory: its descriptors depend on more than
     /// the descriptor words, so every draw is set up in full.
@@ -538,6 +542,7 @@ private:
     u32 num_textures{};
     bool fragment_has_color0_output{};
     bool writes_memory{};
+    bool stores_global_memory{};
     bool reads_memory_handles{};
 
     /// A constant buffer word Configure reads descriptors from, in the order ConfigureImpl reads

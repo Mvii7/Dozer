@@ -2040,34 +2040,59 @@ bool IndirectBatchEnabled() {
 }
 
 // EDEN_NX2_SKIP_EMPTY_INDIRECT=1 (off by default): an indirect draw whose records draw nothing is
-// dropped before its setup, when guest memory holds the records as the host GPU would read them.
+// dropped before its setup, when their counts are known without waiting for the host GPU.
 bool SkipEmptyIndirect() {
     static Common::Nx2Switch::Cache<bool> cache;
     return cache.Get(
         [] { return Common::Nx2SwitchMode("EDEN_NX2_SKIP_EMPTY_INDIRECT", 0) != 0; });
 }
 
-// On the back, in order. False when the host GPU has written the records and their copy back has
-// not landed (only it knows them), or when this thread does not own the buffer cache.
-bool IndirectRecordsEmpty(const MemoryManager& memory, GPUVAddr record, u32 count, u32 stride) {
+// On the back, in order. The counts come from guest memory, or for records the host GPU wrote from
+// the rasterizer's copies of them (ReadIndirectRecord). False when they are not known.
+bool IndirectRecordsEmpty(const MemoryManager& memory, VideoCore::RasterizerInterface& rasterizer,
+                          GPUVAddr record, u32 count, u32 stride) {
+    using Found = VideoCore::RasterizerInterface::IndirectRecord;
     struct Stats {
+        u64 calls{};
         u64 empty{};
-        u64 gpu_written{};
         u64 drawn{};
+        std::array<u64, 4> unknown{}; // By Found; Read: not mapped, or not the cache's owner
     };
     static thread_local Stats stats;
-    const u64 calls = stats.empty + stats.gpu_written + stats.drawn;
-    if (calls == 1 || (calls != 0 && calls % (u64{1} << 18) == 0)) {
+    if (stats.calls == 1 || (stats.calls != 0 && stats.calls % (u64{1} << 18) == 0)) {
         LOG_INFO(HW_GPU,
-                 "nx2 empty indirect draws: {} dropped, {} drawn, {} unknown (GPU-written)",
-                 stats.empty, stats.drawn, stats.gpu_written);
+                 "nx2 empty indirect draws: {} dropped, {} drawn; unknown: {} page new, {} written "
+                 "after the copy, {} copy not finished, {} other",
+                 stats.empty, stats.drawn, stats.unknown[static_cast<size_t>(Found::New)],
+                 stats.unknown[static_cast<size_t>(Found::Changed)],
+                 stats.unknown[static_cast<size_t>(Found::Pending)],
+                 stats.unknown[static_cast<size_t>(Found::Read)]);
     }
-    constexpr size_t RecordBytes = 5 * sizeof(u32);
-    const size_t bytes = size_t{count - 1} * stride + RecordBytes;
-    bool known = false;
+    ++stats.calls;
+    std::optional<Found> unknown = Found::Read;
+    bool empty = false;
     const auto check = [&] {
-        known = memory.GpuToCpuAddress(record) && memory.GpuToCpuAddress(record + bytes - 1) &&
-                !memory.IsMemoryDirty(record, bytes, VideoCommon::CacheType::BufferCache);
+        unknown.reset();
+        for (u32 i = 0; i < count; ++i) {
+            const GPUVAddr at = record + u64{i} * stride;
+            std::array<u32, 2> counts{}; // Indices, instances
+            const std::optional<DAddr> device = memory.GpuToCpuAddress(at);
+            if (!device || !memory.GpuToCpuAddress(at + sizeof(counts) - 1)) {
+                unknown = Found::Read;
+                return;
+            }
+            if (!memory.IsMemoryDirty(at, sizeof(counts), VideoCommon::CacheType::BufferCache)) {
+                memory.ReadBlockUnsafe(at, counts.data(), sizeof(counts));
+            } else if (const Found found = rasterizer.ReadIndirectRecord(*device, counts);
+                       found != Found::Read) {
+                unknown = found;
+                return;
+            }
+            if (counts[0] != 0 && counts[1] != 0) {
+                return;
+            }
+        }
+        empty = true;
     };
     if (!VideoCommon::Nx2Stages::Forwarding()) {
         check();
@@ -2075,20 +2100,12 @@ bool IndirectRecordsEmpty(const MemoryManager& memory, GPUVAddr record, u32 coun
         // AB: this thread owns the buffer cache, as B.
         VideoCommon::Nx2Stages::RunAsB(check);
     }
-    if (!known) {
-        ++stats.gpu_written;
-        return false;
+    if (unknown) {
+        ++stats.unknown[static_cast<size_t>(*unknown)];
+    } else {
+        ++(empty ? stats.empty : stats.drawn);
     }
-    for (u32 i = 0; i < count; ++i) {
-        std::array<u32, 2> counts; // Indices, instances
-        memory.ReadBlockUnsafe(record + u64{i} * stride, counts.data(), sizeof(counts));
-        if (counts[0] != 0 && counts[1] != 0) {
-            ++stats.drawn;
-            return false;
-        }
-    }
-    ++stats.empty;
-    return true;
+    return empty;
 }
 
 // Topologies an indirect draw takes as they are (HLE_DrawIndexedIndirect's IsTopologySafe).
@@ -3473,7 +3490,7 @@ void Maxwell3D::BackDrawIndexedIndirect(Core::System& system, u32 topology, GPUV
     draw_manager.DrawDeferred(*this);
     // Transform feedback begins and ends its counters around draws, empty ones too.
     if (SkipEmptyIndirect() && regs.transform_feedback_enabled == 0 &&
-        IndirectRecordsEmpty(memory_manager, record, count, stride)) {
+        IndirectRecordsEmpty(memory_manager, *rasterizer, record, count, stride)) {
         return;
     }
     // As HLE_DrawIndexedIndirect does: the GPU takes the index count, instance count, first

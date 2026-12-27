@@ -168,6 +168,19 @@ public:
         return false;
     }
 
+    /// EDEN_NX2_SKIP_EMPTY_INDIRECT: what ReadIndirectRecord found.
+    enum class IndirectRecord : u8 {
+        Read,    ///< The counts are the ones the host GPU would read
+        New,     ///< First seen: its page is copied from now on
+        Changed, ///< Written since its page was last copied
+        Pending, ///< The host GPU has not finished the copy
+    };
+    /// On the cache owner: the index and instance count of an indirect draw record the GPU wrote,
+    /// from a copy taken after the write. Never waits.
+    virtual IndirectRecord ReadIndirectRecord(DAddr, std::array<u32, 2>& /*counts*/) {
+        return IndirectRecord::New;
+    }
+
     virtual ListPoll SnapshotList(DAddr, u32, u64* /*grid_ticket*/) {
         return {};
     }
