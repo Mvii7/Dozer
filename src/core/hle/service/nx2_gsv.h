@@ -2505,7 +2505,7 @@ private:
                  "another), {} cache clears, {} ranges invalidated, {} fastmem faults recompiled"
                  " | GPU waits by source (ms){} | direct buffer read waits {:.2f} ms"
                  " | accelerated reads >=1 MiB {:.1f} MiB in {:.2f} ms"
-                 " | {} draws {} dispatches {} render passes, uploads {} ahead, {} copies in order "
+                 " | {} draws {} dispatches {} render passes ({} clears drawn on), uploads {} ahead, {} copies in order "
                  "({} ended a pass) | back idle {:.1f} ms, Reflex {:.1f} ms, FPS limit "
                  "{:.1f} ms | front idle {:.1f} ms, held {:.1f} ms"
                  " | CPU time of {:.0f} ms: Dozer {:.1f}, others {:.1f}; front on a core {:.1f}, "
@@ -2544,6 +2544,7 @@ private:
                  static_cast<double>(get(Slow::Counter::LargeReadBytes)) / (1 << 20),
                  ms(Slow::Counter::LargeReadNs), get(Slow::Counter::Draws),
                  get(Slow::Counter::Dispatches), get(Slow::Counter::RenderPasses),
+                 get(Slow::Counter::ClearPassDraws),
                  get(Slow::Counter::UploadsAhead), get(Slow::Counter::CopiesInOrder),
                  get(Slow::Counter::CopyPassEnds), ms(Slow::Counter::BackIdleNs),
                  ms(Slow::Counter::ReflexNs), ms(Slow::Counter::LimiterNs),

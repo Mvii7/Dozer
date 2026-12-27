@@ -18,6 +18,7 @@
 
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_switch.h"
 #include "common/nx2_sync_fixes.h"
 #include "common/settings.h"
 #include "common/thread.h"
@@ -212,6 +213,7 @@ void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass
     state.renderpass = renderpass;
     state.framebuffer = framebuffer_handle;
     state.render_area = render_area;
+    pass_began_with_clear = false;
 
     if (GPU::Logging::IsActive() && Settings::values.gpu_log_vulkan_calls.GetValue()) {
         const std::string render_pass_info =
@@ -287,6 +289,7 @@ void Scheduler::RealizeDeferredClear() {
         dc.color_clear_mask, dc.depth_stencil, color_discard_mask, depth_stencil_discard);
     EndRenderPass();
     BeginRenderPassImpl(dc.framebuffer, renderpass, clear_values.data(), count);
+    pass_began_with_clear = color_discard_mask == 0 && !depth_stencil_discard;
 }
 
 bool Scheduler::DeferColorClear(const Framebuffer* framebuffer, u32 rt_slot,
@@ -326,6 +329,11 @@ void Scheduler::FlushDeferredClear() {
     EndRenderPass();
 }
 
+static bool KeepsClearPass() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return Common::Nx2SwitchMode("EDEN_NX2_CLEAR_PASS", 0) != 0; });
+}
+
 void Scheduler::RequestRenderpass(const Framebuffer* framebuffer) {
     if (deferred_clear.framebuffer == framebuffer) {
         RealizeDeferredClear();
@@ -334,10 +342,21 @@ void Scheduler::RequestRenderpass(const Framebuffer* framebuffer) {
     const VkRenderPass renderpass = framebuffer->RenderPass();
     const VkFramebuffer framebuffer_handle = framebuffer->Handle();
     const VkExtent2D render_area = framebuffer->RenderArea();
-    if (renderpass == state.renderpass && framebuffer_handle == state.framebuffer &&
+    if (state.renderpass != VK_NULL_HANDLE && framebuffer_handle == state.framebuffer &&
         render_area.width == state.render_area.width &&
         render_area.height == state.render_area.height) {
-        return;
+        if (renderpass == state.renderpass) {
+            return;
+        }
+        if (pass_began_with_clear) {
+            // The active pass differs only in its load operations, already done.
+            Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::ClearPassDraws, 1);
+            if (KeepsClearPass()) {
+                // The next draws compare equal.
+                state.renderpass = renderpass;
+                return;
+            }
+        }
     }
     // Ends any active pass and realizes a deferred clear
     EndRenderPass();

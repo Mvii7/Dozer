@@ -508,6 +508,7 @@ private:
     bool graphics_writes_pending{}; ///< See NoteGraphicsWrites
     bool pass_barrier_pending{};    ///< See KeepPassForBarrier
     bool full_barrier_owed{};       ///< See KeepPassForBarrier
+    bool pass_began_with_clear{};   ///< The active pass is a deferred clear's, with nothing discarded
     u64 barrier_pass_ends{};        ///< See BarrierPassEnds
     bool wake_next_dispatch{}; ///< The last dispatched chunk was a submission (recording thread)
     u32 dispatch_count{};      ///< Dispatched chunks (recording thread, for the wake log)
