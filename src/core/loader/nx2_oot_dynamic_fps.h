@@ -11,8 +11,9 @@
 
 #include "common/common_types.h"
 
-// EDEN_NX2_OOT_DYN=1 (off by default): Ocarina of Time keeps its speed below 60 fps. Dark's
-// dynamic FPS routine (Eglantine), taken from Lichii's built-in patch (zortos293/Lichii).
+// EDEN_NX2_OOT_DYN=1 (the Tuning tab and the launchers set it): Ocarina of Time keeps its speed
+// below 60 fps. Dark's dynamic FPS routine (Eglantine), taken from Lichii's built-in patch
+// (zortos293/Lichii).
 //
 // The game advances a fixed step a frame (s8 = s1 / s0: 60 over its target rate), so it slows down
 // when frames take longer. That division becomes a call to a routine in the zeros after the text

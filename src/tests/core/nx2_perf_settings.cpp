@@ -20,6 +20,7 @@ using namespace Core::Nx2PerfSettings;
 constexpr u64 Bananza = 0x040074A01BF12000ULL;
 constexpr u64 OtherGame = 0x0100000000010000ULL;
 constexpr u64 MarioKartWorld = 0x0400C3F00006E000ULL;
+constexpr u64 OcarinaOfTime = 0x0400486024DEC000ULL;
 
 // start-default.bat's lines (dist/dozer), DK_DYN at its default (1), the overlay off.
 const std::vector<Var> BalancedBananza{
@@ -63,6 +64,8 @@ std::vector<Var> GameVars(Game game) {
         return BananzaVars;
     case Game::MarioKartWorld:
         return MkwVars;
+    case Game::OcarinaOfTime:
+        return {{"EDEN_NX2_OOT_DYN", "1"}};
     case Game::Other:
         break;
     }
@@ -305,9 +308,11 @@ TEST_CASE("Nx2PerfSettings: setups fill in the launchers' boxes", "[core]") {
     Switches mine = Performance();
     mine.dk_dyn = false;
     mine.mkw_dyn = false;
+    mine.oot_dyn = false;
     for (const Setup setup : Setups) {
         REQUIRE(!Apply(setup, mine).dk_dyn);
         REQUIRE(!Apply(setup, mine).mkw_dyn);
+        REQUIRE(!Apply(setup, mine).oot_dyn);
     }
     // Reactive Flushing: Default on, Safe leaves it.
     REQUIRE(ReactiveFlushing(Setup::Default) == true);
@@ -371,6 +376,7 @@ TEST_CASE("Nx2PerfSettings: a game by the patch's own program id", "[core]") {
     REQUIRE(GameOf(Bananza) == Game::Bananza);
     REQUIRE(GameOf(Loader::Nx2MkwDynamicFps::ProgramId) == Game::MarioKartWorld);
     REQUIRE(GameOf(MarioKartWorld) == Game::MarioKartWorld);
+    REQUIRE(GameOf(OcarinaOfTime) == Game::OcarinaOfTime);
     REQUIRE(GameOf(OtherGame) == Game::Other);
     REQUIRE(GameOf(0) == Game::Other);
     // Their updates' ids: the patches check the base ids only.
@@ -384,9 +390,11 @@ TEST_CASE("Nx2PerfSettings: a game's settings never reach another game", "[core]
         for (const Var& var : Wanted(switches, Game::Other)) {
             REQUIRE(BananzaOnly.count(var.name) == 0);
             REQUIRE(var.name != "EDEN_NX2_MKW_DYN");
+            REQUIRE(var.name != "EDEN_NX2_OOT_DYN");
         }
         for (const Var& var : Wanted(switches, Game::MarioKartWorld)) {
             REQUIRE(BananzaOnly.count(var.name) == 0);
+            REQUIRE(var.name != "EDEN_NX2_OOT_DYN");
         }
         for (const Var& var : Wanted(switches, Game::Bananza)) {
             REQUIRE(var.name != "EDEN_NX2_MKW_DYN");
@@ -409,6 +417,13 @@ TEST_CASE("Nx2PerfSettings: a game's settings never reach another game", "[core]
     no_mkw.mkw_dyn = false;
     REQUIRE(Wanted(no_mkw, Game::MarioKartWorld) == other);
     REQUIRE(Wanted(no_mkw, Game::Bananza) == BalancedBananza);
+    // Ocarina of Time's too.
+    auto oot = other;
+    oot.push_back({"EDEN_NX2_OOT_DYN", "1"});
+    REQUIRE(Wanted(no_mkw, Game::OcarinaOfTime) == oot);
+    Switches no_oot = Performance();
+    no_oot.oot_dyn = false;
+    REQUIRE(Wanted(no_oot, Game::OcarinaOfTime) == other);
 }
 
 TEST_CASE("Nx2PerfSettings: a variable set outside the program wins", "[core]") {
@@ -440,7 +455,7 @@ TEST_CASE("Nx2PerfSettings: a variable set outside the program wins", "[core]") 
 TEST_CASE("Nx2PerfSettings: every name is one a setup or a game's setting can set", "[core]") {
     std::set<std::string_view> wanted;
     for (const Setup setup : Setups) {
-        for (const Game game : {Game::Bananza, Game::MarioKartWorld}) {
+        for (const Game game : {Game::Bananza, Game::MarioKartWorld, Game::OcarinaOfTime}) {
             for (const Var& var : Wanted(Apply(setup, Performance()), game)) {
                 wanted.insert(var.name);
             }

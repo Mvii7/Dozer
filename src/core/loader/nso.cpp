@@ -360,7 +360,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         }
     }
 
-    // EDEN_NX2_OOT_DYN=1 (off by default): Ocarina of Time keeps its speed below 60 fps
+    // EDEN_NX2_OOT_DYN=1 (the Tuning tab and the launchers set it): Ocarina of Time keeps its speed below 60 fps
     // (nx2_oot_dynamic_fps.h). Off, no module is touched.
     if (const char* const oot_dyn = Common::Nx2Switch::GetEnv("EDEN_NX2_OOT_DYN");
         oot_dyn != nullptr && oot_dyn[0] == '1' && name == "main" &&
