@@ -30,7 +30,17 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Mario Kart World</td>
 <td>60</td>
-<td>May dip to 50 in heavier scenes.<br>Multiplayer via rooms is working.</td>
+<td>Multiplayer via rooms is working.<br>Can go down to 15 fps and maintain full speed.</td>
+</tr>
+<tr>
+<td>The Legend of Zelda: Ocarina of Time</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Hyrule Warriors: Age of Imprisonment</td>
+<td>60</td>
+<td></td>
 </tr>
 <tr>
 <td>Splatoon Raiders</td>
@@ -81,16 +91,6 @@ repository's Issues, not to them.</p>
 <td>The Legend of Zelda: Tears of the Kingdom (Nintendo Switch 2 Edition)</td>
 <td>60</td>
 <td></td>
-</tr>
-<tr>
-<td>The Legend of Zelda: Ocarina of Time</td>
-<td>60</td>
-<td>Dynamic frame rate keeps its speed below 60 fps (on by default; untick it in Properties > Tuning to turn it off).</td>
-</tr>
-<tr>
-<td>Hyrule Warriors: Age of Imprisonment</td>
-<td></td>
-<td>Gameplay screen is no longer black.</td>
 </tr>
 </tbody>
 </table>
