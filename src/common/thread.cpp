@@ -842,4 +842,36 @@ bool WaitForFlag(const std::atomic<bool>& flag, std::chrono::steady_clock::time_
     return flag.load(std::memory_order_acquire);
 }
 
+#if defined(ARCHITECTURE_x86_64) && defined(__clang__)
+__attribute__((target("waitpkg,mwaitx")))
+#endif
+void WaitForChange(const std::atomic<u64>& word, u64 value, std::chrono::nanoseconds time) {
+#ifdef ARCHITECTURE_x86_64
+    const auto& caps = Common::g_cpu_caps;
+    if (caps.monitorx || caps.waitpkg) {
+        auto* const line = const_cast<std::atomic<u64>*>(std::addressof(word));
+        const u64 ticks = Common::g_wall_clock.NsToTicks(time);
+        if (caps.monitorx) {
+            _mm_monitorx(line, 0, 0);
+        } else {
+            _umonitor(line);
+        }
+        if (word.load(std::memory_order_acquire) != value) {
+            return;
+        }
+        if (caps.monitorx) {
+            _mm_mwaitx(1 << 1, 0xf0, static_cast<u32>(ticks)); // stay in C0
+        } else {
+            _umwait(1, Common::X64::FencedRDTSC() + ticks); // C0.1
+        }
+        return;
+    }
+    for (int i = 0; i < 64 && word.load(std::memory_order_acquire) == value; ++i) {
+        _mm_pause();
+    }
+#else
+    std::this_thread::yield();
+#endif
+}
+
 } // namespace Common

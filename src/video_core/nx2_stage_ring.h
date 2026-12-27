@@ -297,6 +297,14 @@ public:
 
     // Consumer side.
 
+    /// Before the consumer starts: how long WaitForWork looks before it sleeps (0: a fixed number
+    /// of pauses) and its short wait between two looks (null: pauses).
+    void SetConsumerSpin(std::chrono::nanoseconds time,
+                         void (*idle)(const std::atomic<u64>& published, u64 seen)) {
+        spin_time = time;
+        spin_idle = idle;
+    }
+
     /// The position published so far.
     [[nodiscard]] u64 Available() const {
         return published.load(std::memory_order_acquire);
@@ -327,11 +335,29 @@ public:
         }
         [[maybe_unused]] typename Scopes::InWait scope;
         // The producer usually sends more within microseconds: spin briefly before sleeping.
-        for (u32 spins = 0; spins < 8192 && available == read_position; ++spins) {
-            RingPause();
-            available = published.load(std::memory_order_acquire);
-            if ((spins & 63) == 63 && stop()) {
-                return available;
+        if (spin_time.count() != 0) {
+            const auto deadline = std::chrono::steady_clock::now() + spin_time;
+            do {
+                if (spin_idle != nullptr) {
+                    spin_idle(published, read_position);
+                    available = published.load(std::memory_order_acquire);
+                } else {
+                    for (u32 spins = 0; spins < 64 && available == read_position; ++spins) {
+                        RingPause();
+                        available = published.load(std::memory_order_acquire);
+                    }
+                }
+                if (available != read_position || stop()) {
+                    return available;
+                }
+            } while (std::chrono::steady_clock::now() < deadline);
+        } else {
+            for (u32 spins = 0; spins < 8192 && available == read_position; ++spins) {
+                RingPause();
+                available = published.load(std::memory_order_acquire);
+                if ((spins & 63) == 63 && stop()) {
+                    return available;
+                }
             }
         }
         if (available != read_position) {
@@ -382,6 +408,8 @@ private:
     /// Read for each record by both sides, written only at construction: a line of its own
     /// (R1 sifir-2), apart from the producer's position written for each record.
     std::unique_ptr<u64[]> ring;
+    std::chrono::nanoseconds spin_time{};
+    void (*spin_idle)(const std::atomic<u64>&, u64){};
 
     // Producer side.
     alignas(64) u64 write_position{};
@@ -578,6 +606,10 @@ struct StageOptions {
     bool direct_calls{true};
     bool join_deltas{true};
     bool ab_handoff{true};
+    /// How long C looks for records before it sleeps, 0: a fixed number of pauses.
+    std::chrono::nanoseconds c_spin{};
+    /// With c_spin: C's short wait between two looks (null: pauses).
+    void (*c_idle)(const std::atomic<u64>& published, u64 seen){};
 };
 
 /// The switches' values (null: unset). Anything but 1, 2 or 3 leaves the stages off.
@@ -704,6 +736,9 @@ public:
         options.verify_every = (std::max)(options.verify_every, u32{1});
         to_b = std::make_unique<LinkB>();
         to_c = options.cut_c ? std::make_unique<LinkC>() : nullptr;
+        if (to_c) {
+            to_c->ring.SetConsumerSpin(options.c_spin, options.c_idle);
+        }
         b = {};
         c = {};
         passed_count = 0;

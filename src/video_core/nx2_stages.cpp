@@ -92,6 +92,28 @@ void* g_hook_context{};
 bool g_join_diag{};
 void JoinDiagReport();
 
+/// EDEN_NX2_RENDER_LIGHT_WAIT=1: C waits for records in hardware instead of in a pause loop.
+bool RenderLightWait() {
+    const char* const value = std::getenv("EDEN_NX2_RENDER_LIGHT_WAIT");
+    return value != nullptr && value[0] == '1';
+}
+
+/// EDEN_NX2_RENDER_SPIN_US=<1-1000>: how long C looks for records before it sleeps. 0: the
+/// default number of pauses; the light wait needs a time and takes 100 us.
+std::chrono::nanoseconds RenderSpin() {
+    const char* const value = std::getenv("EDEN_NX2_RENDER_SPIN_US");
+    const long us = value != nullptr ? std::strtol(value, nullptr, 10) : 0;
+    if (us >= 1 && us <= 1000) {
+        return std::chrono::microseconds{us};
+    }
+    return std::chrono::microseconds{RenderLightWait() ? 100 : 0};
+}
+
+/// A microsecond at most: C also looks whether it is asked for a join or boundary work.
+void IdleForRecords(const std::atomic<u64>& published, u64 seen) {
+    Common::WaitForChange(published, seen, std::chrono::microseconds{1});
+}
+
 /// What B and C do with the records (StagePipeline's handler).
 struct GpuHandler {
     struct Scopes {
@@ -169,6 +191,7 @@ struct GpuHandler {
             Common::SetCurrentThreadName("GPURec");
             Common::SetCurrentThreadPriority(Common::ThreadPriority::VeryHigh);
             Common::SetCurrentThreadToPerformanceCores();
+            Nx2BackCpu::StartRender();
             Common::Nx2CpuLoad::Register(Common::Nx2CpuLoad::Thread::Render);
         }
         g_system->RegisterHostThread();
@@ -888,7 +911,13 @@ void Start(Core::System& system) {
                        PipelineOption(config.fused, std::getenv("EDEN_NX2_JOIN_DELTAS")),
         .ab_handoff = config.cut_c &&
                       PipelineOption(config.fused, std::getenv("EDEN_NX2_AB_HANDOFF")),
+        .c_spin = RenderSpin(),
+        .c_idle = RenderLightWait() ? &IdleForRecords : nullptr,
     };
+    if (options.cut_c && (options.c_spin.count() != 0 || options.c_idle != nullptr)) {
+        LOG_INFO(HW_GPU, "GPU back stages: C looks for records for {} us before it sleeps{}",
+                 options.c_spin.count() / 1000, options.c_idle ? ", in the light wait" : "");
+    }
     g_default_owner = options.cut_c ? StageIdC : StageIdB;
     g_owner.store(g_default_owner, std::memory_order_relaxed);
     // B and C stopped: the diag line's second starts over with them.
@@ -913,7 +942,7 @@ void Start(Core::System& system) {
     // No light draw follows one from before (S18).
     g_real->NoteEngineWork();
     // EDEN_NX2_BACK_CPU: the front on a core of its own too (S19); before B starts and pins.
-    Nx2BackCpu::StartFront();
+    Nx2BackCpu::StartFront(options.cut_c);
     if (options.cut_c && g_hook_begin != nullptr) {
         g_hook_begin(g_hook_context);
     }

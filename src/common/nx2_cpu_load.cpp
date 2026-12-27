@@ -36,7 +36,7 @@ std::atomic<u64> g_cache_ns{};
 
 #ifdef NX2_CPU_LOAD_CYCLES
 std::array<std::atomic<HANDLE>, static_cast<size_t>(Thread::Count)> g_threads{};
-std::array<std::atomic<u64>, 2> g_cores{}; ///< SetCore, by Thread::Front and Thread::Back
+std::array<std::atomic<u64>, static_cast<size_t>(Thread::Count)> g_cores{}; ///< SetCore
 std::atomic<u64> g_takes{};
 
 struct Cycles {
@@ -47,8 +47,8 @@ struct Cycles {
     u64 front{};
     u64 back{};
     u64 render{};
-    std::array<u64, 2> cores{};
-    std::array<u64, 2> core_idle{};
+    std::array<u64, static_cast<size_t>(Thread::Count)> cores{};
+    std::array<u64, static_cast<size_t>(Thread::Count)> core_idle{};
     u32 processors{};
 };
 

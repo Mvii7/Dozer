@@ -160,4 +160,8 @@ constexpr std::chrono::nanoseconds NextPollWindow(std::chrono::nanoseconds poll,
 /// UMWAIT (Intel) the thread waits on the flag's cache line in hardware; other CPUs yield.
 bool WaitForFlag(const std::atomic<bool>& flag, std::chrono::steady_clock::time_point deadline);
 
+/// One such wait for `word` to change from `value`, about `time` at most; may end early. In the
+/// lightest state only, so it ends fast. CPUs without the instructions pause for a moment.
+void WaitForChange(const std::atomic<u64>& word, u64 value, std::chrono::nanoseconds time);
+
 } // namespace Common

@@ -282,6 +282,17 @@
 #EDEN_NX2_BACK_CPU=0
 #EDEN_NX2_BACK_CORE=4
 #EDEN_NX2_FRONT_CORE=2
+# RENDER_CPU=1 (off): with BACK_CPU and cut c, the recording thread gets a core of its own too (from
+# 8 cores), and the game's own threads one core less.
+#EDEN_NX2_RENDER_CPU=1
+# RENDER_SPIN_US=<1-1000> (unset: 8192 pauses): how long the recording thread looks for more work
+# before it sleeps. RENDER_LIGHT_WAIT=1 (off): it does so in the CPU's own wait instruction, which
+# leaves more to the other half of its core (100 us unless RENDER_SPIN_US is set). Both untested.
+#EDEN_NX2_RENDER_SPIN_US=40
+#EDEN_NX2_RENDER_LIGHT_WAIT=1
+# IDLE_SPIN_US=<n> (100 in Switch 2 games, otherwise 0): how long an idle emulated core waits for
+# work before its thread sleeps; it shortens that by itself where it does not pay.
+#EDEN_NX2_IDLE_SPIN_US=50
 # TIMER_SLEEP=0: the emulated timers' thread occupies one logical processor all the time on Windows
 # (default: it sleeps until just before the next event).
 #EDEN_NX2_TIMER_SLEEP=0

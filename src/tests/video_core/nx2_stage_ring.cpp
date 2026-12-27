@@ -977,6 +977,35 @@ TEST_CASE("Nx2StageRing: caught up requires retirement even for unpublished reco
     REQUIRE(ring.CaughtUp());
 }
 
+TEST_CASE("Nx2StagePipeline: C gets every record with a timed wait before it sleeps",
+          "[video_core]") {
+    static std::atomic<u32> idles;
+    idles = 0;
+    FakeHandler handler;
+    TestPipeline pipe{handler};
+    ResetGlobals(handler, pipe);
+    StageOptions options = ParseStageOptions("1", "ac", nullptr, nullptr);
+    options.c_spin = std::chrono::microseconds{40};
+    options.c_idle = [](const std::atomic<u64>&, u64) { ++idles; };
+    REQUIRE(pipe.Start(options));
+    for (u64 value = 0; value < 50; ++value) {
+        PostCallB(pipe, [](const u64* payload, u32) { PostCallC(*g_pipe, RanOnC, payload[0]); },
+                  value);
+        pipe.PublishB();
+        if (value % 10 == 0) {
+            // Long enough for C to sleep.
+            std::this_thread::sleep_for(std::chrono::milliseconds{2});
+        }
+    }
+    Drain(pipe);
+    pipe.Stop();
+    REQUIRE(g_ran_c.size() == 50);
+    for (u64 value = 0; value < 50; ++value) {
+        REQUIRE(g_ran_c[value] == value);
+    }
+    REQUIRE(idles.load() > 0);
+}
+
 TEST_CASE("Nx2StagePipeline: nothing starts with EDEN_NX2_BACK_STAGES=0", "[video_core]") {
     REQUIRE(ParseStageOptions(nullptr, nullptr, nullptr, nullptr).mode == 0);
     REQUIRE(ParseStageOptions("0", "ac", "1", "4").mode == 0);

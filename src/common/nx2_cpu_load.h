@@ -17,7 +17,7 @@ enum class Thread : u8 { Front, Back, Render, Count };
 /// The calling thread is `thread` from now on.
 void Register(Thread thread);
 
-/// The logical processors (group 0, one bit each) of the core `thread` (Front or Back) runs on.
+/// The logical processors (group 0, one bit each) of the core `thread` runs on, if it has its own.
 void SetCore(Thread thread, u64 logicals);
 
 struct Frame {
