@@ -155,3 +155,18 @@ TEST_CASE("UBREV reads the higher uniform registers", "[ampere][ocarina]") {
     REQUIRE(Has(Lower({{0x000d72be, 0x00000019, 0x08000000, 0x000fc400}}),
                 brev | 229 | (u64{243} << 8)));
 }
+
+TEST_CASE("UFLO reads the higher uniform registers", "[ampere][ocarina]") {
+    // UFLO.U32.SH UR21, UR21
+    REQUIRE(Has(Lower({{0x001572bd, 0x00000015, 0x080e0400, 0x000fe400}}),
+                0x5c30000000070000ULL | 237 | (u64{237} << 20) | (u64{1} << 41)));
+}
+
+TEST_CASE("UISETP takes a uniform guard", "[ampere][ocarina]") {
+    // @UP1 UISETP.GT.U32.AND UP4, UPT, UR13, 0x1f, UPT
+    const auto words = Lower({{0x0d00188c, 0x0000001f, 0x0bf84070, 0x000fe400}});
+    // UP1 and the old UP4 are loaded into P5 and P2.
+    REQUIRE(Has(words, 0x38f0000000070000ULL | (u64{239} << 8) | (u64{0x24} << 20)));
+    REQUIRE(Has(words, 0x5b60000000050000ULL | 7 | (u64{2} << 3) | (u64{229} << 8) |
+                           (u64{252} << 20) | (u64{7} << 39) | (u64{4} << 49)));
+}

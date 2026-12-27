@@ -28,6 +28,7 @@
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/carried_value.h"
+#include "shader_recompiler/ir_opt/describe_value.h"
 #include "shader_recompiler/ir_opt/table_tracking.h"
 #include "shader_recompiler/ir_opt/available_at.h"
 #include "shader_recompiler/ir_opt/passes.h"
@@ -1429,14 +1430,18 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                                                   g_handle_failure, budget);
                 }
                 static std::atomic<u32> legacy_reports{};
+                std::string handle;
+                if (legacy_reports.load(std::memory_order_relaxed) < 128) {
+                    DescribeValue(handle, inst.Arg(0), 9);
+                }
                 ReportHandle(legacy_reports,
                              "shader {:#x} {} reads a bindless texture handle not computable per "
-                             "draw (stopped at {}{}{}); using cbuf{}[{:#x}] as before{}{}",
+                             "draw (stopped at {}{}{}); using cbuf{}[{:#x}] as before{}{}; handle: {}",
                              env.ProgramAddress(), inst.GetOpcode(),
                              storage_image ? IR::Opcode::BindlessImageRead : g_handle_failure,
                              g_handle_leaf_refusal.empty() ? "" : ": ", g_handle_leaf_refusal,
                              legacy->index, legacy->offset,
-                             g_handle_cycle.empty() ? "" : "; loop: ", g_handle_cycle);
+                             g_handle_cycle.empty() ? "" : "; loop: ", g_handle_cycle, handle);
                 return TextureInst{.cbuf = *legacy, .inst = &inst, .block = block};
             }
             // One descriptor per combination of the leaves, within the host's limits.
