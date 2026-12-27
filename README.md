@@ -160,5 +160,4 @@ source of every build is this repository at the build's commit: https://github.c
 Third-party components keep their own licenses (`LICENSES\`); the Qt, FFmpeg and other notices
 are in `GUIDE_DOZER.md`.
 
-Nintendo Switch and Donkey Kong Bananza are trademarks of Nintendo. This project has no
-affiliation with Nintendo. Use it only with games you own.
+Nintendo Switch is a trademark of Nintendo. This project has no affiliation with Nintendo. Use it only with games you own.
