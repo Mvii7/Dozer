@@ -332,7 +332,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
     // EDEN_NX2_MKW_DYN=1 (off by default): Mario Kart World's dynamic frame rate
     // (nx2_mkw_dynamic_fps.h). Off, no module is touched.
     const char* const mkw_dyn_switch = std::getenv("EDEN_NX2_MKW_DYN");
-    // EDEN_NX2_MKW_DYN_MIN_FPS=<20|15> (unset: the game's 30): full speed down to it.
+    // EDEN_NX2_MKW_DYN_MIN_FPS=<20|15|30> (unset: 20; 30: off): full speed down to it.
     const char* const mkw_dyn_min_fps = std::getenv("EDEN_NX2_MKW_DYN_MIN_FPS");
     {
         const auto& text = nso_header.segments[0];
@@ -368,8 +368,9 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
                 } else if (mkw_dyn->min_fps_missed) {
                     LOG_WARNING(Loader, "Mario Kart World: EDEN_NX2_MKW_DYN_MIN_FPS not applied: "
                                         "no free space for it");
-                } else if (mkw_dyn_min_fps != nullptr && mkw_dyn_min_fps[0] != '\0') {
-                    LOG_WARNING(Loader, "EDEN_NX2_MKW_DYN_MIN_FPS=\"{}\": not 20 or 15",
+                } else if (!Nx2MkwDynamicFps::KnownMinFps(mkw_dyn_min_fps)) {
+                    LOG_WARNING(Loader, "EDEN_NX2_MKW_DYN_MIN_FPS=\"{}\": not 20, 15 or 30, "
+                                        "full speed only down to 30 fps",
                                 mkw_dyn_min_fps);
                 }
             } else {

@@ -25,8 +25,8 @@
 //   frame time: ldr xN, [x19, #0x128]  ->  ldr xN, [x19, #0xe8] (the whole frame, not the CPU's)
 //   vblank wait: b.lo -> b: the vsync function waits until 0.99 * interval / 60 s after the
 //     frame start, which made every 2-step frame read as 33 ms and kept the game at 30 fps.
-// EDEN_NX2_MKW_DYN_MIN_FPS=<20|15> (unset: off, the game's 30): below 30 fps the game, which picks
-// at most 2 vblanks, runs in slow motion. With the switch the mode load branches to free space at
+// EDEN_NX2_MKW_DYN_MIN_FPS=<20|15|30> (unset: 20; 30: off): below 30 fps the game, which picks at
+// most 2 vblanks, runs in slow motion. For 20 and 15 the mode load branches to free space at
 // the end of the text segment, which times the frames with the guest's counter and, after a frame
 // over 2 vblanks, sets 3 (or 4) in [+0x210] and [+0x214]: the game keeps a non-zero interval as it
 // is (as exploitizm/mkw-pit-stop found). The time the chosen intervals did not cover is carried
@@ -74,10 +74,16 @@ constexpr std::array<u32, CaveWords> Cave{
     0xB940112AU, 0xB902126AU, 0xB900153FU, 0xF94013E9U, 0xD51B4209U, 0xA94133EBU,
     0xA8C32BE9U, 0x14000000U};
 
-/// EDEN_NX2_MKW_DYN_MIN_FPS's value as the most vblanks a frame: 3 for "20", 4 for "15", 0 else.
+/// EDEN_NX2_MKW_DYN_MIN_FPS's value as the most vblanks a frame: 3 for "20" or unset, 4 for "15",
+/// 0 (the game's own 2) for "30" and anything else.
 constexpr u32 MaxSteps(const char* value) {
     const std::string_view fps = value != nullptr ? value : "";
-    return fps == "20" ? 3 : fps == "15" ? 4 : 0;
+    return fps.empty() || fps == "20" ? 3 : fps == "15" ? 4 : 0;
+}
+
+/// Whether the value is one MaxSteps knows; another is worth a warning.
+constexpr bool KnownMinFps(const char* value) {
+    return MaxSteps(value) != 0 || std::string_view{value} == "30";
 }
 
 struct Result {
