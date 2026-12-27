@@ -24,11 +24,13 @@
 #include "common/scope_exit.h"
 #include "common/fs/fs.h"
 #include "common/fs/path_util.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/settings.h"
 #include "common/container_hash.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/engines/maxwell_3d.h"
 #include "video_core/dirty_flags.h"
+#include "video_core/gpu_split.h"
 #include "video_core/memory_manager.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/macro.h"
@@ -1438,6 +1440,10 @@ void MacroEngine::Execute(Core::System& system, Engines::Maxwell3D& maxwell3d, u
                         if (++flushes % 2000 == 1) {
                             LOG_INFO(HW_GPU, "Native MME DMA read flushed GPU-written memory ({} times)", flushes);
                         }
+                    }
+                    if (!VideoCommon::GpuSplit::Get().Active() &&
+                        Common::Nx2SyncFixes::CounterReads()) {
+                        memory.FlushRegion(source, read_bytes, VideoCommon::CacheType::QueryCache);
                     }
                     const u32 word_count = std::min<u32>(value, 0x1000);
                     std::array<u32, 0x1000> dma_words;

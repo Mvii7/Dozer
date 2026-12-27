@@ -941,3 +941,10 @@
 # Orbitals' and Ocarina of Time's rows turn it on (see-through scenes, a freeze on load,
 # split-screen flicker; white flashes).
 #EDEN_NX2_REPORT_WAIT=1
+# COUNTER_CARRY: the occlusion counter keeps its count when the emulator submits work to the host GPU
+# between a game's reset and its report; without it the report misses what was drawn before.
+# COUNTER_READS: macros, conditional rendering and the guest CPU wait for a counter report that is
+# still pending instead of reading the last value, at any GPU accuracy.
+# Both on for Ocarina of Time only (objects flash white), being tested; =1 on for every title.
+#EDEN_NX2_COUNTER_CARRY=0
+#EDEN_NX2_COUNTER_READS=0

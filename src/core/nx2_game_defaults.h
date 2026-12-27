@@ -112,10 +112,13 @@ inline constexpr auto Table = std::to_array<Row>({
     {MarioWonder, "EDEN_NX2_CNTFRQ", "19200000",
      "converts ticks at 19.2 MHz (older SDK): 1.63x too fast otherwise"},
 
+    {OcarinaOfTime, "EDEN_NX2_COUNTER_CARRY", "1", "objects flash white"},
+    {OcarinaOfTime, "EDEN_NX2_COUNTER_READS", "1", "objects flash white"},
     {OcarinaOfTime, "EDEN_NX2_REPORT_WAIT", "1", "the picture flashes white"},
     {OcarinaOfTime, "EDEN_NX2_TABLE_TRACKING", "1",
      "reads its lights' shadow map handles from memory: other games' tracking looks for them in "
      "unrelated constant buffer words"},
+    {OcarinaOfTime, "EDEN_NX2_VDEC_AHEAD", "1", "its movies stutter and fall behind their sound"},
 
     {Orbitals, "EDEN_NX2_REPORT_WAIT", "1",
      "see-through scenes, a freeze on load and split-screen flicker"},

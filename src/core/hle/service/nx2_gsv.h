@@ -4674,8 +4674,8 @@ private:
         }
     }
 
-    // EDEN_NX2_VDEC_AHEAD=1 (off by default): AV1 movies are decoded on a thread of their own, more
-    // frames ahead and several at once. Ocarina of Time's menu movie has a frame of 500 KB and more
+    // EDEN_NX2_VDEC_AHEAD=1 (on for Ocarina of Time only): AV1 movies are decoded on a thread of
+    // their own, more frames ahead and several at once. Ocarina of Time's menu movie has a frame of 500 KB and more
     // twice a second that takes 70 to 150 ms.
     static bool DecodesAhead() {
         static Common::Nx2Switch::Cache<bool> cache;

@@ -210,8 +210,13 @@ public:
         last_accumulation_checkpoint = (std::max)(last_accumulation_checkpoint, num_slots_used);
     }
 
+    /// EDEN_NX2_COUNTER_CARRY: each host submission. A game that counts without resetting or
+    /// reporting would grow the query without end: past a bank the count is dropped.
     void CloseCounter() override {
         PauseCounter();
+        if (current_query && current_query->size_slots > SamplesQueryBank::BANK_SIZE) {
+            ResetCounter();
+        }
     }
 
     bool HasPendingSync() const override {

@@ -2994,6 +2994,11 @@ void RasterizerVulkan::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType 
     if (addr == 0 || size == 0) {
         return;
     }
+    // C in a record may not wait for a counter's fence, which needs the buffer cache mutex B may
+    // hold (EDEN_NX2_COUNTER_READS; as below).
+    const bool flush_queries =
+        !split_draws || !Common::Nx2SyncFixes::CounterReads() ||
+        VideoCommon::Nx2Stages::MayTakeBufferLock();
     if (split_draws && True(which & VideoCommon::CacheType::BufferCache) &&
         !VideoCommon::Nx2Stages::MayTakeBufferLock()) [[unlikely]] {
         // T7d review (k2-c-flushregion-bufferlock): C in a record (the texture cache's accelerated
@@ -3016,7 +3021,7 @@ void RasterizerVulkan::FlushRegion(DAddr addr, u64 size, VideoCommon::CacheType 
         std::scoped_lock lock{buffer_cache.mutex};
         buffer_cache.DownloadMemory(addr, size);
     }
-    if ((True(which & VideoCommon::CacheType::QueryCache))) {
+    if (flush_queries && True(which & VideoCommon::CacheType::QueryCache)) {
         query_cache.FlushRegion(addr, size);
     }
 }
@@ -5914,6 +5919,11 @@ bool RasterizerVulkan::RecordsSpareMemory(DAddr addr, u64 size) {
                  cond_spared, cond_asked, cond_images, cond_releases, cond_counters, cond_known);
     }
     return spared;
+}
+
+bool RasterizerVulkan::CounterMayBePending(DAddr addr, u64 size) {
+    return split_draws && Common::Nx2SyncFixes::CounterReads() && stage_query_later.Size() != 0 &&
+           stage_query_later.Overlaps(addr, addr + size, 0);
 }
 
 bool RasterizerVulkan::QueuedReleaseWords(DAddr addr, std::span<std::optional<u32>> words) {

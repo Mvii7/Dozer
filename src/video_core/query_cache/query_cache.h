@@ -336,6 +336,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         }
         Tegra::Nx2SemaphoreWaiters::Get().OnWrite(cpu_addr, static_cast<u32>(query_base->value),
                                                   Tegra::Nx2LatchSource::QueryFence);
+        if (Common::Nx2SyncFixes::CounterReads()) {
+            query_base->flags |= QueryFlagBits::IsGuestSynced;
+        }
         if (!is_synced) [[likely]] {
             impl->pending_unregister.push_back(query_location);
         }
@@ -713,6 +716,11 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
     if (!query_base) {
         return false;
     }
+    if (Common::Nx2SyncFixes::CounterReads()) {
+        // Its fence writes it: the value here may still lack what was counted before.
+        return False(query_base->flags &
+                     (QueryFlagBits::IsGuestSynced | QueryFlagBits::IsInvalidated));
+    }
     if (True(query_base->flags & QueryFlagBits::IsFinalValueSynced) &&
         False(query_base->flags & QueryFlagBits::IsGuestSynced)) {
         auto* ptr = impl->device_memory.template GetPointer<u8>(query_base->guest_address);
@@ -730,7 +738,13 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
 
 template <typename Traits>
 void QueryCacheBase<Traits>::RequestGuestHostSync() {
+    // Below high GPU accuracy a fence runs its own callback at once, and the wait for it would end
+    // before the reports are written. Marked as a report's, it runs in order.
+    const bool in_order = Common::Nx2SyncFixes::CounterReads();
+    const bool previous = std::exchange(VideoCore::g_signaling_query_report_fence,
+                                        VideoCore::g_signaling_query_report_fence || in_order);
     impl->rasterizer.ReleaseFences();
+    VideoCore::g_signaling_query_report_fence = previous;
 }
 
 template <typename Traits>
