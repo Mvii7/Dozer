@@ -30,7 +30,17 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Mario Kart World</td>
 <td>60</td>
-<td>May dip to 50 in heavier scenes.<br>Multiplayer via rooms is working.</td>
+<td>Multiplayer via rooms is working.<br>Can go down to 15 fps and maintain full speed.</td>
+</tr>
+<tr>
+<td>The Legend of Zelda: Ocarina of Time</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Hyrule Warriors: Age of Imprisonment</td>
+<td>60</td>
+<td></td>
 </tr>
 <tr>
 <td>Splatoon Raiders</td>
@@ -126,7 +136,7 @@ World options, and frame generation.
 - Changes: [`CHANGELOG_DOZER.md`](CHANGELOG_DOZER.md). Every switch: `dist/nx2_switches.txt`.
 - Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md). Contributing:
   [`CONTRIBUTING.md`](CONTRIBUTING.md).
-- This is an experimental preview release (0.4.1) with no warranty. The commit is in the window
+- This is an experimental preview release (0.4.2) with no warranty. The commit is in the window
   title and the log.
 
 ## AI disclosure
