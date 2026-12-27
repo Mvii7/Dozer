@@ -27,7 +27,7 @@
 //     frame start, which made every 2-step frame read as 33 ms and kept the game at 30 fps.
 // EDEN_NX2_MKW_DYN_MIN_FPS=<20|15|30> (unset: 20; 30: off): below 30 fps the game, which picks at
 // most 2 vblanks, runs in slow motion. For 20 and 15 the mode load branches to code the loader
-// puts in an extra page after the module, which times the frames with the guest's counter and, after a frame
+// puts in an extra page after the module (mapped without execute, k_process.cpp), which times the frames with the guest's counter and, after a frame
 // over 2 vblanks, sets 3 (or 4) in [+0x210] and [+0x214]: the game keeps a non-zero interval as it
 // is (as exploitizm/mkw-pit-stop found). The time the chosen intervals did not cover is carried
 // over, at most one vblank, so frame times between whole vblanks mix the intervals. Its state is

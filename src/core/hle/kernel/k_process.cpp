@@ -1297,7 +1297,10 @@ void KProcess::LoadModule(KernelCore& kernel, CodeSet code_set, KProcessAddress 
     ReprotectSegment(code_set.RODataSegment(), Svc::MemoryPermission::Read);
     ReprotectSegment(code_set.DataSegment(), Svc::MemoryPermission::ReadWrite);
     if (code_set.ExtraCodeSegment().size != 0) {
-        ReprotectSegment(code_set.ExtraCodeSegment(), Svc::MemoryPermission::ReadExecute);
+        // Read, not ReadExecute: the guest's rtld takes every executable region for a module and
+        // reads a module header from its start. Dynarmic runs code from any mapped page (NCE,
+        // which would not, gets no such pages).
+        ReprotectSegment(code_set.ExtraCodeSegment(), Svc::MemoryPermission::Read);
         ReprotectSegment(code_set.ExtraDataSegment(), Svc::MemoryPermission::ReadWrite);
     }
 
