@@ -6,7 +6,7 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
-## Unreleased
+## Dozer 0.4.2 (`v0.4.2`)
 
 - **Mario Kart World**: the dynamic frame rate now keeps the game at full speed down to 15 fps instead of 30
   (`EDEN_NX2_MKW_DYN_MIN_FPS`: `20` stops at 20, `30` is as before).
@@ -18,6 +18,23 @@ and `=0` brings back the 2.0.0 code path.
   above UR27, shared memory stores with a uniform base, moves to one quad lane and half comparisons with a
   constant. Shaders that gather and sample through two descriptor buffers read the right textures. Saved
   shaders of every game are rebuilt once.
+
+- **The Duskbloods network test: FSR 3.1 and NVIDIA DLSS in place of its DLSS** (`#342`): its DLSS pass is
+  now drawn by NVIDIA DLSS when the Graphics Advanced tab enables it, then by FSR 3.1, then by the temporal
+  stand-in (`EDEN_NX2_DLSS_REPLACEMENT=temporal`, the game's default). `=fsr` skips DLSS; `=standin` keeps
+  the stand-in alone.
+
+- **The Duskbloods network test flashes black less** (`#349`): its semaphore releases are held until the
+  work they follow has run, without parking the recording thread for each one (`EDEN_NX2_REPORT_WAIT=3`, its
+  default; `=1` waits for every release, which costs frame rate).
+
+- **Ocarina of Time boots again** (`#345`): its C++ runtime waits on 64-bit values, which were answered with
+  an error that stopped the game during boot. Its AV1 movies play, and more of its shader forms are lowered,
+  so draws that were skipped are drawn.
+
+- **Switches in `nx2_switches.txt` take effect at start** (`#342`): twelve switches, among them
+  `EDEN_NX2_ALIAS_LAZY` and `EDEN_NX2_SYNC_SKIP`, are read before `main`, so the file did nothing for them.
+  The file is now read first; where two copies are read, the later one wins, as its comment says.
 
 ## Dozer 0.4.1 (`v0.4.1`)
 
