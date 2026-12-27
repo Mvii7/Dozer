@@ -93,6 +93,8 @@ const char* GameName(Perf::Game game) {
         return "Donkey Kong Bananza";
     case Perf::Game::MarioKartWorld:
         return "Mario Kart World";
+    case Perf::Game::OcarinaOfTime:
+        return "Ocarina of Time";
     case Perf::Game::Other:
         break;
     }

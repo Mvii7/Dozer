@@ -38,6 +38,7 @@ add_executable(tests
     core/nx2_dk_shadow.cpp
     core/nx2_game_defaults.cpp
     core/nx2_mkw_dynamic_fps.cpp
+    core/nx2_oot_dynamic_fps.cpp
     core/nx2_ipc_trace.cpp
     core/nx2_osd_speed.cpp
     core/nx2_perf_settings.cpp

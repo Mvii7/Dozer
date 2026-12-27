@@ -8,6 +8,9 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
+- **The Legend of Zelda: Ocarina of Time keeps its speed below 60 fps** instead of running in slow motion: a
+  **Dynamic frame rate** box in its Properties > Tuning, on until unticked (`OOT_DYN=1` / `EDEN_NX2_OOT_DYN=1`;
+  Dark's routine, from Lichii).
 - **Hyrule Warriors: Age of Imprisonment**: the compute shader behind its black gameplay screen is lowered
   (half-precision texture gathers), and so are other shader forms known from the game: uniform registers
   above UR27, shared memory stores with a uniform base, moves to one quad lane and half comparisons with a

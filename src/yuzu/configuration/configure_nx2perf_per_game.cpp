@@ -51,6 +51,9 @@ const Entry* EntryOf(std::size_t key) {
         {&S::rt_fit, Perf::Game::Other, QT_TR_NOOP("Render target fit")},
         {&S::dk_dyn, Perf::Game::Bananza, QT_TR_NOOP("Dynamic frame rate")},
         {&S::mkw_dyn, Perf::Game::MarioKartWorld, QT_TR_NOOP("Dynamic frame rate")},
+        {&S::oot_dyn, Perf::Game::OcarinaOfTime, QT_TR_NOOP("Dynamic frame rate"),
+         QT_TR_NOOP("Keeps the game at full speed when it runs below 60 FPS, instead of in slow "
+                    "motion. It does not raise the frame rate.")},
     };
     return &entries[key];
 }
@@ -108,7 +111,7 @@ ConfigureNx2PerfPerGame::ConfigureNx2PerfPerGame(u64 title_id_, QWidget* parent)
     bool separated = false;
     // Match the global Tuning tab order (Render target fit above Timed frame generation).
     static constexpr std::array<std::size_t, Perf::KeyCount> DisplayOrder{0, 1, 2, 3, 4, 8,
-                                                                           5, 6, 7, 9, 10};
+                                                                           5, 6, 7, 9, 10, 11};
     static_assert(
         [] {
             std::array<bool, Perf::KeyCount> seen{};
