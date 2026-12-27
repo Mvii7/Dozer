@@ -2048,7 +2048,7 @@ bool SkipEmptyIndirect() {
 }
 
 // On the back, in order. False when the host GPU has written the records and their copy back has
-// not landed: only it knows them.
+// not landed (only it knows them), or when this thread does not own the buffer cache.
 bool IndirectRecordsEmpty(const MemoryManager& memory, GPUVAddr record, u32 count, u32 stride) {
     struct Stats {
         u64 empty{};
@@ -2057,15 +2057,25 @@ bool IndirectRecordsEmpty(const MemoryManager& memory, GPUVAddr record, u32 coun
     };
     static thread_local Stats stats;
     const u64 calls = stats.empty + stats.gpu_written + stats.drawn;
-    if (calls != 0 && calls % (u64{1} << 18) == 0) {
+    if (calls == 1 || (calls != 0 && calls % (u64{1} << 18) == 0)) {
         LOG_INFO(HW_GPU,
                  "nx2 empty indirect draws: {} dropped, {} drawn, {} unknown (GPU-written)",
                  stats.empty, stats.drawn, stats.gpu_written);
     }
     constexpr size_t RecordBytes = 5 * sizeof(u32);
     const size_t bytes = size_t{count - 1} * stride + RecordBytes;
-    if (!memory.GpuToCpuAddress(record) || !memory.GpuToCpuAddress(record + bytes - 1) ||
-        memory.IsMemoryDirty(record, bytes, VideoCommon::CacheType::BufferCache)) {
+    bool known = false;
+    const auto check = [&] {
+        known = memory.GpuToCpuAddress(record) && memory.GpuToCpuAddress(record + bytes - 1) &&
+                !memory.IsMemoryDirty(record, bytes, VideoCommon::CacheType::BufferCache);
+    };
+    if (!VideoCommon::Nx2Stages::Forwarding()) {
+        check();
+    } else if (VideoCommon::Nx2Stages::Get().ab_primary) {
+        // AB: this thread owns the buffer cache, as B.
+        VideoCommon::Nx2Stages::RunAsB(check);
+    }
+    if (!known) {
         ++stats.gpu_written;
         return false;
     }
@@ -3463,7 +3473,6 @@ void Maxwell3D::BackDrawIndexedIndirect(Core::System& system, u32 topology, GPUV
     draw_manager.DrawDeferred(*this);
     // Transform feedback begins and ends its counters around draws, empty ones too.
     if (SkipEmptyIndirect() && regs.transform_feedback_enabled == 0 &&
-        !VideoCommon::Nx2Stages::Forwarding() &&
         IndirectRecordsEmpty(memory_manager, record, count, stride)) {
         return;
     }
