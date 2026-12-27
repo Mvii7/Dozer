@@ -21,6 +21,8 @@ rem DK_DYN: 1 = Bananza dynamic frame rate patch (in memory, GUIDE_DOZER.md), 0 
 set "DK_DYN=1"
 rem MKW_DYN: 1 = Mario Kart World dynamic frame rate patch (in memory, GUIDE_DOZER.md), 0 = off.
 set "MKW_DYN=1"
+rem OOT_DYN: 1 = Ocarina of Time keeps its speed below 60 fps (patch in memory), 0 = off.
+set "OOT_DYN=1"
 rem OSD: 1 = FPS / speed overlay through RivaTuner Statistics Server (if running); off by default.
 set "OSD=0"
 rem ---------------------------------------------------------------------------------------
@@ -111,6 +113,8 @@ set EDEN_NX2_DK_SHADOW_CASCADES=2
 set EDEN_NX2_DK_CUBEMAP_INTERVAL=240
 rem Mario Kart World dynamic frame rate (MKW_DYN above).
 set EDEN_NX2_MKW_DYN=%MKW_DYN%
+rem Ocarina of Time dynamic frame rate (OOT_DYN above).
+set EDEN_NX2_OOT_DYN=%OOT_DYN%
 rem Optical Flow frame generation: generated frames blended for the time they are shown (only
 rem does something when frame generation is on in the config, GUIDE_DOZER.md).
 set EDEN_NX2_FG_TIMED=1
