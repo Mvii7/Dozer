@@ -2343,7 +2343,15 @@ bool GraphicsPipeline::ConfigureDraw(const RescalingPushConstant& rescaling,
         // Wait for the pipeline to be built
         scheduler.Record([this](vk::CommandBuffer) {
             std::unique_lock lock{build_mutex};
-            build_condvar.wait(lock, [this] { return is_built.load(std::memory_order::relaxed); });
+            for (u32 stalls = 0; !build_condvar.wait_for(lock, std::chrono::seconds{5}, [this] {
+                     return is_built.load(std::memory_order::relaxed);
+                 });) {
+                if (++stalls <= 8) {
+                    LOG_WARNING(Render_Vulkan,
+                                "VulkanWorker waiting {} s for graphics pipeline {:016x}",
+                                stalls * 5, key.Hash());
+                }
+            }
         });
     }
     const bool is_rescaling{texture_cache.IsRescaling()};

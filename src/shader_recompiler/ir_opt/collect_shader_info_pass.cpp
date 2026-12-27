@@ -9,6 +9,7 @@
 #include "shader_recompiler/frontend/ir/modifiers.h"
 #include "shader_recompiler/frontend/ir/program.h"
 #include "shader_recompiler/frontend/ir/value.h"
+#include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/shader_info.h"
 
@@ -994,6 +995,16 @@ void CollectShaderInfoPass(Environment& env, IR::Program& program) {
         }
     }
     GatherInfoFromHeader(env, info);
+}
+
+void ChooseStorageBufferArray(IR::Program& program, const HostTranslateInfo& host_info) {
+    Info& info{program.info};
+    // A CAS loop takes the buffer as an argument, and a pointer into an array can only be passed
+    // as a variable pointer.
+    info.storage_buffer_array = host_info.index_storage_buffer_array &&
+                                program.stage == Stage::Compute && info.uses_global_memory &&
+                                info.storage_buffers_descriptors.size() > 1 &&
+                                !UsesStorageCasLoops(info);
 }
 
 } // namespace Shader::Optimization

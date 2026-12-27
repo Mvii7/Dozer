@@ -281,7 +281,12 @@ public:
     Id image_u32{};
 
     std::array<UniformDefinitions, Info::MAX_CBUFS> cbufs{};
+    /// Read through StorageBuffer: with storage_buffer_array every entry is the array's variable
     std::array<StorageDefinitions, Info::MAX_SSBOS> ssbos{};
+    bool storage_buffer_array{};
+    /// The storage buffer at `index`, as a pointer to its struct
+    Id StorageBuffer(u32 index, const StorageTypeDefinition& type_def,
+                     Id StorageDefinitions::*member);
     std::vector<TextureBufferDefinition> texture_buffers;
     std::vector<ImageBufferDefinition> image_buffers;
     std::vector<TextureDefinition> textures;

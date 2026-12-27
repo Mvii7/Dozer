@@ -4111,6 +4111,9 @@ public:
         if (m_event != nullptr) {
             m_context.CloseEvent(m_event);
         }
+        if (m_late_fences) {
+            CompleteHandedFences();
+        }
         if (m_syncpoint != NoSyncpoint) {
             Common::Nx2VdecRecorder::Watch(m_syncpoint, false);
             NvdrvSyncpoints().FreeSyncpoint(m_syncpoint);
@@ -4322,7 +4325,11 @@ private:
         bool drained = false;
         {
             std::scoped_lock lk{m_mutex};
-            m_free.push_back(image);
+            const bool stopped = release_fence && !IsRunning();
+            const bool repeated = stopped && std::ranges::find(m_free, image) != m_free.end();
+            if (!repeated) {
+                m_free.push_back(image);
+            }
             if (release_fence) {
                 m_release_fences[image] = *release_fence;
             }
@@ -4350,6 +4357,16 @@ private:
                 drained = true;
             } else {
                 value = m_sync_base + ++m_handed;
+                // Kirby Air Riders keeps releasing images after Stop, and its GPU work waits on
+                // their fences before it calls Finalize: no frame will fill them, so complete
+                // them now as Stop does for the images already out (else the GPU deadlocks).
+                // It gives the same images back again as soon as their fences complete, until it
+                // calls Finalize seconds later: DecodeLoop completes those a little later.
+                if (repeated) {
+                    m_late_fences = true;
+                } else if (stopped) {
+                    CompleteHandedFences();
+                }
             }
         }
         Common::Nx2VdecRecorder::Record("vdec#{} -> image {} done at syncpoint {} = {}{}", m_id,
@@ -4379,6 +4396,7 @@ private:
             std::scoped_lock lk{m_mutex};
             std::erase(m_free, image);
             m_release_fences.erase(image);
+            m_completed_free.erase(image);
         }
         TipcReplyWords(ctx, {});
     }
@@ -4459,11 +4477,15 @@ private:
         TipcReplyWords(ctx, {});
     }
 
-    // Advances the decoder's syncpoint to the last value handed out (m_mutex held).
+    // Advances the decoder's syncpoint to the last value handed out (m_mutex held). The free
+    // images keep their place, and the image being written finishes, but their fences are
+    // passed, so writing them must not advance the syncpoint again.
     void CompleteHandedFences() {
         if (m_syncpoint == NoSyncpoint) {
             return;
         }
+        m_completed_free.insert(m_free.begin(), m_free.end());
+        m_writing_completed |= m_writing;
         auto& syncpoints = system.Host1x().GetSyncpointManager();
         const u32 target = m_sync_base + m_handed;
         u32 current = static_cast<u32>(syncpoints.GetGuestSyncpointValue(m_syncpoint));
@@ -4526,7 +4548,8 @@ private:
                 m_converted = true;
             }
             m_cv.wait(lk, [&] {
-                return m_quit || m_flush || (!m_decoded.empty() && !m_free.empty()) ||
+                return m_quit || m_flush || m_late_fences ||
+                       (!m_decoded.empty() && !m_free.empty()) ||
                        (!m_ahead && !m_inputs.Empty() && m_decoded.size() < MaxDecodedAhead);
             });
             decoder = m_decoder;
@@ -4548,6 +4571,14 @@ private:
                 }
                 continue;
             }
+            if (m_late_fences) {
+                m_cv.wait_for(lk, std::chrono::milliseconds{4},
+                              [&] { return m_quit || !m_late_fences; });
+                if (std::exchange(m_late_fences, false)) {
+                    CompleteHandedFences();
+                }
+                continue;
+            }
             if (!m_decoded.empty() && !m_free.empty()) {
                 Decoded frame = std::move(m_decoded.front());
                 m_decoded.pop_front();
@@ -4556,6 +4587,9 @@ private:
                 }
                 const u32 image = m_free.front();
                 m_free.pop_front();
+                bool fence_passed = m_completed_free.erase(image) != 0;
+                m_writing = true;
+                m_writing_completed = false;
                 std::optional<Fence> fence;
                 if (const auto it = m_release_fences.find(image); it != m_release_fences.end()) {
                     fence = it->second;
@@ -4578,7 +4612,11 @@ private:
                     m_end_queued = false;
                     m_ready->room.store(false, std::memory_order_relaxed);
                 }
-                system.Host1x().GetSyncpointManager().IncrementGuest(m_syncpoint);
+                m_writing = false;
+                fence_passed |= m_writing_completed;
+                if (!fence_passed) {
+                    system.Host1x().GetSyncpointManager().IncrementGuest(m_syncpoint);
+                }
                 m_last_output = m_outputs.back();
                 if (frame.end && m_inputs.Empty() && m_decoded.empty() && DrainsEndOfStream()) {
                     DrainFreeAsEndOfStream();
@@ -4686,8 +4724,12 @@ private:
             // last input held no picture. Only a picture from this input may carry the mark:
             // marking an earlier one still waiting for an image hands out one frame fewer
             // than the client counts, and its next 213 finds the ring empty (0x1c286f), which
-            // title 4 panics on as a video ends.
-            if (pictures.empty() || (m_ahead && input.data.empty())) {
+            // title 4 panics on as a video ends. Kirby Air Riders never shows the marked frame,
+            // and when it comes ahead of its time the movie never finishes, so it always gets an
+            // empty one after the last picture.
+            const bool kirby_air_riders =
+                system.GetApplicationProcessProgramID() == 0x040077201BE50000ULL;
+            if (pictures.empty() || (m_ahead && input.data.empty()) || kirby_air_riders) {
                 m_decoded.push_back({std::nullopt, input.pts, true});
             } else {
                 m_decoded.back().end = true;
@@ -4728,7 +4770,9 @@ private:
             m_release_fences.erase(image);
             m_outputs.push_back(
                 {image, m_last_output.width, m_last_output.height, m_last_output.pts, true});
-            syncpoints.IncrementGuest(m_syncpoint);
+            if (m_completed_free.erase(image) == 0) {
+                syncpoints.IncrementGuest(m_syncpoint);
+            }
             Common::Nx2VdecRecorder::Record(
                 "vdec#{} image {} handed back as an end-of-stream frame, syncpoint {} = {}", m_id,
                 image, m_syncpoint, syncpoints.GetGuestSyncpointValue(m_syncpoint));
@@ -4922,10 +4966,19 @@ private:
         }
     }
 
+    bool IsRunning() const {
+        std::scoped_lock lk{m_ready->mutex};
+        return m_ready->running;
+    }
+
     void Start(HLERequestContext& ctx) {
         Log(ctx, "start");
         {
-            std::scoped_lock lk{m_ready->mutex};
+            std::scoped_lock lk{m_mutex};
+            if (std::exchange(m_late_fences, false)) {
+                CompleteHandedFences();
+            }
+            std::scoped_lock ready_lk{m_ready->mutex};
             m_ready->running = true;
             if (m_ready->event != nullptr && m_ready->room.load(std::memory_order_relaxed)) {
                 m_ready->event->Signal(system.Kernel());
@@ -4962,6 +5015,10 @@ private:
     std::deque<Decoded> m_decoded;     ///< Waiting for a free output image
     std::deque<u32> m_free;            ///< Output images, in the order the client acquires them
     std::map<u32, Fence> m_release_fences;
+    std::set<u32> m_completed_free;    ///< Free images whose fences CompleteHandedFences passed
+    bool m_writing{};                  ///< DecodeLoop is writing an image it took from m_free
+    bool m_writing_completed{};        ///< CompleteHandedFences passed that image's fence
+    bool m_late_fences{};              ///< Repeated post-Stop release waiting for DecodeLoop
     std::deque<Output> m_outputs;      ///< Finished, for 213
     FrameTimes m_times;
     Output m_last_output{};            ///< Size and pts for synthetic end-of-stream frames

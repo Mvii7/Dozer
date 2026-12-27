@@ -512,7 +512,18 @@ ComputePipeline::ConfigureResult ComputePipeline::FinishBinds(
         // Wait for the pipeline to be built
         scheduler.Record([this](vk::CommandBuffer) {
             std::unique_lock lock{build_mutex};
-            build_condvar.wait(lock, [this] { return is_built.load(std::memory_order::relaxed); });
+            for (u32 stalls = 0; !build_condvar.wait_for(lock, std::chrono::seconds{5}, [this] {
+                     return is_built.load(std::memory_order::relaxed);
+                 });) {
+                if (++stalls <= 8) {
+                    LOG_WARNING(Render_Vulkan,
+                                "VulkanWorker waiting {} s for compute pipeline {:016x} "
+                                "(driver compile {})",
+                                stalls * 5, shader_hash,
+                                build_started.load(std::memory_order::relaxed) ? "running"
+                                                                               : "queued");
+                }
+            }
         });
     }
 

@@ -798,6 +798,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .support_handle_table_arrays = device.IsSampledImageArrayNonUniformIndexingSupported() &&
                                        device.GetMaxDescriptorSetSamplers() >= 4096 &&
                                        device.GetMaxPerStageDescriptorSampledImages() >= 4096,
+        .index_storage_buffer_array = driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
+                                      device.IsStorageBufferArrayNonUniformIndexingSupported(),
     };
     host_info.ApplyDescriptorLimitPolicy();
 
@@ -2144,6 +2146,10 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
     }
 
     auto program{TranslateProgram(pools.inst, pools.block, env, cfg, host_info)};
+    // Ocarina programs that hang NVIDIA's Linux driver when their accesses are routed differently
+    if (key.unique_hash == 0xf98012dc9a4465ffULL || key.unique_hash == 0xe78efceda31f97a8ULL) {
+        program.info.storage_buffer_array = false;
+    }
     translate_timer.reset();
     const VkDriverIdKHR driver_id = device.GetDriverID();
     const bool needs_shared_mem_clamp =

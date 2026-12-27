@@ -160,6 +160,11 @@ enum class Landing : u8 {
     Fence,  ///< A fence's copy back, after the read downloads older than it
 };
 
+/// Set on the fence thread while it writes a released fence's downloads with a cache lock held.
+/// Reads before that fence are done, and waiting for a later one would wait for the GPU back,
+/// which may be waiting for the same lock.
+inline thread_local bool t_finished_reads_only{};
+
 struct Stats {
     std::atomic<u64> lock_calls{};
     std::atomic<u64> lock_us{};

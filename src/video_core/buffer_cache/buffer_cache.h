@@ -715,11 +715,15 @@ void BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 size,
         for (;;) {
             // The newest one over the range: those before it land first.
             const ReadDownload* newest = nullptr;
+            const bool finished_only = AsyncReadback::t_finished_reads_only;
             for (const ReadDownload& download : read_downloads) {
                 if (download.seq > max_seq) {
                     break;
                 }
                 if (download.write_ranges.Intersects(device_addr, size)) {
+                    if (finished_only && !runtime.IsFreeForRead(download.tick)) {
+                        continue;
+                    }
                     newest = &download;
                 }
             }
