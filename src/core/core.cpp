@@ -84,6 +84,7 @@ std::atomic<u64> g_nx2_album_count{};
 std::atomic<u32> g_nx2_session{};
 std::atomic<bool> g_nx2_dk_dyn_applied{};
 std::atomic<bool> g_nx2_mkw_dyn_applied{};
+std::atomic<bool> g_nx2_oot_dyn_applied{};
 
 FileSys::VirtualFile GetGameFileFromPath(const FileSys::VirtualFilesystem& vfs,
                                          const std::string& path) {
@@ -417,6 +418,7 @@ struct System::Impl {
         // Clear the previous session's flags before the NSO loader applies this game's patches.
         g_nx2_dk_dyn_applied = false;
         g_nx2_mkw_dyn_applied = false;
+        g_nx2_oot_dyn_applied = false;
 
         // Create the application process
         Loader::ResultStatus load_result{};
