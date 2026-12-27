@@ -28,15 +28,11 @@ and `=0` brings back the 2.0.0 code path.
 
 - **The Duskbloods network test flashes black less** (`#349`): its semaphore releases are held until the
   work they follow has run, without parking the recording thread for each one (`EDEN_NX2_REPORT_WAIT=3`, its
-  default; `=1` waits for every release, which costs frame rate).
+  default; `=1` waits for every release, which costs frame rate). Orbitals moves from `=1` to `=3` as well.
 
 - **Ocarina of Time boots again** (`#345`): its C++ runtime waits on 64-bit values, which were answered with
   an error that stopped the game during boot. Its AV1 movies play, and more of its shader forms are lowered,
   so draws that were skipped are drawn.
-
-- **Switches in `nx2_switches.txt` take effect at start** (`#342`): twelve switches, among them
-  `EDEN_NX2_ALIAS_LAZY` and `EDEN_NX2_SYNC_SKIP`, are read before `main`, so the file did nothing for them.
-  The file is now read first; where two copies are read, the later one wins, as its comment says.
 
 ## Dozer 0.4.1 (`v0.4.1`)
 
