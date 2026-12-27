@@ -4075,6 +4075,9 @@ public:
             }
             m_cv.notify_all();
             m_worker.join();
+            if (m_decode_worker.joinable()) {
+                m_decode_worker.join();
+            }
         }
         // The ready timer runs on the HostTiming thread: clear its event under its lock first.
         {
@@ -4106,7 +4109,6 @@ private:
         u32 height;
         u64 pts;
         bool end;
-        bool after_drop{}; ///< Late frames were dropped just before this one
         std::chrono::steady_clock::time_point done{std::chrono::steady_clock::now()};
     };
     // Times of the frames since the last log line, in us (m_mutex).
@@ -4130,7 +4132,6 @@ private:
         Time write;  ///< Conversion and copy to the output image
         Time taken;  ///< From there to the client's 213
         u32 late{};  ///< Of those, over 50 ms
-        s64 behind{}; ///< Most the frames taken were behind the movie clock, in us
     };
     struct FrameTarget {
         Nx2DecoderImageLayout layout;
@@ -4144,11 +4145,8 @@ private:
     };
 
     static constexpr u32 NoSyncpoint = ~0U;
-    static constexpr s64 PauseGap = 1'000'000;   // us, see AnchorClock
-    static constexpr s64 MaxCatchUp = 3'000'000; // us
-    static constexpr u32 MaxDroppedInARow = 30;
-    static constexpr size_t MaxHeldForPacing = 2;
     static constexpr size_t MaxDecodedAhead = 2; // decoded frames held while no image is free
+    static constexpr size_t MaxDecodedOwnThread = 16; // the same with EDEN_NX2_VDEC_AHEAD
     static constexpr u32 HostSyncpoints = 192;   // Tegra::Host1x::SyncpointManager
 
     // Every call goes to the recorder (common/nx2_vdec_recorder.h) with the queue state; the first
@@ -4236,10 +4234,15 @@ private:
             m_codec = std::move(codec);
             m_width = w[5];
             m_height = w[6];
-            m_clock_offset.reset();
         }
         if (!m_worker.joinable()) {
+            m_ahead = DecodesAhead() && m_codec.find("video/av") == 0 &&
+                      m_codec.find("avc") == std::string::npos;
             m_worker = std::thread{[this] { DecodeLoop(); }};
+            if (m_ahead) {
+                LOG_INFO(Service, "{} decodes ahead on its own thread", GetServiceName());
+                m_decode_worker = std::thread{[this] { DecodeAheadLoop(); }};
+            }
         }
         TipcReplyWords(ctx, {});
     }
@@ -4260,7 +4263,8 @@ private:
                 [ready = m_ready, &kernel = system.Kernel()](
                     s64, std::chrono::nanoseconds) -> std::optional<std::chrono::nanoseconds> {
                     std::scoped_lock lk{ready->mutex};
-                    if (ready->event != nullptr && ready->running && ready->Ready()) {
+                    if (ready->event != nullptr && ready->running &&
+                        ready->room.load(std::memory_order_relaxed)) {
                         ready->event->Signal(kernel);
                     }
                     return std::nullopt;
@@ -4271,7 +4275,7 @@ private:
         bool signalled = false;
         {
             std::scoped_lock lk{m_ready->mutex};
-            if (m_ready->running && m_ready->Ready()) {
+            if (m_ready->running && m_ready->room.load(std::memory_order_relaxed)) {
                 m_event->Signal(system.Kernel());
                 signalled = true;
             }
@@ -4298,7 +4302,6 @@ private:
         {
             std::scoped_lock lk{m_mutex};
             m_free.push_back(image);
-            m_registered.insert(image);
             if (release_fence) {
                 m_release_fences[image] = *release_fence;
             }
@@ -4331,7 +4334,7 @@ private:
         Common::Nx2VdecRecorder::Record("vdec#{} -> image {} done at syncpoint {} = {}{}", m_id,
                                         image, m_syncpoint, value,
                                         drained ? " (after the end of stream)" : "");
-        m_cv.notify_one();
+        m_cv.notify_all();
         return {~m_syncpoint, 0, value, 0};
     }
 
@@ -4354,7 +4357,6 @@ private:
         {
             std::scoped_lock lk{m_mutex};
             std::erase(m_free, image);
-            m_registered.erase(image);
             m_release_fences.erase(image);
         }
         TipcReplyWords(ctx, {});
@@ -4389,7 +4391,7 @@ private:
             m_end_queued |= end;
             m_ready->room.store(!m_end_queued && m_inputs.HasRoom(), std::memory_order_relaxed);
         }
-        m_cv.notify_one();
+        m_cv.notify_all();
         const u64 id = ++m_submitted;
         TipcReplyWords(ctx, {static_cast<u32>(id), static_cast<u32>(id >> 32)});
     }
@@ -4406,7 +4408,7 @@ private:
             m_end_queued = false;
             m_inputs.Clear();
             m_flush = true;
-            m_clock_offset.reset();
+            m_flush_decoder = m_ahead;
             m_stream_ended = false;
             m_ready->room.store(true, std::memory_order_relaxed);
             // Only Stop: Bananza flushes (8) after its movies end and treats every completed
@@ -4422,7 +4424,7 @@ private:
                 m_ready->event->Signal(system.Kernel());
             }
         }
-        m_cv.notify_one();
+        m_cv.notify_all();
         TipcReplyWords(ctx, {});
     }
 
@@ -4432,7 +4434,6 @@ private:
         {
             std::scoped_lock lk{m_mutex};
             CompleteHandedFences();
-            m_clock_offset.reset();
         }
         TipcReplyWords(ctx, {});
     }
@@ -4464,9 +4465,7 @@ private:
                 const auto waited = std::chrono::steady_clock::now() - output->done;
                 m_times.taken.Add(waited);
                 m_times.late += waited > std::chrono::milliseconds{50} ? 1 : 0;
-                AnchorClock(*output);
             }
-            m_ready->output.store(!m_outputs.empty(), std::memory_order_relaxed);
         }
         if (!output) {
             LOG_DEBUG(Service, "{} output info: none ready (0x1c286f)", GetServiceName());
@@ -4490,11 +4489,11 @@ private:
     // images, in order.
     void DecodeLoop() {
         Common::SetCurrentThreadName("nx2:vdec");
-        std::unique_ptr<Tegra::Host1x::Nx2VideoDecoder> decoder;
         std::vector<Tegra::Host1x::Nx2Picture> pictures;
         std::vector<u8> bytes;
         std::unique_lock lk{m_mutex};
         while (true) {
+            auto decoder = m_decoder;
             // Mario Kart World has two images and shows a frame a vblank late when it is not in
             // the image about 1 ms after its release: convert the next one before that.
             if (!m_quit && !m_flush && !m_converted && m_target && m_free.empty() && decoder &&
@@ -4507,8 +4506,9 @@ private:
             }
             m_cv.wait(lk, [&] {
                 return m_quit || m_flush || (!m_decoded.empty() && !m_free.empty()) ||
-                       (!m_inputs.Empty() && m_decoded.size() < MaxDecodedAhead);
+                       (!m_ahead && !m_inputs.Empty() && m_decoded.size() < MaxDecodedAhead);
             });
+            decoder = m_decoder;
             if (m_quit) {
                 return;
             }
@@ -4518,19 +4518,21 @@ private:
                                                 m_decoded.size());
                 m_decoded.clear();
                 m_converted = false;
-                m_last_decoded_pts = 0;
-                m_dropped_in_a_row = 0;
-                if (decoder) {
+                if (m_ahead) {
+                    m_cv.notify_all(); // the decoding thread waits for this
+                } else if (decoder) {
                     lk.unlock();
                     decoder->Reset();
                     lk.lock();
                 }
                 continue;
             }
-            if (!m_decoded.empty() && !m_free.empty() && !DropOvertakenFrames()) {
-                const bool after_drop = std::exchange(m_dropped_in_a_row, 0U) != 0;
+            if (!m_decoded.empty() && !m_free.empty()) {
                 Decoded frame = std::move(m_decoded.front());
                 m_decoded.pop_front();
+                if (m_ahead) {
+                    m_cv.notify_all(); // room for another
+                }
                 const u32 image = m_free.front();
                 m_free.pop_front();
                 std::optional<Fence> fence;
@@ -4549,14 +4551,13 @@ private:
                 lk.lock();
                 m_times.write.Add(write_time);
                 // Even an image written during a flush counts: the client waits for its value.
-                m_outputs.push_back({image, width, height, frame.pts, frame.end, after_drop});
+                m_outputs.push_back({image, width, height, frame.pts, frame.end});
                 if (frame.end) {
                     m_stream_ended = true;
                     m_end_queued = false;
                     m_ready->room.store(false, std::memory_order_relaxed);
                 }
                 system.Host1x().GetSyncpointManager().IncrementGuest(m_syncpoint);
-                SignalOutput();
                 m_last_output = m_outputs.back();
                 if (frame.end && m_inputs.Empty() && m_decoded.empty() && DrainsEndOfStream()) {
                     DrainFreeAsEndOfStream();
@@ -4567,171 +4568,121 @@ private:
                     m_frames_out, frame.pts, frame.end ? " (end of stream)" : "", image, m_syncpoint,
                     system.Host1x().GetSyncpointManager().GetGuestSyncpointValue(m_syncpoint));
                 if (m_frames_out == 1 || (m_frames_out % 600) == 0 || frame.end) {
-                    const auto& [decode, write, taken, late, behind] = m_times;
+                    const auto& [decode, write, taken, late] = m_times;
                     LOG_INFO(Service,
                              "{} frame {} ({}x{}, pts {} us{}) in image {}; average (max) us: "
                              "decode {} ({}), write {} ({}), taken by the game after {} ({}), {} "
-                             "of {} after over 50 ms; {} inputs queued; picture up to {} ms late, "
-                             "{} late frames dropped so far, game holds {} of {} images",
+                             "of {} after over 50 ms; {} inputs queued, {} frames decoded ahead",
                              GetServiceName(), m_frames_out, width, height, frame.pts,
                              frame.end ? ", end of stream" : "", image, decode.Average(),
                              decode.max, write.Average(), write.max, taken.Average(), taken.max,
-                             late, taken.count, m_inputs.Size(), behind / 1000,
-                             m_frames_dropped, HeldImages(), m_registered.size());
+                             late, taken.count, m_inputs.Size(), m_decoded.size());
                     m_times = {};
                 }
                 continue;
             }
-            Nx2VideoInputQueue::Input input = m_inputs.Pop();
-            if (!m_stream_ended && !m_end_queued) {
-                m_ready->room.store(m_inputs.HasRoom(), std::memory_order_relaxed);
+            DecodeInput(lk, pictures);
+        }
+    }
+
+    // EDEN_NX2_VDEC_AHEAD: the decoding half of DecodeLoop, which then only fills the images.
+    void DecodeAheadLoop() {
+        Common::SetCurrentThreadName("nx2:vdec-ahead");
+        std::vector<Tegra::Host1x::Nx2Picture> pictures;
+        std::unique_lock lk{m_mutex};
+        while (true) {
+            // After a flush not before DecodeLoop dropped the old frames, or it drops new ones.
+            m_cv.wait(lk, [&] {
+                return m_quit || m_flush_decoder ||
+                       (!m_flush && !m_inputs.Empty() && m_decoded.size() < MaxDecodedOwnThread);
+            });
+            if (m_quit) {
+                return;
             }
-            std::string codec = m_codec;
-            if (codec.empty() && Tegra::Host1x::IsH264Stream(input.data)) {
-                codec = "video/avc";
-                m_codec = codec;
-                LOG_INFO(Service, "{} empty codec, detected H.264 stream: using \"{}\"",
-                         GetServiceName(), codec);
-            }
-            lk.unlock();
-            if (!decoder || decoder->Name() != codec) {
-                decoder = std::make_unique<Tegra::Host1x::Nx2VideoDecoder>(codec);
-            }
-            pictures.clear();
-            const auto decode_start = std::chrono::steady_clock::now();
-            decoder->Decode(input.data, input.pts, pictures);
-            if (input.end) {
-                decoder->Drain(pictures);
-            }
-            const auto decode_time = std::chrono::steady_clock::now() - decode_start;
-            if (!pictures.empty()) {
-                system.GPU().RecordNx2VideoFrame();
-            }
-            lk.lock();
-            m_times.decode.Add(decode_time);
-            Common::Nx2VdecRecorder::Record("vdec#{} input pts {} us ({} bytes{}): {} pictures{}",
-                                            m_id, input.pts, input.data.size(),
-                                            input.end ? ", end of stream" : "", pictures.size(),
-                                            m_flush ? ", dropped by a flush" : "");
-            if (m_flush) {
+            if (m_flush_decoder) {
+                m_flush_decoder = false;
+                if (const auto decoder = m_decoder) {
+                    lk.unlock();
+                    decoder->Reset();
+                    lk.lock();
+                }
                 continue;
             }
-            for (auto& picture : pictures) {
-                const u64 pts = picture.pts;
-                if (pts > m_last_decoded_pts && pts - m_last_decoded_pts <= 100'000) {
-                    m_frame_interval = pts - m_last_decoded_pts;
-                }
-                m_last_decoded_pts = pts;
-                m_decoded.push_back({std::move(picture), pts, false});
-            }
-            if (input.end) {
-                // The client stops at the frame marked end of stream; give it one even when the
-                // last input held no picture. Only a picture from this input may carry the mark:
-                // marking an earlier one still waiting for an image hands out one frame fewer
-                // than the client counts, and its next 213 finds the ring empty (0x1c286f), which
-                // title 4 panics on as a video ends.
-                if (pictures.empty()) {
-                    m_decoded.push_back({std::nullopt, input.pts, true});
-                } else {
-                    m_decoded.back().end = true;
-                }
-            }
+            DecodeInput(lk, pictures);
+            m_cv.notify_all();
         }
     }
 
-    // EDEN_NX2_VDEC_PACE=1 (off by default, after Eglantine): late movie frames are dropped.
-    static bool PacingEnabled() {
-        static Common::Nx2Switch::Cache<bool> cache;
-        return cache.Get([] {
-            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_VDEC_PACE");
-            return value != nullptr && value[0] != '0';
-        });
-    }
-
-    static s64 HostTimeUs() {
-        return std::chrono::duration_cast<std::chrono::microseconds>(
-                   std::chrono::steady_clock::now().time_since_epoch())
-            .count();
-    }
-
-    // Starts or corrects the movie clock from a frame the client takes (m_mutex held). The clock
-    // never runs behind such a frame, except one that is early only because of a drop. A long gap
-    // is a pause and a long lag a jump in the stream: both restart it.
-    void AnchorClock(const Output& output) {
-        const s64 now = HostTimeUs();
-        const s64 offset = now - static_cast<s64>(output.pts);
-        if (!m_clock_offset || now - m_last_acquire > PauseGap ||
-            output.pts < m_last_acquired_pts ||
-            (offset < *m_clock_offset && !output.after_drop) ||
-            offset - *m_clock_offset > MaxCatchUp) {
-            m_clock_offset = offset;
+    // Decodes the first queued input into m_decoded (lk holds m_mutex, released meanwhile).
+    void DecodeInput(std::unique_lock<std::mutex>& lk,
+                     std::vector<Tegra::Host1x::Nx2Picture>& pictures) {
+        Nx2VideoInputQueue::Input input = m_inputs.Pop();
+        if (!m_stream_ended && !m_end_queued) {
+            m_ready->room.store(m_inputs.HasRoom(), std::memory_order_relaxed);
         }
-        m_times.behind = (std::max)(m_times.behind, offset - *m_clock_offset);
-        m_last_acquire = now;
-        m_last_acquired_pts = output.pts;
-    }
-
-    // Output images the client has taken and not given back yet (m_mutex held).
-    size_t HeldImages() const {
-        const size_t ours = m_free.size() + m_outputs.size();
-        return m_registered.size() > ours ? m_registered.size() - ours : 0;
-    }
-
-    // Ocarina of Time shows one decoded frame per frame it draws and never skips one, while the
-    // sound plays in real time: below the movie's frame rate the picture falls behind for good.
-    // Drops decoded frames a later one has overtaken on the movie clock (m_mutex held). Returns
-    // true when the only frame left is late too and more input is queued: decode on first.
-    bool DropOvertakenFrames() {
-        if (!PacingEnabled() || !m_clock_offset) {
-            return false;
+        std::string codec = m_codec;
+        if (codec.empty() && Tegra::Host1x::IsH264Stream(input.data)) {
+            codec = "video/avc";
+            m_codec = codec;
+            LOG_INFO(Service, "{} empty codec, detected H.264 stream: using \"{}\"",
+                     GetServiceName(), codec);
         }
-        const s64 now = HostTimeUs();
-        const s64 due = now - *m_clock_offset;
-        // Not while paused, nor after a loop or jump back until the client takes a frame of it, nor
-        // for clients that queue frames and show each at its own time.
-        if (due < 0 || now - m_last_acquire > PauseGap ||
-            m_decoded.front().pts < m_last_acquired_pts || HeldImages() > MaxHeldForPacing) {
-            return false;
+        auto decoder = m_decoder;
+        const bool last_queued = m_inputs.Empty();
+        lk.unlock();
+        if (!decoder || decoder->Name() != codec) {
+            decoder = std::make_shared<Tegra::Host1x::Nx2VideoDecoder>(codec, m_ahead);
         }
-        while (m_decoded.size() >= 2 && m_dropped_in_a_row < MaxDroppedInARow) {
-            const Decoded& front = m_decoded[0];
-            const Decoded& next = m_decoded[1];
-            if (front.end || !front.picture || next.pts <= front.pts ||
-                static_cast<s64>(next.pts) > due) {
-                break;
-            }
-            m_decoded.pop_front();
-            m_converted = false;
-            ++m_frames_dropped;
-            ++m_dropped_in_a_row;
+        pictures.clear();
+        const auto decode_start = std::chrono::steady_clock::now();
+        decoder->Decode(input.data, input.pts, pictures);
+        if (input.end) {
+            decoder->Drain(pictures);
+        } else if (m_ahead && last_queued) {
+            decoder->TakeHeld(pictures); // the client may wait for these before it sends more
         }
-        const Decoded& front = m_decoded.front();
-        return m_decoded.size() == 1 && !m_inputs.Empty() && !front.end &&
-               m_dropped_in_a_row < MaxDroppedInARow &&
-               static_cast<s64>(front.pts + m_frame_interval) < due;
-    }
-
-    // EDEN_NX2_VDEC_OUTPUT_WAKE=1 (off by default, after Lichii): the ready event is also signalled
-    // while finished frames wait. The client waits on it for input room and for frames, so with a
-    // full input queue it otherwise finds a frame only at its own 100 ms timeout.
-    static bool WakesForOutput() {
-        static Common::Nx2Switch::Cache<bool> cache;
-        return cache.Get([] {
-            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_VDEC_OUTPUT_WAKE");
-            return value != nullptr && value[0] != '0';
-        });
-    }
-
-    // A frame was added to m_outputs (m_mutex held).
-    void SignalOutput() {
-        m_ready->output.store(true, std::memory_order_relaxed);
-        if (!WakesForOutput()) {
+        const auto decode_time = std::chrono::steady_clock::now() - decode_start;
+        if (!pictures.empty()) {
+            system.GPU().RecordNx2VideoFrame();
+        }
+        lk.lock();
+        m_decoder = decoder;
+        const bool flushed = m_ahead ? m_flush_decoder : m_flush;
+        m_times.decode.Add(decode_time);
+        Common::Nx2VdecRecorder::Record("vdec#{} input pts {} us ({} bytes{}): {} pictures{}",
+                                        m_id, input.pts, input.data.size(),
+                                        input.end ? ", end of stream" : "", pictures.size(),
+                                        flushed ? ", dropped by a flush" : "");
+        if (flushed) {
             return;
         }
-        std::scoped_lock lk{m_ready->mutex};
-        if (m_ready->event != nullptr && m_ready->running) {
-            m_ready->event->Signal(system.Kernel());
+        for (auto& picture : pictures) {
+            const u64 pts = picture.pts;
+            m_decoded.push_back({std::move(picture), pts, false});
         }
+        if (input.end) {
+            // The client stops at the frame marked end of stream; give it one even when the
+            // last input held no picture. Only a picture from this input may carry the mark:
+            // marking an earlier one still waiting for an image hands out one frame fewer
+            // than the client counts, and its next 213 finds the ring empty (0x1c286f), which
+            // title 4 panics on as a video ends.
+            if (pictures.empty() || (m_ahead && input.data.empty())) {
+                m_decoded.push_back({std::nullopt, input.pts, true});
+            } else {
+                m_decoded.back().end = true;
+            }
+        }
+    }
+
+    // EDEN_NX2_VDEC_AHEAD=1 (off by default): AV1 movies are decoded on a thread of their own, more
+    // frames ahead and several at once. Ocarina of Time's menu movie has a frame of 500 KB and more
+    // twice a second that takes 70 to 150 ms.
+    static bool DecodesAhead() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* value = Common::Nx2Switch::GetEnv("EDEN_NX2_VDEC_AHEAD");
+            return value != nullptr && value[0] != '0';
+        });
     }
 
     // EDEN_NX2_VDEC_EOS_DRAIN=1 (off by default, on for Mario Kart World): the end-of-stream drain.
@@ -4760,7 +4711,6 @@ private:
             Common::Nx2VdecRecorder::Record(
                 "vdec#{} image {} handed back as an end-of-stream frame, syncpoint {} = {}", m_id,
                 image, m_syncpoint, syncpoints.GetGuestSyncpointValue(m_syncpoint));
-            SignalOutput();
         }
         return static_cast<u32>(syncpoints.GetGuestSyncpointValue(m_syncpoint));
     }
@@ -4934,13 +4884,7 @@ private:
         std::mutex mutex;
         Kernel::KEvent* event{};
         std::atomic<bool> room{true}; ///< The input queue takes more frames
-        std::atomic<bool> output{};   ///< Finished frames wait for 213
         bool running{true};           ///< Between Start and Stop/Finalize
-
-        bool Ready() const {
-            return room.load(std::memory_order_relaxed) ||
-                   (output.load(std::memory_order_relaxed) && WakesForOutput());
-        }
     };
 
     static u32 NextSessionId() {
@@ -4962,7 +4906,7 @@ private:
         {
             std::scoped_lock lk{m_ready->mutex};
             m_ready->running = true;
-            if (m_ready->event != nullptr && m_ready->Ready()) {
+            if (m_ready->event != nullptr && m_ready->room.load(std::memory_order_relaxed)) {
                 m_ready->event->Signal(system.Kernel());
             }
         }
@@ -4985,6 +4929,9 @@ private:
     // Shared with the decode thread.
     std::mutex m_mutex;
     std::condition_variable m_cv;
+    std::shared_ptr<Tegra::Host1x::Nx2VideoDecoder> m_decoder;
+    bool m_ahead{};         ///< Set before the threads start: m_decode_worker decodes
+    bool m_flush_decoder{}; ///< m_flush, for m_decode_worker
     std::string m_codec;
     u32 m_width{};
     u32 m_height{};
@@ -4995,14 +4942,6 @@ private:
     std::deque<u32> m_free;            ///< Output images, in the order the client acquires them
     std::map<u32, Fence> m_release_fences;
     std::deque<Output> m_outputs;      ///< Finished, for 213
-    std::set<u32> m_registered;        ///< Output images the client has registered
-    std::optional<s64> m_clock_offset; ///< Host time minus pts (us) of the frames the client takes
-    s64 m_last_acquire{};              ///< Host time (us)
-    u64 m_last_acquired_pts{};
-    u64 m_last_decoded_pts{};
-    u64 m_frame_interval{16667}; ///< us
-    u64 m_frames_dropped{};
-    u32 m_dropped_in_a_row{};
     FrameTimes m_times;
     Output m_last_output{};            ///< Size and pts for synthetic end-of-stream frames
     bool m_stream_ended{};             ///< End-of-stream frame handed out, nothing submitted since
@@ -5010,6 +4949,7 @@ private:
     bool m_flush{};
     bool m_quit{};
     std::thread m_worker;
+    std::thread m_decode_worker;
 };
 
 // Placeholder for the Switch 2 graphics-system server that nn::gsv::BootWithRemoteMemory talks

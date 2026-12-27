@@ -60,11 +60,12 @@ std::shared_ptr<FFmpeg::Frame> ToFrame(const Dav1dPicture& picture) {
 
 } // Anonymous namespace
 
-Av1Decoder::Av1Decoder() {
+Av1Decoder::Av1Decoder(bool ahead_) : ahead{ahead_} {
     Dav1dSettings settings;
     dav1d_default_settings(&settings);
-    // A picture comes out with the packet that completes it, as with FFmpeg's slice threads.
-    settings.max_frame_delay = 1;
+    // 1: a picture comes out with the packet that completes it, as with FFmpeg's slice threads.
+    // 0: dav1d decodes several frames at once, as many as its threads allow.
+    settings.max_frame_delay = ahead ? 0 : 1;
     settings.all_layers = 0;
     settings.logger.callback = nullptr;
     if (const int result = dav1d_open(&context, &settings); result < 0) {
@@ -89,6 +90,24 @@ void Av1Decoder::Decode(std::span<const u8> data, u64 pts, std::vector<Nx2Pictur
     }
     std::memcpy(bytes, data.data(), data.size());
     packet.m.timestamp = static_cast<s64>(pts);
+    if (ahead) {
+        // One request for a picture per packet: a second one in a row makes dav1d finish every
+        // frame it holds, one after the other.
+        do {
+            const int sent = dav1d_send_data(context, &packet);
+            if (sent < 0 && sent != DAV1D_ERR(EAGAIN)) {
+                LOG_ERROR(HW_GPU, "nx2 video: dav1d refused a packet of {} bytes ({})", data.size(),
+                          sent);
+                dav1d_data_unref(&packet);
+                return;
+            }
+            if (const int got = ReceiveOne(pictures); got < 0 && got != DAV1D_ERR(EAGAIN)) {
+                dav1d_data_unref(&packet);
+                return;
+            }
+        } while (packet.sz > 0);
+        return;
+    }
     int result = dav1d_send_data(context, &packet);
     if (result == DAV1D_ERR(EAGAIN)) {
         // Pictures have to be taken out first.
@@ -103,19 +122,31 @@ void Av1Decoder::Decode(std::span<const u8> data, u64 pts, std::vector<Nx2Pictur
 }
 
 void Av1Decoder::Receive(std::vector<Nx2Picture>& pictures) {
-    while (true) {
-        Dav1dPicture picture{};
-        if (const int result = dav1d_get_picture(context, &picture); result < 0) {
-            if (result != DAV1D_ERR(EAGAIN)) {
-                LOG_ERROR(HW_GPU, "nx2 video: dav1d failed to decode a frame ({})", result);
-            }
-            return;
+    while (ReceiveOne(pictures) >= 0) {
+    }
+}
+
+int Av1Decoder::ReceiveOne(std::vector<Nx2Picture>& pictures) {
+    Dav1dPicture picture{};
+    if (const int result = dav1d_get_picture(context, &picture); result < 0) {
+        if (result != DAV1D_ERR(EAGAIN)) {
+            LOG_ERROR(HW_GPU, "nx2 video: dav1d failed to decode a frame ({})", result);
         }
-        if (auto frame = ToFrame(picture)) {
-            pictures.push_back({static_cast<u32>(picture.p.w), static_cast<u32>(picture.p.h),
-                                static_cast<u64>(picture.m.timestamp), std::move(frame)});
-        }
-        dav1d_picture_unref(&picture);
+        return result;
+    }
+    if (auto frame = ToFrame(picture)) {
+        pictures.push_back({static_cast<u32>(picture.p.w), static_cast<u32>(picture.p.h),
+                            static_cast<u64>(picture.m.timestamp), std::move(frame)});
+    }
+    dav1d_picture_unref(&picture);
+    return 0;
+}
+
+void Av1Decoder::Drain(std::vector<Nx2Picture>& pictures) {
+    // The first request after a packet can come back empty before dav1d starts to drain.
+    Receive(pictures);
+    if (ahead) {
+        Receive(pictures);
     }
 }
 

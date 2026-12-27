@@ -123,7 +123,8 @@ struct Nx2VideoDecoder::Impl {
     }
 };
 
-Nx2VideoDecoder::Nx2VideoDecoder(std::string_view mime) : impl{std::make_unique<Impl>()} {
+Nx2VideoDecoder::Nx2VideoDecoder(std::string_view mime, [[maybe_unused]] bool ahead)
+    : impl{std::make_unique<Impl>()} {
     impl->name = std::string{mime};
     const auto codec = CodecFromMime(mime);
     if (!codec) {
@@ -132,7 +133,7 @@ Nx2VideoDecoder::Nx2VideoDecoder(std::string_view mime) : impl{std::make_unique<
     }
 #ifdef HAVE_DAV1D
     if (*codec == NvdecCommon::VideoCodec::AV1) {
-        impl->av1.emplace();
+        impl->av1.emplace(ahead);
         impl->open = impl->av1->IsOpen();
         return;
     }
@@ -198,13 +199,21 @@ void Nx2VideoDecoder::Decode(std::span<const u8> data, u64 pts, std::vector<Nx2P
     impl->Receive(pictures);
 }
 
+void Nx2VideoDecoder::TakeHeld([[maybe_unused]] std::vector<Nx2Picture>& pictures) {
+#ifdef HAVE_DAV1D
+    if (impl->open && impl->av1) {
+        impl->av1->Drain(pictures);
+    }
+#endif
+}
+
 void Nx2VideoDecoder::Drain(std::vector<Nx2Picture>& pictures) {
     if (!impl->open) {
         return;
     }
 #ifdef HAVE_DAV1D
     if (impl->av1) {
-        impl->av1->Receive(pictures);
+        impl->av1->Drain(pictures);
         Reset();
         return;
     }
