@@ -3866,14 +3866,35 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
             return;
         }
     }
+    const auto add_bytes = [&] {
+        gpu_modified_ranges.Add(device_addr, size);
+        if (Common::Nx2SyncFixes::CopybackGuard()) {
+            async_downloads.ForEachInRange(device_addr, size, [this](DAddr start, DAddr stop, s32) {
+                rewritten_downloads.Add(start, stop - start);
+            });
+        }
+    };
+    static Common::Nx2Switch::Cache<s8> written_pages_cache;
+    const s8 pages_mode = written_pages_cache.Get([] {
+        return static_cast<s8>(Common::Nx2SwitchMode("EDEN_NX2_WRITTEN_PAGES", 0));
+    });
+    if (can_memo && pages_mode != 0 &&
+        written_pages.Covers(memory_tracker, device_addr, end, written_state_epoch, recent_set)) {
+        // Of the steps below only these go by bytes; the rest mark whole pages, which are marked.
+        Nx2Profile::Add(Nx2Profile::Counter::WrittenPageHits, 1);
+        if (pages_mode == 2) [[unlikely]] {
+            CheckWrittenPages(device_addr, size);
+        }
+        add_bytes();
+        if (SoftwareReadTrapsActive()) {
+            ArmReadTraps(device_addr, size, "WrittenPages");
+        }
+        written_since_indirect = true;
+        return;
+    }
     Nx2Profile::Add(Nx2Profile::Counter::WrittenMemoMisses, 1);
     memory_tracker.MarkRegionAsGpuModified(device_addr, size);
-    gpu_modified_ranges.Add(device_addr, size);
-    if (Common::Nx2SyncFixes::CopybackGuard()) {
-        async_downloads.ForEachInRange(device_addr, size, [this](DAddr start, DAddr end, s32) {
-            rewritten_downloads.Add(start, end - start);
-        });
-    }
+    add_bytes();
     if (!read_downloads.empty()) [[unlikely]] {
         // The read downloads over it still land (their reads came before this write), but the
         // bytes stay GPU-modified, so a later read downloads them again.
@@ -3901,6 +3922,32 @@ void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u3
             .recent_set = recent_set,
             .has_cpu_read = has_cpu_read,
         };
+        const DAddr first_page = Common::AlignDown(device_addr, Core::DEVICE_PAGESIZE);
+        if (pages_mode != 0 && !has_cpu_read &&
+            !cpu_read_ranges.Intersects(first_page,
+                                        Common::AlignUp(end, Core::DEVICE_PAGESIZE) - first_page)) {
+            written_pages.Store(memory_tracker, device_addr, end, written_state_epoch, recent_set,
+                                external_cpu_epoch);
+        }
+    }
+}
+
+template <class P>
+void BufferCache<P>::CheckWrittenPages(DAddr device_addr, u64 size) {
+    const DAddr end = device_addr + size;
+    for (DAddr page = Common::AlignDown(device_addr, Core::DEVICE_PAGESIZE); page < end;
+         page += Core::DEVICE_PAGESIZE) {
+        const bool tracked = memory_tracker.IsRegionGpuModified(page, Core::DEVICE_PAGESIZE);
+        const bool marked = !Tegra::g_nx2_ampere.load(std::memory_order_relaxed) ||
+                            Tegra::Nx2MayBeGpuWritten(page, Core::DEVICE_PAGESIZE);
+        const bool cpu_read = cpu_read_ranges.Intersects(page, Core::DEVICE_PAGESIZE);
+        static u32 reported{};
+        if ((!tracked || !marked || cpu_read) && reported++ < 16) {
+            LOG_ERROR(HW_GPU,
+                      "EDEN_NX2_WRITTEN_PAGES: page {:#x} skipped, but tracked {} marked {} "
+                      "CPU-read {}",
+                      page, tracked, marked, cpu_read);
+        }
     }
 }
 

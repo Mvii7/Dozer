@@ -237,6 +237,7 @@ enum class Counter : u32 {
     CbBufferLockSkips,     ///< CB-only invalidations that did not need it
     WrittenMemoHits,
     WrittenMemoMisses,     ///< Written buffers marked in full, memoizable or not
+    WrittenPageHits,       ///< ... only its bytes were added (EDEN_NX2_WRITTEN_PAGES)
     UniformKept,           ///< Streamed uniform binds kept without reading guest memory
     UniformReused,         ///< ... whose bytes matched an earlier slice
     UniformStreamed,       ///< ... copied into a new slice

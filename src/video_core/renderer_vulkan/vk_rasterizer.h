@@ -360,6 +360,9 @@ private:
     /// B: Draw / DrawIndirect.
     void DrawB(bool is_indexed, u32 instance_count);
     void DrawIndirectB();
+    /// EDEN_NX2_WRITE_DRAWS: counts the draw B just set up with `pipeline`.
+    void NoteWriteDraw(const GraphicsPipeline& pipeline, const Tegra::Engines::Maxwell3D& mb,
+                       bool indirect, const StageDrawParams& params);
     /// B: PrepareDraw's memory half and the light decision; sends the packet. `params` holds the
     /// direct draw's parameters (the indirect ones are taken after the setup).
     void PrepareDrawB(bool is_indexed, bool indirect, bool shape_ok, u32 instance_count,

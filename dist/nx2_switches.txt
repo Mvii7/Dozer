@@ -154,6 +154,10 @@
 #EDEN_NX2_VERTEX_FAST=0
 #EDEN_NX2_SYNC_MEMO=0
 #EDEN_NX2_WRITTEN_MEMO=0
+# WRITTEN_PAGES=1 (off while it is tested): a buffer a draw writes on 4 KiB pages marked GPU-written
+# already only gets its bytes noted (Bananza's terrain writes ~290,000 small ones a second). =2 also
+# checks each page skipped and logs one that lacks a mark. Profile: "written memo ... page hits".
+#EDEN_NX2_WRITTEN_PAGES=1
 #EDEN_NX2_VERTEX_CLEAN=0
 #EDEN_NX2_LIGHT_SYNC_SKIP=0
 #EDEN_NX2_FAST_PRIORITY_SCAN=0
@@ -167,6 +171,9 @@
 # --- limits / tuning ---
 #EDEN_NX2_VRAM_LIMIT_MIB=8192
 #EDEN_NX2_GPU_PROFILE=0
+# WRITE_DRAWS=1 (diagnostic, off): every 10 s the "nx2 write draws" lines name the pipelines whose
+# draws write buffers most, with their code, and count the indirect draws that read those buffers.
+#EDEN_NX2_WRITE_DRAWS=1
 #EDEN_NX2_FRAMES_AHEAD=2
 # TC_EXPECTED_MIB / TC_CRITICAL_MIB: collector lines, in MiB. Without these the expected line
 # follows the device budget but stops at 5/8 of it. Costly images unused for TC_STALE_COSTLY

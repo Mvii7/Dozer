@@ -545,6 +545,39 @@ TEST_CASE("GPU write collisions require matching ownership and tracking epochs",
     CHECK(entry.Covers(tracker, 100, 200, 1, 4, 2));
 }
 
+TEST_CASE("GPU written pages are known until a tracking epoch changes", "[video_core]") {
+    struct MockTracker {
+        u64 external_stamp{3};
+        bool ExternalUnsetSince(DAddr, u64, u64 epoch) const noexcept {
+            return external_stamp <= epoch;
+        }
+    };
+    MockTracker tracker;
+    const auto pages = std::make_unique<VideoCommon::WrittenPageBlocks>();
+    CHECK_FALSE(pages->Covers(tracker, 0x1000, 0x1010, 1, 4));
+    pages->Store(tracker, 0x1ff0, 0x2010, 1, 4, 3);
+    // Whole pages 1 and 2, whichever bytes were written.
+    CHECK(pages->Covers(tracker, 0x1000, 0x3000, 1, 4));
+    CHECK_FALSE(pages->Covers(tracker, 0xfff, 0x1001, 1, 4));
+    CHECK_FALSE(pages->Covers(tracker, 0x2fff, 0x3001, 1, 4));
+    CHECK_FALSE(pages->Covers(tracker, 0x1000, 0x1000, 1, 4));
+    // Later pages join the block, and a range may cross blocks.
+    pages->Store(tracker, 0x3000, 0x21000, 1, 4, 3);
+    CHECK(pages->Covers(tracker, 0x1000, 0x21000, 1, 4));
+    CHECK_FALSE(pages->Covers(tracker, 0x1000, 0x21001, 1, 4));
+    // Another block on the same slot.
+    const DAddr same_slot = DAddr{VideoCommon::WrittenPageBlocks::NUM_BLOCKS} << 16;
+    CHECK_FALSE(pages->Covers(tracker, same_slot + 0x1000, same_slot + 0x2000, 1, 4));
+    // Any epoch that changed drops them, and older pages do not come back with new ones.
+    CHECK_FALSE(pages->Covers(tracker, 0x1000, 0x2000, 2, 4));
+    CHECK_FALSE(pages->Covers(tracker, 0x1000, 0x2000, 1, 5));
+    tracker.external_stamp = 4;
+    CHECK_FALSE(pages->Covers(tracker, 0x1000, 0x2000, 1, 4));
+    pages->Store(tracker, 0x5000, 0x6000, 1, 4, 4);
+    CHECK(pages->Covers(tracker, 0x5000, 0x6000, 1, 4));
+    CHECK_FALSE(pages->Covers(tracker, 0x1000, 0x2000, 1, 4));
+}
+
 TEST_CASE("Active render targets preserve color then depth order", "[video_core]") {
     for (u32 mask = 0; mask < 512; ++mask) {
         std::vector<size_t> expected;

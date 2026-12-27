@@ -163,6 +163,7 @@ add_library(video_core STATIC
     nx2_stages.h
     nx2_target_ranges.h
     nx2_uniform_census.h
+    nx2_write_draws.h
     present.h
     pte_kind.h
     query_cache/bank_base.h

@@ -782,6 +782,25 @@ public:
 
     [[nodiscard]] std::pair<Buffer*, u32> GetDrawIndirectBuffer();
 
+    /// EDEN_NX2_WRITE_DRAWS (diagnostic): func(binding) for each storage buffer bound for the
+    /// last draw that its shaders write.
+    template <typename Func>
+    void ForEachWrittenStorage(Func&& func) const {
+        for (size_t stage = 0; stage < NUM_STAGES; ++stage) {
+            u32 mask = channel_state->enabled_storage_buffers[stage] &
+                       channel_state->written_storage_buffers[stage];
+            for (; mask != 0; mask &= mask - 1) {
+                func(channel_state->storage_buffers[stage][std::countr_zero(mask)]);
+            }
+        }
+    }
+    [[nodiscard]] const Binding& BoundIndexBuffer() const {
+        return channel_state->index_buffer;
+    }
+    [[nodiscard]] const Binding& BoundIndirectBuffer() const {
+        return channel_state->indirect_buffer_binding;
+    }
+
     template <typename Func>
     void BufferOperations(Func&& func) {
         do {
@@ -1394,6 +1413,9 @@ private:
 
     static constexpr size_t WRITTEN_MEMO_SIZE = 128;
     std::array<WrittenMemoEntry, WRITTEN_MEMO_SIZE> written_memo{};
+    WrittenPageBlocks written_pages;
+    /// EDEN_NX2_WRITTEN_PAGES=2: logs a page of the range that lacks a mark written_pages promised.
+    void CheckWrittenPages(DAddr device_addr, u64 size);
     u64 written_state_epoch = 1;
     u64 written_flush_epoch = 1;
 

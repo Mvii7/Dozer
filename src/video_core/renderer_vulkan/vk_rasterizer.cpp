@@ -79,6 +79,7 @@
 #include "video_core/nx2_read_budget.h"
 #include "video_core/nx2_uniform_census.h"
 #include "video_core/nx2_stage_api.h"
+#include "video_core/nx2_write_draws.h"
 #include "video_core/renderer_vulkan/nx2_record_list.h"
 
 namespace Vulkan {
@@ -6915,6 +6916,47 @@ bool RasterizerVulkan::LightUniformOkB(GraphicsPipeline& pipeline, Tegra::Engine
     return true;
 }
 
+void RasterizerVulkan::NoteWriteDraw(const GraphicsPipeline& pipeline,
+                                     const Tegra::Engines::Maxwell3D& mb, bool indirect,
+                                     const StageDrawParams& params) {
+    static VideoCommon::Nx2WriteDraws notes;
+    if (indirect) {
+        notes.NoteIndirect(buffer_cache.BoundIndirectBuffer().device_addr,
+                           params.is_indexed ? buffer_cache.BoundIndexBuffer().device_addr : 0);
+    }
+    buffer_cache.ForEachWrittenStorage([&](const VideoCommon::Binding& binding) {
+        if (binding.size != 0) {
+            notes.NoteWritten(binding.device_addr, binding.size);
+        }
+    });
+    const auto& regs = mb.regs;
+    const auto program = [&](size_t stage) {
+        return (u64{regs.pipelines[stage].reserved[0] & 0xff} << 32) |
+               regs.pipelines[stage].reserved[1];
+    };
+    const auto& hashes = pipeline.Key().unique_hashes;
+    notes.NoteDraw(&pipeline,
+                   {
+                       .vertex_hash = hashes[1],
+                       .fragment_hash = hashes[5],
+                       .vertex_program = program(1),
+                       .fragment_program = program(5),
+                       .vertices = indirect ? 0 : params.num_vertices,
+                       .instances = params.num_instances,
+                       .topology = params.topology,
+                       .indexed = params.is_indexed,
+                       .indirect = indirect,
+                       .rasterizes = regs.rasterize_enable != 0,
+                       .writes_color = std::ranges::any_of(
+                           regs.color_mask, [](const auto& mask) { return mask.raw != 0; }),
+                       .writes_depth = regs.depth_write_enabled != 0,
+                       .tests_depth = regs.depth_test_enable != 0,
+                   });
+    notes.MaybeReport([&](GPUVAddr address, std::span<u32> words) {
+        gpu_memory->ReadBlockUnsafe(address, words.data(), words.size_bytes());
+    });
+}
+
 void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_ok,
                                     u32 instance_count, StageDrawParams& params) {
     namespace Profile = VideoCommon::Nx2Profile;
@@ -7126,6 +7168,9 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
                 }
             }
             SendStageDraw();
+            if (VideoCommon::Nx2WriteDraws::Enabled()) [[unlikely]] {
+                NoteWriteDraw(pipeline, mb, indirect, params);
+            }
             if (try_plain) {
                 Profile::Add(Profile::Counter::LightDraws, 1);
                 if (indirect) {
@@ -7288,6 +7333,9 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
         }
     }
     SendStageDraw();
+    if (VideoCommon::Nx2WriteDraws::Enabled() && params.command != StageCommand::None) [[unlikely]] {
+        NoteWriteDraw(*pipeline, mb, indirect, params);
+    }
 }
 
 bool RasterizerVulkan::StageResetProgram(Tegra::Engines::Maxwell3D& mb, bool is_indexed) {
