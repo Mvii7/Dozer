@@ -586,6 +586,13 @@ bool ComputePipeline::WritesMemory() const noexcept {
                                [](const auto& desc) { return desc.is_written; });
 }
 
+bool ComputePipeline::WritesBuffers() const noexcept {
+    const auto written = [](const auto& desc) { return desc.is_written; };
+    return info.stores_global_memory ||
+           std::ranges::any_of(info.storage_buffers_descriptors, written) ||
+           std::ranges::any_of(info.image_buffer_descriptors, written);
+}
+
 void ComputePipeline::ConfigureBuffers(const Tegra::Engines::KeplerCompute& kepler_compute,
                                        Tegra::MemoryManager& gpu_memory,
                                        BufferCache& buffer_cache, StageDispatch& head,

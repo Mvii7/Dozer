@@ -109,6 +109,9 @@ public:
     /// Whether it writes memory the buffer cache does not place.
     [[nodiscard]] bool WritesMemory() const noexcept;
 
+    /// Whether it writes buffers, which may hold draw arguments or be read by the CPU.
+    [[nodiscard]] bool WritesBuffers() const noexcept;
+
     /// B, inside a packet: Configure's buffer half. Sets head's pipeline and counts, and tail.
     void ConfigureBuffers(const Tegra::Engines::KeplerCompute& kepler_compute,
                           Tegra::MemoryManager& gpu_memory, BufferCache& buffer_cache,

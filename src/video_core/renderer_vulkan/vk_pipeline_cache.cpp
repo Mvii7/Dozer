@@ -530,10 +530,22 @@ bool WaitsForUnskippablePipelines() {
 // EDEN_NX2_ASYNC_SKIP_COMPUTE=1 (off by default): a dispatch with an output the GPU has not written
 // yet is skipped too, once the wait budget is spent, while its pipeline compiles. Otherwise the
 // render thread waits for the driver: 3-4 s at once in Hyrule Warriors: Age of Imprisonment. What a
-// program dispatched only once writes is then missing.
+// program dispatched only once writes is then missing. Programs that write buffers still wait: a
+// draw may take its arguments from there, and garbage in them crashes.
 bool SkipsUnwrittenDispatches() {
     static Common::Nx2Switch::Cache<bool> cache;
     return cache.Get([] { return Common::Nx2SwitchMode("EDEN_NX2_ASYNC_SKIP_COMPUTE", 0) != 0; });
+}
+
+void SetSkipUnwritten(ComputePipeline& pipeline, u64 hash) {
+    if (!SkipsUnwrittenDispatches()) {
+        return;
+    }
+    pipeline.skip_unwritten = !pipeline.WritesBuffers();
+    if (!pipeline.skip_unwritten) {
+        LOG_INFO(Render_Vulkan, "Compute pipeline {:016x} writes buffers: waits for its compile while "
+                                "an output holds no GPU data", hash);
+    }
 }
 
 // EDEN_NX2_TENSOR_SKIP_UNBUILT=1 (off by default; =2, for Tears of the Kingdom: not when native
@@ -647,8 +659,8 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         break;
     }
     if (native_draw_wait != NativeDrawWait::Full && SkipsUnwrittenDispatches()) {
-        LOG_INFO(Render_Vulkan, "Native dispatches still compiling are skipped whatever their "
-                                "outputs hold (EDEN_NX2_ASYNC_SKIP_COMPUTE)");
+        LOG_INFO(Render_Vulkan, "Native dispatches still compiling that write no buffers are "
+                                "skipped whatever their outputs hold (EDEN_NX2_ASYNC_SKIP_COMPUTE)");
     }
     LOG_INFO(Render_Vulkan, "Graphics pipelines {} the shaders of earlier pipelines that fit them",
              use_shader_reuse ? "reuse" : "do not reuse (EDEN_NX2_SHADER_REUSE=0)");
@@ -944,7 +956,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key) {
                 SkipsUnbuiltTensorPrograms(native_draw_wait == NativeDrawWait::Full);
         }
         if (pipeline) {
-            pipeline->skip_unwritten = SkipsUnwrittenDispatches();
+            SetSkipUnwritten(*pipeline, key.unique_hash);
         }
     }
     // A program with an emulated HMMA that fails to build (CreateComputePipeline logs why) gets
