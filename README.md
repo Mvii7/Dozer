@@ -30,7 +30,7 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Mario Kart World</td>
 <td>60</td>
-<td>Multiplayer via rooms is working.<br>Can go down to 15 fps and maintain full speed.</td>
+<td>Multiplayer via rooms is working.<br>Maintains full speed down to 15 FPS.</td>
 </tr>
 <tr>
 <td>The Legend of Zelda: Ocarina of Time</td>
