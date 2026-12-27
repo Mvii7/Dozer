@@ -52,27 +52,30 @@ constexpr u32 Mov60 = 0x52A84E08;            // mov w8, #60.0f
 constexpr u32 WaitLoadInterval = 0xB9408A68; // ldr w8, [x19, #0x88]
 constexpr u32 WaitCompare = 0x7100091F;      // cmp w8, #2
 
-constexpr size_t CaveWords = 54;
+constexpr size_t CaveWords = 58;
 constexpr u32 ExtraBytes = 0x2000; // the loader's extra pages: the code's, then the state's
-constexpr size_t StateBytes = 32;
+constexpr size_t StateBytes = 64;
+constexpr u32 CountsOffset = 32;     // in the state: u32 per interval, frames with 0 (unused) to 4
 constexpr size_t CaveAdrp = 4;       // adrp x9, state
 constexpr size_t CaveAdd = 5;        // add x9, x9, #state
 constexpr size_t CaveClampSteps = 15; // mov x12, #steps: the most a frame's time counts
 constexpr size_t CaveMaxSteps = 35;   // mov x12, #steps: the longest interval
-constexpr size_t CaveReturn = 53;     // b mode + 1
+constexpr size_t CaveReturn = 57;     // b mode + 1
 
 // x19: the game's frame object. State: +0 last count, +8 time not yet covered, +0x10 average frame
-// time (both counter ticks * 60, so a vblank is CNTFRQ). Returns w8: 0 on the first frame.
+// time (both counter ticks * 60, so a vblank is CNTFRQ), +CountsOffset the frames given each
+// interval, which vi2 logs. Returns w8: 0 on the first frame.
 constexpr std::array<u32, CaveWords> Cave{
     0xA9BD2BE9U, 0xA90133EBU, 0xD53B4209U, 0xF90013E9U, 0x90000009U, 0x91000129U,
-    0xD53BE02AU, 0xF940012BU, 0xF900012AU, 0x52800008U, 0xB40004EBU, 0xCB0B014AU,
+    0xD53BE02AU, 0xF940012BU, 0xF900012AU, 0x52800008U, 0xB400056BU, 0xCB0B014AU,
     0xD280078BU, 0x9B0B7D4AU, 0xD53BE00BU, 0xD280006CU, 0x9B0B7D8CU, 0xEB0C015FU,
     0x9A8C914AU, 0xF9400528U, 0x8B0A0108U, 0xF9000528U, 0xF940092CU, 0xCB0C0148U,
     0x8B880988U, 0xF100019FU, 0x9A88014CU, 0xF900092CU, 0xF9400528U, 0xCB0C010AU,
     0x8B8A098AU, 0x8B4B054AU, 0x9ACB0D4AU, 0xF100055FU, 0x9A9FA54AU, 0xD280006CU,
     0xEB0C015FU, 0x9A8CD14AU, 0x9B0BA148U, 0x8B0B016CU, 0xEB0C011FU, 0x9A8CD108U,
     0xCB0C03ECU, 0xEB0C011FU, 0x9A8CA108U, 0xF9000528U, 0x2A0A03E8U, 0xB9021268U,
-    0xB9021668U, 0xF94013E9U, 0xD51B4209U, 0xA94133EBU, 0xA8C32BE9U, 0x14000000U};
+    0xB9021668U, 0x8B08092AU, 0xB940214CU, 0x1100058CU, 0xB900214CU, 0xF94013E9U,
+    0xD51B4209U, 0xA94133EBU, 0xA8C32BE9U, 0x14000000U};
 
 /// EDEN_NX2_MKW_DYN_MIN_FPS's value as the most vblanks a frame: 3 for "20" or unset, 4 for "15",
 /// 0 (the game's own 2) for "30" and anything else.

@@ -367,6 +367,11 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
                          text.location + mkw_dyn->frame_time * sizeof(u32),
                          text.location + mkw_dyn->vblank_wait * sizeof(u32));
                 if (mkw_dyn->max_steps != 0) {
+                    if (load_into_process) {
+                        Core::g_nx2_mkw_dyn_counts.store(load_base + mkw_extra_at + 0x1000 +
+                                                             Nx2MkwDynamicFps::CountsOffset,
+                                                         std::memory_order_relaxed);
+                    }
                     LOG_INFO(Loader,
                              "Mario Kart World: up to {} vblanks a frame, full speed down to {} fps "
                              "(EDEN_NX2_MKW_DYN_MIN_FPS)",
