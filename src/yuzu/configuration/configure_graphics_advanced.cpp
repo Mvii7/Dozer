@@ -8,6 +8,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QLabel>
+#include <QVBoxLayout>
 #include <qnamespace.h>
 #include "common/settings.h"
 #include "core/core.h"
@@ -15,6 +16,9 @@
 #include "ui_configure_graphics_advanced.h"
 #include "yuzu/configuration/configuration_shared.h"
 #include "yuzu/configuration/configure_graphics_advanced.h"
+#ifdef ENABLE_NVIDIA_DLSS
+#include "yuzu/configuration/nvidia_dlss_panel.h"
+#endif
 #include "yuzu/configuration/shared_widget.h"
 
 ConfigureGraphicsAdvanced::ConfigureGraphicsAdvanced(
@@ -35,6 +39,9 @@ ConfigureGraphicsAdvanced::ConfigureGraphicsAdvanced(
     if (nvidia_reflex_fps_limit != nullptr) {
         nvidia_reflex_fps_limit->setVisible(false);
     }
+    for (QWidget* const row : nvidia_dlss_rows) {
+        row->setVisible(false);
+    }
 }
 
 ConfigureGraphicsAdvanced::~ConfigureGraphicsAdvanced() = default;
@@ -46,9 +53,17 @@ void ConfigureGraphicsAdvanced::Setup(const ConfigurationShared::Builder& builde
 
     // A map will sort the data for us
     std::map<u32, QWidget*> normal_hold{};
+    std::vector<ConfigurationShared::Widget*> dlss_options;
+    QCheckBox* dlss_box = nullptr;
 
     for (auto setting :
          Settings::values.linkage.by_category[Settings::Category::RendererAdvanced]) {
+#ifndef ENABLE_NVIDIA_DLSS
+        if (setting->Id() == Settings::values.nvidia_dlss.Id() ||
+            setting->PairedSetting() == &Settings::values.nvidia_dlss) {
+            continue;
+        }
+#endif
         ConfigurationShared::Widget* widget = builder.BuildWidget(setting, apply_funcs);
 
         if (widget == nullptr) {
@@ -60,6 +75,28 @@ void ConfigureGraphicsAdvanced::Setup(const ConfigurationShared::Builder& builde
         }
 
         const auto id = setting->Id();
+
+#ifdef ENABLE_NVIDIA_DLSS
+        if (id == Settings::values.nvidia_dlss.Id()) {
+            // NVIDIA's files and their download button go under the checkbox.
+            QWidget* const group = new QWidget(this);
+            QVBoxLayout* const group_layout = new QVBoxLayout(group);
+            group_layout->setContentsMargins(0, 0, 0, 0);
+            group_layout->addWidget(widget);
+            NvidiaDlssPanel* const panel = new NvidiaDlssPanel(group);
+            group_layout->addWidget(panel);
+            dlss_box = widget->checkbox;
+            panel->setVisible(dlss_box->isChecked());
+            connect(dlss_box, &QCheckBox::toggled, panel, &QWidget::setVisible);
+            nvidia_dlss_rows.push_back(group);
+            normal_hold.emplace(id, group);
+            continue;
+        }
+#endif
+        if (setting->PairedSetting() == &Settings::values.nvidia_dlss) {
+            dlss_options.push_back(widget);
+            nvidia_dlss_rows.push_back(widget);
+        }
 
         normal_hold.emplace(id, widget);
 
@@ -89,6 +126,14 @@ void ConfigureGraphicsAdvanced::Setup(const ConfigurationShared::Builder& builde
         limit->SetDataEnabled(combobox->currentIndex() != 0);
         connect(combobox, qOverload<int>(&QComboBox::currentIndexChanged), this,
                 [limit](int index) { limit->SetDataEnabled(index != 0); });
+    }
+
+    if (dlss_box != nullptr) {
+        for (ConfigurationShared::Widget* const row : dlss_options) {
+            row->SetDataEnabled(dlss_box->isChecked());
+            connect(dlss_box, &QCheckBox::toggled, row,
+                    [row](bool checked) { row->SetDataEnabled(checked); });
+        }
     }
 
     for (const auto& [id, widget] : normal_hold) {
@@ -134,6 +179,9 @@ void ConfigureGraphicsAdvanced::ExposeNvidiaOptions() {
     }
     if (nvidia_reflex_fps_limit != nullptr) {
         nvidia_reflex_fps_limit->setVisible(true);
+    }
+    for (QWidget* const row : nvidia_dlss_rows) {
+        row->setVisible(true);
     }
 }
 

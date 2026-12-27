@@ -6,8 +6,8 @@
 #include "common/nx2_switch.h"
 
 /// Fixes that keep guest and GPU memory in step, one switch each (dist/nx2_switches.txt): on
-/// unless it is 0, but for COMPUTE_ARGS, RECORD_ORDER and REPORT_WAIT, on only for the games that
-/// need them (core/nx2_game_defaults.h).
+/// unless it is 0, but for COMPUTE_ARGS, RECORD_ORDER, REPORT_WAIT, COUNTER_CARRY and COUNTER_READS,
+/// on only for the games that need them (core/nx2_game_defaults.h).
 namespace Common::Nx2SyncFixes {
 
 [[nodiscard]] inline bool IsOn(Nx2Switch::Cache<bool>& cache, const char* name,
@@ -59,6 +59,40 @@ namespace Common::Nx2SyncFixes {
 [[nodiscard]] inline bool ReportWait() noexcept {
     static Nx2Switch::Cache<bool> cache;
     return IsOn(cache, "EDEN_NX2_REPORT_WAIT", false);
+}
+
+/// The occlusion counter keeps its count across host submissions: one may fall between the guest's
+/// reset and its report.
+[[nodiscard]] inline bool CounterCarry() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_COUNTER_CARRY", false);
+}
+
+/// Reads of a counter report still pending (macros, conditional rendering, the guest CPU) wait
+/// until it is in guest memory, at any GPU accuracy.
+[[nodiscard]] inline bool CounterReads() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return IsOn(cache, "EDEN_NX2_COUNTER_READS", false);
+}
+
+/// EDEN_NX2_REPORT_WAIT=2 or 3: the same, but a payload release's fence is made by the recording thread
+/// in its place in the stream instead of in a join.
+[[nodiscard]] inline bool ReportWaitSplit() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* value = Nx2Switch::GetEnv("EDEN_NX2_REPORT_WAIT");
+        return value != nullptr && (value[0] == '2' || value[0] == '3');
+    });
+}
+
+/// EDEN_NX2_REPORT_WAIT=3: as 2, but a release with nothing ahead of it is written at once, and one
+/// that landed is forgotten without a join.
+[[nodiscard]] inline bool ReportWaitLight() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* value = Nx2Switch::GetEnv("EDEN_NX2_REPORT_WAIT");
+        return value != nullptr && value[0] == '3';
+    });
 }
 
 } // namespace Common::Nx2SyncFixes
