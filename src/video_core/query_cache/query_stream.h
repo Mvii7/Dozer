@@ -55,11 +55,6 @@ public:
     virtual size_t WriteCounter(VAddr address, bool has_timestamp, u32 value,
                                 std::optional<u32> subreport = std::nullopt) = 0;
 
-    /// WriteCounter for a value the caller syncs to the host buffers itself.
-    virtual size_t WriteSyncedCounter(VAddr address, bool has_timestamp, u32 value) {
-        return WriteCounter(address, has_timestamp, value);
-    }
-
     virtual bool HasUnsyncedQueries() const {
         return false;
     }

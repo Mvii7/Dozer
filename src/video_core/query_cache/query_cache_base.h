@@ -110,9 +110,8 @@ public:
 
     void CounterClose(QueryType counter_type);
 
-    /// `host_synced`: a payload whose value the caller syncs to the host buffers itself.
     void CounterReport(GPUVAddr addr, QueryType counter_type, QueryPropertiesFlags flags,
-                       u32 payload, u32 subreport, bool host_synced = false);
+                       u32 payload, u32 subreport);
 
     /// A semaphore release's value (and timestamp, which it returns) to guest memory, now. With
     /// EDEN_NX2_FENCES_TO_C the rasterizer calls it instead of CounterReport and syncs the value
