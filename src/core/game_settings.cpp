@@ -119,12 +119,27 @@ EnvironmentInfo DetectEnvironment(const VideoCore::RendererBase& renderer) {
     return env;
 }
 
+template <typename T>
+static void OverrideIfGlobal(Settings::SwitchableSetting<T, true>& setting, T value) {
+    if (!setting.UsingGlobal()) {
+        return;
+    }
+    setting.SetGlobal(false);
+    setting.SetValue(value);
+}
+
 void LoadOverrides(std::uint64_t program_id, const VideoCore::RendererBase& renderer) {
     const auto env = DetectEnvironment(renderer);
 
     switch (static_cast<TitleID>(program_id)) {
         case TitleID::NinjaGaidenRagebound:
             Settings::values.use_squashed_iterated_blend = true;
+            break;
+        case TitleID::MarioTennisFever:
+            // Low accuracy enables the GPU thread split; Balanced fences keep occlusion reports in
+            // the query cache so conditional rendering does not hide characters or the court floor.
+            OverrideIfGlobal(Settings::values.gpu_accuracy, Settings::GpuAccuracy::Low);
+            OverrideIfGlobal(Settings::values.gpu_fence_behavior, Settings::GpuFenceBehavior::Balanced);
             break;
         default:
             break;

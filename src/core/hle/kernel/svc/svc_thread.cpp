@@ -9,6 +9,7 @@
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_hardware_timer.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_scheduler.h"
 #include "core/hle/kernel/k_scoped_resource_reservation.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/svc.h"
@@ -106,6 +107,16 @@ Result StartThread(Core::System& system, Handle thread_handle) {
 
     // Try to start the thread.
     R_TRY(thread->Run(system.Kernel()));
+
+    constexpr u64 MarioTennisFeverProgramId = 0x0400D4201C6EA000ULL;
+    if (GetCurrentProcess(system.Kernel()).GetProgramId() == MarioTennisFeverProgramId) {
+        KScopedSchedulerLock sl{system.Kernel()};
+        KThread& caller = GetCurrentThread(system.Kernel());
+        if (caller.GetActiveCore() >= 0 && caller.GetActiveCore() == thread->GetActiveCore() &&
+            thread->GetPriority() > caller.GetPriority()) {
+            caller.RecordStartupThread(system.Kernel(), thread.GetPointerUnsafe());
+        }
+    }
 
     R_SUCCEED();
 }
