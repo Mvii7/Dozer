@@ -58,7 +58,10 @@ constexpr size_t StateBytes = 64;
 constexpr u32 CountsOffset = 32;     // in the state: u32 per interval, frames with 0 (unused) to 4
 constexpr size_t CaveAdrp = 4;       // adrp x9, state
 constexpr size_t CaveAdd = 5;        // add x9, x9, #state
-constexpr size_t CaveClampSteps = 15; // mov x12, #steps: the most a frame's time counts
+// mov x12, #steps + CarrySteps: the most of a frame's time that counts, the longest interval and
+// what the account carries over.
+constexpr size_t CaveClampSteps = 15;
+constexpr u32 CarrySteps = 2;
 constexpr size_t CaveMaxSteps = 35;   // mov x12, #steps: the longest interval
 constexpr size_t CaveReturn = 57;     // b mode + 1
 
@@ -219,7 +222,7 @@ inline Result Apply(std::span<u8> text, u32 text_size, u64 cave = 0, u64 state =
             const u32 pages = static_cast<u32>((state >> 12) - ((cave + CaveAdrp * 4) >> 12));
             put(at + CaveAdrp, Cave[CaveAdrp] | ((pages & 3) << 29) | ((pages >> 2) << 5));
             put(at + CaveAdd, Cave[CaveAdd] | (static_cast<u32>(state & 0xFFF) << 10));
-            put(at + CaveClampSteps, 0xD280000CU | (max_steps << 5));
+            put(at + CaveClampSteps, 0xD280000CU | ((max_steps + CarrySteps) << 5));
             put(at + CaveMaxSteps, 0xD280000CU | (max_steps << 5));
             put(at + CaveReturn, Branch(at + CaveReturn, result.mode + 1));
             put(result.mode, Branch(result.mode, at));
