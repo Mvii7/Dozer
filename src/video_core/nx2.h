@@ -703,11 +703,25 @@ public:
         return Common::WaitForFlag(woken, deadline);
     }
 
+    static bool SleepEnabled() {
+        static const bool enabled = [] {
+            const char* value = std::getenv("EDEN_NX2_PENDING_SLEEP");
+            return value != nullptr && value[0] != '0';
+        }();
+        return enabled;
+    }
+
     /// Blocks in the OS until a Notify, for at most `time`; true if notified.
+    /// With EDEN_NX2_PENDING_SLEEP=1 uses Event::SleepFor so Windows sleeps instead of MWAITX/UMWAIT.
     bool Sleep(std::chrono::nanoseconds time) {
+        static const bool os_sleep = SleepEnabled();
         sleeping.store(true, std::memory_order_seq_cst);
         if (!woken.load(std::memory_order_seq_cst)) {
-            event.WaitFor(time);
+            if (os_sleep) {
+                event.SleepFor(time);
+            } else {
+                event.WaitFor(time);
+            }
         }
         sleeping.store(false, std::memory_order_relaxed);
         return woken.load(std::memory_order_acquire);

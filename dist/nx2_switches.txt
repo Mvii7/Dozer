@@ -282,6 +282,15 @@
 # TIMER_SLEEP=0: the emulated timers' thread occupies one logical processor all the time on Windows
 # (default: it sleeps until just before the next event).
 #EDEN_NX2_TIMER_SLEEP=0
+# PENDING_SLEEP=1: the GPU front thread's 500 us pending-channel sleep uses Event::SleepFor (an OS
+# waitable timer on Windows) instead of Event::WaitFor (MWAITX/UMWAIT). Off by default.
+#EDEN_NX2_PENDING_SLEEP=1
+# PENDING_POLL_US=<n> (500): how long the GPU front thread hardware-polls suspended channels before
+# sleeping (0 skips the poll and sleeps at once).
+#EDEN_NX2_PENDING_POLL_US=0
+# SPLIT_SLEEP=1: the GPU front thread sleeps on an atomic wait after spinning in WaitForSpace and
+# Drain instead of yielding indefinitely. Off by default.
+#EDEN_NX2_SPLIT_SLEEP=1
 # EVEN_PRESENT=<ms> (0, at most 12): an image that comes early after a late one is held up to that
 # long, so the images reach the screen evenly. "nx2 even present" in the log counts the uneven ones
 # before and after (also with SLOW_FRAME_MS alone). Not with frame generation.

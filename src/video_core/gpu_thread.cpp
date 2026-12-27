@@ -55,7 +55,14 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
         // For this long after that the thread waits in hardware, then it blocks in the OS. In
         // hardware it looks at the words the channels wait on every WordCheckPeriod and polls the
         // channels in full every PendingPollPeriod.
-        constexpr std::chrono::nanoseconds PendingPoll = std::chrono::microseconds{500};
+        static const std::chrono::nanoseconds PendingPoll = [] {
+            const char* text = std::getenv("EDEN_NX2_PENDING_POLL_US");
+            if (text == nullptr) {
+                return std::chrono::microseconds{500};
+            }
+            const long long us = std::strtoll(text, nullptr, 10);
+            return std::chrono::microseconds{(std::max)(0LL, us)};
+        }();
         constexpr std::chrono::nanoseconds PendingPollPeriod = std::chrono::microseconds{20};
         constexpr std::chrono::nanoseconds WordCheckPeriod = std::chrono::microseconds{2};
         const bool pending_wake = Tegra::Nx2PendingWake::Enabled();
