@@ -125,7 +125,7 @@ using VideoCommon::GraphicsEnvironment;
 
 // The disk cache stores lowered native code, so lowering changes need a new version. Ours count
 // from 1000 + upstream's: 2.5.0's 19 is another file layout and must never be read here.
-constexpr u32 CACHE_VERSION = 1029;
+constexpr u32 CACHE_VERSION = 1034;
 constexpr size_t VULKAN_CACHE_FLUSH_PIPELINES = 128;
 constexpr size_t VULKAN_CACHE_FLUSH_MIN_SECONDS = 30;
 constexpr std::array<char, 8> VULKAN_CACHE_MAGIC_NUMBER{'y', 'u', 'z', 'u', 'v', 'k', 'c', 'h'};
@@ -530,15 +530,28 @@ bool WaitsForUnskippablePipelines() {
 // EDEN_NX2_ASYNC_SKIP_COMPUTE=1 (off by default): a dispatch with an output the GPU has not written
 // yet is skipped too, once the wait budget is spent, while its pipeline compiles. Otherwise the
 // render thread waits for the driver: 3-4 s at once in Hyrule Warriors: Age of Imprisonment. What a
-// program dispatched only once writes is then missing.
+// program dispatched only once writes is then missing. Programs that write buffers still wait: a
+// draw may take its arguments from there, and garbage in them crashes.
 bool SkipsUnwrittenDispatches() {
     static Common::Nx2Switch::Cache<bool> cache;
     return cache.Get([] { return Common::Nx2SwitchMode("EDEN_NX2_ASYNC_SKIP_COMPUTE", 0) != 0; });
 }
 
-// EDEN_NX2_ASYNC_TRANSLATION_COMPUTE=1 (off by default): native compute programs are translated on
-// the translation workers too. Until that is done nothing tells what a program writes, so its
-// dispatches are skipped: only with EDEN_NX2_ASYNC_SKIP_COMPUTE=1.
+void SetSkipUnwritten(ComputePipeline& pipeline, u64 hash) {
+    if (!SkipsUnwrittenDispatches()) {
+        return;
+    }
+    pipeline.skip_unwritten = !pipeline.WritesBuffers();
+    if (!pipeline.skip_unwritten) {
+        LOG_INFO(Render_Vulkan, "Compute pipeline {:016x} writes buffers: waits for its compile while "
+                                "an output holds no GPU data", hash);
+    }
+}
+
+// EDEN_NX2_ASYNC_TRANSLATION_COMPUTE=1 (off by default): native compute programs that write no
+// buffers are translated on the translation workers too. Nothing tells whether their outputs hold
+// GPU data until that is done, so their dispatches are skipped: only with
+// EDEN_NX2_ASYNC_SKIP_COMPUTE=1.
 bool TranslatesComputeOnWorkers() {
     static Common::Nx2Switch::Cache<bool> cache;
     return SkipsUnwrittenDispatches() && cache.Get([] {
@@ -657,10 +670,10 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         break;
     }
     if (native_draw_wait != NativeDrawWait::Full && SkipsUnwrittenDispatches()) {
-        LOG_INFO(Render_Vulkan, "Native dispatches still compiling are skipped whatever their "
-                                "outputs hold (EDEN_NX2_ASYNC_SKIP_COMPUTE)");
+        LOG_INFO(Render_Vulkan, "Native dispatches still compiling that write no buffers are "
+                                "skipped whatever their outputs hold (EDEN_NX2_ASYNC_SKIP_COMPUTE)");
         if (use_async_translation && TranslatesComputeOnWorkers()) {
-            LOG_INFO(Render_Vulkan, "Native compute pipelines are translated on worker threads too "
+            LOG_INFO(Render_Vulkan, "Their pipelines are translated on worker threads too "
                                     "(EDEN_NX2_ASYNC_TRANSLATION_COMPUTE)");
         }
     }
@@ -820,6 +833,11 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .support_geometry_shader_passthrough = device.IsNvGeometryShaderPassthroughSupported(),
         .support_conditional_barrier = device.SupportsConditionalBarriers(),
         .single_lane_geometry_subgroups = !profile.SupportsSubgroupStage(Shader::Stage::Geometry),
+        // Combined image samplers count as samplers too: with few of those a 64 element array
+        // could make a pipeline that fits without it too large.
+        .support_handle_table_arrays = device.IsSampledImageArrayNonUniformIndexingSupported() &&
+                                       device.GetMaxDescriptorSetSamplers() >= 4096 &&
+                                       device.GetMaxPerStageDescriptorSampledImages() >= 4096,
     };
     host_info.ApplyDescriptorLimitPolicy();
 
@@ -961,7 +979,7 @@ ComputePipeline* PipelineCache::CurrentComputePipeline(u64* native_key, bool* tr
                 SkipsUnbuiltTensorPrograms(native_draw_wait == NativeDrawWait::Full);
         }
         if (pipeline) {
-            pipeline->skip_unwritten = SkipsUnwrittenDispatches();
+            SetSkipUnwritten(*pipeline, key.unique_hash);
         }
     }
     // A program with an emulated HMMA that fails to build (CreateComputePipeline logs why) gets
@@ -2145,7 +2163,7 @@ void PipelineCache::AdoptTranslatedPipelines() {
             continue;
         }
         if (result.pipeline) {
-            result.pipeline->skip_unwritten = SkipsUnwrittenDispatches();
+            SetSkipUnwritten(*result.pipeline, result.key.unique_hash);
             result.pipeline->NoteSkipsBefore(skipped);
             if (!pipeline_cache_filename.empty()) {
                 SerializeComputePipeline(result.key, std::move(result.env));
@@ -2156,11 +2174,13 @@ void PipelineCache::AdoptTranslatedPipelines() {
     }
 }
 
-// HMMA programs stay on the GPU thread: a failed build has to give KeplerCompute its stand-in.
+// On the GPU thread stay HMMA programs (a failed build has to give KeplerCompute its stand-in) and
+// those that write buffers (their dispatches must not be skipped).
 bool PipelineCache::CanTranslateAsynchronously(const ShaderInfo& shader) const {
     return use_async_translation && native_draw_wait != NativeDrawWait::Full &&
            kepler_compute->IsNativeMode() && shader.lowered_native &&
-           !shader.lowered_native->matrix_multiply && TranslatesComputeOnWorkers();
+           !shader.lowered_native->matrix_multiply && !shader.lowered_native->writes_buffers &&
+           TranslatesComputeOnWorkers();
 }
 
 bool PipelineCache::TranslateComputeOnWorker(const ComputePipelineCacheKey& key,
@@ -2351,7 +2371,8 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
                                              key.unique_hash);
 
 } catch (const Shader::Exception& exception) {
-    LOG_ERROR(Render_Vulkan, "{}", exception.what());
+    LOG_ERROR(Render_Vulkan, "Compute shader {:#x}: {}", env.ProgramAddress(),
+              exception.what());
     return nullptr;
 }
 

@@ -502,7 +502,7 @@ EmitContext::EmitContext(const Profile& profile_, const RuntimeInfo& runtime_inf
     DefineImages(program.info, image_binding, bindings.image_scaling_index);
     DefineAttributeMemAccess(program.info);
     DefineWriteStorageCasLoopFunction(program.info);
-    DefineGlobalMemoryFunctions(program.info);
+    DefineGlobalMemoryFunctions(program);
     DefineRescalingInput(program.info);
     DefineRenderArea(program.info);
 }
@@ -971,7 +971,8 @@ void EmitContext::DefineWriteStorageCasLoopFunction(const Info& info) {
     write_storage_cas_loop_func = func;
 }
 
-void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
+void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
+    const Info& info{program.info};
     if (!info.uses_global_memory || !profile.support_int64) {
         return;
     }
@@ -1116,6 +1117,57 @@ void EmitContext::DefineGlobalMemoryFunctions(const Info& info) {
         define(&StorageDefinitions::U32x2, storage_types.U32x2, U32[2], sizeof(u32[2]));
     std::tie(load_global_func_u32x4, write_global_func_u32x4) =
         define(&StorageDefinitions::U32x4, storage_types.U32x4, U32[4], sizeof(u32[4]));
+
+    // 32-bit atomics whose buffer was not tracked, routed like the loads and stores (from Loquat)
+    const auto uses{[&program](IR::Opcode opcode) {
+        return std::ranges::any_of(program.blocks, [opcode](const IR::Block* block) {
+            return std::ranges::any_of(block->Instructions(), [opcode](const IR::Inst& inst) {
+                return inst.GetOpcode() == opcode;
+            });
+        });
+    }};
+    const auto define_atomic{[&](Id type, auto&& operation) {
+        const Id function_type{TypeFunction(type, U64, type)};
+        const Id func_id{OpFunction(type, spv::FunctionControlMask::MaskNone, function_type)};
+        const Id addr{OpFunctionParameter(U64)};
+        const Id value{OpFunctionParameter(type)};
+        OpReturnValue(define_body(&StorageDefinitions::U32, addr, storage_types.U32.element, 2,
+                                  type, ConstantNull(type),
+                                  [&](Id ssbo_pointer, Id ssbo_id, Id word_index) {
+                                      return operation(ssbo_pointer, ssbo_id, word_index, value);
+                                  }));
+        OpFunctionEnd();
+        return func_id;
+    }};
+    using AtomicOp = Id (Sirit::Module::*)(Id, Id, Id, Id, Id);
+    static constexpr std::array<std::pair<IR::Opcode, AtomicOp>, 9> operations{{
+        {IR::Opcode::GlobalAtomicIAdd32, &Sirit::Module::OpAtomicIAdd},
+        {IR::Opcode::GlobalAtomicSMin32, &Sirit::Module::OpAtomicSMin},
+        {IR::Opcode::GlobalAtomicUMin32, &Sirit::Module::OpAtomicUMin},
+        {IR::Opcode::GlobalAtomicSMax32, &Sirit::Module::OpAtomicSMax},
+        {IR::Opcode::GlobalAtomicUMax32, &Sirit::Module::OpAtomicUMax},
+        {IR::Opcode::GlobalAtomicAnd32, &Sirit::Module::OpAtomicAnd},
+        {IR::Opcode::GlobalAtomicOr32, &Sirit::Module::OpAtomicOr},
+        {IR::Opcode::GlobalAtomicXor32, &Sirit::Module::OpAtomicXor},
+        {IR::Opcode::GlobalAtomicExchange32, &Sirit::Module::OpAtomicExchange},
+    }};
+    for (size_t index = 0; index < operations.size(); ++index) {
+        const AtomicOp operation{operations[index].second};
+        if (!uses(operations[index].first)) {
+            continue;
+        }
+        atomic_global_func_u32[index] =
+            define_atomic(U32[1], [&](Id ssbo_pointer, Id, Id, Id value) {
+                const Id scope{Const(static_cast<u32>(spv::Scope::Device))};
+                return (this->*operation)(U32[1], ssbo_pointer, scope, zero, value);
+            });
+    }
+    if (uses(IR::Opcode::GlobalAtomicAddF32)) {
+        atomic_global_func_add_f32 =
+            define_atomic(F32[1], [&](Id, Id ssbo_id, Id word_index, Id value) {
+                return OpFunctionCall(F32[1], f32_add_cas, word_index, value, ssbo_id);
+            });
+    }
 }
 
 void EmitContext::DefineRescalingInput(const Info& info) {

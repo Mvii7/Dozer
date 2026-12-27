@@ -16,9 +16,9 @@ and `=0` brings back the 2.0.0 code path.
 
 - New opt-in switch: `EDEN_NX2_ASYNC_SKIP_COMPUTE=1` skips compute shaders while the driver compiles them
   even when nothing has written their outputs yet. This targets the 3-4 s freezes on new shaders in Hyrule
-  Warriors: Age of Imprisonment; effects may be missing until their shader is built. With it,
-  `EDEN_NX2_ASYNC_TRANSLATION_COMPUTE=1` also moves the translation of compute shaders off the GPU thread
-  (0.1-0.5 s hitches).
+  Warriors: Age of Imprisonment; effects may be missing until their shader is built. Shaders that write
+  buffers (draw arguments, for example) still wait. With it, `EDEN_NX2_ASYNC_TRANSLATION_COMPUTE=1` also
+  moves the translation of the shaders it may skip off the GPU thread (0.1-0.5 s hitches).
 
 ## Dozer 0.4.1 (`v0.4.1`)
 

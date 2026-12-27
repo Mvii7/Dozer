@@ -237,7 +237,8 @@ struct TextureDescriptor {
     /// Not ~0U: the handle is the word this far past the 64-bit pointer at cbuf_index/cbuf_offset
     u32 memory_offset{~0U};
     /// Index in Info::handle_programs when the handle is computed at draw time (read from a
-    /// storage buffer), ~0 when it is the constant buffer word above.
+    /// storage buffer), ~0 when it is the constant buffer word above. An array has a program per
+    /// element from this one on, or with a size_shift of 0 this one alone (HandleOp::Index).
     u32 handle_program{~0U};
 
     auto operator<=>(const TextureDescriptor&) const = default;
@@ -397,6 +398,10 @@ u32 NumDescriptors(const Descriptors& descriptors) {
 }
 
 
+/// Elements of the descriptor array of a handle read from a table at an index each invocation
+/// reads for itself (a light's shadow map): the entries bound, larger indices taking the last one.
+constexpr u32 HANDLE_TABLE_SIZE = 64;
+
 /// Operations of a handle program, a stack machine over 32-bit words. Operands follow the
 /// operation code in the program; values are popped right operand first.
 enum class HandleOp : u32 {
@@ -411,13 +416,14 @@ enum class HandleOp : u32 {
     Select, ///< condition, true value, false value
     Tee,    ///< slot: keeps the top value in the slot (shared subexpressions)
     Load,   ///< slot: the value kept there
+    Index,  ///< the descriptor array element being computed (a handle table, size_shift 0)
 };
 
 /// Runs a handle program; read_cbuf(index, offset) and read_storage(binding, offset) return the
-/// words it reads. Returns nothing for a malformed program.
+/// words it reads, element is what HandleOp::Index gives. Returns nothing for a malformed program.
 template <typename ReadCbuf, typename ReadStorage>
 std::optional<u32> EvaluateHandleProgram(std::span<const u32> code, ReadCbuf&& read_cbuf,
-                                         ReadStorage&& read_storage) {
+                                         ReadStorage&& read_storage, u32 element = 0) {
     std::array<u32, 64> stack{};
     std::array<u32, 256> slots{};
     size_t size = 0;
@@ -460,6 +466,10 @@ std::optional<u32> EvaluateHandleProgram(std::span<const u32> code, ReadCbuf&& r
         if (op == HandleOp::Load) {
             const u32 slot = operand();
             push(slot < slots.size() ? slots[slot] : 0U);
+            continue;
+        }
+        if (op == HandleOp::Index) {
+            push(element);
             continue;
         }
         if (op == HandleOp::Select) {

@@ -64,6 +64,12 @@ public:
         return new_id;
     }
 
+    size_t WriteSyncedCounter(VAddr address, bool has_timestamp, u32 value) override {
+        const size_t new_id = BuildQuery(has_timestamp, address, static_cast<u64>(value));
+        slot_queries[new_id].flags |= QueryFlagBits::IsHostSynced;
+        return new_id;
+    }
+
     bool HasPendingSync() const override {
         return !pending_sync.empty();
     }
@@ -237,7 +243,8 @@ void QueryCacheBase<Traits>::BindToChannel(s32 id) {
 
 template <typename Traits>
 void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type,
-                                           QueryPropertiesFlags flags, u32 payload, u32 subreport) {
+                                           QueryPropertiesFlags flags, u32 payload, u32 subreport,
+                                           bool host_synced) {
     const bool has_timestamp = True(flags & QueryPropertiesFlags::HasTimeout);
     const bool is_fence = True(flags & QueryPropertiesFlags::IsAFence);
     // EDEN_NX2_MODE_DIAG (nx2_mode_diag.h): the engine that reported, and when.
@@ -275,7 +282,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
     if (VideoCommon::Nx2Stages::GpuPages().Checking()) [[unlikely]] {
         VideoCommon::Nx2Stages::GpuPages().NoteUntracked(cpu_addr, 16);
     }
-    const size_t new_query_id = streamer->WriteCounter(cpu_addr, has_timestamp, payload, subreport);
+    const size_t new_query_id =
+        host_synced ? streamer->WriteSyncedCounter(cpu_addr, has_timestamp, payload)
+                    : streamer->WriteCounter(cpu_addr, has_timestamp, payload, subreport);
     auto* query = streamer->GetQuery(new_query_id);
     if (is_fence) {
         query->flags |= QueryFlagBits::IsFence;
@@ -298,7 +307,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
                                                      !Settings::IsGPUFenceBehaviorAccurate());
     std::function<void()> operation([this, is_synced, streamer, query_base = query, query_location,
                                      pointer, pointer_timestamp, cpu_addr, addr, is_fence,
-                                     diag_source, diag_issued] {
+                                     diag_source, diag_issued,
+                                     landed = host_synced &&
+                                              Common::Nx2SyncFixes::ReportWaitLight()] {
         if (True(query_base->flags & QueryFlagBits::IsInvalidated)) {
             if (!is_synced) [[likely]] {
                 impl->pending_unregister.push_back(query_location);
@@ -336,6 +347,10 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         }
         Tegra::Nx2SemaphoreWaiters::Get().OnWrite(cpu_addr, static_cast<u32>(query_base->value),
                                                   Tegra::Nx2LatchSource::QueryFence);
+        if (landed || Common::Nx2SyncFixes::CounterReads()) {
+            // Cached until a later fence: a flush must not write it over a newer value.
+            query_base->flags |= QueryFlagBits::IsGuestSynced;
+        }
         if (!is_synced) [[likely]] {
             impl->pending_unregister.push_back(query_location);
         }
@@ -713,6 +728,11 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
     if (!query_base) {
         return false;
     }
+    if (Common::Nx2SyncFixes::CounterReads()) {
+        // Its fence writes it: the value here may still lack what was counted before.
+        return False(query_base->flags &
+                     (QueryFlagBits::IsGuestSynced | QueryFlagBits::IsInvalidated));
+    }
     if (True(query_base->flags & QueryFlagBits::IsFinalValueSynced) &&
         False(query_base->flags & QueryFlagBits::IsGuestSynced)) {
         auto* ptr = impl->device_memory.template GetPointer<u8>(query_base->guest_address);
@@ -730,7 +750,13 @@ bool QueryCacheBase<Traits>::SemiFlushQueryDirty(QueryCacheBase<Traits>::QueryLo
 
 template <typename Traits>
 void QueryCacheBase<Traits>::RequestGuestHostSync() {
+    // Below high GPU accuracy a fence runs its own callback at once, and the wait for it would end
+    // before the reports are written. Marked as a report's, it runs in order.
+    const bool in_order = Common::Nx2SyncFixes::CounterReads();
+    const bool previous = std::exchange(VideoCore::g_signaling_query_report_fence,
+                                        VideoCore::g_signaling_query_report_fence || in_order);
     impl->rasterizer.ReleaseFences();
+    VideoCore::g_signaling_query_report_fence = previous;
 }
 
 template <typename Traits>

@@ -110,6 +110,7 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         operand(24);
         break;
     case 0x217: // IMNMX register form: B in bits 32-39
+    case 0x243: // F2IP: two sources
     case 0x589: // SHFL: value in Ra, lane register at bit 32
         operand(16);
         operand(24);
@@ -196,7 +197,6 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
     case 0x9a8: // ATOMG: the address is a uniform register (bits 64-69), data at bit 32
     case 0x304: // F2F.F16.F32: the source is bits 32-39, bits 24-31 must be zero
     case 0x202:
-    case 0x243:
     case 0x245:
     case 0x305:
     case 0x306:
@@ -355,8 +355,8 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         break;
     }
     case 0xb63:
-    case 0xf63: { // TLD4: results in Rd.. and the second destination, Ra (a pair for ARRAY_2D or
-                  // offsets), Rb.
+    case 0xf63: { // TLD4: results in Rd.. and the second destination, Ra (a pair for ARRAY_2D,
+                  // offsets or a depth reference), Rb.
         // Per-tap offsets are found by Rb's register number in earlier moves; a renamed Rb would
         // match the wrong ones.
         if (opcode == 0xb63 && input.Bits(76, 2) == 2) {
@@ -368,7 +368,7 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
         // .F16 packs two channels per register: Rd, then the second destination or Rd+1.
         operand(16, half ? (!split && channels > 2 ? 2U : 1U)
                          : split ? std::min(channels, 2U) : channels);
-        operand(24, input.Bits(61, 3) == 5 || input.Bits(76, 2) ? 2 : 1);
+        operand(24, input.Bits(61, 3) == 5 || input.Bits(76, 2) || input.Bits(78, 1) ? 2 : 1);
         operand(32);
         if (split && channels > 2)
             operand(64, half ? 1 : channels - 2);

@@ -34,6 +34,7 @@
 #include "shader_recompiler/frontend/ampere/program_override.h"
 #include "shader_recompiler/frontend/ampere/program_capture.h"
 #include "shader_recompiler/frontend/ampere/program_address_map.h"
+#include "shader_recompiler/frontend/maxwell/decode.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/memory_manager.h"
 #include "video_core/renderer_vulkan/pipeline_stats.h"
@@ -457,6 +458,26 @@ private:
 
 } // Anonymous namespace
 
+// Whether a Maxwell instruction writes global memory or a texel buffer.
+static bool WritesBuffer(u64 instruction) {
+    using Shader::Maxwell::Opcode;
+    switch (Shader::Maxwell::Decode(instruction)) {
+    case Opcode::ST:
+    case Opcode::STG:
+    case Opcode::STP:
+    case Opcode::ATOM:
+    case Opcode::ATOM_cas:
+        return true;
+    case Opcode::SUST:
+    case Opcode::SURED:
+    case Opcode::SUATOM:
+    case Opcode::SUATOM_cas:
+        return ((instruction >> 33) & 7) == 1; // 1D_BUFFER
+    default:
+        return false;
+    }
+}
+
 // A native program is captured and lowered once, when the shader cache first meets it. The
 // environments built later for its pipelines receive that result instead of lowering again.
 void GenericEnvironment::InitializeNativeCode(std::shared_ptr<const LoweredNativeCode> lowered,
@@ -620,6 +641,7 @@ std::shared_ptr<const LoweredNativeCode> GenericEnvironment::LowerNativeCode(u32
     result->native_program_key = Shader::Ampere::NativeProgramKey(native);
     result->texture_bound = lowered.required_texture_buffer;
     result->matrix_multiply = lowered.matrix_multiply;
+    result->writes_buffers = std::ranges::any_of(lowered.instructions, WritesBuffer);
     result->source_size = native_header_size + lowered.source_size;
     auto& lowered_code = result->code;
     lowered_code.resize(sizeof(sph) / sizeof(u64));

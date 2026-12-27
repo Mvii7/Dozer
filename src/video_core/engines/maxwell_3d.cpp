@@ -14,6 +14,7 @@
 #include "common/assert.h"
 #include "common/bit_util.h"
 #include "common/nx2_switch.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
 #include "core/core.h"
@@ -3066,6 +3067,9 @@ void Maxwell3D::FrontDmaRead(VideoCommon::GpuSplit& split, FrontState& fs, u32 m
     if (gpu_dirty) {
         memory_manager.FlushRegion(source, read_bytes, VideoCommon::CacheType::BufferCache);
     }
+    if (Common::Nx2SyncFixes::CounterReads()) {
+        memory_manager.FlushRegion(source, read_bytes, VideoCommon::CacheType::QueryCache);
+    }
     for (u32 i = 0; i < words; ++i) {
         const u32 word = memory_manager.Read<u32>(source + u64{i} * sizeof(u32));
         if (method == 0x158) {
@@ -3465,6 +3469,9 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
         if (gpu_dirty) {
             memory_manager.FlushRegion(address, bytes, VideoCommon::CacheType::BufferCache);
         }
+        if (Common::Nx2SyncFixes::CounterReads()) {
+            memory_manager.FlushRegion(address, bytes, VideoCommon::CacheType::QueryCache);
+        }
         load_words();
     };
     const bool direct_ab = Stages::OnDirectAB();
@@ -3500,7 +3507,9 @@ void Maxwell3D::BackRenderEnable(Core::System& system, u32 parameter, GPUVAddr a
                 static const bool known = Common::Nx2SwitchMode("EDEN_NX2_COND_KNOWN", 1) != 0;
                 const bool forwarded = known && ahead && held && !retired &&
                                        rasterizer->QueuedReleaseWords(*device, queued);
+                // A counter lands from a fence, after C ran its report.
                 clean = mapped && (!held || retired || forwarded) &&
+                        !rasterizer->CounterMayBePending(*device, bytes) &&
                         rasterizer->BufferDefinitelyClean(*device, bytes);
                 if (profile) {
                     stats.downstream += held && !retired && !forwarded;

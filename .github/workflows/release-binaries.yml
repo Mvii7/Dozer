@@ -92,6 +92,26 @@ jobs:
         shell: pwsh
         run: ./tools/windows/install-vulkan-sdk.ps1
 
+      # AV1 movies. vcpkg builds VideoLAN's source, checked against the port's hash.
+      - name: Cache dav1d
+        uses: actions/cache@v4
+        with:
+          path: .cache/vcpkg
+          key: vcpkg-dav1d-${{ runner.os }}
+
+      - name: Install dav1d on Windows
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $env:VCPKG_DEFAULT_BINARY_CACHE = "$env:GITHUB_WORKSPACE\.cache\vcpkg"
+          New-Item -ItemType Directory -Force $env:VCPKG_DEFAULT_BINARY_CACHE | Out-Null
+          $vcpkg = $env:VCPKG_INSTALLATION_ROOT
+          & "$vcpkg/vcpkg.exe" install dav1d:x64-windows-static-md --vcpkg-root $vcpkg
+          if ($LASTEXITCODE -ne 0) { throw 'vcpkg failed to build dav1d' }
+          $root = "$vcpkg/installed/x64-windows-static-md".Replace('\', '/')
+          Get-ChildItem "$root/lib"
+          "DAV1D_ROOT=$root" | Out-File -Append -Encoding utf8 $env:GITHUB_ENV
+
       - name: Verify Vulkan tools on Windows
         shell: pwsh
         run: glslangValidator --version
@@ -138,7 +158,8 @@ jobs:
             -DYUZU_USE_BUNDLED_QT=OFF \
             -DYUZU_USE_BUNDLED_SDL3=ON \
             -DENABLE_UPDATE_CHECKER=ON \
-            -DUSE_DISCORD_PRESENCE=OFF
+            -DUSE_DISCORD_PRESENCE=OFF \
+            "-DDAV1D_ROOT=$DAV1D_ROOT"
 
       # -k 0: one run lists every file clang refuses.
       - name: Build
@@ -167,6 +188,8 @@ jobs:
             Get-ChildItem build/release -Recurse -Filter $pdb | Move-Item -Destination build/symbols
           }
           windeployqt --release --no-translations build/release/bin/dozer.exe
+          New-Item -ItemType Directory -Force build/release/bin/licenses | Out-Null
+          Copy-Item "$env:DAV1D_ROOT/share/dav1d/copyright" build/release/bin/licenses/dav1d.txt
           # upload-artifact drops empty folders, so the portable user folder carries a visible placeholder (upload-artifact also skips hidden files).
           New-Item -ItemType Directory -Force build/release/bin/user | Out-Null
           Set-Content -Path build/release/bin/user/README.txt -Value "Portable data folder."
