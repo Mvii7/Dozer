@@ -1986,6 +1986,7 @@ private:
                          m_stats.frame_us / 599, m_stats.max_frame_us, m_stats.hitches,
                          m_stats.fence_us / 600, m_stats.max_fence_us, m_stats.composite_us / 600,
                          m_stats.pace_us / 600, extra);
+                LogMkwSteps();
                 m_stats = {.last_present = entered, .output_frames = output_frames};
             }
         }
@@ -1994,6 +1995,26 @@ private:
                              static_cast<u32>(AvailableSlots >> 32),
                              queued ? ~m_release_syncpoint : 0U, 0, queued ? queued->value : 0U, 0});
     }
+
+    // EDEN_NX2_MKW_DYN_MIN_FPS: the frames its code gave each interval since the last such line.
+    void LogMkwSteps() {
+        const u64 address = Core::g_nx2_mkw_dyn_counts.load(std::memory_order_relaxed);
+        if (address == 0) {
+            return;
+        }
+        auto& memory = system.ApplicationMemory();
+        std::array<u32, 4> frames{};
+        for (size_t i = 0; i < frames.size(); ++i) {
+            const u32 total = memory.Read32(address + (i + 1) * sizeof(u32));
+            frames[i] = total - m_mkw_steps[i];
+            m_mkw_steps[i] = total;
+        }
+        LOG_INFO(Service,
+                 "nx2:vi2 Mario Kart World frames by vblanks since the last line: 1: {}, 2: {}, "
+                 "3: {}, 4: {} (EDEN_NX2_MKW_DYN_MIN_FPS)",
+                 frames[0], frames[1], frames[2], frames[3]);
+    }
+    std::array<u32, 4> m_mkw_steps{};
 
     // EDEN_NX2_RELEASE_PACE=1 (off by default, on for Tears of the Kingdom): pace the game by its
     // buffers' release fences instead of holding the present call. The present returns at once; its buffer's fence is reached at the

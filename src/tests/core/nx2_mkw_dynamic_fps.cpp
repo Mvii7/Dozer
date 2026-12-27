@@ -149,3 +149,54 @@ TEST_CASE("Nx2MkwDynamicFps: SkipVblankWait needs exactly one match", "[core]") 
     REQUIRE(result.matches == 2);
     REQUIRE(!SkipVblankWait(two.Bytes().first(TextSize / 2), TextSize).applied);
 }
+
+TEST_CASE("Nx2MkwDynamicFps: the minimum fps is 15 unless set", "[core]") {
+    for (const char* value : {static_cast<const char*>(nullptr), "", "15"}) {
+        REQUIRE(MaxSteps(value) == 4);
+        REQUIRE(KnownMinFps(value));
+    }
+    REQUIRE(MaxSteps("20") == 3);
+    REQUIRE(MaxSteps("30") == 0);
+    REQUIRE(KnownMinFps("30"));
+    for (const char* value : {"25", "200", "1"}) {
+        REQUIRE(MaxSteps(value) == 0);
+        REQUIRE(!KnownMinFps(value));
+    }
+}
+
+TEST_CASE("Nx2MkwDynamicFps: the minimum fps code goes into the extra pages", "[core]") {
+    constexpr u64 CaveOffset = 0x5000;
+    constexpr u64 State = 0x6000;
+    constexpr size_t CaveAt = CaveOffset / 4;
+    for (const u32 steps : {3U, 4U}) {
+        Text text;
+        text.words.resize(0x7000 / 4, 0);
+        text.PutAll();
+        const auto result = Apply(text.Bytes(), TextSize, CaveOffset, State, steps);
+        REQUIRE(result.applied);
+        REQUIRE(result.max_steps == steps);
+        REQUIRE(!result.min_fps_missed);
+        REQUIRE(text.words[Mode] == Branch(Mode, CaveAt));
+        REQUIRE(text.words[CaveAt + CaveReturn] == Branch(CaveAt + CaveReturn, Mode + 1));
+        REQUIRE(text.words[CaveAt + CaveAdrp] == 0xB0000009U); // the next page
+        REQUIRE(text.words[CaveAt + CaveAdd] == 0x91000129U);
+        REQUIRE(text.words[CaveAt + CaveClampSteps] == (0xD280000CU | ((steps + 2) << 5)));
+        REQUIRE(text.words[CaveAt + CaveMaxSteps] == (0xD280000CU | (steps << 5)));
+    }
+}
+
+TEST_CASE("Nx2MkwDynamicFps: without the pages the game keeps its two intervals", "[core]") {
+    const auto refused = [](u64 cave, u64 state) {
+        Text text;
+        text.words.resize(0x7000 / 4, 0);
+        text.PutAll();
+        const auto result = Apply(text.Bytes(), TextSize, cave, state, 3);
+        REQUIRE(result.applied);
+        REQUIRE(result.min_fps_missed);
+        REQUIRE(result.max_steps == 0);
+        REQUIRE(text.words[Mode] == ModeSet);
+    };
+    refused(0, 0);
+    refused(0x5000, 0x7000); // the state past the image
+    refused(0x5000, 0x5000); // the state over the code
+}

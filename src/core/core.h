@@ -131,6 +131,9 @@ extern std::atomic<bool> g_nx2_dk_dyn_applied;
 /// EDEN_NX2_MKW_DYN: Mario Kart World's dynamic frame rate patch went into its main module
 /// (core/loader/nx2_mkw_dynamic_fps.h); vi2 then paces every vblank.
 extern std::atomic<bool> g_nx2_mkw_dyn_applied;
+/// EDEN_NX2_MKW_DYN_MIN_FPS: the guest address of its counts of frames per interval (u32 for 0 to
+/// 4 vblanks), 0 while it is not in; vi2 logs them.
+extern std::atomic<u64> g_nx2_mkw_dyn_counts;
 /// EDEN_NX2_OOT_DYN: Ocarina of Time's patch, which times its frames with the guest's counter, went
 /// in (core/loader/nx2_oot_dynamic_fps.h); CoreTiming then keeps that counter at real time.
 extern std::atomic<bool> g_nx2_oot_dyn_applied;
