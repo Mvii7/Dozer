@@ -938,4 +938,6 @@
 # Orbitals' rows turn it on (see-through scenes, a freeze on load, split-screen flicker).
 # =2: the same, but semaphore releases need no join. On for The Duskbloods network test (black
 # flashes now and then).
+# =3: as 2, but a release with no fence ahead of it is written at once (the log's "held releases"
+# line counts them). Experimental.
 #EDEN_NX2_REPORT_WAIT=1

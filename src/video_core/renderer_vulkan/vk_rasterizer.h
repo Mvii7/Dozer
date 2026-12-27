@@ -426,6 +426,11 @@ private:
     /// the query cache and makes its fence, which writes it.
     void HoldPayload(GPUVAddr gpu_addr, DAddr addr, VideoCommon::QueryPropertiesFlags flags,
                      u32 payload);
+    /// The same with EDEN_NX2_REPORT_WAIT=3: written at once where no fence is ahead of it.
+    void HoldPayloadLight(GPUVAddr gpu_addr, DAddr addr, VideoCommon::QueryPropertiesFlags flags,
+                          u32 payload);
+    /// B: whether a fence may still write there: a counter's, or a held release's.
+    [[nodiscard]] bool LaterWritesB(DAddr begin, DAddr end);
 
     /// B: notes the value of a release for the next RecordPayloadSync.
     void NoteStagePayload(DAddr addr, u32 payload, u64 size);
@@ -702,6 +707,12 @@ private:
     std::vector<StagePayload> stage_payloads;
     /// C, in HoldPayload's record: what B committed for the fence the report signals.
     std::optional<bool> held_fence_commit;
+    /// EDEN_NX2_REPORT_WAIT=3: the ticket of the release whose fence is signaled next.
+    std::optional<u64> held_ticket;
+    u64 holds_sent{};                ///< B: HoldPayload's tickets
+    std::atomic<u64> holds_landed{}; ///< The last ticket whose release is in guest memory
+    u64 holds_at_once{};             ///< C: written without a fence (logged)
+    u64 holds_queued{};              ///< C: written from one (logged)
     u64 stage_fences_split{};  ///< B: fences sent to C (logged)
     u64 stage_fences_joined{}; ///< B: the ones that joined all the same
     u64 cond_asked{};          ///< B: RecordsSpareMemory's answers (logged)
@@ -776,6 +787,8 @@ private:
     /// B: the counters B sent C, which C writes from a fence after them (QueryWritesAtOnce): kept
     /// until a join finds the query cache no longer holds them, or B cancels them before a write.
     VideoCommon::Nx2Stages::InFlightRanges stage_query_later;
+    /// B: the same for EDEN_NX2_REPORT_WAIT=3's held releases, by ticket: dropped once landed.
+    VideoCommon::Nx2Stages::InFlightRanges stage_holds;
     /// B (geometry mirror): the next draw packet sends every vertex stream (GeometryForced).
     bool geometry_reset_b{true};
     /// B: C's command buffer tick at the last packet that sent every vertex stream.
