@@ -48,6 +48,7 @@
 #endif
 #include "video_core/rasterizer_interface.h"
 #include "video_core/surface.h"
+#include "video_core/texture_cache/format_lookup_table.h"
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_bug_probe.h"
 #include "video_core/nx2_resident_grid.h"
@@ -1065,7 +1066,9 @@ constexpr std::array<u32, 4> UpscaleFormats{
 
 // The Duskbloods' DLSS prepass (Lichii's capture) has its colour at cbuf0+0x278, its motion vectors
 // (R16G16 float, on the colour's pixel grid) at +0x290 and this frame's camera jitter (x, y; input
-// pixels) at +0x1b0. The output pass's stand-in accumulates the jittered frames with them.
+// pixels) at +0x1b0. Its depth is at +0x288: the prepass takes the greatest value of a neighbourhood
+// as the nearest when the flag at +0x218 is set, the least otherwise. The output pass's stand-in
+// accumulates the jittered frames with them.
 void KeplerCompute::NoteNativeProgram(u64 native_key) {
     if (VideoCommon::Nx2BugProbe::Enabled()) [[unlikely]] {
         boost::container::static_vector<VideoCommon::Nx2BugProbe::Constants, NumConstBuffers>
@@ -1116,25 +1119,16 @@ void KeplerCompute::NoteNativeProgram(u64 native_key) {
         motion->IsBlockLinear()) {
         prepass.motion = *motion;
     }
+    const auto depth = image(0x288);
+    if (depth && depth->Address() != 0 && depth->IsBlockLinear() &&
+        VideoCommon::IsUpscaleDepthFormat(VideoCommon::PixelFormatFromTextureInfo(
+            depth->format, depth->r_type, depth->g_type, depth->b_type, depth->a_type,
+            depth->srgb_conversion != 0))) {
+        prepass.depth = VideoCommon::UpscaleDepth{
+            .tic = *depth, .inverted = memory_manager.Read<u32>(address + 0x218) != 0};
+    }
     dlss_prepass = prepass;
 }
-
-namespace {
-/// EDEN_NX2_DLSS_REPLACEMENT (The Duskbloods network test, core/nx2_game_defaults.h): what stands in
-/// for its DLSS output pass. temporal: an upscale along the prepass's motion vectors; spatial: a
-/// blit of the rendered region, for comparisons. Unset: the generic stand-in of other titles.
-enum class DlssReplacement { None, Spatial, Temporal };
-DlssReplacement GetDlssReplacement() {
-    static Common::Nx2Switch::Cache<DlssReplacement> cache;
-    return cache.Get([] {
-        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_DLSS_REPLACEMENT");
-        const std::string_view mode{value != nullptr ? value : ""};
-        return mode == "temporal"  ? DlssReplacement::Temporal
-               : mode == "spatial" ? DlssReplacement::Spatial
-                                   : DlssReplacement::None;
-    });
-}
-} // Anonymous namespace
 
 // Title 4's upscaler reads the tonemapped frame through the texture handle at cbuf0+0x90 and
 // writes the output resolution image through the surface handle at cbuf0+0xa0 (from its
@@ -1176,7 +1170,8 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     // last column and row are at +0x39c and +0x394. In handheld mode the colour stays 1920x1080 and
     // the output is smaller: the region only has to fit the colour.
     std::optional<std::pair<u32, u32>> region;
-    if (GetDlssReplacement() != DlssReplacement::None && cbuf.size.Value() >= 0x3a0) {
+    const auto replacement = VideoCommon::GetDlssReplacement();
+    if (replacement != VideoCommon::DlssReplacement::None && cbuf.size.Value() >= 0x3a0) {
         const auto in = image(0x328), out = image(0x348);
         if (in && out && in->Address() != 0 && out->Address() != 0 &&
             in->Address() != out->Address() && in->IsBlockLinear() && out->IsBlockLinear() &&
@@ -1322,13 +1317,15 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             source.format = static_cast<RTFormat>(std::strtoul(value, nullptr, 16));
         }
     }
-    // The Duskbloods: accumulate the jittered frames along the prepass's motion vectors (Lichii's
-    // temporal stand-in), as a plain scale of the region shimmers. Without this frame's jitter or
-    // motion, the region is still de-jittered without history; then the blit.
+    // The Duskbloods: accumulate the jittered frames along the prepass's motion vectors (FSR 3.1,
+    // or the temporal stand-in without a depth; both from Lichii), as a plain scale of the region
+    // shimmers. Without this frame's jitter or motion, the region is still de-jittered without
+    // history; then the blit.
     bool temporal = false;
     if (region) {
         const auto prepass = std::exchange(dlss_prepass, std::nullopt);
-        if (GetDlssReplacement() == DlssReplacement::Temporal && source.Address() == input->Address() &&
+        if (replacement != VideoCommon::DlssReplacement::Spatial &&
+            source.Address() == input->Address() &&
             input->format == Texture::TextureFormat::B10G11R11 && output->format == input->format) {
             const auto& [width, height] = *region;
             const bool use_history = prepass && prepass->jitter && prepass->motion &&
@@ -1342,11 +1339,17 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
                                           1.0f / static_cast<f32>(output_height)};
             const std::array jitter = prepass && prepass->jitter ? *prepass->jitter
                                                                  : std::array{0.0f, 0.0f};
-            temporal = use_history &&
-                       rasterizer->AccelerateTemporalUpscale(source, BlitSurface(*output, *output_format), motion,
-                                                             jitter, motion_scale, true,
-                                                             std::array{width, height},
-                                                             output_region);
+            const VideoCommon::UpscaleDepth* const depth =
+                use_history && prepass->depth && width <= prepass->depth->tic.Width() &&
+                        height <= prepass->depth->tic.Height()
+                    ? &*prepass->depth
+                    : nullptr;
+            const auto with_history = [&](const VideoCommon::UpscaleDepth* used_depth) {
+                return rasterizer->AccelerateTemporalUpscale(
+                    source, BlitSurface(*output, *output_format), motion, jitter, motion_scale,
+                    true, std::array{width, height}, output_region, used_depth);
+            };
+            temporal = use_history && ((depth && with_history(depth)) || with_history(nullptr));
             if (!temporal) {
                 temporal = rasterizer->AccelerateTemporalUpscale(
                     source, BlitSurface(*output, *output_format), Fermi2D::Surface{}, jitter, {0.0f, 0.0f}, false,
@@ -1368,10 +1371,13 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
                 }
                 LOG_INFO(HW_GPU,
                          "Duskbloods upscale: region {}x{} of {}x{} to {}x{} of {}x{}, motion "
-                         "{}x{}, {}; bank 0 +0x380:{}",
+                         "{}x{}, {}, {}; bank 0 +0x380:{}",
                          width, height, input->Width(), input->Height(), output_width,
                          output_height, output->Width(), output->Height(), motion_size >> 16,
                          motion_size & 0xffff,
+                         !depth            ? "no depth"
+                         : depth->inverted ? "inverted depth"
+                                           : "standard depth",
                          temporal ? (use_history ? "temporal" : "no history") : "blit", words);
             }
             if (static bool reported{}; !reported && (!temporal || !use_history)) {

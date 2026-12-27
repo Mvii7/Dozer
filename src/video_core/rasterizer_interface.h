@@ -31,6 +31,10 @@ struct ChannelState;
 }
 } // namespace Tegra
 
+namespace VideoCommon {
+struct UpscaleDepth;
+}
+
 namespace VideoCore {
 
 enum class LoadCallbackStage {
@@ -280,13 +284,15 @@ public:
     /// Stand-in for a DLSS evaluation: temporal upscale of src into dst along motion_vectors
     /// (jitter in src pixels; motion_scale turns a motion vector into a UV offset to the previous
     /// frame). With use_history=false, only de-jitter src. output_region: the top-left part of
-    /// dst to fill (all of it when empty). False when unsupported.
+    /// dst to fill (all of it when empty). depth (optional) lets FSR 3.1 run. False when
+    /// unsupported.
     [[nodiscard]] virtual bool AccelerateTemporalUpscale(
         const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
         const Tegra::Engines::Fermi2D::Surface& motion_vectors, std::array<f32, 2> jitter,
         std::array<f32, 2> motion_scale, bool use_history = true,
         std::optional<std::array<u32, 2>> render_region = std::nullopt,
-        std::optional<std::array<u32, 2>> output_region = std::nullopt) {
+        std::optional<std::array<u32, 2>> output_region = std::nullopt,
+        const VideoCommon::UpscaleDepth* depth = nullptr) {
         return false;
     }
 
