@@ -15,6 +15,7 @@
 #include <fmt/format.h>
 
 #include "common/logging.h"
+#include "common/nx2_switch.h"
 #include "video_core/engines/kepler_compute.h"
 #include "video_core/memory_handle.h"
 #include "video_core/nx2_pass_dump.h"
@@ -39,6 +40,24 @@
 #include "common/settings.h"
 
 namespace Vulkan {
+
+namespace {
+
+// EDEN_NX2_QUICK_COMPUTE=1 (off by default): a compute pipeline first met in game is compiled
+// without driver optimization, used, and replaced once the optimized compile is done. That one
+// takes up to 4.8 s in Hyrule Warriors: Age of Imprisonment, with the game waiting for it.
+bool QuickComputeEnabled() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return Common::Nx2SwitchMode("EDEN_NX2_QUICK_COMPUTE", 0) != 0; });
+}
+
+enum class BuildStep {
+    Only,
+    Quick,     ///< Unoptimized, to be replaced.
+    Optimized, ///< Replaces the quick one.
+};
+
+} // Anonymous namespace
 
 using Shader::ImageBufferDescriptor;
 using Shader::Backend::SPIRV::RESCALING_LAYOUT_WORDS_OFFSET;
@@ -113,7 +132,8 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
     }
 
     const bool on_parallel_worker{thread_worker != nullptr};
-    auto func{[this, shader_notify, pipeline_statistics, on_parallel_worker] {
+    const auto build{[this, shader_notify, pipeline_statistics,
+                      on_parallel_worker](BuildStep step) {
         std::optional<PipelineStats::ScopedRole> stats_role;
         if (on_parallel_worker) {
             stats_role.emplace(PipelineStats::Role::Par);
@@ -135,6 +155,10 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         if (uses_descriptor_buffer) {
             flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
         }
+        if (step == BuildStep::Quick) {
+            flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+        }
+        vk::Pipeline& result{step == BuildStep::Optimized ? optimized_pipeline : pipeline};
         const VkComputePipelineCreateInfo compute_ci{
             .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
             .pNext = nullptr,
@@ -160,10 +184,13 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
             const PipelineStats::ScopedTimer stats_timer{PipelineStats::Kind::Compute,
                                                          PipelineStats::Stage::Driver};
             const PipelineBuildTrace trace{"compute", shader_hash};
-            pipeline = device.GetLogical().CreateComputePipeline(compute_ci, *pipeline_cache);
+            result = device.GetLogical().CreateComputePipeline(compute_ci, *pipeline_cache);
         } catch (const vk::Exception& exception) {
             LOG_CRITICAL(Render_Vulkan, "Adreno rejected compute shader {:016X}: {}", shader_hash,
                          exception.what());
+            if (step == BuildStep::Optimized) {
+                return; // The quick one stays.
+            }
             std::scoped_lock lock{build_mutex};
             is_built = true;
             build_condvar.notify_all();
@@ -181,12 +208,22 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         }
 
         const auto compile_time{std::chrono::steady_clock::now() - compile_begin};
-        if (compile_time > std::chrono::seconds{1}) {
+        current_pipeline.store(*result, std::memory_order::release);
+        if (step != BuildStep::Only) {
+            if (compile_time > std::chrono::milliseconds{100}) {
+                LOG_INFO(Render_Vulkan, "Compute pipeline {:016x}: the {} driver compile took {} ms",
+                         shader_hash, step == BuildStep::Quick ? "quick" : "optimized",
+                         std::chrono::duration_cast<std::chrono::milliseconds>(compile_time).count());
+            }
+        } else if (compile_time > std::chrono::seconds{1}) {
             LOG_WARNING(Render_Vulkan, "Compute pipeline {:016x}: the driver compile took {} ms",
                         shader_hash,
                         std::chrono::duration_cast<std::chrono::milliseconds>(compile_time).count());
         }
 
+        if (step == BuildStep::Optimized) {
+            return;
+        }
         if (pipeline_statistics) {
             pipeline_statistics->Collect(device, *pipeline);
         }
@@ -197,10 +234,15 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
             shader_notify->MarkShaderComplete();
         }
     }};
-    if (thread_worker) {
-        thread_worker->QueueWork(std::move(func));
+    if (thread_worker && QuickComputeEnabled()) {
+        thread_worker->QueueWork([build, thread_worker] {
+            build(BuildStep::Quick);
+            thread_worker->QueueWork([build] { build(BuildStep::Optimized); });
+        });
+    } else if (thread_worker) {
+        thread_worker->QueueWork([build] { build(BuildStep::Only); });
     } else {
-        func();
+        build(BuildStep::Only);
     }
 }
 
@@ -665,7 +707,8 @@ bool ComputePipeline::RecordBind(
     if (!pipeline) {
         return false;
     }
-    cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE, *pipeline);
+    cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_COMPUTE,
+                        current_pipeline.load(std::memory_order::acquire));
     if (!descriptor_set_layout) {
         return true;
     }

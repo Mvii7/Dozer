@@ -525,6 +525,10 @@
 # (before 0.1.7; freezes on new scenery), =1 skips at once (more pop-in).
 #EDEN_NX2_ASYNC_SKIP=0
 #EDEN_NX2_ASYNC_DRAW_WAIT_MS=8
+# QUICK_COMPUTE (off; =1 on): a new compute shader is compiled without driver optimization first, so the
+# game waits less, and replaced when the optimized one is ready. For the 3-4 s freezes on new shaders in
+# Hyrule Warriors: Age of Imprisonment. Nothing is skipped; the frame rate may be lower until then.
+#EDEN_NX2_QUICK_COMPUTE=1
 # ASTC_BC1=1|0: re-compressed ASTC images with no alpha go to BC1 (half the memory of BC3), found by
 # reading every block of each new image on the GPU thread (hitches when many textures stream in).
 # Unset: on only when the driver's memory budget is under 12 GiB.

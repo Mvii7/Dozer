@@ -202,6 +202,8 @@ private:
     vk::PipelineLayout pipeline_layout;
     vk::DescriptorUpdateTemplate descriptor_update_template;
     vk::Pipeline pipeline;
+    vk::Pipeline optimized_pipeline; ///< Replaces `pipeline`, which stays for work in flight.
+    std::atomic<VkPipeline> current_pipeline{}; ///< The one to bind.
 
     VideoCommon::SampledTextureMemo texture_memo;
 

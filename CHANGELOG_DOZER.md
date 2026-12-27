@@ -16,6 +16,8 @@ and `=0` brings back the 2.0.0 code path.
   above UR27, shared memory stores with a uniform base, moves to one quad lane and half comparisons with a
   constant. Shaders that gather and sample through two descriptor buffers read the right textures. Saved
   shaders of every game are rebuilt once.
+- New opt-in switch: `EDEN_NX2_QUICK_COMPUTE=1` compiles new compute shaders without driver optimization
+  first and swaps the optimized ones in when they are ready, to shorten freezes on new shaders.
 
 ## Dozer 0.4.1 (`v0.4.1`)
 
