@@ -176,6 +176,7 @@ public:
         if (!delay_fence) {
             func();
         }
+        outstanding_fences.fetch_add(1, std::memory_order_relaxed);
         fences.push(std::move(new_fence));
         // A real fence's Queue submitted already (EDEN_NX2_RX_ONE_SUBMIT, nx2_reactive_flush.h).
         if (should_flush && !(real_fence && one_submit)) {
@@ -232,6 +233,21 @@ public:
         }
         buffer_cache.CommitAsyncFlushes();
         return true;
+    }
+
+    /// C: whether a write in fence order may run now, without a fence: none made before is still to
+    /// run, and this one would carry nothing. `buffer_committed` as in SignalFence.
+    [[nodiscard]] bool NothingAhead(bool buffer_committed) {
+        if (buffer_committed || outstanding_fences.load(std::memory_order_acquire) != 0) {
+            return false;
+        }
+        {
+            std::scoped_lock lock{texture_cache.mutex};
+            if (texture_cache.HasUncommittedFlushes() || texture_cache.HasAsyncFlushWork()) {
+                return false;
+            }
+        }
+        return SkipEmptyFence();
     }
 
     /// The next fence follows a semaphore release whose value was already synced.
@@ -325,6 +341,7 @@ private:
                 delayed_destruction_ring.Push(std::move(current_fence));
             }
             fences.pop();
+            outstanding_fences.fetch_sub(1, std::memory_order_release);
         }
     }
 
@@ -421,6 +438,7 @@ private:
                     operation();
                 }
             }
+            outstanding_fences.fetch_sub(batch.size(), std::memory_order_release);
             {
                 std::unique_lock lock(ring_guard);
                 for (Released& released : batch) {
@@ -666,6 +684,7 @@ private:
     std::deque<std::function<void()>> uncommitted_operations;
     std::deque<std::deque<std::function<void()>>> pending_operations;
     std::deque<u8> pending_flushes; ///< Per fence: the caches that committed downloads
+    std::atomic<u64> outstanding_fences{}; ///< Made, and their operations not all run yet
     u32 skipped_fences{}; ///< Empty fences skipped since the last one made (GPU thread only)
     /// EDEN_NX2_RX_ONE_SUBMIT: no FlushCommands after a real fence's own submission
     const bool one_submit = Nx2Reactive::OneSubmit();

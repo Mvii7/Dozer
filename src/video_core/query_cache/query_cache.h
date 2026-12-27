@@ -307,7 +307,9 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
                                                      !Settings::IsGPUFenceBehaviorAccurate());
     std::function<void()> operation([this, is_synced, streamer, query_base = query, query_location,
                                      pointer, pointer_timestamp, cpu_addr, addr, is_fence,
-                                     diag_source, diag_issued] {
+                                     diag_source, diag_issued,
+                                     landed = host_synced &&
+                                              Common::Nx2SyncFixes::ReportWaitLight()] {
         if (True(query_base->flags & QueryFlagBits::IsInvalidated)) {
             if (!is_synced) [[likely]] {
                 impl->pending_unregister.push_back(query_location);
@@ -345,6 +347,10 @@ void QueryCacheBase<Traits>::CounterReport(GPUVAddr addr, QueryType counter_type
         }
         Tegra::Nx2SemaphoreWaiters::Get().OnWrite(cpu_addr, static_cast<u32>(query_base->value),
                                                   Tegra::Nx2LatchSource::QueryFence);
+        if (landed) {
+            // Cached until a later fence: a flush must not write it over a newer value.
+            query_base->flags |= QueryFlagBits::IsGuestSynced;
+        }
         if (!is_synced) [[likely]] {
             impl->pending_unregister.push_back(query_location);
         }
