@@ -28,13 +28,30 @@ DeviceMemory::DeviceMemory()
     : buffer{Kernel::Board::Nintendo::Nx::KSystemControl::Init::GetIntendedMemorySize(),
              VirtualReserveSize} {
 #ifdef _WIN32
-    zero_trim_thread = std::jthread{[this](std::stop_token stop) { TrimZeroPages(stop); }};
+    StartZeroTrim();
 #endif
 }
 
 DeviceMemory::~DeviceMemory() = default;
 
+bool DeviceMemory::Discard(size_t keep) {
 #ifdef _WIN32
+    zero_trim_thread = {}; // stops and joins it: it reads the backing
+#endif
+    if (!buffer.Discard(keep)) {
+        return false;
+    }
+#ifdef _WIN32
+    StartZeroTrim();
+#endif
+    return true;
+}
+
+#ifdef _WIN32
+void DeviceMemory::StartZeroTrim() {
+    zero_trim_thread = std::jthread{[this](std::stop_token stop) { TrimZeroPages(stop); }};
+}
+
 // Windows can't punch holes in the guest memory section, so pages holding only zeros stay
 // resident until they leave the working set. A pass runs every 5 s while they keep turning up,
 // backing off to once a minute.

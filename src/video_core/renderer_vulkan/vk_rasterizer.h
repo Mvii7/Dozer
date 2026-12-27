@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <deque>
 #include <array>
 #include <atomic>
 #include <memory>
@@ -18,6 +19,7 @@
 #include <boost/container/static_vector.hpp>
 
 #include "common/common_types.h"
+#include "video_core/nx2_bug_probe.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/engines/maxwell_dma.h"
 #include "video_core/host1x/gpu_device_memory_manager.h"
@@ -125,6 +127,7 @@ public:
         return buffer_cache.DefinitelyClean(addr, size);
     }
     bool RecordsSpareMemory(DAddr addr, u64 size) override;
+    bool CounterMayBePending(DAddr addr, u64 size) override;
     bool QueuedReleaseWords(DAddr addr, std::span<std::optional<u32>> words) override;
     bool MustFlushRegion(DAddr addr, u64 size,
                          VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
@@ -184,6 +187,14 @@ public:
     bool AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface& src,
                                const Tegra::Engines::Fermi2D::Surface& dst,
                                const Tegra::Engines::Fermi2D::Config& copy_config) override;
+    bool AccelerateTemporalUpscale(const Tegra::Engines::Fermi2D::Surface& src,
+                                   const Tegra::Engines::Fermi2D::Surface& dst,
+                                   const Tegra::Engines::Fermi2D::Surface& motion_vectors,
+                                   std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
+                                   bool use_history,
+                                   std::optional<std::array<u32, 2>> render_region,
+                                   std::optional<std::array<u32, 2>> output_region,
+                                   const VideoCommon::UpscaleDepth* depth) override;
     Tegra::Engines::AccelerateDMAInterface& AccessAccelerateDMA() override;
     void AccelerateInlineToMemory(GPUVAddr address, size_t copy_size,
                                   std::span<const u8> memory) override;
@@ -200,6 +211,20 @@ public:
                                                             u32 pixel_stride);
 
 private:
+    /// Logs the draw for the frame trace after an upscale (EDEN_NX2_TRACE_DRAWS).
+    void TraceDraw(bool indirect, bool is_indexed, u32 instance_count);
+    /// EDEN_NX2_BUG_PROBE: skinned draws' data on its way back from the GPU
+    struct BoneRead {
+        VideoCommon::Nx2BugProbe::BoneCheck check;
+        StagingBufferRef staging;
+        u64 tick;
+    };
+    void ReadBackBones(VideoCommon::Nx2BugProbe::BoneCheck&& check);
+    std::deque<BoneRead> bone_reads;
+
+    /// EDEN_NX2_TRACE_PROBE: logs the probed pixels the previous draw to a target changed
+    void TraceProbe(const std::string& draw);
+
     /// EDEN_NX2_REACTIVE_STATS: counts the frame and, every ~10 s, sets the gauges (CPU-read
     /// buffer pages, staging pool) and writes the "nx2 reactive:" line. From TickFrame.
     void ReportReactiveStats();
@@ -397,6 +422,19 @@ private:
     [[nodiscard]] bool SplitsFencesNow();
     /// AB: a semaphore release: noted here, written by C, from a fence where it carries one.
     void ReleasePayload(DAddr addr, bool has_timestamp, bool is_fence, u32 payload);
+
+    /// EDEN_NX2_REPORT_WAIT=2, B outside a join: a payload release a fence carries. C reports it to
+    /// the query cache and makes its fence, which writes it.
+    void HoldPayload(GPUVAddr gpu_addr, DAddr addr, VideoCommon::QueryPropertiesFlags flags,
+                     u32 payload);
+    /// The same with EDEN_NX2_REPORT_WAIT=3: written at once where no fence is ahead of it.
+    void HoldPayloadLight(GPUVAddr gpu_addr, DAddr addr, VideoCommon::QueryPropertiesFlags flags,
+                          u32 payload);
+    /// B: whether a fence may still write there: a counter's, or a held release's.
+    [[nodiscard]] bool LaterWritesB(DAddr begin, DAddr end);
+
+    /// B: notes the value of a release for the next RecordPayloadSync.
+    void NoteStagePayload(DAddr addr, u32 payload, u64 size);
     /// B: the buffer cache's part of a fence here, then `record(committed)` on C. After a counter
     /// report or reset `joined`, the old body, in a join. `writes`: what C writes from the fence.
     template <typename Joined, typename Record>
@@ -490,6 +528,8 @@ private:
     /// C, right before the draw: what the command buffer lost since binds again (kayit-4).
     void BindGeometryC(const VideoCommon::Nx2Stages::DrawToC& head);
     void ClearRecord(u32 layer_count);
+    /// Clears a 3D color target whose slices the framebuffer can't reach. True when handled.
+    bool ClearVolumeSlices(const Framebuffer* framebuffer, u32 first_slice, u32 slice_count);
     void WaitForIdleRecord();
     /// C: a packet's seq recorded; the anchor's held back while a light draw may repair with
     /// its descriptor entries (their uniform data in B's staging pool).
@@ -672,6 +712,14 @@ private:
         u64 size;
     };
     std::vector<StagePayload> stage_payloads;
+    /// C, in HoldPayload's record: what B committed for the fence the report signals.
+    std::optional<bool> held_fence_commit;
+    /// EDEN_NX2_REPORT_WAIT=3: the ticket of the release whose fence is signaled next.
+    std::optional<u64> held_ticket;
+    u64 holds_sent{};                ///< B: HoldPayload's tickets
+    std::atomic<u64> holds_landed{}; ///< The last ticket whose release is in guest memory
+    u64 holds_at_once{};             ///< C: written without a fence (logged)
+    u64 holds_queued{};              ///< C: written from one (logged)
     u64 stage_fences_split{};  ///< B: fences sent to C (logged)
     u64 stage_fences_joined{}; ///< B: the ones that joined all the same
     u64 cond_asked{};          ///< B: RecordsSpareMemory's answers (logged)
@@ -746,6 +794,8 @@ private:
     /// B: the counters B sent C, which C writes from a fence after them (QueryWritesAtOnce): kept
     /// until a join finds the query cache no longer holds them, or B cancels them before a write.
     VideoCommon::Nx2Stages::InFlightRanges stage_query_later;
+    /// B: the same for EDEN_NX2_REPORT_WAIT=3's held releases, by ticket: dropped once landed.
+    VideoCommon::Nx2Stages::InFlightRanges stage_holds;
     /// B (geometry mirror): the next draw packet sends every vertex stream (GeometryForced).
     bool geometry_reset_b{true};
     /// B: C's command buffer tick at the last packet that sent every vertex stream.

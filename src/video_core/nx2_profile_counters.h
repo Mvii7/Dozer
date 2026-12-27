@@ -137,6 +137,11 @@ enum class Counter : u32 {
     SyncMemoMissPartial,  ///< The slot held one overlapping or touching it, not covering it
     SyncMemoMissStamped,  ///< The slot covered it, but a 4 MiB region of it was stamped since
     SyncMemoMissUploaded, ///< Of the misses: the walk uploaded something
+    SyncMemoMissBytes,    ///< Bytes the misses walked
+    SyncMemoUploadBytes,  ///< Bytes they uploaded
+    VertexMemoMisses,     ///< Streams resolved through the page table and FindBuffer
+    VertexWalks,          ///< Of them: sized with MaxContinuousRange
+    VertexMapEpochs,      ///< GPU page table changes UpdateVertexBuffer saw
     // Back stages (EDEN_NX2_BACK_STAGES, nx2_stages.h), where they happen:
     LocalScopes,     ///< A entered the unified cache owner locally, without parking a stage
     JoinsA,          ///< Joins from A (JoinFromA); of them by reason, in JoinReason's order:

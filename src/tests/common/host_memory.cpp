@@ -231,6 +231,28 @@ TEST_CASE("MemoryDetect: Cold hints only when host is short of RAM", "[common]")
     CHECK_FALSE(IsLowOnMemory(2_GiB + 1, 8_GiB));
 }
 
+TEST_CASE("HostMemory: Discard", "[common]") {
+    HostMemory mem(BACKING_SIZE, VIRTUAL_SIZE);
+    u8* const backing = mem.BackingBasePointer();
+    REQUIRE(backing != nullptr);
+    mem.Map(0x5000, 0x200000, 0x2000, PERMS, HEAP);
+    mem.Map(0x20000, 0x300000, 0x1000, PERMS, HEAP);
+    backing[0x10] = 1;
+    mem.VirtualBasePointer()[0x5000] = 2;
+    mem.VirtualBasePointer()[0x20000] = 3;
+
+    REQUIRE(mem.Discard(0x1000));
+    REQUIRE(mem.BackingBasePointer() == backing);
+    REQUIRE(backing[0x10] == 1);
+    REQUIRE(backing[0x200000] == 0);
+    REQUIRE(backing[0x300000] == 0);
+
+    // The views are gone, and the memory can be mapped again.
+    mem.Map(0x5000, 0x300000, 0x1000, PERMS, HEAP);
+    mem.VirtualBasePointer()[0x5000] = 4;
+    REQUIRE(backing[0x300000] == 4);
+}
+
 #ifdef _WIN32
 TEST_CASE("HostMemory: Trim zero pages keeps contents", "[common]") {
     constexpr size_t Page = 0x1000;

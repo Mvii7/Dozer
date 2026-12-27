@@ -91,6 +91,37 @@ inline int Nx2SsboFast() {
     static Common::Nx2Switch::Cache<s8> mode;
     return ReadNx2Mode(mode, "EDEN_NX2_SSBO_FAST");
 }
+/// Storage buffer sizing made for The Duskbloods network test, on for it in core/nx2_game_defaults.h
+/// (StorageRules). EDEN_NX2_SSBO_CBUF0_SIZE: the word after a storage buffer's address is its size
+/// only in constant buffer 0 (the game's 0x3f810000 word made a new 1 GiB buffer every few draws).
+inline bool Nx2SsboCbuf0Size() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_SSBO_CBUF0_SIZE");
+        return value != nullptr && value[0] != '0';
+    });
+}
+/// EDEN_NX2_SSBO_NATIVE_BARE: a native program's pointer binds up to 8 MiB, stopping at its device
+/// range, and a size word only extends a compute or NVN slot binding (from Lichii).
+inline bool Nx2SsboNativeBare() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_SSBO_NATIVE_BARE");
+        return value != nullptr && value[0] != '0';
+    });
+}
+/// EDEN_NX2_WRITE_MARK=0: with EDEN_NX2_TABLE_TRACKING, a dispatch marks each storage buffer it
+/// writes GPU-written in full again, not only what its stores can reach (StorageWriteMark).
+inline bool Nx2WriteMark() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_WRITE_MARK");
+}
+/// EDEN_NX2_TABLE_REACH=0: a read-only pointer read from a table (EDEN_NX2_TABLE_TRACKING) is
+/// capped as other bindings instead of bound to the end of its device range.
+inline bool Nx2TableReach() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_TABLE_REACH");
+}
 /// EDEN_NX2_GPU_WRITTEN_FILTER: the GPU-written ranges and the download range sets answer queries
 /// far from their ranges from a summary instead of their trees (SummarizedRangeSet: hull, and for
 /// gpu_modified_ranges a 4 KiB page bitmap). =0 as before; =2 also asks the trees and counts any
@@ -272,6 +303,8 @@ public:
 
     std::array<Binding, NUM_COMPUTE_UNIFORM_BUFFERS> compute_uniform_buffers;
     std::array<Binding, NUM_STORAGE_BUFFERS> compute_storage_buffers;
+    /// How much of each binding, from its start, the dispatch marks GPU-written (StorageWriteMark)
+    std::array<u32, NUM_STORAGE_BUFFERS> compute_storage_write_marks{};
     std::array<TextureBufferBinding, NUM_TEXTURE_BUFFERS> compute_texture_buffers;
 
     std::array<u32, NUM_STAGES> enabled_uniform_buffer_masks{};
@@ -546,7 +579,7 @@ public:
 
     bool BindGraphicsStorageBuffer(size_t stage, size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
                                    bool is_written, u32 indirect_offset = ~0U,
-                                   u32* capture = nullptr);
+                                   u32 indirect_offset2 = ~0U, u32* capture = nullptr);
 
     void UnbindGraphicsTextureBuffers(size_t stage);
 
@@ -559,7 +592,13 @@ public:
     void UnbindComputeStorageBuffers();
 
     void BindComputeStorageBuffer(size_t ssbo_index, u32 cbuf_index, u32 cbuf_offset,
-                                  bool is_written, u32 indirect_offset = ~0U);
+                                  bool is_written, u32 indirect_offset = ~0U,
+                                  u32 indirect_offset2 = ~0U);
+
+    /// The binding BindComputeStorageBuffer made at ssbo_index (for traces)
+    [[nodiscard]] const Binding& ComputeStorageBufferBinding(size_t ssbo_index) const {
+        return channel_state->compute_storage_buffers[ssbo_index];
+    }
 
     void UnbindComputeTextureBuffers();
 
@@ -973,14 +1012,50 @@ private:
                                                        u32 cbuf_index, bool is_written,
                                                        u32* capture = nullptr) const;
 
+    /// Where a storage buffer's descriptor is under EDEN_NX2_TABLE_TRACKING: at indirect_offset
+    /// in the table the constant buffer points to (and at indirect_offset2 in the table found
+    /// there); 0 when a table pointer is null
+    [[nodiscard]] GPUVAddr StorageDescriptorAddress(GPUVAddr cbuf_addr, u32 indirect_offset,
+                                                    u32 indirect_offset2) const;
+
+    /// The binding of a storage buffer bound at ssbo_addr, through either table tracking
+    /// (IndirectStorageBufferBinding, or StorageDescriptorAddress with EDEN_NX2_TABLE_TRACKING)
+    [[nodiscard]] Binding ResolveStorageBinding(GPUVAddr ssbo_addr, u32 cbuf_index, bool is_written,
+                                                u32 indirect_offset, u32 indirect_offset2,
+                                                u32 sizing, bool compute, u32* capture);
+
+    /// How many bytes of a compute binding the program can write, from the binding's start. A
+    /// native pointer has no size, so its binding reaches up to 8 MiB past it: marked GPU-written
+    /// in full, the CPU's own data there was held back and overwritten by older copies of the
+    /// buffer (The Duskbloods' streamed meshes). From Lichii, extended to view records.
+    [[nodiscard]] u32 StorageWriteMark(const Shader::StorageBufferDescriptor& desc,
+                                       GPUVAddr ssbo_addr, const Binding& binding) const;
+
+    /// How StorageBufferBindingAt sizes a binding, besides main's rule. Only the Duskbloods
+    /// switches (Nx2SsboCbuf0Size, Nx2SsboNativeBare) and table tracking set any (StorageRules).
+    enum StorageSizing : u32 {
+        STORAGE_NATIVE = 1U << 0,  ///< A native program's pointer: the next word is not a size
+        STORAGE_TABLE = 1U << 1,   ///< A pointer read from a table in memory
+        STORAGE_COMPUTE = 1U << 2, ///< Bound for a dispatch
+        STORAGE_SIZED = 1U << 3,   ///< In an NVN descriptor slot, which declares a size
+        STORAGE_NO_SIZE_WORD = 1U << 4, ///< Not constant buffer 0 under EDEN_NX2_SSBO_CBUF0_SIZE
+    };
+
+    /// MaxContinuousRange answered from the runs earlier calls found (ContinuousRunIndex)
+    [[nodiscard]] u64 ContinuousRange(GPUVAddr gpu_addr, u64 size) const;
+
+    /// The StorageSizing bits of sizing the running game's switches use
+    [[nodiscard]] static u32 StorageRules(u32 sizing, u32 cbuf_index);
+
     [[nodiscard]] Binding StorageBufferBinding(GPUVAddr ssbo_addr, u32 cbuf_index,
-                                                bool is_written, bool compute, u32* capture);
+                                                bool is_written, bool compute, u32* capture,
+                                                u32 rules = 0);
 
     /// StorageBufferBinding from the two words already read at ssbo_addr (gpu_addr non-zero).
     /// Without a size word the binding spans the memory mapping, up to max_size.
     [[nodiscard]] Binding StorageBufferBindingAt(GPUVAddr gpu_addr, u64 next_qword,
                                                  u32 cbuf_index, bool is_written,
-                                                 u32 max_size = 8U << 20) const;
+                                                 u32 max_size = 8U << 20, u32 rules = 0) const;
 
     [[nodiscard]] TextureBufferBinding GetTextureBufferBinding(GPUVAddr gpu_addr, u32 size,
                                                                PixelFormat format);
@@ -1154,6 +1229,7 @@ private:
     std::array<BindingReadMemo, NUM_STORAGE_BUFFERS> compute_reads{};
     /// EDEN_NX2_SSBO_FAST: GetMemoryLayoutSize answers (StorageBufferBindingAt).
     mutable LayoutRunMemo layout_runs;
+    mutable ContinuousRunIndex continuous_runs;
 
     MemoryTracker memory_tracker;
     SummarizedRangeSet<false> uncommitted_gpu_modified_ranges;

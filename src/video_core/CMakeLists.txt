@@ -40,6 +40,8 @@ add_library(video_core STATIC
     delayed_destruction_ring.h
     dirty_flags.cpp
     dirty_flags.h
+    dlss_mode.h
+    dlss_replacement.h
     dma_pusher.cpp
     dma_pusher.h
     engines/sw_blitter/blitter.cpp
@@ -113,6 +115,7 @@ add_library(video_core STATIC
     guest_memory.h
     invalidation_accumulator.h
     memory_manager.cpp
+    memory_handle.h
     memory_manager.h
     mkw_wave_workaround.h
     page_filter.h
@@ -138,6 +141,10 @@ add_library(video_core STATIC
     nx2_hle_multi_draw.h
     nx2_list_read.h
     nx2_macro_dump.h
+    nx2_bug_probe.cpp
+    nx2_bug_probe.h
+    nx2_pass_dump.cpp
+    nx2_pass_dump.h
     nx2_draw_options.h
     nx2_profile.h
     nx2_thread_sampler.h
@@ -231,6 +238,8 @@ add_library(video_core STATIC
     renderer_vulkan/vk_descriptor_pool.h
     renderer_vulkan/vk_fence_manager.cpp
     renderer_vulkan/vk_fence_manager.h
+    renderer_vulkan/vk_fsr3_upscaler.cpp
+    renderer_vulkan/vk_fsr3_upscaler.h
     renderer_vulkan/vk_graphics_pipeline.cpp
     renderer_vulkan/vk_graphics_pipeline.h
     renderer_vulkan/vk_multi_range_buffer.cpp
@@ -499,6 +508,18 @@ target_include_directories(video_core PUBLIC ${FFmpeg_INCLUDE_DIR})
 target_link_libraries(video_core PRIVATE ${FFmpeg_LIBRARIES})
 target_link_options(video_core PRIVATE ${FFmpeg_LDFLAGS})
 
+# AV1 movies of Switch 2 games. The bundled FFmpeg can't decode AV1; without dav1d they need a system
+# FFmpeg that can.
+set(DAV1D_ROOT "" CACHE PATH "Prefix of a dav1d install to decode AV1 movies with")
+if (DAV1D_ROOT)
+    find_path(DAV1D_INCLUDE_DIR dav1d/dav1d.h PATHS "${DAV1D_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
+    find_library(DAV1D_LIBRARY NAMES dav1d libdav1d.a PATHS "${DAV1D_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+    target_sources(video_core PRIVATE host1x/av1_decoder.cpp host1x/av1_decoder.h)
+    target_compile_definitions(video_core PRIVATE HAVE_DAV1D)
+    target_include_directories(video_core PRIVATE "${DAV1D_INCLUDE_DIR}")
+    target_link_libraries(video_core PRIVATE "${DAV1D_LIBRARY}")
+endif()
+
 add_dependencies(video_core host_shaders)
 target_include_directories(video_core PRIVATE ${HOST_SHADERS_INCLUDE})
 
@@ -559,6 +580,22 @@ endif()
 
 if (ANDROID AND ARCHITECTURE_arm64)
     target_link_libraries(video_core PRIVATE adrenotools)
+endif()
+
+# Only Streamline's MIT-licensed headers are compiled in and nothing of NVIDIA's is linked or
+# copied: sl.interposer.dll and the DLSS plugins are loaded at run time from the user's PC.
+if (ENABLE_NVIDIA_DLSS)
+    AddJsonPackage(NAME streamline DOWNLOAD_ONLY)
+    target_sources(video_core PRIVATE
+        renderer_vulkan/vk_streamline_dlss.cpp
+        renderer_vulkan/vk_streamline_dlss.h
+        vulkan_common/streamline.cpp
+        vulkan_common/streamline.h
+        vulkan_common/streamline_api.h
+    )
+    target_include_directories(video_core PRIVATE "${streamline_SOURCE_DIR}/include")
+    target_link_libraries(video_core PRIVATE version wintrust crypt32)
+    target_compile_definitions(video_core PUBLIC ENABLE_NVIDIA_DLSS)
 endif()
 
 create_target_directory_groups(video_core)

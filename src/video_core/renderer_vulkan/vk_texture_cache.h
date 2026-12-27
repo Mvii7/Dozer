@@ -7,7 +7,9 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <deque>
+#include <memory>
 #include <span>
 
 #include "video_core/texture_cache/texture_cache_base.h"
@@ -38,6 +40,8 @@ class Device;
 class Image;
 class ImageView;
 class Framebuffer;
+class Fsr3Upscaler;
+class StreamlineDlssUpscaler;
 class RenderPassCache;
 class StagingBufferPool;
 class Scheduler;
@@ -49,8 +53,9 @@ public:
                                  StagingBufferPool& staging_buffer_pool_,
                                  BlitImageHelper& blit_image_helper_,
                                  RenderPassCache& render_pass_cache_,
-                                 DescriptorPool& descriptor_pool,
-                                 ComputePassDescriptorQueue& compute_pass_descriptor_queue);
+                                 DescriptorPool& descriptor_pool_,
+                                 ComputePassDescriptorQueue& compute_pass_descriptor_queue_);
+    ~TextureCacheRuntime();
 
     void Finish();
 
@@ -89,6 +94,19 @@ public:
                    const Region2D& dst_region, const Region2D& src_region,
                    Tegra::Engines::Fermi2D::Filter filter,
                    Tegra::Engines::Fermi2D::Operation operation);
+
+    /// Stands in for a DLSS evaluation: temporal upscale of input_color (render_size on the host)
+    /// into dst, or into its top-left output_size (host pixels). NVIDIA DLSS (when it is on) or FSR
+    /// 3.1 draws when there is a depth and the device can run it, the temporal stand-in otherwise. False when dst cannot take it.
+    bool TemporalUpscale(Framebuffer* dst_framebuffer, ImageView& dst, ImageView& input_color,
+                         ImageView& motion_vectors, ImageView* depth, bool depth_inverted,
+                         std::array<u32, 2> render_size,
+                         std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
+                         bool use_history,
+                         std::optional<std::array<u32, 2>> output_size = std::nullopt);
+
+    /// Whether TemporalUpscale has a use for the depth.
+    [[nodiscard]] bool WantsUpscaleDepth() const;
 
     void CopyImage(Image& dst, Image& src, std::span<const VideoCommon::ImageCopy> copies);
 
@@ -175,6 +193,14 @@ public:
     Scheduler& scheduler;
     MemoryAllocator& memory_allocator;
     StagingBufferPool& staging_buffer_pool;
+    struct BrightnessSample {
+        StagingBufferRef staging;
+        u64 tick;
+        u64 frame;
+        size_t texels;
+    };
+    std::deque<BrightnessSample> brightness_samples; ///< EDEN_NX2_BUG_PROBE
+    void SampleBrightness(ImageView& color, std::array<u32, 2> size);
     BlitImageHelper& blit_image_helper;
     RenderPassCache& render_pass_cache;
     std::optional<ASTCDecoderPass> astc_decoder_pass;
@@ -205,6 +231,44 @@ public:
     std::vector<TranscodeScratch> transcode_scratch;
 
     std::optional<BlockLinearUnswizzle3DPass> bl3d_unswizzle_pass;
+
+    /// TemporalUpscale's history: its previous result (images[current]) and the image the next
+    /// result is stored to.
+    struct TemporalHistory {
+        std::array<vk::Image, 2> images;
+        std::array<vk::ImageView, 2> views;
+        size_t current{};
+        VkFormat format{};
+        VkExtent2D extent{};
+    } temporal_history;
+
+    /// TemporalUpscale through FSR 3.1. False when it cannot run: the stand-in then draws.
+    bool UpscaleWithFsr3(Framebuffer* dst_framebuffer, ImageView& input_color,
+                         ImageView& motion_vectors, ImageView& depth, bool depth_inverted,
+                         std::array<u32, 2> render_size, VkExtent2D output_extent,
+                         std::array<f32, 2> jitter, std::array<f32, 2> motion_scale,
+                         f32 frame_time_ms, bool reset);
+    /// The same through NVIDIA DLSS. False when it is off or cannot run: FSR 3.1 is next.
+    bool UpscaleWithDlss(Framebuffer* dst_framebuffer, ImageView& input_color,
+                         ImageView& motion_vectors, ImageView& depth, bool depth_inverted,
+                         std::array<u32, 2> render_size, VkExtent2D output_extent,
+                         std::array<f32, 2> jitter, std::array<f32, 2> motion_scale, bool reset);
+    [[nodiscard]] bool WantsDlss() const;
+    /// Draws an upscaler's result (RGBA16F, `extent` large) into the output's top-left.
+    void DrawUpscaledOutput(Framebuffer* dst_framebuffer, VkImageView view, VkImage image,
+                            VkSampler sampler, VkExtent2D extent);
+    DescriptorPool& descriptor_pool;
+    ComputePassDescriptorQueue& compute_pass_descriptor_queue;
+    std::unique_ptr<Fsr3Upscaler> fsr3_upscaler;
+    bool fsr3_unsupported{};
+#ifdef ENABLE_NVIDIA_DLSS
+    std::unique_ptr<StreamlineDlssUpscaler> dlss_upscaler;
+#endif
+    bool dlss_unsupported{};
+    std::optional<std::chrono::steady_clock::time_point> last_upscale_time;
+
+    std::string_view last_upscale_backend;
+    std::string_view last_upscale_reason;
     const Settings::ResolutionScalingInfo& resolution;
     std::array<std::vector<VkFormat>, VideoCore::Surface::MaxPixelFormat> view_formats;
 
@@ -287,6 +351,10 @@ public:
         return render_area;
     }
 
+    [[nodiscard]] u32 Layers() const noexcept {
+        return layers;
+    }
+
     [[nodiscard]] VkSampleCountFlagBits Samples() const noexcept {
         return samples;
     }
@@ -341,6 +409,7 @@ private:
     vk::Framebuffer framebuffer;
     VkRenderPass renderpass{};
     VkExtent2D render_area{};
+    u32 layers = 1;
     VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
     u32 num_color_buffers = 0;
     u32 num_images = 0;

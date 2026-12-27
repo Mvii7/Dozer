@@ -204,6 +204,21 @@ TEST_CASE("Nx2StageSplit: a counter C writes from a later fence waits until canc
     REQUIRE(later.Size() == 0);
 }
 
+TEST_CASE("Nx2StageSplit: a held release is in flight until its ticket landed", "[video_core]") {
+    // EDEN_NX2_REPORT_WAIT=3: the ranges' seq is the release's ticket.
+    InFlightRanges holds;
+    holds.Note(0x1000, 0x1010, 1, 0);
+    holds.Note(0x2000, 0x2010, 2, 0);
+    // The first word again before it landed: in flight until the newer one did.
+    holds.Note(0x1000, 0x1010, 3, 0);
+    REQUIRE(holds.Overlaps(0x1000, 0x1004, 1));
+    REQUIRE(holds.Overlaps(0x2000, 0x2004, 1));
+    REQUIRE(!holds.Overlaps(0x2000, 0x2004, 2));
+    REQUIRE(holds.Overlaps(0x1000, 0x1004, 2));
+    REQUIRE(!holds.Overlaps(0x1000, 0x1004, 3));
+    REQUIRE(holds.Size() == 0);
+}
+
 TEST_CASE("Nx2StageSplit: in-flight ranges keep the last seq of a range", "[video_core]") {
     InFlightRanges pools;
     pools.Note(0x1000, 0x2000, 10, 0);

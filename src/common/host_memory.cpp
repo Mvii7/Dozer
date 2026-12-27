@@ -56,8 +56,10 @@
 
 #endif // ^^^ POSIX ^^^
 
+#include <algorithm>
 #include <mutex>
 #include <random>
+#include <vector>
 
 #include "common/alignment.h"
 #include "common/assert.h"
@@ -151,40 +153,7 @@ public:
             return false;
         }
 
-        // Allocate backing file map. SEC_COMMIT charges all of it to the commit limit up front, and
-        // when free commit is only just above its size the call can fail without growing a
-        // system-managed page file. A private commit of the same size does grow the page file, so
-        // make one, release it, and retry (ported from Lichii #645).
-        constexpr int BackingAttempts = 5;
-        for (int attempt = 1; attempt <= BackingAttempts && !backing_handle; ++attempt) {
-            backing_handle = pfn_CreateFileMapping2(INVALID_HANDLE_VALUE, nullptr,
-                                                    FILE_MAP_WRITE | FILE_MAP_READ, PAGE_READWRITE,
-                                                    SEC_COMMIT, backing_size, nullptr, nullptr, 0);
-            if (backing_handle) {
-                if (attempt > 1) {
-                    LOG_INFO(HW_Memory, "Allocated {} MiB of backing memory on attempt {}",
-                             backing_size >> 20, attempt);
-                }
-                break;
-            }
-            const DWORD error = GetLastError();
-            MEMORYSTATUSEX status{};
-            status.dwLength = sizeof(status);
-            GlobalMemoryStatusEx(&status);
-            LOG_WARNING(HW_Memory,
-                        "Failed to allocate {} MiB of backing memory (attempt {}, error {}, {} MiB "
-                        "of commit free)",
-                        backing_size >> 20, attempt, error, status.ullAvailPageFile >> 20);
-            if (void* const probe =
-                    VirtualAlloc(nullptr, backing_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {
-                VirtualFree(probe, 0, MEM_RELEASE);
-            }
-            if (attempt < BackingAttempts) {
-                Sleep(50);
-            }
-        }
-        if (!backing_handle) {
-            LOG_CRITICAL(HW_Memory, "Failed to allocate {} MiB of backing memory", backing_size >> 20);
+        if (!CreateBacking()) {
             return false;
         }
         // Allocate a virtual memory for the backing file map as placeholder
@@ -283,6 +252,29 @@ public:
         }
     }
 
+    /// Replaces the backing with a new one at the same address. Pages of a section can't be
+    /// decommitted, so the old one has to go: no view may be mapped.
+    bool DiscardBacking() {
+        std::scoped_lock lock{placeholder_mutex};
+        ASSERT(placeholders.empty());
+        if (!pfn_UnmapViewOfFile2(process, backing_base, MEM_PRESERVE_PLACEHOLDER)) {
+            LOG_CRITICAL(HW_Memory, "Failed to unmap backing memory, error {}", GetLastError());
+            return false;
+        }
+        // Closed first: both at once would need twice the commit.
+        CloseHandle(backing_handle);
+        backing_handle = nullptr;
+        if (CreateBacking() &&
+            pfn_MapViewOfFile3(backing_handle, process, backing_base, 0, backing_size,
+                               MEM_REPLACE_PLACEHOLDER, PAGE_READWRITE, nullptr, 0)) {
+            return true;
+        }
+        LOG_CRITICAL(HW_Memory, "Failed to replace the backing memory, error {}", GetLastError());
+        VirtualFreeEx(process, backing_base, 0, MEM_RELEASE);
+        backing_base = nullptr;
+        return false;
+    }
+
     struct BackingRun {
         size_t virtual_offset;
         size_t length;
@@ -318,6 +310,46 @@ public:
     u8* virtual_base{};
 
 private:
+    bool CreateBacking() {
+        // Allocate backing file map. SEC_COMMIT charges all of it to the commit limit up front, and
+        // when free commit is only just above its size the call can fail without growing a
+        // system-managed page file. A private commit of the same size does grow the page file, so
+        // make one, release it, and retry (ported from Lichii #645).
+        constexpr int BackingAttempts = 5;
+        for (int attempt = 1; attempt <= BackingAttempts && !backing_handle; ++attempt) {
+            backing_handle = pfn_CreateFileMapping2(INVALID_HANDLE_VALUE, nullptr,
+                                                    FILE_MAP_WRITE | FILE_MAP_READ, PAGE_READWRITE,
+                                                    SEC_COMMIT, backing_size, nullptr, nullptr, 0);
+            if (backing_handle) {
+                if (attempt > 1) {
+                    LOG_INFO(HW_Memory, "Allocated {} MiB of backing memory on attempt {}",
+                             backing_size >> 20, attempt);
+                }
+                break;
+            }
+            const DWORD error = GetLastError();
+            MEMORYSTATUSEX status{};
+            status.dwLength = sizeof(status);
+            GlobalMemoryStatusEx(&status);
+            LOG_WARNING(HW_Memory,
+                        "Failed to allocate {} MiB of backing memory (attempt {}, error {}, {} MiB "
+                        "of commit free)",
+                        backing_size >> 20, attempt, error, status.ullAvailPageFile >> 20);
+            if (void* const probe =
+                    VirtualAlloc(nullptr, backing_size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE)) {
+                VirtualFree(probe, 0, MEM_RELEASE);
+            }
+            if (attempt < BackingAttempts) {
+                Sleep(50);
+            }
+        }
+        if (!backing_handle) {
+            LOG_CRITICAL(HW_Memory, "Failed to allocate {} MiB of backing memory", backing_size >> 20);
+            return false;
+        }
+        return true;
+    }
+
     /// Release all resources in the object
     void Release() {
         if (!placeholders.empty()) {
@@ -342,7 +374,7 @@ private:
                 LOG_CRITICAL(HW_Memory, "Failed to free backing memory");
             }
         }
-        if (!CloseHandle(backing_handle)) {
+        if (backing_handle && !CloseHandle(backing_handle)) {
             LOG_CRITICAL(HW_Memory, "Failed to free backing memory file handle");
         }
     }
@@ -600,6 +632,20 @@ public:
     }
 #endif
 
+    /// Drops the backing's pages; they read as zero afterwards.
+    bool DiscardBacking() {
+#ifdef __linux__
+        if (PunchHole(0, backing_size)) {
+            return true;
+        }
+#endif
+        if (ftruncate(fd, 0) != 0 || ftruncate(fd, backing_size) != 0) {
+            LOG_CRITICAL(HW_Memory, "Failed to discard the backing memory: {}", strerror(errno));
+            return false;
+        }
+        return true;
+    }
+
     bool Init() {
         long page_size = sysconf(_SC_PAGESIZE);
         ASSERT_MSG(page_size == 0x1000, "page size {:#x} is incompatible with 4K paging", page_size);
@@ -810,7 +856,7 @@ HostMemory::HostMemory(size_t backing_size_, size_t virtual_size_)
 HostMemory::~HostMemory() {
 #ifdef _WIN32
     if (fallback_buffer) {
-        VirtualFree(backing_base, backing_size, MEM_RELEASE);
+        VirtualFree(backing_base, 0, MEM_RELEASE); // MEM_RELEASE fails with a size
     }
 #else
     if (fallback_buffer) {
@@ -1117,6 +1163,43 @@ void HostMemory::ForgetContents() {
             granules[index].fetch_or(GranuleDirty, std::memory_order_release);
         }
     }
+}
+
+bool HostMemory::Discard(size_t keep) {
+    if (backing_base == nullptr) {
+        return false;
+    }
+    keep = (std::min)(keep, backing_size);
+    const std::vector<u8> kept(backing_base, backing_base + keep);
+    Unmap(0, virtual_size, false);
+
+    bool discarded = false;
+#if !(defined(__OPENORBIS__) || defined(__managarm__))
+    if (impl) {
+        discarded = impl->DiscardBacking();
+        backing_base = impl->backing_base;
+    } else
+#endif
+    {
+#ifdef _WIN32
+        discarded = VirtualFree(backing_base, backing_size, MEM_DECOMMIT) &&
+                    VirtualAlloc(backing_base, backing_size, MEM_COMMIT, PAGE_READWRITE);
+#else
+        discarded = mmap(backing_base, backing_size, PROT_READ | PROT_WRITE,
+                         MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0) != MAP_FAILED;
+#endif
+    }
+    if (!discarded) {
+        return false;
+    }
+
+    std::copy(kept.begin(), kept.end(), backing_base);
+    for (size_t index = 0; index < num_granules; ++index) {
+        granules[index].store(0, std::memory_order_release);
+    }
+    MarkUsed(0, keep);
+    MarkDirty(0, keep);
+    return true;
 }
 
 void HostMemory::EnableDirectMappedAddress() {

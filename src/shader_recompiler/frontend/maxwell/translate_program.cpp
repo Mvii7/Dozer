@@ -131,6 +131,10 @@ void AddNVNStorageBuffers(IR::Program& program) {
         })};
         if (it != descs.end()) {
             it->is_written |= program.info.stores_global_memory;
+            if (program.info.stores_global_memory) {
+                it->write_extent = {};
+                it->view_stride = 0;
+            }
             continue;
         }
         descs.push_back({

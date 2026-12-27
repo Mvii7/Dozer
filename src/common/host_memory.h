@@ -81,6 +81,12 @@ public:
     /// A new kernel on this memory: everything a previous one used may hold data.
     void ForgetContents();
 
+    /// Gives the backing's RAM back to the host and unmaps every view. Afterwards the backing is
+    /// zero again at the same address, except for its first `keep` bytes. Nothing may use the
+    /// memory meanwhile. False when the host has no memory for a new backing: this object can
+    /// then only be destroyed.
+    [[nodiscard]] bool Discard(size_t keep);
+
     [[nodiscard]] u8* BackingBasePointer() noexcept {
         return backing_base;
     }

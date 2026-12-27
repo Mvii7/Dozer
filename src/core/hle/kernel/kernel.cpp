@@ -7,8 +7,11 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include "common/container/unordered_map.h"
 #include "common/container/unordered_set.h"
@@ -148,7 +151,9 @@ struct KernelCore::Impl {
         };
 
         CloseServices();
+        WaitForHostThreads();
 
+        KProcess* leaked_process = nullptr;
         if (application_process) {
             // A process still referenced here is never finalized, so its memory stays mapped in
             // the fastmem arena, and the next game's mappings at the same addresses failed: it ran
@@ -157,12 +162,14 @@ struct KernelCore::Impl {
             // finalize can't unmap the next game's memory, and clear the arena.
             const u32 references = application_process->GetReferenceCount();
             application_process->GetPageTable().GetImpl().fastmem_arena = nullptr;
-            application_process->Close(system.Kernel());
-            application_process = nullptr;
             if (references > 1) {
                 LOG_WARNING(Kernel, "Application process still had {} references at shutdown",
                             references);
+                leaked_process = application_process; // closed below
+            } else {
+                application_process->Close(system.Kernel());
             }
+            application_process = nullptr;
             auto& arena = system.DeviceMemory().buffer;
             arena.Unmap(0, arena.VirtualSize(), false);
         }
@@ -210,6 +217,15 @@ struct KernelCore::Impl {
             }
         }
 
+        // Still referenced now, the process will never be finalized: free its JIT here, or every
+        // game played leaves its code caches behind.
+        if (leaked_process) {
+            if (leaked_process->GetReferenceCount() > 1) {
+                leaked_process->ReleaseInterfaces();
+            }
+            leaked_process->Close(kernel);
+        }
+
         // Track kernel objects that were not freed on shutdown
         {
             std::scoped_lock lk{registered_objects_lock};
@@ -234,6 +250,16 @@ struct KernelCore::Impl {
         // Ensures all servers gracefully shutdown.
         std::scoped_lock lk{server_lock};
         server_managers.clear();
+    }
+
+    /// A server has stopped before its host thread is done: the thread still destroys the service
+    /// and closes its own kernel objects. Limited, so a stuck service can't hang the shutdown.
+    void WaitForHostThreads() {
+        std::unique_lock lk{host_threads_lock};
+        if (!host_threads_cv.wait_for(lk, std::chrono::seconds{3},
+                                      [this] { return host_threads == 0; })) {
+            LOG_WARNING(Kernel, "{} service threads still running at shutdown", host_threads);
+        }
     }
 
     void InitializePhysicalCores() {
@@ -824,6 +850,11 @@ struct KernelCore::Impl {
     std::mutex server_lock;
     std::vector<std::unique_ptr<Service::ServerManager>> server_managers;
 
+    /// Threads of RunHostThreadFunc that may still use kernel objects
+    std::mutex host_threads_lock;
+    std::condition_variable host_threads_cv;
+    size_t host_threads{};
+
     std::array<std::optional<Kernel::PhysicalCore>, Core::Hardware::NUM_CPU_CORES> cores;
 
     // Next host thead ID to use, 0-3 IDs represent core threads, >3 represent others
@@ -1084,6 +1115,7 @@ static std::jthread RunHostThreadFunc(KernelCore& kernel, KProcess* process, std
     // Register the thread.
     KThread::Register(kernel, thread);
 
+    kernel.OnHostThreadStart();
     return std::jthread([&kernel, thread, thread_name_{std::move(thread_name)}, func_{std::move(func)}] {
         // Set the thread name.
         Common::SetCurrentThreadName(thread_name_.c_str());
@@ -1097,7 +1129,24 @@ static std::jthread RunHostThreadFunc(KernelCore& kernel, KProcess* process, std
         // Close the thread.
         // This will free the process if it is the last reference.
         thread->Close(kernel);
+        kernel.OnHostThreadEnd();
     });
+}
+
+void KernelCore::OnHostThreadStart() {
+    std::scoped_lock lk{impl->host_threads_lock};
+    ++impl->host_threads;
+}
+
+void KernelCore::OnHostThreadEnd() {
+    std::scoped_lock lk{impl->host_threads_lock};
+    --impl->host_threads;
+    impl->host_threads_cv.notify_all();
+}
+
+bool KernelCore::HasHostThreads() const {
+    std::scoped_lock lk{impl->host_threads_lock};
+    return impl->host_threads != 0;
 }
 
 std::jthread KernelCore::RunOnHostCoreProcess(std::string&& process_name,

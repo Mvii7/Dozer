@@ -77,11 +77,15 @@ public:
     }
 
     // Backing memory [cpu_address, +size) is about to be freed (its GPU mappings are gone): each
-    // address space drops its SMMU mapping of it, in GPU-thread order.
+    // address space drops its SMMU mappings inside it, in GPU-thread order.
     void ReleaseBacking(u64 cpu_address, u64 size) {
         {
             std::scoped_lock lk{device_mutex};
-            device_ranges.erase(cpu_address);
+            for (auto it = device_ranges.lower_bound(cpu_address);
+                 it != device_ranges.end() && it->first - cpu_address < size;) {
+                it = it->second.first <= size - (it->first - cpu_address) ? device_ranges.erase(it)
+                                                                           : std::next(it);
+            }
         }
         std::scoped_lock lk{mutex};
         for (auto& [owner, listener] : listeners) {

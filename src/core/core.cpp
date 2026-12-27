@@ -36,6 +36,7 @@
 #include "core/file_sys/vfs/vfs_concat.h"
 #include "core/file_sys/vfs/vfs_real.h"
 #include "core/gpu_dirty_memory_manager.h"
+#include "core/hle/kernel/k_memory_layout.h"
 #include "core/hle/kernel/k_memory_manager.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_resource_limit.h"
@@ -505,6 +506,27 @@ struct System::Impl {
         return SystemResultStatus::Success;
     }
 
+    /// The guest memory outlives the game, and with it all the RAM the game had touched: give
+    /// that back. Kernel objects still referenced after a game live in the slab heaps, so keep
+    /// those. EDEN_NX2_FREE_ON_STOP=0 leaves everything in place until the next game.
+    void DiscardGuestMemory() {
+        const char* const value = std::getenv("EDEN_NX2_FREE_ON_STOP");
+        if (!device_memory || (value != nullptr && value[0] == '0')) {
+            return;
+        }
+        if (kernel.HasHostThreads()) {
+            LOG_WARNING(Core, "Keeping the guest memory: a service thread may still use it");
+            return;
+        }
+        LOG_INFO(Core, "Shutdown: guest memory");
+        const size_t keep = DramMemoryMap::SlabHeapBase - DramMemoryMap::Base +
+                            kernel.MemoryLayout().GetSlabRegion().GetSize();
+        if (!device_memory->Discard(keep)) {
+            LOG_CRITICAL(Core, "Could not renew the guest memory; the next game allocates it");
+            device_memory.reset();
+        }
+    }
+
     void ShutdownMainProcess() {
         SetShuttingDown(true);
         Common::ADPF::Shutdown();
@@ -549,8 +571,15 @@ struct System::Impl {
         cpu_manager.Shutdown();
         LOG_INFO(Core, "Shutdown: debugger");
         debugger.reset();
+        {
+            // Its event is a kernel object: the next game makes a new one.
+            std::scoped_lock lk{general_channel_mutex};
+            general_channel_event.reset();
+            general_channel_context.reset();
+        }
         LOG_INFO(Core, "Shutdown: kernel");
         kernel.Shutdown();
+        DiscardGuestMemory();
         stop_event = {};
         Network::RestartSocketOperations();
 
@@ -653,6 +682,9 @@ struct System::Impl {
         if (!general_channel_event) {
             general_channel_context.emplace(system, "GeneralChannel");
             general_channel_event.emplace(*general_channel_context);
+            if (!general_channel.empty()) {
+                general_channel_event->Signal(kernel); // data left by the previous game
+            }
         }
     }
 };

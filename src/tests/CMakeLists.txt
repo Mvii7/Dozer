@@ -24,6 +24,7 @@ add_executable(tests
     common/unique_function.cpp
     common/zstd_compression.cpp
     core/core_timing.cpp
+    core/host_wait_margin.cpp
     core/ldn.cpp
     core/internal_network/network.cpp
     core/internal_network/socket_proxy.cpp
@@ -54,16 +55,21 @@ add_executable(tests
     video_core/syncpoint_mirror.cpp
     video_core/native_qmd.cpp
     video_core/ampere_returns.cpp
+    video_core/dlss_mode.cpp
     video_core/nx2_present.cpp
     video_core/ampere_branch_flag.cpp
     video_core/ampere_register_pressure.cpp
     video_core/ampere_hsetp2.cpp
     video_core/ampere_bindless_texture.cpp
     video_core/ampere_hmma.cpp
+    video_core/ampere_duskbloods_shaders.cpp
     video_core/ampere_sports_resort.cpp
+    video_core/ampere_ocarina.cpp
+    video_core/storage_write_extent.cpp
     video_core/texture_header_index.cpp
     video_core/handle_program.cpp
     video_core/ampere_yoshi.cpp
+    video_core/ampere_hyrule_warriors.cpp
     video_core/nx2_mode_gov.cpp
     video_core/nx2_mode_pace.cpp
     video_core/nx2_mode_pace21.cpp

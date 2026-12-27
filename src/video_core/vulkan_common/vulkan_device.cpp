@@ -19,6 +19,7 @@
 #include <vector>
 
 #include <fmt/format.h>
+#include <fmt/ranges.h>
 
 #include "common/assert.h"
 #include "common/fs/fs.h"
@@ -36,6 +37,9 @@
 #include "video_core/vulkan_common/vulkan_device.h"
 #include "video_core/vulkan_common/vulkan_wrapper.h"
 #include "video_core/gpu_logging/gpu_logging.h"
+#ifdef ENABLE_NVIDIA_DLSS
+#include "video_core/vulkan_common/streamline.h"
+#endif
 
 #if defined(__ANDROID__) && defined(ARCHITECTURE_arm64)
 #include <adrenotools/bcenabler.h>
@@ -764,13 +768,24 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
         descriptor_indexing.runtimeDescriptorArray = false;
     }
 
+#ifdef ENABLE_NVIDIA_DLSS
+    if (streamline_extensions && !EnableStreamlineFeatures()) {
+        streamline_extensions = false;
+    }
+#endif
+
     // VK_EXT_descriptor_buffer requires VK_KHR_buffer_device_address
     if (extensions.descriptor_buffer && !features.buffer_device_address.bufferDeviceAddress) {
         LOG_WARNING(Render_Vulkan, "Descriptor buffer needs buffer device address, disabling.");
         RemoveExtensionFeature(extensions.descriptor_buffer, features.descriptor_buffer,
                                VK_EXT_DESCRIPTOR_BUFFER_EXTENSION_NAME);
     }
-    if (!extensions.descriptor_buffer) {
+    if (!extensions.descriptor_buffer && streamline_extensions &&
+        features.buffer_device_address.bufferDeviceAddress) {
+        // NVIDIA's DLSS uses buffer device addresses: the feature stays enabled for it, but our own
+        // buffers do without.
+        extensions.buffer_device_address = false;
+    } else if (!extensions.descriptor_buffer) {
         RemoveExtensionFeature(extensions.buffer_device_address, features.buffer_device_address,
                                VK_KHR_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME);
     }
@@ -800,6 +815,15 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
 
     graphics_queue = logical.GetQueue(graphics_family);
     present_queue = logical.GetQueue(present_family);
+
+#ifdef ENABLE_NVIDIA_DLSS
+    if (streamline_extensions) {
+        streamline_attached =
+            Streamline::AttachDevice(instance, physical, *logical, graphics_family, dld);
+    } else if (Streamline::WantsDevice()) {
+        Streamline::Stop();
+    }
+#endif
 
     VmaVulkanFunctions functions{};
     functions.vkGetInstanceProcAddr = dld.vkGetInstanceProcAddr;
@@ -857,6 +881,11 @@ Device::Device(VkInstance instance_, vk::PhysicalDevice physical_, VkSurfaceKHR 
 }
 
 Device::~Device() {
+#ifdef ENABLE_NVIDIA_DLSS
+    if (streamline_attached) {
+        Streamline::Stop();
+    }
+#endif
     SaveStaticPipelineCache();
     ShutdownGPULogging();
     vmaDestroyAllocator(allocator);
@@ -1185,6 +1214,52 @@ bool Device::ShouldBoostClocks() const {
     return validated_driver && !is_steam_deck && !is_debugging;
 }
 
+#ifdef ENABLE_NVIDIA_DLSS
+bool Device::EnableStreamlineFeatures() {
+    // VkPhysicalDeviceVulkan12Features can't join the per-extension structs in the device's chain,
+    // and those have no descriptorIndexing: like Streamline's own vkCreateDevice, enable the
+    // extension for it.
+    const auto enable_descriptor_indexing = [this] {
+        if (!supported_extensions.contains(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME)) {
+            return false;
+        }
+        loaded_extensions.insert(VK_EXT_DESCRIPTOR_INDEXING_EXTENSION_NAME);
+        return true;
+    };
+    // The rest are on where the device has them.
+    const std::array<std::pair<std::string_view, VkBool32>, 8> enabled{{
+        {"timelineSemaphore", features.timeline_semaphore.timelineSemaphore},
+        {"bufferDeviceAddress", features.buffer_device_address.bufferDeviceAddress},
+        {"hostQueryReset", features.host_query_reset.hostQueryReset},
+        {"shaderFloat16", features.shader_float16_int8.shaderFloat16},
+        {"shaderInt8", features.shader_float16_int8.shaderInt8},
+        {"synchronization2", features.synchronization2.synchronization2},
+        {"maintenance4", features.maintenance4.maintenance4},
+        {"subgroupSizeControl", features.subgroup_size_control.subgroupSizeControl},
+    }};
+    const std::vector<std::string> wanted = Streamline::DeviceFeatures();
+    std::vector<std::string> missing;
+    for (const std::string& name : wanted) {
+        const auto it = std::ranges::find(enabled, std::string_view{name},
+                                          &std::pair<std::string_view, VkBool32>::first);
+        const bool available = name == "descriptorIndexing"
+                                   ? enable_descriptor_indexing()
+                                   : it != enabled.end() && it->second == VK_TRUE;
+        if (!available) {
+            missing.push_back(name);
+        }
+    }
+    if (!missing.empty()) {
+        LOG_WARNING(Render_Vulkan, "NVIDIA DLSS needs device features that are not enabled ({}); "
+                                   "using FSR 3.1",
+                    fmt::join(missing, ", "));
+        return false;
+    }
+    LOG_INFO(Render_Vulkan, "NVIDIA DLSS device features: enabled ({})", fmt::join(wanted, ", "));
+    return true;
+}
+#endif
+
 bool Device::HasTimelineSemaphore() const {
     if (GetDriverID() == VK_DRIVER_ID_MESA_TURNIP) {
         return false;
@@ -1271,6 +1346,21 @@ bool Device::GetSuitability(bool requires_swapchain) {
     } else {
         extensions.robustness_2 = false;
     }
+
+#ifdef ENABLE_NVIDIA_DLSS
+    // The extensions NVIDIA's DLSS asks for, where the device has them all.
+    if (Streamline::WantsDevice()) {
+        const std::vector<std::string> wanted = Streamline::DeviceExtensions();
+        streamline_extensions = std::ranges::all_of(wanted, [this](const std::string& name) {
+            return supported_extensions.contains(name);
+        });
+        if (streamline_extensions) {
+            loaded_extensions.insert(wanted.begin(), wanted.end());
+        }
+        LOG_INFO(Render_Vulkan, "NVIDIA DLSS device extensions: {} ({})",
+                 streamline_extensions ? "enabled" : "unavailable", fmt::join(wanted, ", "));
+    }
+#endif
 
 #undef FEATURE_EXTENSION
 #undef EXTENSION

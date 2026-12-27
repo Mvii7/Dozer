@@ -125,6 +125,16 @@ TEST_CASE("Ampere HMMA keeps off UR22-UR27", "[video_core][ampere]") {
     CheckMode(LowerToMaxwell(uses_ur21), false, 16);
 }
 
+TEST_CASE("Ampere HMMA programs with shadowed registers emulate", "[video_core][ampere]") {
+    if (!Emulates()) return;
+    // MOV R216, c[0x0][0x19c] next to the uniform bank runs on a borrowed register.
+    const Instruction mov_r216{{0x00d87a02, 0x00006700, 0x00000f00, 0x000fc800}};
+    const auto lowered =
+        LowerToMaxwell(std::array<Instruction, 4>{UMOV_UR21, mov_r216, HMMA_16816, EXIT});
+    REQUIRE(lowered.shadowed_registers);
+    REQUIRE(static_cast<bool>(lowered));
+}
+
 TEST_CASE("Ampere HMMA keeps off native R240-R245", "[video_core][ampere]") {
     // Without a uniform bank, natives may use up to R245.
     const std::array<Instruction, 2> high{WithDest(HMMA_16816, 240), EXIT};

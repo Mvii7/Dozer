@@ -12,6 +12,7 @@
 #include <type_traits>
 #include <queue>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include <boost/container/small_vector.hpp>
@@ -81,10 +82,11 @@ auto BreadthFirstSearch(Value value, Pred&& pred, Resolve&& resolve = {})
 /// search adds everything it visited, later searches skip them. The result is the same as
 /// BreadthFirstSearch's: skipped instructions and everything reachable from them never match, and
 /// an instruction that is not reachable from them is only queued by instructions that are not
-/// either, so those are visited in the same order as without skipping.
-template <typename Pred>
+/// either, so those are visited in the same order as without skipping. The search does not look
+/// into the arguments of an instruction for which `expand` returns false.
+template <typename Pred, typename Expand>
 auto BreadthFirstSearchPruned(Value value, Pred&& pred,
-                              std::unordered_set<const Inst*>& exhausted)
+                              std::unordered_set<const Inst*>& exhausted, Expand&& expand)
     -> std::invoke_result_t<Pred, const Inst*> {
     if (value.IsImmediate()) {
         return std::nullopt;
@@ -103,6 +105,9 @@ auto BreadthFirstSearchPruned(Value value, Pred&& pred,
         if (const std::optional result = pred(inst)) {
             return result;
         }
+        if (!expand(*inst)) {
+            continue;
+        }
         // Visit the right most arguments first
         for (size_t arg = inst->NumArgs(); arg--;) {
             const Value arg_value{inst->Arg(arg)};
@@ -119,6 +124,14 @@ auto BreadthFirstSearchPruned(Value value, Pred&& pred,
     }
     exhausted.insert(visited.begin(), visited.end());
     return std::nullopt;
+}
+
+template <typename Pred>
+auto BreadthFirstSearchPruned(Value value, Pred&& pred,
+                              std::unordered_set<const Inst*>& exhausted)
+    -> std::invoke_result_t<Pred, const Inst*> {
+    return BreadthFirstSearchPruned(value, std::forward<Pred>(pred), exhausted,
+                                    [](const Inst&) { return true; });
 }
 
 } // namespace Shader::IR

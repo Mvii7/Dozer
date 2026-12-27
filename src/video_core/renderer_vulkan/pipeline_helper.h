@@ -375,8 +375,14 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
     for (const auto& desc : info.texture_descriptors) {
         bool is_rescaled{};
         for (u32 index = 0; index < desc.count; ++index) {
-            const VideoCommon::ImageViewId image_view_id{(views++)->id};
+            VideoCommon::ImageViewId image_view_id{(views++)->id};
             const VideoCommon::SamplerId sampler_id{*(samplers++)};
+            // An unused entry of a handle table can name any texture, and a depth comparison of
+            // one whose format has none is undefined.
+            if (desc.is_depth && desc.handle_program != ~0U &&
+                !texture_cache.GetImageView(image_view_id).SupportsDepthComparison()) {
+                image_view_id = VideoCommon::NULL_IMAGE_VIEW_ID;
+            }
             ImageView& image_view{texture_cache.GetImageView(image_view_id)};
             VkImageView vk_image_view{image_view.Handle(desc.type)};
             if (vk_image_view == VK_NULL_HANDLE) {

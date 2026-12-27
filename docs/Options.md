@@ -23,6 +23,7 @@ These options control dependencies.
 
 - `YUZU_USE_BUNDLED_FFMPEG` (ON for non-UNIX) Download a pre-built and configured FFmpeg
 - `YUZU_USE_EXTERNAL_FFMPEG` (ON for Solaris) Build FFmpeg from source
+- `DAV1D_ROOT` (path, empty) Prefix of a dav1d install, for the AV1 movies of Switch 2 games. The Windows CI builds set it
 - `YUZU_DOWNLOAD_ANDROID_VVL` (ON) Download validation layer binary for Android
 - `YUZU_DOWNLOAD_TIME_ZONE_DATA` (ON) Always download time zone binaries
   - Currently, build fails without this

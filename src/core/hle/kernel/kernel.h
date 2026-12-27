@@ -219,6 +219,11 @@ public:
 
     std::jthread RunOnHostCoreThread(std::string&& thread_name, std::function<void()> func);
 
+    /// Counts the host threads the functions above run, until they are done with the kernel.
+    void OnHostThreadStart();
+    void OnHostThreadEnd();
+    [[nodiscard]] bool HasHostThreads() const;
+
     /// Gets global data for KObjectName.
     KObjectNameGlobalData& ObjectNameGlobalData();
 

@@ -25,6 +25,8 @@
 //   EDEN_NX2_ASYNC_READBACK=0          wrong or stretched objects
 //   EDEN_NX2_ASYNC_SKIP=0 and
 //   EDEN_NX2_ASYNC_TRANSLATION=0       objects missing or wrong while shaders build (more hitches)
+// Or Ocarina of Time's EDEN_NX2_COUNTER_READS=1 and EDEN_NX2_COUNTER_CARRY=1 when objects flash or
+// vanish for a frame: off elsewhere, as the GPU thread waits for each count still pending.
 // Yoshi also needs EDEN_NX2_MULTI_WATCH, STORE_AFTER, SHARED_PAGE_TRACK and COPYBACK_GUARD. They
 // are on for every game (common/nx2_sync_fixes.h).
 //
@@ -47,6 +49,7 @@ inline constexpr Game DonkeyKongBananza{0x040074A01BF12000ULL, "Donkey Kong Bana
 inline constexpr Game Duskbloods{0x0400D1D02399A000ULL, "The Duskbloods network test"};
 inline constexpr Game MarioKartWorld{0x0400C3F00006E000ULL, "Mario Kart World"};
 inline constexpr Game MarioWonder{0x040015100B514000ULL, "Super Mario Bros. Wonder"};
+inline constexpr Game OcarinaOfTime{0x0400486024DEC000ULL, "Ocarina of Time"};
 inline constexpr Game Orbitals{0x040004F027560000ULL, "Orbitals"};
 inline constexpr Game OrbitalsDeluxe{0x040032B023CA4000ULL, "Orbitals Deluxe Edition"};
 inline constexpr Game Pokopia{0x0400A3A01EE4C000ULL, "Pokemon Pokopia"};
@@ -77,6 +80,33 @@ inline constexpr auto Table = std::to_array<Row>({
      "tears its GPU context down when its features are denied"},
     {Duskbloods, "EDEN_NX2_GPU_ONLY_BACKED", "1",
      "writes constant buffers in GPU-only regions from the CPU: unbacked, nothing is drawn"},
+    {Duskbloods, "EDEN_NX2_RANGE_RUNS", "1",
+     "runs at about half the frame rate without it"},
+    {Duskbloods, "EDEN_NX2_REPORT_WAIT", "3",
+     "flashes black now and then: semaphore releases land before the work they follow"},
+    {Duskbloods, "EDEN_NX2_TABLE_TRACKING", "1",
+     "binds storage buffers through tables of tables and reads texture handles (its grading "
+     "table and lighting inputs) from memory: other games' tracking binds them wrong"},
+    {Duskbloods, "EDEN_NX2_SSBO_CBUF0_SIZE", "1",
+     "a storage buffer's next word outside constant buffer 0, 0x3f810000, was taken as a 1 GiB "
+     "size: a new buffer every few draws"},
+    {Duskbloods, "EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE", "1",
+     "a texture drawn once while its pipeline compiles stays unmade: the start menu misses letters "
+     "on a fresh shader cache"},
+    {Duskbloods, "EDEN_NX2_SSBO_NATIVE_BARE", "1",
+     "the word after a native pointer is another parameter: taken as a size it cut bindings short "
+     "and reads past it came back zero"},
+    {Duskbloods, "EDEN_NX2_JOIN_WRITEBACK", "1",
+     "reuses render target memory for its UI and detail maps, which then showed garbage"},
+    {Duskbloods, "EDEN_NX2_GC_DOWNLOAD_OVERLAPS", "1",
+     "the same, for render targets the texture cache dropped"},
+    {Duskbloods, "EDEN_NX2_MIP_NONE_LODS", "1",
+     "its bloom reads level 1 through a sampler without mipmaps: held to level 0 it read a level "
+     "nothing wrote"},
+    {Duskbloods, "EDEN_NX2_TENSOR_SHADOWED", "0",
+     "its upscaler network's register-heavy layers: the upscale stand-in replaces them"},
+    {Duskbloods, "EDEN_NX2_DLSS_REPLACEMENT", "temporal",
+     "renders a varying part of its frame for DLSS: a plain scale of it shimmers"},
 
     {MarioKartWorld, "EDEN_NX2_PRESENT_CORNER", "1",
      "draws into the top-left corner of its present images"},
@@ -86,9 +116,16 @@ inline constexpr auto Table = std::to_array<Row>({
     {MarioWonder, "EDEN_NX2_CNTFRQ", "19200000",
      "converts ticks at 19.2 MHz (older SDK): 1.63x too fast otherwise"},
 
-    {Orbitals, "EDEN_NX2_REPORT_WAIT", "1",
+    {OcarinaOfTime, "EDEN_NX2_COUNTER_CARRY", "1", "objects flash white"},
+    {OcarinaOfTime, "EDEN_NX2_COUNTER_READS", "1", "objects flash white"},
+    {OcarinaOfTime, "EDEN_NX2_TABLE_TRACKING", "1",
+     "reads its lights' shadow map handles from memory: other games' tracking looks for them in "
+     "unrelated constant buffer words"},
+    {OcarinaOfTime, "EDEN_NX2_VDEC_AHEAD", "1", "its movies stutter and fall behind their sound"},
+
+    {Orbitals, "EDEN_NX2_REPORT_WAIT", "3",
      "see-through scenes, a freeze on load and split-screen flicker"},
-    {OrbitalsDeluxe, "EDEN_NX2_REPORT_WAIT", "1",
+    {OrbitalsDeluxe, "EDEN_NX2_REPORT_WAIT", "3",
      "see-through scenes, a freeze on load and split-screen flicker"},
 
     {Pokopia, "EDEN_NX2_BUFFER_DOWNLOADS", "1", "the sky is black or flickers"},

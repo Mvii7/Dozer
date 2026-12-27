@@ -198,11 +198,11 @@ TEST_CASE("TXQ queries the mip count alone", "[ampere][sports_resort]") {
 }
 
 TEST_CASE("TLD.SCR.LL fetches at a given level", "[ampere][sports_resort]") {
-    // 2D: TLDS.LL. 2D array: TLD with the level and the handle from the constant buffer, TLDS
-    // having no array form with one.
+    // 2D: TLDS.LL. 2D array: TLD with the level, TLDS having no array form with one: bound to the
+    // descriptor buffer, or with the handle loaded from it.
     REQUIRE(Emits(Lower({{0x02207b66, 0x30001c0b, 0x019e01ff, 0x00114200}}), "TLDS"));
     const auto array = Lower({{0x08087b66, 0xb0000802, 0x059e0f0a, 0x000f4400}});
-    REQUIRE(Emits(array, "TLD_b"));
+    REQUIRE((Emits(array, "TLD") || Emits(array, "TLD_b")));
 }
 
 TEST_CASE("TLD4.AOFFI gathers with a texel offset", "[ampere][sports_resort]") {

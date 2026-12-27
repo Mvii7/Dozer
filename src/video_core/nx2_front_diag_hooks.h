@@ -17,6 +17,7 @@
 #include "common/common_types.h"
 #include "common/logging.h"
 #include "common/nx2_switch.h"
+#include "common/nx2_sync_fixes.h"
 #include "video_core/engines/engine_interface.h"
 #include "video_core/gpu_split.h"
 #include "video_core/memory_manager.h"
@@ -69,11 +70,13 @@ inline bool On() {
 /// MME DMA read goes on without draining the back when no write still queued for it may reach the
 /// words (ReadMayGoOn). The writes the front sends are noted for it as for the diag lines
 /// (Tracking): in Donkey Kong Bananza that costs the front more than the drains it saves.
+/// Off with EDEN_NX2_COUNTER_READS: a counter report lands from a fence, after the back ran it,
+/// which ReadMayGoOn does not see.
 inline int ReadPeekMode() {
     static Common::Nx2Switch::Cache<int> cache;
     return cache.Get([] {
         const char* const acquire = std::getenv("EDEN_NX2_ACQUIRE_PEEK");
-        if (acquire == nullptr || acquire[0] != '1') {
+        if (acquire == nullptr || acquire[0] != '1' || Common::Nx2SyncFixes::CounterReads()) {
             return 0;
         }
         const char* const value = std::getenv("EDEN_NX2_DMA_READ_PEEK");
