@@ -678,6 +678,13 @@
 # module is touched. Nothing is written to disk.
 #EDEN_NX2_MKW_DYN=1
 
+# --- Ocarina of Time dynamic frame rate (game-specific; core/loader/nx2_oot_dynamic_fps.h) ---
+# OOT_DYN=1: Ocarina of Time keeps its speed when it runs below 60 fps, instead of slowing down
+# (Dark's routine from Eglantine, by way of Lichii). It does not raise the frame rate. The game's
+# main module is patched in memory as it loads; made for one build of the game, and skipped with a
+# log line on any other. Off by default.
+#EDEN_NX2_OOT_DYN=1
+
 # --- read traps (core/memory/read_traps.h; ported from the ZendNevs fork) ---
 # On by default: the Default preset leaves it unset, which means on (Switch 2 titles,
 # use_reactive_flushing=false, fastmem, not NCE): a buffer

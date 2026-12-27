@@ -15,6 +15,7 @@
 #include "common/hex_util.h"
 #include "common/logging.h"
 #include "common/lz4_compression.h"
+#include "common/nx2_switch.h"
 #include "common/zbic_compression.h"
 #include "common/settings.h"
 #include "common/swap.h"
@@ -30,6 +31,7 @@
 #include "core/loader/nx2_dk_reflections.h"
 #include "core/loader/nx2_dk_shadow.h"
 #include "core/loader/nx2_mkw_dynamic_fps.h"
+#include "core/loader/nx2_oot_dynamic_fps.h"
 #include "core/memory.h"
 
 #ifdef HAS_NCE
@@ -355,6 +357,28 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
                             mkw_dyn->mode_matches, mkw_dyn->frame_time_matches,
                             mkw_dyn->vblank_wait_matches);
             }
+        }
+    }
+
+    // EDEN_NX2_OOT_DYN=1 (off by default): Ocarina of Time keeps its speed below 60 fps
+    // (nx2_oot_dynamic_fps.h). Off, no module is touched.
+    if (const char* const oot_dyn = Common::Nx2Switch::GetEnv("EDEN_NX2_OOT_DYN");
+        oot_dyn != nullptr && oot_dyn[0] == '1' && name == "main" &&
+        process.GetProgramId() == Nx2OotDynamicFps::ProgramId) {
+        const auto& text = nso_header.segments[0];
+        switch (Nx2OotDynamicFps::Apply(std::span<u8>{codeset.memory}.subspan(module_start),
+                                        size_t{text.location} + text.size, nso_header.build_id)) {
+        case Nx2OotDynamicFps::Result::Applied:
+            LOG_INFO(Loader, "Ocarina of Time: dynamic FPS on (EDEN_NX2_OOT_DYN)");
+            break;
+        case Nx2OotDynamicFps::Result::OtherBuild:
+            LOG_WARNING(Loader, "Ocarina of Time: dynamic FPS not applied, it is for another build "
+                                "of the game (EDEN_NX2_OOT_DYN)");
+            break;
+        case Nx2OotDynamicFps::Result::Changed:
+            LOG_WARNING(Loader, "Ocarina of Time: dynamic FPS not applied, the code or memory it "
+                                "uses is not as expected, maybe another mod's (EDEN_NX2_OOT_DYN)");
+            break;
         }
     }
 
