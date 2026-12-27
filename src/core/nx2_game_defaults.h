@@ -79,6 +79,8 @@ inline constexpr auto Table = std::to_array<Row>({
      "writes constant buffers in GPU-only regions from the CPU: unbacked, nothing is drawn"},
     {Duskbloods, "EDEN_NX2_RANGE_RUNS", "1",
      "runs at about half the frame rate without it"},
+    {Duskbloods, "EDEN_NX2_REPORT_WAIT", "3",
+     "flashes black now and then: semaphore releases land before the work they follow"},
     {Duskbloods, "EDEN_NX2_TABLE_TRACKING", "1",
      "binds storage buffers through tables of tables and reads texture handles (its grading "
      "table and lighting inputs) from memory: other games' tracking binds them wrong"},
@@ -111,9 +113,9 @@ inline constexpr auto Table = std::to_array<Row>({
     {MarioWonder, "EDEN_NX2_CNTFRQ", "19200000",
      "converts ticks at 19.2 MHz (older SDK): 1.63x too fast otherwise"},
 
-    {Orbitals, "EDEN_NX2_REPORT_WAIT", "1",
+    {Orbitals, "EDEN_NX2_REPORT_WAIT", "3",
      "see-through scenes, a freeze on load and split-screen flicker"},
-    {OrbitalsDeluxe, "EDEN_NX2_REPORT_WAIT", "1",
+    {OrbitalsDeluxe, "EDEN_NX2_REPORT_WAIT", "3",
      "see-through scenes, a freeze on load and split-screen flicker"},
 
     {Pokopia, "EDEN_NX2_BUFFER_DOWNLOADS", "1", "the sky is black or flickers"},
