@@ -607,6 +607,7 @@ bool IsUndefined(IR::Opcode opcode) {
 
 // Values already emitted by the program being built, by the slot that keeps them.
 thread_local std::unordered_map<const IR::Inst*, u32>* g_handle_slots{};
+thread_local u32 g_handle_slot_count{};
 
 // Booleans the handle depends on that no program can compute (a float comparison of the pixel's
 // depth picking a shadow cascade): each is a leaf, and the handle a descriptor array with one
@@ -615,6 +616,13 @@ constexpr u32 MAX_HANDLE_LEAVES = 6;
 constexpr u32 HANDLE_LEAF_OP = 0x4c454146; // in programs being built only, operand: leaf index
 thread_local std::vector<const IR::Inst*>* g_handle_leaves{};
 thread_local const IR::Inst* g_handle_use{};
+
+// A handle read from a table at an index each invocation has for itself (Ocarina of Time's lights:
+// the index comes from the pixel's light list, the handle from the light's table entry). Not null:
+// the value scaled to the table offset may be what no program can compute. It becomes the element
+// index of a descriptor array of the table's handles (HandleOp::Index). Idea from Lichii.
+thread_local IR::Value* g_handle_index{};
+thread_local int g_handle_load_depth{}; // the memory reads whose address is being built
 
 // The blocks of the program the pass runs on, entry first (for AvailableAt).
 thread_local const IR::BlockList* g_handle_blocks{};
@@ -681,6 +689,7 @@ bool BuildHandleProgram(const IR::Value& value, std::vector<u32>& code, int& bud
     const bool outermost = g_handle_slots == nullptr;
     if (outermost) {
         g_handle_slots = &local_slots;
+        g_handle_slot_count = 0;
     }
     const IR::Inst* const inst{value.InstRecursive()};
     bool result;
@@ -709,15 +718,24 @@ bool BuildHandleProgram(const IR::Value& value, std::vector<u32>& code, int& bud
         g_handle_slots->emplace(inst, ~0U);
         g_handle_path.push_back(inst);
         const size_t start = code.size();
+        const u32 first_slot = g_handle_slot_count;
+        const IR::Value index_before{g_handle_index ? *g_handle_index : IR::Value{}};
         result = BuildHandleNode(value, code, budget, block);
         g_handle_path.pop_back();
         g_handle_slots->erase(inst);
         if (!result) {
+            // The slots the dropped code wrote and the index it took go with it.
             code.resize(start);
+            std::erase_if(*g_handle_slots, [first_slot](const auto& entry) {
+                return entry.second != ~0U && entry.second >= first_slot;
+            });
+            g_handle_slot_count = first_slot;
+            if (g_handle_index) {
+                *g_handle_index = index_before;
+            }
         }
         if (result && inst->UseCount() > 1 && g_handle_slots->size() < 256) {
-            const u32 slot = static_cast<u32>(
-                std::ranges::count_if(*g_handle_slots, [](const auto& entry) { return entry.second != ~0U; }));
+            const u32 slot = g_handle_slot_count++;
             g_handle_slots->emplace(inst, slot);
             code.push_back(static_cast<u32>(Op::Tee));
             code.push_back(slot);
@@ -762,6 +780,12 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
                 emit(Op::Add);
             }
         };
+        const auto build_address = [&](const IR::Value& offset) {
+            ++g_handle_load_depth;
+            const bool built{BuildHandleProgram(offset, code, budget, block)};
+            --g_handle_load_depth;
+            return built;
+        };
         switch (source->GetOpcode()) {
         case IR::Opcode::GetCbufU32:
         case IR::Opcode::GetCbufU32x2: {
@@ -774,7 +798,7 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
                 code.push_back(offset.U32() + extra);
                 return true;
             }
-            if (!BuildHandleProgram(offset, code, budget, block)) return false;
+            if (!build_address(offset)) return false;
             add_extra();
             emit(Op::CbufDynamic);
             code.push_back(index.U32());
@@ -785,7 +809,7 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
         case IR::Opcode::LoadStorage128: {
             const IR::Value binding{source->Arg(0)};
             if (!binding.IsImmediate()) return false;
-            if (!BuildHandleProgram(source->Arg(1), code, budget, block)) return false;
+            if (!build_address(source->Arg(1))) return false;
             add_extra();
             emit(Op::Storage);
             code.push_back(binding.U32());
@@ -794,6 +818,32 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
         default:
             return false;
         }
+    };
+    // An operand scaled to a byte offset, which may be the index of a handle table: only in the
+    // address of the read that gives the handle, and one value for the whole program.
+    const auto build_scaled = [&](size_t arg) {
+        if (build(arg)) {
+            return true;
+        }
+        const IR::Value operand{inst->Arg(arg)};
+        if (!g_handle_index || g_handle_load_depth != 1 || operand.IsImmediate() ||
+            operand.Type() != IR::Type::U32) {
+            return false;
+        }
+        IR::Inst* const index{operand.InstRecursive()};
+        if (!g_handle_index->IsEmpty()) {
+            if (g_handle_index->InstRecursive() != index) {
+                return false;
+            }
+        } else if (!g_handle_blocks ||
+                   !AvailableAt(*g_handle_blocks, index, g_handle_use, block)) {
+            g_handle_leaf_refusal = "a table index not available at the texture instruction";
+            return false;
+        } else {
+            *g_handle_index = IR::Value{index};
+        }
+        emit(Op::Index);
+        return true;
     };
     switch (inst->GetOpcode()) {
     case IR::Opcode::Identity:
@@ -874,11 +924,17 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
     }
     case IR::Opcode::IAdd32: return binary(Op::Add);
     case IR::Opcode::ISub32: return binary(Op::Sub);
-    case IR::Opcode::IMul32: return binary(Op::Mul);
+    case IR::Opcode::IMul32:
+        if (!build_scaled(0) || !build_scaled(1)) return false;
+        emit(Op::Mul);
+        return true;
     case IR::Opcode::BitwiseAnd32: return binary(Op::And);
     case IR::Opcode::BitwiseOr32: return binary(Op::Or);
     case IR::Opcode::BitwiseXor32: return binary(Op::Xor);
-    case IR::Opcode::ShiftLeftLogical32: return binary(Op::Shl);
+    case IR::Opcode::ShiftLeftLogical32:
+        if (!build_scaled(0) || !build(1)) return false;
+        emit(Op::Shl);
+        return true;
     case IR::Opcode::ShiftRightLogical32: return binary(Op::Shr);
     case IR::Opcode::ShiftRightArithmetic32: return binary(Op::Sar);
     case IR::Opcode::INeg32: return unary(Op::Neg);
@@ -1037,6 +1093,37 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
     }
 }
 
+// The words of the operation `op` of a program, operands included.
+size_t HandleOpWords(u32 op) {
+    using Op = HandleOp;
+    switch (static_cast<Op>(op)) {
+    case Op::Cbuf:
+        return 3;
+    case Op::Immediate:
+    case Op::CbufDynamic:
+    case Op::Storage:
+    case Op::Tee:
+    case Op::Load:
+        return 2;
+    default:
+        return op == HANDLE_LEAF_OP ? 2 : 1;
+    }
+}
+
+// Drops the Tees ending a program, which keep its result for nothing: samples reaching one handle
+// in different ways then share the program and the descriptor.
+void TrimTrailingTees(std::vector<u32>& code) {
+    size_t end{};
+    for (size_t pc = 0; pc < code.size();) {
+        const u32 op{code[pc]};
+        pc += HandleOpWords(op);
+        if (op != static_cast<u32>(HandleOp::Tee)) {
+            end = pc;
+        }
+    }
+    code.resize(end);
+}
+
 // The program with its leaves set to the bits of `values`.
 std::vector<u32> FixHandleLeaves(std::vector<u32> code, u32 values) {
     using Op = HandleOp;
@@ -1046,21 +1133,7 @@ std::vector<u32> FixHandleLeaves(std::vector<u32> code, u32 values) {
             code[pc] = static_cast<u32>(Op::Immediate);
             code[pc + 1] = (values >> code[pc + 1]) & 1;
         }
-        switch (static_cast<Op>(op)) {
-        case Op::Cbuf:
-            pc += 3;
-            break;
-        case Op::Immediate:
-        case Op::CbufDynamic:
-        case Op::Storage:
-        case Op::Tee:
-        case Op::Load:
-            pc += 2;
-            break;
-        default:
-            pc += op == HANDLE_LEAF_OP ? 2 : 1;
-            break;
-        }
+        pc += HandleOpWords(op);
     }
     return code;
 }
@@ -1417,8 +1490,19 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
             };
             // Only sampled textures take a computed handle: image descriptors have no field for it.
             const bool storage_image{IsStorageImage(inst.GetOpcode())};
-            if (!g_handle_programs || storage_image ||
-                !BuildHandleProgram(inst.Arg(0), code, budget, block)) {
+            const bool computable{g_handle_programs && !storage_image};
+            bool built{computable && BuildHandleProgram(inst.Arg(0), code, budget, block)};
+            IR::Value table_index{};
+            if (!built && computable && host_info.support_handle_table_arrays) {
+                code.clear();
+                leaves.clear();
+                budget = 4096;
+                g_handle_leaves = nullptr;
+                g_handle_index = &table_index;
+                built = BuildHandleProgram(inst.Arg(0), code, budget, block);
+                g_handle_index = nullptr;
+            }
+            if (!built) {
                 // Not computable for a whole draw (a handle that changes in a loop): keep the
                 // earlier search through loads, which at least gives the shader a texture.
                 const std::optional<ConstBufferAddr> legacy{IR::BreadthFirstSearch(inst.Arg(0),
@@ -1467,12 +1551,16 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
             auto& programs{*g_handle_programs};
             static std::atomic<u32> program_reports{};
             if (leaves.empty()) {
+                const bool table{!table_index.IsEmpty()};
+                TrimTrailingTees(code);
                 auto it{std::ranges::find(programs, code)};
                 if (it == programs.end()) {
                     ReportHandle(program_reports,
-                                 "shader {:#x} {} computes a bindless texture handle per draw "
-                                 "({} words)",
-                                 env.ProgramAddress(), inst.GetOpcode(), code.size());
+                                 "shader {:#x} {} computes {} per draw ({} words)",
+                                 env.ProgramAddress(), inst.GetOpcode(),
+                                 table ? "a table of bindless texture handles"
+                                       : "a bindless texture handle",
+                                 code.size());
                     programs.push_back(std::move(code));
                     it = programs.end() - 1;
                 }
@@ -1483,10 +1571,11 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                     .secondary_index = 0,
                     .secondary_offset = 0,
                     .secondary_shift_left = 0,
-                    .dynamic_offset = {},
-                    .count = 1,
+                    .dynamic_offset = table ? IR::U32{table_index} : IR::U32{},
+                    .count = table ? HANDLE_TABLE_SIZE : 1U,
                     .has_secondary = false,
                     .handle_program = static_cast<u32>(it - programs.begin()),
+                    .handle_table = table,
                 };
             } else {
                 // One program per combination of the leaves, consecutive; the shader indexes them
@@ -1820,7 +1909,9 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
             break;
         }
         u32 index;
-        u32 size_shift = cbuf.count > 1 ? DynamicDescriptorSizeShift(cbuf.dynamic_offset) : DESCRIPTOR_SIZE_SHIFT;
+        u32 size_shift = cbuf.handle_table ? 0U
+                         : cbuf.count > 1  ? DynamicDescriptorSizeShift(cbuf.dynamic_offset)
+                                           : DESCRIPTOR_SIZE_SHIFT;
         u32 count = cbuf.count;
         switch (inst->GetOpcode()) {
         case IR::Opcode::ImageRead:

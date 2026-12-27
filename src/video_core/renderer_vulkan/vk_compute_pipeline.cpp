@@ -235,9 +235,11 @@ std::pair<u32, u32> ComputePipeline::ReadHandle(
     if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&>) {
         if (desc.handle_program != ~0U) {
             // Read by the shader from a storage buffer: computed for this dispatch.
+            // Callers read a descriptor's elements in order from the first.
+            thread_local VideoCommon::ComputedHandles computed_handles;
             return TexturePair(
-                VideoCommon::EvaluateTextureHandle(
-                    info, desc.handle_program + index, gpu_memory,
+                computed_handles.Get(
+                    info, desc, index, gpu_memory,
                     [&](u32 cbuf) -> GPUVAddr {
                         return cbuf < cbufs.size() &&
                                        ((qmd.const_buffer_enable_mask >> cbuf) & 1) != 0

@@ -778,12 +778,13 @@ bool GraphicsPipeline::ConfigureImpl(bool is_indexed) {
             }
             return true;
         }
+        VideoCommon::ComputedHandles computed_handles;
         const auto read_handle{[&](const auto& desc, u32 index) {
             if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&>) {
                 if (desc.handle_program != ~0U) {
                     // Read by the shader from a storage buffer: computed for this draw.
-                    const u32 raw{VideoCommon::EvaluateTextureHandle(
-                        info, desc.handle_program + index, *gpu_memory, [&](u32 cbuf) -> GPUVAddr {
+                    const u32 raw{computed_handles.Get(
+                        info, desc, index, *gpu_memory, [&](u32 cbuf) -> GPUVAddr {
                             return cbuf < cbufs.size() && cbufs[cbuf].enabled
                                        ? cbufs[cbuf].address
                                        : GPUVAddr{};
@@ -1295,12 +1296,13 @@ GraphicsPipeline::BufferHalf GraphicsPipeline::ConfigureBuffersImpl(bool is_inde
             }
             BindStageStorageBuffers(stage, storage);
         }
+        VideoCommon::ComputedHandles computed_handles;
         const auto read_handle{[&](const auto& desc, u32 index) {
             if constexpr (std::is_same_v<decltype(desc), const Shader::TextureDescriptor&>) {
                 if (desc.handle_program != ~0U) {
                     // Read by the shader from a storage buffer: computed for this draw.
-                    const u32 raw{VideoCommon::EvaluateTextureHandle(
-                        info, desc.handle_program + index, *gpu_memory, [&](u32 cbuf) -> GPUVAddr {
+                    const u32 raw{computed_handles.Get(
+                        info, desc, index, *gpu_memory, [&](u32 cbuf) -> GPUVAddr {
                             return cbuf < cbufs.size() && cbufs[cbuf].enabled
                                        ? cbufs[cbuf].address
                                        : GPUVAddr{};

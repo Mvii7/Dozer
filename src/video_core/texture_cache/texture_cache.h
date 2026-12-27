@@ -784,7 +784,14 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
         if (blacklist) {
             has_blacklisted = false;
         }
+        const ImageViewInOut* previous = nullptr;
         for (ImageViewInOut& view : views) {
+            // The unused end of a handle table repeats one index.
+            if (!blacklist && previous && previous->index == view.index) {
+                view.id = previous->id;
+                continue;
+            }
+            previous = &view;
             view.id = VisitImageView(view.index, compute);
             if (blacklist) {
                 if (view.blacklist && view.id != NULL_IMAGE_VIEW_ID) {
