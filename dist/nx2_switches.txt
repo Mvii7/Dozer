@@ -691,6 +691,10 @@
 # the interval). Off by default here (the launchers and the Tuning tab turn it on); off, no
 # module is touched. Nothing is written to disk.
 #EDEN_NX2_MKW_DYN=1
+# MKW_DYN_MIN_FPS (with MKW_DYN=1 only; unset: 15): full game speed below 30 fps, down to this rate,
+# by letting the game run 4 (20: 3) steps in one frame, for split screen on slower PCs. Frames are
+# not added. 30: off, the game's own 2 steps. Little tested in game: play offline.
+#EDEN_NX2_MKW_DYN_MIN_FPS=30
 
 # --- Ocarina of Time dynamic frame rate (game-specific; core/loader/nx2_oot_dynamic_fps.h) ---
 # OOT_DYN=1: Ocarina of Time keeps its speed when it runs below 60 fps, instead of slowing down
