@@ -69,6 +69,8 @@ struct ConstBufferAddr {
     /// Not ~0U: the handle is the word this far past the 64-bit pointer at index/offset
     u32 memory_offset{~0U};
     u32 handle_program{~0U}; ///< index in Info::handle_programs for a handle computed per draw
+    /// The program gives every element (HandleOp::Index), and dynamic_offset is the element itself
+    bool handle_table{};
 };
 
 class Environment {

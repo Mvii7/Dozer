@@ -14,7 +14,7 @@ namespace Core::Timing {
 
 // Ported from zortos293's Lichii (build-715, 774b225ac).
 /// How long before a one-shot event the timer thread stops sleeping in the OS and waits the rest
-/// in a hardware wait (Common::Event::SpinFor). OS sleeps end late by the host's timer tick (0.5 ms
+/// in a hardware wait (Common::Event::WaitFor). OS sleeps end late by the host's timer tick (0.5 ms
 /// on Windows) plus scheduling, so the margin follows the 90th percentile of how late the last
 /// Samples sleeps ended. Hardware waits are paid from a budget of a fifth of the thread's time:
 /// with events denser than the margin, waits fall back to OS sleeps rather than a busy core.

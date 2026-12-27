@@ -77,3 +77,17 @@ TEST_CASE("A malformed handle program gives nothing", "[video_core][handle_progr
     REQUIRE(!memory.Run({W(Op::Immediate), 1, W(Op::Immediate), 2}));
     REQUIRE(!memory.Run({0xffff}));
 }
+
+TEST_CASE("A handle table program reads the entry of each array element",
+          "[video_core][handle_program]") {
+    // handle = storage1[element * 96 + 0x10], the shadow map in a light's table entry.
+    const std::vector<u32> code{W(Op::Index),     W(Op::Immediate), 96, W(Op::Mul),
+                                W(Op::Immediate), 0x10,             W(Op::Add), W(Op::Storage), 1};
+    const auto handle = [&](u32 element) {
+        return EvaluateHandleProgram(
+            code, [](u32, u32) { return 0U; },
+            [](u32 binding, u32 offset) { return binding == 1 ? offset : 0U; }, element);
+    };
+    REQUIRE(handle(0) == 0x10U);
+    REQUIRE(handle(5) == 5U * 96 + 0x10);
+}

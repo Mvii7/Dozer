@@ -40,6 +40,8 @@ struct HostTranslateInfo {
     bool support_conditional_barrier{}; ///< True when the device supports barriers in conditional
                                         ///< control flow
     bool single_lane_geometry_subgroups{};
+    bool support_handle_table_arrays{}; ///< True when a texture handle read from a table at a
+                                        ///< per-invocation index can become a descriptor array
 
     void ApplyDescriptorLimitPolicy() noexcept {
         if (min_ssbo_alignment == 0) {

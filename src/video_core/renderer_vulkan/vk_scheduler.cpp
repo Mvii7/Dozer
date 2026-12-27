@@ -18,6 +18,7 @@
 
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
+#include "common/nx2_sync_fixes.h"
 #include "common/settings.h"
 #include "common/thread.h"
 #include "video_core/gpu_logging/gpu_logging.h"
@@ -569,7 +570,11 @@ void Scheduler::InvalidateState() {
 }
 
 void Scheduler::EndPendingOperations() {
-    query_cache->CounterReset(VideoCommon::QueryType::ZPassPixelCount64);
+    if (Common::Nx2SyncFixes::CounterCarry()) {
+        query_cache->CounterClose(VideoCommon::QueryType::ZPassPixelCount64);
+    } else {
+        query_cache->CounterReset(VideoCommon::QueryType::ZPassPixelCount64);
+    }
     EndRenderPass();
 }
 

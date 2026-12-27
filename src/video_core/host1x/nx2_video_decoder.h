@@ -37,11 +37,12 @@ bool IsH264Stream(std::span<const u8> data);
 
 /// The decoder behind the Switch 2 video decoder service (nn::codec::video): FFmpeg decodes the
 /// elementary stream the game demuxed, in software or on the host GPU (NVDEC emulation setting).
-/// Used from one thread at a time.
+/// Used from one thread at a time, but Render can run beside the other calls.
 class Nx2VideoDecoder {
 public:
     /// mime: the codec name nn::codec sends with Configure ("video/vp9", "video/vp8", ...).
-    explicit Nx2VideoDecoder(std::string_view mime);
+    /// ahead: AV1 pictures may come out some packets later, for frames decoded at the same time.
+    explicit Nx2VideoDecoder(std::string_view mime, bool ahead = false);
     ~Nx2VideoDecoder();
 
     bool IsOpen() const;
@@ -50,6 +51,9 @@ public:
 
     /// Decodes one compressed frame and appends the pictures it completes.
     void Decode(std::span<const u8> data, u64 pts, std::vector<Nx2Picture>& pictures);
+
+    /// Appends the pictures held back by `ahead`; decoding goes on after.
+    void TakeHeld(std::vector<Nx2Picture>& pictures);
 
     /// End of stream: appends the pictures the decoder still holds, then starts over.
     void Drain(std::vector<Nx2Picture>& pictures);
