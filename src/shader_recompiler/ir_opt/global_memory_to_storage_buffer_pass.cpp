@@ -21,6 +21,7 @@
 #include "shader_recompiler/frontend/ir/value.h"
 #include "shader_recompiler/host_translate_info.h"
 #include "shader_recompiler/ir_opt/available_at.h"
+#include "shader_recompiler/ir_opt/describe_value.h"
 #include "shader_recompiler/ir_opt/passes.h"
 #include "shader_recompiler/ir_opt/table_tracking.h"
 
@@ -683,7 +684,7 @@ void CollectStorageBuffers(const IR::BlockList& blocks, IR::Block& block, IR::In
         storage_buffer = cached_track(nullptr, info.unbiased_tracks, info.unbiased_exhausted);
         if (!storage_buffer) {
             // If that also fails, use NVN fallbacks
-            LOG_WARNING(Shader, "Storage buffer failed to track, using global memory fallbacks");
+            ReportUntrackedStorage(inst);
             return;
         }
         LOG_DEBUG(Shader, "Storage buffer tracked without bias, index {} offset {}",

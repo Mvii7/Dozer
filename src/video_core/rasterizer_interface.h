@@ -122,6 +122,12 @@ public:
         return false;
     }
 
+    /// Back stages, AB: whether a counter report sent before may still be written there, by a fence
+    /// after C ran it (EDEN_NX2_COUNTER_READS; else always false).
+    virtual bool CounterMayBePending(DAddr, u64) {
+        return false;
+    }
+
     /// Back stages, AB: whether semaphore releases with known payloads are all C has yet to write
     /// from `addr` on. Fills in their payloads' words, the other words stay empty. Asked before
     /// guest memory is read: a release C ran by then is left to that read.

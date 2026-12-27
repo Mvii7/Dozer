@@ -508,6 +508,18 @@ target_include_directories(video_core PUBLIC ${FFmpeg_INCLUDE_DIR})
 target_link_libraries(video_core PRIVATE ${FFmpeg_LIBRARIES})
 target_link_options(video_core PRIVATE ${FFmpeg_LDFLAGS})
 
+# AV1 movies of Switch 2 games. The bundled FFmpeg can't decode AV1; without dav1d they need a system
+# FFmpeg that can.
+set(DAV1D_ROOT "" CACHE PATH "Prefix of a dav1d install to decode AV1 movies with")
+if (DAV1D_ROOT)
+    find_path(DAV1D_INCLUDE_DIR dav1d/dav1d.h PATHS "${DAV1D_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
+    find_library(DAV1D_LIBRARY NAMES dav1d libdav1d.a PATHS "${DAV1D_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
+    target_sources(video_core PRIVATE host1x/av1_decoder.cpp host1x/av1_decoder.h)
+    target_compile_definitions(video_core PRIVATE HAVE_DAV1D)
+    target_include_directories(video_core PRIVATE "${DAV1D_INCLUDE_DIR}")
+    target_link_libraries(video_core PRIVATE "${DAV1D_LIBRARY}")
+endif()
+
 add_dependencies(video_core host_shaders)
 target_include_directories(video_core PRIVATE ${HOST_SHADERS_INCLUDE})
 

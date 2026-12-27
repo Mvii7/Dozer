@@ -65,6 +65,9 @@ public:
     bool RecordsSpareMemory(DAddr addr, u64 size) override {
         return real.RecordsSpareMemory(addr, size);
     }
+    bool CounterMayBePending(DAddr addr, u64 size) override {
+        return real.CounterMayBePending(addr, size);
+    }
     bool QueuedReleaseWords(DAddr addr, std::span<std::optional<u32>> words) override {
         return real.QueuedReleaseWords(addr, words);
     }

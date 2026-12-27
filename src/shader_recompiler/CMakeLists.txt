@@ -178,6 +178,7 @@ add_library(shader_recompiler STATIC
     host_translate_info.h
     ir_opt/carried_value.h
     ir_opt/available_at.h
+    ir_opt/describe_value.h
     ir_opt/table_tracking.h
     ir_opt/collect_shader_info_pass.cpp
     ir_opt/conditional_barrier_pass.cpp
