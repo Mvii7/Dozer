@@ -677,6 +677,10 @@
 # the interval). Off by default here (the launchers and the Tuning tab turn it on); off, no
 # module is touched. Nothing is written to disk.
 #EDEN_NX2_MKW_DYN=1
+# MKW_DYN_MIN_FPS=20 (or 15; off by default, needs MKW_DYN=1): full game speed below 30 fps, down
+# to this rate, by letting the game run 3 (4) steps in one frame, for split screen on slower PCs.
+# Frames are not added. Untested in game, and in menus too: play offline.
+#EDEN_NX2_MKW_DYN_MIN_FPS=20
 
 # --- read traps (core/memory/read_traps.h; ported from the ZendNevs fork) ---
 # On by default: the Default preset leaves it unset, which means on (Switch 2 titles,

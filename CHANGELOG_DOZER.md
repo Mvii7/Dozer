@@ -8,6 +8,8 @@ and `=0` brings back the 2.0.0 code path.
 
 ## Unreleased
 
+- **Mario Kart World**: `EDEN_NX2_MKW_DYN_MIN_FPS=20` (or `15`; off by default) keeps the game at full speed
+  below 30 fps, down to that rate, with the dynamic frame rate on. Not yet tested in game.
 - **Hyrule Warriors: Age of Imprisonment**: the compute shader behind its black gameplay screen is lowered
   (half-precision texture gathers), and so are other shader forms known from the game: uniform registers
   above UR27, shared memory stores with a uniform base, moves to one quad lane and half comparisons with a

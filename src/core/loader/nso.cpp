@@ -332,13 +332,25 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
     // EDEN_NX2_MKW_DYN=1 (off by default): Mario Kart World's dynamic frame rate
     // (nx2_mkw_dynamic_fps.h). Off, no module is touched.
     const char* const mkw_dyn_switch = std::getenv("EDEN_NX2_MKW_DYN");
+    // EDEN_NX2_MKW_DYN_MIN_FPS=<20|15> (unset: the game's 30): full speed down to it.
+    const char* const mkw_dyn_min_fps = std::getenv("EDEN_NX2_MKW_DYN_MIN_FPS");
     {
         const auto& text = nso_header.segments[0];
+        const auto& data = nso_header.segments[2];
         const size_t text_start = module_start + text.location;
         const std::span<u8> image{codeset.memory};
+        // The patch's state: the last bytes of the data segment's last page, if .bss leaves them.
+        const u64 bss_end = u64{data.location} + data.size + data.bss_size;
+        const u64 page_end = (bss_end + 0xFFF) & ~u64{0xFFF};
+        const u64 state = page_end - bss_end >= Nx2MkwDynamicFps::StateBytes &&
+                                  text.location % 0x1000 == 0 && data.location > text.location
+                              ? page_end - Nx2MkwDynamicFps::StateBytes - text.location
+                              : 0;
+        const u32 max_steps = Nx2MkwDynamicFps::MaxSteps(mkw_dyn_min_fps);
         const auto mkw_dyn = Nx2MkwDynamicFps::ApplyIfEnabled(
             mkw_dyn_switch, process.GetProgramId(), name,
-            text_start <= image.size() ? image.subspan(text_start) : std::span<u8>{}, text.size);
+            text_start <= image.size() ? image.subspan(text_start) : std::span<u8>{}, text.size,
+            PageAlignSize(text.size), state, max_steps);
         if (mkw_dyn) {
             Core::g_nx2_mkw_dyn_applied.store(mkw_dyn->applied, std::memory_order_relaxed);
             if (mkw_dyn->applied) {
@@ -348,6 +360,18 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
                          text.location + mkw_dyn->mode * sizeof(u32),
                          text.location + mkw_dyn->frame_time * sizeof(u32),
                          text.location + mkw_dyn->vblank_wait * sizeof(u32));
+                if (mkw_dyn->max_steps != 0) {
+                    LOG_INFO(Loader,
+                             "Mario Kart World: up to {} vblanks a frame, full speed down to {} fps "
+                             "(EDEN_NX2_MKW_DYN_MIN_FPS)",
+                             mkw_dyn->max_steps, 60 / mkw_dyn->max_steps);
+                } else if (mkw_dyn->min_fps_missed) {
+                    LOG_WARNING(Loader, "Mario Kart World: EDEN_NX2_MKW_DYN_MIN_FPS not applied: "
+                                        "no free space for it");
+                } else if (mkw_dyn_min_fps != nullptr && mkw_dyn_min_fps[0] != '\0') {
+                    LOG_WARNING(Loader, "EDEN_NX2_MKW_DYN_MIN_FPS=\"{}\": not 20 or 15",
+                                mkw_dyn_min_fps);
+                }
             } else {
                 LOG_WARNING(Loader,
                             "Mario Kart World: dynamic FPS not applied (mode {}, frame time {}, "

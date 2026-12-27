@@ -4,6 +4,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <cstring>
 #include <optional>
@@ -24,6 +25,13 @@
 //   frame time: ldr xN, [x19, #0x128]  ->  ldr xN, [x19, #0xe8] (the whole frame, not the CPU's)
 //   vblank wait: b.lo -> b: the vsync function waits until 0.99 * interval / 60 s after the
 //     frame start, which made every 2-step frame read as 33 ms and kept the game at 30 fps.
+// EDEN_NX2_MKW_DYN_MIN_FPS=<20|15> (unset: off, the game's 30): below 30 fps the game, which picks
+// at most 2 vblanks, runs in slow motion. With the switch the mode load branches to free space at
+// the end of the text segment, which times the frames with the guest's counter and, after a frame
+// over 2 vblanks, sets 3 (or 4) in [+0x210] and [+0x214]: the game keeps a non-zero interval as it
+// is (as exploitizm/mkw-pit-stop found). The time the chosen intervals did not cover is carried
+// over, at most one vblank, so frame times between whole vblanks mix the intervals. Its state is
+// 32 bytes of the free space past .bss, at the end of the data segment's last page.
 // Sites are found by their instruction sequences, not by address; nothing is changed unless each
 // matches exactly once.
 namespace Loader::Nx2MkwDynamicFps {
@@ -43,8 +51,39 @@ constexpr u32 Mov60 = 0x52A84E08;            // mov w8, #60.0f
 constexpr u32 WaitLoadInterval = 0xB9408A68; // ldr w8, [x19, #0x88]
 constexpr u32 WaitCompare = 0x7100091F;      // cmp w8, #2
 
+constexpr size_t CaveWords = 62;
+constexpr size_t StateBytes = 32;
+constexpr size_t CaveAdrp = 4;      // adrp x9, state
+constexpr size_t CaveAdd = 5;       // add x9, x9, #state
+constexpr size_t CaveMaxSteps = 24; // mov w8, #steps
+constexpr size_t CaveMaxWant = 37;  // mov x12, #steps
+constexpr size_t CaveReturn = 61;   // b mode + 1
+
+// x19: the game's frame object. State: +0 last count, +8 time carried over (counter ticks * 60,
+// so a vblank is CNTFRQ), +0x10 the game's [+0x210], +0x14 whether it is replaced. Returns w8.
+constexpr std::array<u32, CaveWords> Cave{
+    0xA9BD2BE9U, 0xA90133EBU, 0xD53B4209U, 0xF90013E9U, 0x90000009U, 0x91000129U,
+    0xD53BE02AU, 0xF940012BU, 0xF900012AU, 0x52800008U, 0xB400040BU, 0xCB0B014AU,
+    0xD280078BU, 0x9B0B7D4AU, 0xD53BE00BU, 0x8B0B016CU, 0x8B4B118CU, 0xEB0C015FU,
+    0x54000068U, 0xF900053FU, 0x14000016U, 0xB942166CU, 0x7100059FU, 0x1A9F258CU,
+    0x52800068U, 0x6B08019FU, 0x1A88918CU, 0x9B0B7D8CU, 0xF9400528U, 0x8B0A0108U,
+    0xEB0C0108U, 0x9A9F8108U, 0xEB0B011FU, 0x9A8B9108U, 0xF9000528U, 0x8B08014AU,
+    0x9ACB0948U, 0xD280006CU, 0xEB0C011FU, 0x9A8C9108U, 0xF1000D1FU, 0x1A9F2108U,
+    0x34000148U, 0xB940152AU, 0x350000AAU, 0xB942126AU, 0xB900112AU, 0x5280002AU,
+    0xB900152AU, 0xB9021268U, 0xB9021668U, 0x14000006U, 0xB940152AU, 0x3400008AU,
+    0xB940112AU, 0xB902126AU, 0xB900153FU, 0xF94013E9U, 0xD51B4209U, 0xA94133EBU,
+    0xA8C32BE9U, 0x14000000U};
+
+/// EDEN_NX2_MKW_DYN_MIN_FPS's value as the most vblanks a frame: 3 for "20", 4 for "15", 0 else.
+constexpr u32 MaxSteps(const char* value) {
+    const std::string_view fps = value != nullptr ? value : "";
+    return fps == "20" ? 3 : fps == "15" ? 4 : 0;
+}
+
 struct Result {
     bool applied{};
+    u32 max_steps{};        // 3 or 4: EDEN_NX2_MKW_DYN_MIN_FPS went in
+    bool min_fps_missed{};  // asked for, but there is no room for it
     size_t mode{};
     size_t frame_time{};
     size_t vblank_wait{};
@@ -78,6 +117,12 @@ constexpr u32 Unconditional(u32 b_lo) {
     return 0x14000000U | (static_cast<u32>(offset) & 0x03FFFFFFU);
 }
 
+/// `b` from one word index to another.
+constexpr u32 Branch(size_t from, size_t to) {
+    return 0x14000000U |
+           (static_cast<u32>(static_cast<s64>(to) - static_cast<s64>(from)) & 0x03FFFFFFU);
+}
+
 struct WaitResult {
     bool applied{};
     size_t site{};
@@ -104,8 +149,11 @@ inline WaitResult SkipVblankWait(std::span<u8> text, u32 text_size) {
     return result;
 }
 
-/// `text` starts at the text segment; `text_size` is its size in the NSO header.
-inline Result Apply(std::span<u8> text, u32 text_size) {
+/// `text` starts at the text segment; `text_size` is its size in the NSO header. For `max_steps`
+/// (MaxSteps; 0: none), `aligned_size` is that size rounded up to whole pages and `state` the offset
+/// from the text segment of StateBytes of zeroed, writable memory that nothing else uses (0: none).
+inline Result Apply(std::span<u8> text, u32 text_size, u32 aligned_size = 0, u64 state = 0,
+                    u32 max_steps = 0) {
     Result result{};
     if (text.size() < text_size) {
         return result;
@@ -149,6 +197,28 @@ inline Result Apply(std::span<u8> text, u32 text_size) {
         return result;
     }
     put(result.mode, ModeSet);
+    if (max_steps != 0) {
+        const size_t cave = (text_size + 15) / 16 * 4;
+        const bool fits = (cave + CaveWords) * sizeof(u32) <= aligned_size &&
+                          aligned_size <= text.size() && state >= aligned_size &&
+                          state % 16 == 0 && state + StateBytes <= text.size() &&
+                          state < (u64{1} << 31);
+        if (fits) {
+            for (size_t i = 0; i < CaveWords; ++i) {
+                put(cave + i, Cave[i]);
+            }
+            const u32 pages = static_cast<u32>((state >> 12) - (((cave + CaveAdrp) * 4) >> 12));
+            put(cave + CaveAdrp, Cave[CaveAdrp] | ((pages & 3) << 29) | ((pages >> 2) << 5));
+            put(cave + CaveAdd, Cave[CaveAdd] | (static_cast<u32>(state & 0xFFF) << 10));
+            put(cave + CaveMaxSteps, 0x52800008U | (max_steps << 5));
+            put(cave + CaveMaxWant, 0xD280000CU | (max_steps << 5));
+            put(cave + CaveReturn, Branch(cave + CaveReturn, result.mode + 1));
+            put(result.mode, Branch(result.mode, cave));
+            result.max_steps = max_steps;
+        } else {
+            result.min_fps_missed = true;
+        }
+    }
     put(result.frame_time, FrameWholeTime | (word(result.frame_time) & 0x1F));
     put(result.vblank_wait, Unconditional(word(result.vblank_wait)));
     result.applied = true;
@@ -159,11 +229,12 @@ inline Result Apply(std::span<u8> text, u32 text_size) {
 /// Mario Kart World's main module.
 inline std::optional<Result> ApplyIfEnabled(const char* switch_value, u64 program_id,
                                             std::string_view module_name, std::span<u8> text,
-                                            u32 text_size) {
+                                            u32 text_size, u32 aligned_size = 0,
+                                            u64 state = 0, u32 max_steps = 0) {
     if (!Enabled(switch_value) || module_name != "main" || program_id != ProgramId) {
         return std::nullopt;
     }
-    return Apply(text, text_size);
+    return Apply(text, text_size, aligned_size, state, max_steps);
 }
 
 } // namespace Loader::Nx2MkwDynamicFps
