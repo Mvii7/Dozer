@@ -3197,10 +3197,10 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotListOwned(
     return {};
 }
 
-void RasterizerVulkan::CopyIndirectRecords() {
+void RasterizerVulkan::CopyIndirectRecords(bool after_draws) {
     namespace Stages = VideoCommon::Nx2Stages;
     auto& pages = buffer_cache.indirect_records;
-    if (!pages.CopyDue()) {
+    if (!pages.CopyDue(after_draws)) {
         return;
     }
     if (!Stages::Get().fused || buffer_cache_runtime.Target().list != nullptr) {
@@ -6836,7 +6836,7 @@ void RasterizerVulkan::SaveAnchorC(const StageDrawReader& in, std::span<const u3
 }
 
 void RasterizerVulkan::DrawB(bool is_indexed, u32 instance_count) {
-    CopyIndirectRecords();
+    CopyIndirectRecords(false);
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
     Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Draws, 1);
     Tegra::Engines::Maxwell3D& mb = EngineB();
@@ -6937,7 +6937,7 @@ void RasterizerVulkan::ReadBackBones(VideoCommon::Nx2BugProbe::BoneCheck&& check
 }
 
 void RasterizerVulkan::DrawIndirectB() {
-    CopyIndirectRecords();
+    CopyIndirectRecords(buffer_cache.written_since_indirect);
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
     Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Draws, 1);
     Tegra::Engines::Maxwell3D& mb = EngineB();

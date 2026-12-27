@@ -27,11 +27,15 @@ TEST_CASE("Nx2IndirectRecords: copies follow the writes", "[video_core]") {
     REQUIRE(!records.Use(5 * Page + 20, known));
     REQUIRE(!known);
     REQUIRE(!records.Use(3 * Page, known));
-    REQUIRE(!records.CopyDue());
+    REQUIRE(!records.CopyDue(false));
     records.OnDispatch();
-    REQUIRE(records.CopyDue());
+    REQUIRE(records.CopyDue(false));
     CopyAll(records);
-    REQUIRE(!records.CopyDue());
+    REQUIRE(!records.CopyDue(false));
+    // Compute work that wrote none of the pages.
+    records.OnDispatch();
+    REQUIRE(!records.CopyDue(false));
+    records.SkipCopy();
 
     const auto first = records.Use(3 * Page + 40, known);
     const auto second = records.Use(5 * Page, known);
@@ -49,7 +53,7 @@ TEST_CASE("Nx2IndirectRecords: copies follow the writes", "[video_core]") {
     REQUIRE(records.Use(5 * Page, known));
 
     // Only the page written since is copied again, and only after compute work.
-    REQUIRE(!records.CopyDue());
+    REQUIRE(!records.CopyDue(false));
     records.OnDispatch();
     REQUIRE(records.BeginCopy() == std::vector<u64>{3 * Page});
     records.SetCopied(3 * Page, 0);
@@ -58,6 +62,39 @@ TEST_CASE("Nx2IndirectRecords: copies follow the writes", "[video_core]") {
     records.OnUnknownWrite();
     REQUIRE(!records.Use(3 * Page, known));
     REQUIRE(!records.Use(5 * Page, known));
+}
+
+TEST_CASE("Nx2IndirectRecords: records that draws write", "[video_core]") {
+    Nx2IndirectRecords records;
+    bool known = false;
+    static_cast<void>(records.Use(0, known));
+    REQUIRE(records.CopyDue(true));
+    CopyAll(records);
+    REQUIRE(!records.CopyDue(true));
+    records.OnWrite(Page, 4);
+    REQUIRE(!records.CopyDue(true));
+    records.OnWrite(0, 4);
+    REQUIRE(records.CopyDue(true));
+    REQUIRE(!records.CopyDue(false));
+
+    // Copies after compute work leave those after draws their own share of the frame.
+    records.TickFrame();
+    for (u32 i = 0; i < Nx2IndirectRecords::MaxCopiesPerFrame; ++i) {
+        records.OnWrite(0, 4);
+        records.OnDispatch();
+        CopyAll(records);
+    }
+    for (u32 i = 0; i < Nx2IndirectRecords::MaxDrawCopiesPerFrame; ++i) {
+        records.OnWrite(0, 4);
+        records.OnDispatch();
+        REQUIRE(!records.CopyDue(false));
+        REQUIRE(records.CopyDue(true));
+        CopyAll(records);
+    }
+    records.OnWrite(0, 4);
+    REQUIRE(!records.CopyDue(true));
+    records.TickFrame();
+    REQUIRE(records.CopyDue(true));
 }
 
 TEST_CASE("Nx2IndirectRecords: a slot in use again ends its copies", "[video_core]") {
@@ -83,17 +120,19 @@ TEST_CASE("Nx2IndirectRecords: limits", "[video_core]") {
     bool known = false;
     static_cast<void>(records.Use(0, known));
     for (u32 i = 0; i < Nx2IndirectRecords::MaxCopiesPerFrame; ++i) {
+        records.OnWrite(0, 4);
         records.OnDispatch();
-        REQUIRE(records.CopyDue());
+        REQUIRE(records.CopyDue(false));
         static_cast<void>(records.BeginCopy());
     }
+    records.OnWrite(0, 4);
     records.OnDispatch();
-    REQUIRE(!records.CopyDue());
+    REQUIRE(!records.CopyDue(false));
     records.TickFrame();
-    REQUIRE(records.CopyDue());
+    REQUIRE(records.CopyDue(false));
     for (u64 i = 0; i < 3 * Nx2IndirectRecords::IdleFrames; ++i) {
         records.TickFrame();
     }
     REQUIRE(records.Size() == 0);
-    REQUIRE(!records.CopyDue());
+    REQUIRE(!records.CopyDue(false));
 }

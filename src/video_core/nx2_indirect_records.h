@@ -20,7 +20,8 @@ public:
     static constexpr u64 PageSize = 4096;
     static constexpr size_t MaxPages = 512;
     static constexpr u32 NumSlots = 8; ///< Host buffers of MaxPages pages each
-    static constexpr u32 MaxCopiesPerFrame = 16;
+    static constexpr u32 MaxCopiesPerFrame = 16;    ///< After compute work
+    static constexpr u32 MaxDrawCopiesPerFrame = 4; ///< After draws, on top of those
     static constexpr u64 IdleFrames = 120;
 
     struct Page {
@@ -40,6 +41,7 @@ public:
             if (pages.size() < MaxPages) {
                 pages.insert(it, Page{.page = page, .last_use = frame});
                 ++stale;
+                written = true;
             }
             return std::nullopt;
         }
@@ -49,12 +51,13 @@ public:
 
     /// The bytes changed: copies of them are out of date.
     void OnWrite(u64 address, u64 size) {
-        if (stale == pages.size() || size == 0) {
+        if (size == 0 || pages.empty() || (written && stale == pages.size())) {
             return;
         }
         const u64 end = address + size;
         for (auto it = Find(address & ~(PageSize - 1)); it != pages.end() && it->page < end; ++it) {
             Drop(*it);
+            written = true;
         }
     }
 
@@ -63,6 +66,7 @@ public:
         for (Page& page : pages) {
             Drop(page);
         }
+        written = !pages.empty();
     }
 
     /// Compute work ran: what it wrote may be records.
@@ -70,11 +74,15 @@ public:
         dispatched = true;
     }
 
-    [[nodiscard]] bool CopyDue() const {
-        return dispatched && stale != 0 && copies_this_frame < MaxCopiesPerFrame;
+    /// Before a draw is set up. `after_draws`: it is an indirect one, and draws or compute work
+    /// wrote buffers since the last indirect one (some games write their records with draws).
+    [[nodiscard]] bool CopyDue(bool after_draws) const {
+        return written && stale != 0 &&
+               ((dispatched && copies_this_frame < MaxCopiesPerFrame) ||
+                (after_draws && draw_copies_this_frame < MaxDrawCopiesPerFrame));
     }
 
-    /// No copy before the next dispatch.
+    /// No copy before the next dispatch, or the next draws that write.
     void SkipCopy() {
         dispatched = false;
     }
@@ -98,8 +106,10 @@ public:
         }
         copy_slot = next_slot;
         next_slot = (next_slot + 1) % NumSlots;
+        ++(dispatched && copies_this_frame < MaxCopiesPerFrame ? copies_this_frame
+                                                               : draw_copies_this_frame);
         dispatched = false;
-        ++copies_this_frame;
+        written = false;
         return wanted;
     }
 
@@ -118,6 +128,7 @@ public:
     void TickFrame() {
         ++frame;
         copies_this_frame = 0;
+        draw_copies_this_frame = 0;
         if (frame % IdleFrames != 0) {
             return;
         }
@@ -148,7 +159,9 @@ private:
     u32 next_slot{};
     u32 copy_slot{};
     u32 copies_this_frame{};
+    u32 draw_copies_this_frame{};
     bool dispatched{};
+    bool written{}; ///< A page was written, or learned, since the last copy
 };
 
 } // namespace VideoCommon

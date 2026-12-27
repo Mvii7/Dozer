@@ -669,8 +669,9 @@ private:
     std::array<RecordSlot, VideoCommon::Nx2IndirectRecords::NumSlots> record_slots{};
     u32 record_polls{};
     void NoteRecordDispatch(const ComputePipeline& pipeline);
-    /// B, before a draw: copies the record pages compute work wrote and submits the copies.
-    void CopyIndirectRecords();
+    /// B, before a draw: copies the record pages compute work or draws wrote and submits the
+    /// copies (Nx2IndirectRecords::CopyDue).
+    void CopyIndirectRecords(bool after_draws);
     std::unique_ptr<GridResolvePass> grid_resolve;
     u64 next_grid_ticket{};
     std::array<std::shared_ptr<ListSlot>, 32> list_slots{};
