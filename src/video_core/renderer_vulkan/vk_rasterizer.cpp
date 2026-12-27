@@ -2257,7 +2257,17 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
 
     std::scoped_lock lock{texture_cache.mutex};
     texture_cache.UpdateRenderTargets(true);
-    const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
+    const Framebuffer* framebuffer = texture_cache.GetFramebuffer();
+    // An unrelated attachment can shrink the Vulkan render area. Fast Fusion leaves a
+    // 128x128 cubemap depth target bound when it clears the full-size lighting target.
+    const auto& targets = texture_cache.GetRenderTargets();
+    const u32 slot = regs.clear_surface.RT;
+    if (use_color && !use_depth && !use_stencil && slot < targets.color_buffer_ids.size() &&
+        targets.color_buffer_ids[slot] &&
+        (framebuffer->RenderArea().width < targets.size.width ||
+         framebuffer->RenderArea().height < targets.size.height)) {
+        framebuffer = texture_cache.GetColorClearFramebuffer(slot);
+    }
     const VkExtent2D render_area = framebuffer->RenderArea();
     // Vulkan clears reach only the framebuffer's layers
     const u32 base_array_layer = regs.clear_surface.layer;

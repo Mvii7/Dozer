@@ -308,6 +308,7 @@ private:
         std::optional<std::array<f32, 2>> jitter;
         std::optional<Texture::TICEntry> motion;
         std::optional<VideoCommon::UpscaleDepth> depth;
+        bool fast_fusion{};
     };
     std::optional<DlssPrepass> dlss_prepass;
     /// The size of the last prepass's motion target, the DLSS output's size (see
