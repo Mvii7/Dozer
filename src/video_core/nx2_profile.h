@@ -987,7 +987,7 @@ inline void Report(const char* thread_name = "GPU thread") {
                             counter(Counter::CbBindSkips), counter(Counter::CbBufferLockSkips),
                             counter(Counter::CbBufferLocks));
     }
-    if (any(Counter::WrittenMemoHits, Counter::WrittenMemoMisses, Counter::WrittenPageHits)) {
+    if (any(Counter::WrittenMemoHits, Counter::WrittenPageHits)) {
         line += fmt::format(" | written memo hits {:.0f}/s, page hits {:.0f}/s, misses {:.0f}/s",
                             counter(Counter::WrittenMemoHits),
                             counter(Counter::WrittenPageHits),
