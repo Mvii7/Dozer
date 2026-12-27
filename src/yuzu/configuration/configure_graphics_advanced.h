@@ -57,4 +57,5 @@ private:
     ConfigurationShared::Widget* barrier_feedback_loops{};
     ConfigurationShared::Widget* nvidia_reflex{};
     ConfigurationShared::Widget* nvidia_reflex_fps_limit{};
+    std::vector<QWidget*> nvidia_dlss_rows;
 };

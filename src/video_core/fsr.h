@@ -6,6 +6,7 @@
 
 #pragma once
 
+#include <algorithm>
 #include <numeric>
 #include "common/common_types.h"
 
@@ -18,5 +19,10 @@ void FsrEasuConOffset(u32 con0[4], u32 con1[4], u32 con2[4], u32 con3[4],
                       f32 outputSizeInPixelsY, f32 inputOffsetInPixelsX, f32 inputOffsetInPixelsY);
 
 void FsrRcasCon(u32* con, f32 sharpness);
+
+/// FSR 3.1's sharpness (0 to 1) for RCAS's stops of reduction (2 to 0).
+constexpr f32 RcasSharpnessFromStops(f32 stops) {
+    return std::clamp(1.0f - stops / 2.0f, 0.0f, 1.0f);
+}
 
 } // namespace FSR
