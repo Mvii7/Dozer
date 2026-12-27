@@ -1296,6 +1296,10 @@ void KProcess::LoadModule(KernelCore& kernel, CodeSet code_set, KProcessAddress 
     ReprotectSegment(code_set.CodeSegment(), Svc::MemoryPermission::ReadExecute);
     ReprotectSegment(code_set.RODataSegment(), Svc::MemoryPermission::Read);
     ReprotectSegment(code_set.DataSegment(), Svc::MemoryPermission::ReadWrite);
+    if (code_set.ExtraCodeSegment().size != 0) {
+        ReprotectSegment(code_set.ExtraCodeSegment(), Svc::MemoryPermission::ReadExecute);
+        ReprotectSegment(code_set.ExtraDataSegment(), Svc::MemoryPermission::ReadWrite);
+    }
 
 #ifdef HAS_NCE
     const auto& patch = code_set.PatchSegment();

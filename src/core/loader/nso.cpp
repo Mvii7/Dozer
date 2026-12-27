@@ -168,6 +168,20 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         codeset.segments[i].size = PageAlignSize(codeset.segments[i].size);
     }
 
+    // EDEN_NX2_MKW_DYN_MIN_FPS's code and state (nx2_mkw_dynamic_fps.h) get two pages of their own
+    // after the main module. Both passes reserve them; the first does not know the title yet, and
+    // the switch is only set for Mario Kart World. Not with NCE, whose patches also go there.
+    const char* const mkw_dyn_switch = std::getenv("EDEN_NX2_MKW_DYN");
+    const char* const mkw_dyn_min_fps = std::getenv("EDEN_NX2_MKW_DYN_MIN_FPS");
+    const u32 mkw_extra_at = image_size;
+    u32 mkw_extra = 0;
+    if (nso_file.GetName() == "main" && Nx2MkwDynamicFps::Enabled(mkw_dyn_switch) &&
+        Nx2MkwDynamicFps::MaxSteps(mkw_dyn_min_fps) != 0 && !Settings::IsNceEnabled()) {
+        mkw_extra = Nx2MkwDynamicFps::ExtraBytes;
+        image_size += mkw_extra;
+        codeset.memory.resize(image_size);
+    }
+
     // Apply patches if necessary
     const auto name = nso_file.GetName();
     if (pm && (pm->HasNSOPatch(nso_header.build_id, name) || Settings::values.dump_nso)) {
@@ -331,26 +345,16 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
 
     // EDEN_NX2_MKW_DYN=1 (off by default): Mario Kart World's dynamic frame rate
     // (nx2_mkw_dynamic_fps.h). Off, no module is touched.
-    const char* const mkw_dyn_switch = std::getenv("EDEN_NX2_MKW_DYN");
     // EDEN_NX2_MKW_DYN_MIN_FPS=<20|15|30> (unset: 20; 30: off): full speed down to it.
-    const char* const mkw_dyn_min_fps = std::getenv("EDEN_NX2_MKW_DYN_MIN_FPS");
     {
         const auto& text = nso_header.segments[0];
-        const auto& data = nso_header.segments[2];
         const size_t text_start = module_start + text.location;
         const std::span<u8> image{codeset.memory};
-        // The patch's state: the last bytes of the data segment's last page, if .bss leaves them.
-        const u64 bss_end = u64{data.location} + data.size + data.bss_size;
-        const u64 page_end = (bss_end + 0xFFF) & ~u64{0xFFF};
-        const u64 state = page_end - bss_end >= Nx2MkwDynamicFps::StateBytes &&
-                                  text.location % 0x1000 == 0 && data.location > text.location
-                              ? page_end - Nx2MkwDynamicFps::StateBytes - text.location
-                              : 0;
-        const u32 max_steps = Nx2MkwDynamicFps::MaxSteps(mkw_dyn_min_fps);
+        const u64 cave = mkw_extra != 0 ? mkw_extra_at - text_start : 0;
         const auto mkw_dyn = Nx2MkwDynamicFps::ApplyIfEnabled(
             mkw_dyn_switch, process.GetProgramId(), name,
             text_start <= image.size() ? image.subspan(text_start) : std::span<u8>{}, text.size,
-            PageAlignSize(text.size), state, max_steps);
+            cave, cave != 0 ? cave + 0x1000 : 0, Nx2MkwDynamicFps::MaxSteps(mkw_dyn_min_fps));
         if (mkw_dyn) {
             Core::g_nx2_mkw_dyn_applied.store(mkw_dyn->applied, std::memory_order_relaxed);
             if (mkw_dyn->applied) {
@@ -367,7 +371,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
                              mkw_dyn->max_steps, 60 / mkw_dyn->max_steps);
                 } else if (mkw_dyn->min_fps_missed) {
                     LOG_WARNING(Loader, "Mario Kart World: EDEN_NX2_MKW_DYN_MIN_FPS not applied: "
-                                        "no free space for it");
+                                        "not with NCE");
                 } else if (!Nx2MkwDynamicFps::KnownMinFps(mkw_dyn_min_fps)) {
                     LOG_WARNING(Loader, "EDEN_NX2_MKW_DYN_MIN_FPS=\"{}\": not 20, 15 or 30, "
                                         "full speed only down to 30 fps",
@@ -465,6 +469,12 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         .dynstr = rodata + nso_header.dynstr_extent.data_offset,
         .dynstr_size = nso_header.dynstr_extent.size,
     });
+    if (mkw_extra != 0) {
+        codeset.ExtraCodeSegment().addr = mkw_extra_at;
+        codeset.ExtraCodeSegment().size = 0x1000;
+        codeset.ExtraDataSegment().addr = mkw_extra_at + 0x1000;
+        codeset.ExtraDataSegment().size = 0x1000;
+    }
     process.LoadModule(system.Kernel(), std::move(codeset), load_base);
     return load_base + image_size;
 }

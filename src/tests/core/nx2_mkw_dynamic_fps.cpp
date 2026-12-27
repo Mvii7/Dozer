@@ -164,39 +164,39 @@ TEST_CASE("Nx2MkwDynamicFps: the minimum fps is 20 unless set", "[core]") {
     }
 }
 
-TEST_CASE("Nx2MkwDynamicFps: the minimum fps code goes past the text", "[core]") {
-    constexpr size_t CaveAt = TextSize / 4;
-    constexpr u64 State = 0x6FE0;
+TEST_CASE("Nx2MkwDynamicFps: the minimum fps code goes into the extra pages", "[core]") {
+    constexpr u64 CaveOffset = 0x5000;
+    constexpr u64 State = 0x6000;
+    constexpr size_t CaveAt = CaveOffset / 4;
     for (const u32 steps : {3U, 4U}) {
         Text text;
         text.words.resize(0x7000 / 4, 0);
         text.PutAll();
-        const auto result = Apply(text.Bytes(), TextSize, TextSize + 0x1000, State, steps);
+        const auto result = Apply(text.Bytes(), TextSize, CaveOffset, State, steps);
         REQUIRE(result.applied);
         REQUIRE(result.max_steps == steps);
         REQUIRE(!result.min_fps_missed);
         REQUIRE(text.words[Mode] == Branch(Mode, CaveAt));
         REQUIRE(text.words[CaveAt + CaveReturn] == Branch(CaveAt + CaveReturn, Mode + 1));
-        REQUIRE(text.words[CaveAt + CaveAdrp] == 0xD0000009U);              // two pages on
-        REQUIRE(text.words[CaveAt + CaveAdd] == (0x91000129U | (0xFE0U << 10)));
+        REQUIRE(text.words[CaveAt + CaveAdrp] == 0xB0000009U); // the next page
+        REQUIRE(text.words[CaveAt + CaveAdd] == 0x91000129U);
         REQUIRE(text.words[CaveAt + CaveMaxSteps] == (0x52800008U | (steps << 5)));
         REQUIRE(text.words[CaveAt + CaveMaxWant] == (0xD280000CU | (steps << 5)));
     }
 }
 
-TEST_CASE("Nx2MkwDynamicFps: without room the game keeps its two intervals", "[core]") {
-    const auto refused = [](u32 aligned_size, u64 state) {
+TEST_CASE("Nx2MkwDynamicFps: without the pages the game keeps its two intervals", "[core]") {
+    const auto refused = [](u64 cave, u64 state) {
         Text text;
         text.words.resize(0x7000 / 4, 0);
         text.PutAll();
-        const auto result = Apply(text.Bytes(), TextSize, aligned_size, state, 3);
+        const auto result = Apply(text.Bytes(), TextSize, cave, state, 3);
         REQUIRE(result.applied);
         REQUIRE(result.min_fps_missed);
         REQUIRE(result.max_steps == 0);
         REQUIRE(text.words[Mode] == ModeSet);
-        REQUIRE(text.words[TextSize / 4] == 0);
     };
-    refused(TextSize, 0x6FE0);          // no free space after the text
-    refused(TextSize + 0x1000, 0);      // no state
-    refused(TextSize + 0x1000, 0x6FF0); // the state past the image
+    refused(0, 0);
+    refused(0x5000, 0x7000); // the state past the image
+    refused(0x5000, 0x5000); // the state over the code
 }

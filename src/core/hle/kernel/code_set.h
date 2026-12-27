@@ -78,6 +78,23 @@ struct CodeSet final {
         return segments[2];
     }
 
+    /// Pages the loader adds after a module for code of its own, and for that code's state.
+    Segment& ExtraCodeSegment() {
+        return extra_code_segment;
+    }
+
+    const Segment& ExtraCodeSegment() const {
+        return extra_code_segment;
+    }
+
+    Segment& ExtraDataSegment() {
+        return extra_data_segment;
+    }
+
+    const Segment& ExtraDataSegment() const {
+        return extra_data_segment;
+    }
+
 #ifdef HAS_NCE
     Segment& PatchSegment() {
         return patch_segment;
@@ -100,6 +117,8 @@ struct CodeSet final {
     std::vector<u8> memory;
     /// The segments that comprise this code set.
     std::array<Segment, 3> segments;
+    Segment extra_code_segment;
+    Segment extra_data_segment;
 
 #ifdef HAS_NCE
     Segment patch_segment;
