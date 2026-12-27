@@ -20,6 +20,9 @@
 // segment: it times the frames with the guest's counter (at most 100 ms each, smoothed by 1/8) and
 // raises the step to the real time once that is over 1.03 of the game's. It never lowers it.
 //
+// The counter has to run at real time: with the patch in, CoreTiming ignores the CPU Clocks and
+// Synchronize Core Speed settings (Core::g_nx2_oot_dyn_applied).
+//
 // The addresses are of one build of the game; nothing is written unless all of it is as expected.
 namespace Loader::Nx2OotDynamicFps {
 
@@ -30,7 +33,10 @@ constexpr std::array<u8, 20> BuildId{0xE0, 0xF3, 0xCC, 0xFA, 0xF5, 0x00, 0x65, 0
 
 constexpr size_t Site = 0x6E6CC4;
 constexpr size_t Cave = 0x3C46200;
-constexpr size_t State = 0x4E9FE00; ///< In .bss: the last counter value, the smoothed ticks
+/// The last counter value and the smoothed ticks, near the end of .bss. That the game does not use
+/// it is not checked here (.bss is all zeros at load): Lichii's notes list main+0x4E9A4C8 to
+/// 0x4EA0000 as never referenced in this build.
+constexpr size_t State = 0x4E9FE00;
 constexpr size_t StateSize = 0x10;
 
 constexpr u32 Original = 0x1E201828; // fdiv s8, s1, s0

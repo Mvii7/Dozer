@@ -360,8 +360,8 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         }
     }
 
-    // EDEN_NX2_OOT_DYN=1 (the Tuning tab and the launchers set it): Ocarina of Time keeps its speed below 60 fps
-    // (nx2_oot_dynamic_fps.h). Off, no module is touched.
+    // EDEN_NX2_OOT_DYN=1 (the Tuning tab and the launchers set it): Ocarina of Time keeps its
+    // speed below 60 fps (nx2_oot_dynamic_fps.h). Off, no module is touched.
     if (const char* const oot_dyn = Common::Nx2Switch::GetEnv("EDEN_NX2_OOT_DYN");
         oot_dyn != nullptr && oot_dyn[0] == '1' && name == "main" &&
         process.GetProgramId() == Nx2OotDynamicFps::ProgramId) {
@@ -369,6 +369,7 @@ std::optional<VAddr> AppLoader_NSO::LoadModule(Kernel::KProcess& process, Core::
         switch (Nx2OotDynamicFps::Apply(std::span<u8>{codeset.memory}.subspan(module_start),
                                         size_t{text.location} + text.size, nso_header.build_id)) {
         case Nx2OotDynamicFps::Result::Applied:
+            Core::g_nx2_oot_dyn_applied.store(true, std::memory_order_relaxed);
             LOG_INFO(Loader, "Ocarina of Time: dynamic FPS on (EDEN_NX2_OOT_DYN)");
             break;
         case Nx2OotDynamicFps::Result::OtherBuild:

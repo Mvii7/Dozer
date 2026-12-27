@@ -172,9 +172,9 @@ Below are the nine settings:
 
 These are the switches `start-default.bat` sets ("Launchers", "Main switches"). The program
 sets them in its own environment just before a game starts. The dynamic frame rate settings
-(`DK_DYN=1`, `MKW_DYN=1`) are per game: a **Dynamic frame rate** box in the Tuning tab of the
-game's Properties, for Bananza (040074A01BF12000) and Mario Kart World (0400C3F00006E000), the ones
-the patches check; for any other game they stay off. They are on until unticked, no preset
+(`DK_DYN=1`, `MKW_DYN=1`, `OOT_DYN=1`) are per game: a **Dynamic frame rate** box in the Tuning tab of the
+game's Properties, for Bananza (040074A01BF12000), Mario Kart World (0400C3F00006E000) and Ocarina
+of Time (0400486024DEC000), the ones the patches check; for any other game they stay off. They are on until unticked, no preset
 changes them (not even Safe), and they have no global setting. For Bananza the
 program always sets its frame pacing too (`PRESENT_INTERVAL_WORD=12:16:4`,
 `PACE_SPIN_US=1500`, no box): the dynamic frame rate patch sets it aside while it applies, and
@@ -253,6 +253,7 @@ changed:
 | `FULLSCREEN=-f` | full screen; empty = window |
 | `DK_DYN=1` | Bananza dynamic frame rate patch (below); `0` = off |
 | `MKW_DYN=1` | Mario Kart World dynamic frame rate patch (below); `0` = off |
+| `OOT_DYN=1` | Ocarina of Time dynamic frame rate patch (below); `0` = off |
 | `OSD=1` | FPS / speed display through RTSS; `0` = off (the launchers set `0`) |
 
 (`DK_DYN=` and `OSD=` are in the default launcher only.) If the path of your
@@ -407,6 +408,17 @@ with the switch unset no module is touched. It only applies to Mario Kart World 
 0400C3F00006E000) and only if each of the three instruction sequences is found exactly once;
 otherwise the log says which one was not. It is off by default in dozer-cli, on in the launchers
 and the Tuning tab (until unticked; no preset changes it). It was not measured on Dozer: the game may still not reach 60 fps where the CPU is the limit.
+
+## Ocarina of Time dynamic frame rate (OOT-DYN)
+
+`EDEN_NX2_OOT_DYN=1` (`OOT_DYN=1` in `start-default.bat`, and the Dynamic frame rate box in the
+game's Properties > Tuning) keeps The Legend of Zelda: Ocarina of Time at full speed when it runs
+below 60 fps, down to about 10 fps, instead of in slow motion. It does not raise the frame rate.
+The game's main module is patched **in memory** as it loads, with Dark's routine from Lichii's
+patch; it is made for one build of the game (`E0F3CCFA...`), and on any other nothing is changed
+and the log says so. While it is on, the CPU Clocks and Synchronize Core Speed settings do nothing
+in this game, and a speed limit below 100% lowers its frame rate but not its speed. It is off by
+default in dozer-cli, on in the launchers and the Tuning tab (until unticked; no preset changes it).
 
 ## Frame generation (optional)
 
