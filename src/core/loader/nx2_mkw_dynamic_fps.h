@@ -27,11 +27,12 @@
 //     frame start, which made every 2-step frame read as 33 ms and kept the game at 30 fps.
 // EDEN_NX2_MKW_DYN_MIN_FPS=<20|15|30> (unset: 20; 30: off): below 30 fps the game, which picks at
 // most 2 vblanks, runs in slow motion. For 20 and 15 the mode load branches to code the loader
-// puts in an extra page after the module (mapped without execute, k_process.cpp), which times the frames with the guest's counter and, after a frame
-// over 2 vblanks, sets 3 (or 4) in [+0x210] and [+0x214]: the game keeps a non-zero interval as it
-// is (as exploitizm/mkw-pit-stop found). The time the chosen intervals did not cover is carried
-// over, at most one vblank, so frame times between whole vblanks mix the intervals. Its state is
-// in a second extra page, writable.
+// puts in an extra page after the module (mapped without execute, k_process.cpp), which sets every
+// frame's interval (1 to 3 or 4) in [+0x210] and [+0x214] in place of the game's choice: the game
+// keeps a non-zero interval as it is (as exploitizm/mkw-pit-stop found). It keeps one time account
+// with the guest's counter, real time in, chosen intervals out, so uneven frames do not add up to
+// fast or slow motion, and leans on a running average so that they do not change the interval
+// every frame. Its state is in a second extra page, writable.
 // Sites are found by their instruction sequences, not by address; nothing is changed unless each
 // matches exactly once.
 namespace Loader::Nx2MkwDynamicFps {
@@ -51,29 +52,27 @@ constexpr u32 Mov60 = 0x52A84E08;            // mov w8, #60.0f
 constexpr u32 WaitLoadInterval = 0xB9408A68; // ldr w8, [x19, #0x88]
 constexpr u32 WaitCompare = 0x7100091F;      // cmp w8, #2
 
-constexpr size_t CaveWords = 62;
+constexpr size_t CaveWords = 54;
 constexpr u32 ExtraBytes = 0x2000; // the loader's extra pages: the code's, then the state's
 constexpr size_t StateBytes = 32;
-constexpr size_t CaveAdrp = 4;      // adrp x9, state
-constexpr size_t CaveAdd = 5;       // add x9, x9, #state
-constexpr size_t CaveMaxSteps = 24; // mov w8, #steps
-constexpr size_t CaveMaxWant = 37;  // mov x12, #steps
-constexpr size_t CaveReturn = 61;   // b mode + 1
+constexpr size_t CaveAdrp = 4;       // adrp x9, state
+constexpr size_t CaveAdd = 5;        // add x9, x9, #state
+constexpr size_t CaveClampSteps = 15; // mov x12, #steps: the most a frame's time counts
+constexpr size_t CaveMaxSteps = 35;   // mov x12, #steps: the longest interval
+constexpr size_t CaveReturn = 53;     // b mode + 1
 
-// x19: the game's frame object. State: +0 last count, +8 time carried over (counter ticks * 60,
-// so a vblank is CNTFRQ), +0x10 the game's [+0x210], +0x14 whether it is replaced. Returns w8.
+// x19: the game's frame object. State: +0 last count, +8 time not yet covered, +0x10 average frame
+// time (both counter ticks * 60, so a vblank is CNTFRQ). Returns w8: 0 on the first frame.
 constexpr std::array<u32, CaveWords> Cave{
     0xA9BD2BE9U, 0xA90133EBU, 0xD53B4209U, 0xF90013E9U, 0x90000009U, 0x91000129U,
-    0xD53BE02AU, 0xF940012BU, 0xF900012AU, 0x52800008U, 0xB400040BU, 0xCB0B014AU,
-    0xD280078BU, 0x9B0B7D4AU, 0xD53BE00BU, 0x8B0B016CU, 0x8B4B118CU, 0xEB0C015FU,
-    0x54000068U, 0xF900053FU, 0x14000016U, 0xB942166CU, 0x7100059FU, 0x1A9F258CU,
-    0x52800068U, 0x6B08019FU, 0x1A88918CU, 0x9B0B7D8CU, 0xF9400528U, 0x8B0A0108U,
-    0xEB0C0108U, 0x9A9F8108U, 0xEB0B011FU, 0x9A8B9108U, 0xF9000528U, 0x8B08014AU,
-    0x9ACB0948U, 0xD280006CU, 0xEB0C011FU, 0x9A8C9108U, 0xF1000D1FU, 0x1A9F2108U,
-    0x34000148U, 0xB940152AU, 0x350000AAU, 0xB942126AU, 0xB900112AU, 0x5280002AU,
-    0xB900152AU, 0xB9021268U, 0xB9021668U, 0x14000006U, 0xB940152AU, 0x3400008AU,
-    0xB940112AU, 0xB902126AU, 0xB900153FU, 0xF94013E9U, 0xD51B4209U, 0xA94133EBU,
-    0xA8C32BE9U, 0x14000000U};
+    0xD53BE02AU, 0xF940012BU, 0xF900012AU, 0x52800008U, 0xB40004EBU, 0xCB0B014AU,
+    0xD280078BU, 0x9B0B7D4AU, 0xD53BE00BU, 0xD280006CU, 0x9B0B7D8CU, 0xEB0C015FU,
+    0x9A8C914AU, 0xF9400528U, 0x8B0A0108U, 0xF9000528U, 0xF940092CU, 0xCB0C0148U,
+    0x8B880988U, 0xF100019FU, 0x9A88014CU, 0xF900092CU, 0xF9400528U, 0xCB0C010AU,
+    0x8B8A098AU, 0x8B4B054AU, 0x9ACB0D4AU, 0xF100055FU, 0x9A9FA54AU, 0xD280006CU,
+    0xEB0C015FU, 0x9A8CD14AU, 0x9B0BA148U, 0x8B0B016CU, 0xEB0C011FU, 0x9A8CD108U,
+    0xCB0C03ECU, 0xEB0C011FU, 0x9A8CA108U, 0xF9000528U, 0x2A0A03E8U, 0xB9021268U,
+    0xB9021668U, 0xF94013E9U, 0xD51B4209U, 0xA94133EBU, 0xA8C32BE9U, 0x14000000U};
 
 /// EDEN_NX2_MKW_DYN_MIN_FPS's value as the most vblanks a frame: 3 for "20" or unset, 4 for "15",
 /// 0 (the game's own 2) for "30" and anything else.
@@ -217,8 +216,8 @@ inline Result Apply(std::span<u8> text, u32 text_size, u64 cave = 0, u64 state =
             const u32 pages = static_cast<u32>((state >> 12) - ((cave + CaveAdrp * 4) >> 12));
             put(at + CaveAdrp, Cave[CaveAdrp] | ((pages & 3) << 29) | ((pages >> 2) << 5));
             put(at + CaveAdd, Cave[CaveAdd] | (static_cast<u32>(state & 0xFFF) << 10));
-            put(at + CaveMaxSteps, 0x52800008U | (max_steps << 5));
-            put(at + CaveMaxWant, 0xD280000CU | (max_steps << 5));
+            put(at + CaveClampSteps, 0xD280000CU | (max_steps << 5));
+            put(at + CaveMaxSteps, 0xD280000CU | (max_steps << 5));
             put(at + CaveReturn, Branch(at + CaveReturn, result.mode + 1));
             put(result.mode, Branch(result.mode, at));
             result.max_steps = max_steps;

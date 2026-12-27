@@ -180,8 +180,8 @@ TEST_CASE("Nx2MkwDynamicFps: the minimum fps code goes into the extra pages", "[
         REQUIRE(text.words[CaveAt + CaveReturn] == Branch(CaveAt + CaveReturn, Mode + 1));
         REQUIRE(text.words[CaveAt + CaveAdrp] == 0xB0000009U); // the next page
         REQUIRE(text.words[CaveAt + CaveAdd] == 0x91000129U);
-        REQUIRE(text.words[CaveAt + CaveMaxSteps] == (0x52800008U | (steps << 5)));
-        REQUIRE(text.words[CaveAt + CaveMaxWant] == (0xD280000CU | (steps << 5)));
+        REQUIRE(text.words[CaveAt + CaveClampSteps] == (0xD280000CU | (steps << 5)));
+        REQUIRE(text.words[CaveAt + CaveMaxSteps] == (0xD280000CU | (steps << 5)));
     }
 }
 
