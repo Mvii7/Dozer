@@ -2039,6 +2039,48 @@ bool IndirectBatchEnabled() {
     return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_INDIRECT_BATCH");
 }
 
+// EDEN_NX2_SKIP_EMPTY_INDIRECT=1 (off by default): an indirect draw whose records draw nothing is
+// dropped before its setup, when guest memory holds the records as the host GPU would read them.
+bool SkipEmptyIndirect() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get(
+        [] { return Common::Nx2SwitchMode("EDEN_NX2_SKIP_EMPTY_INDIRECT", 0) != 0; });
+}
+
+// On the back, in order. False when the host GPU has written the records and their copy back has
+// not landed: only it knows them.
+bool IndirectRecordsEmpty(const MemoryManager& memory, GPUVAddr record, u32 count, u32 stride) {
+    struct Stats {
+        u64 empty{};
+        u64 gpu_written{};
+        u64 drawn{};
+    };
+    static thread_local Stats stats;
+    const u64 calls = stats.empty + stats.gpu_written + stats.drawn;
+    if (calls != 0 && calls % (u64{1} << 18) == 0) {
+        LOG_INFO(HW_GPU,
+                 "nx2 empty indirect draws: {} dropped, {} drawn, {} unknown (GPU-written)",
+                 stats.empty, stats.drawn, stats.gpu_written);
+    }
+    constexpr size_t RecordBytes = 5 * sizeof(u32);
+    const size_t bytes = size_t{count - 1} * stride + RecordBytes;
+    if (!memory.GpuToCpuAddress(record) || !memory.GpuToCpuAddress(record + bytes - 1) ||
+        memory.IsMemoryDirty(record, bytes, VideoCommon::CacheType::BufferCache)) {
+        ++stats.gpu_written;
+        return false;
+    }
+    for (u32 i = 0; i < count; ++i) {
+        std::array<u32, 2> counts; // Indices, instances
+        memory.ReadBlockUnsafe(record + u64{i} * stride, counts.data(), sizeof(counts));
+        if (counts[0] != 0 && counts[1] != 0) {
+            ++stats.drawn;
+            return false;
+        }
+    }
+    ++stats.empty;
+    return true;
+}
+
 // Topologies an indirect draw takes as they are (HLE_DrawIndexedIndirect's IsTopologySafe).
 bool IndirectTopologySafe(u32 topology) {
     return topology <= 6 || (topology >= 0xa && topology <= 0xe);
@@ -3419,6 +3461,12 @@ void Maxwell3D::BackDrawIndexedIndirect(Core::System& system, u32 topology, GPUV
     // What CallMacroMethod does around a macro.
     ConsumeSink(system);
     draw_manager.DrawDeferred(*this);
+    // Transform feedback begins and ends its counters around draws, empty ones too.
+    if (SkipEmptyIndirect() && regs.transform_feedback_enabled == 0 &&
+        !VideoCommon::Nx2Stages::Forwarding() &&
+        IndirectRecordsEmpty(memory_manager, record, count, stride)) {
+        return;
+    }
     // As HLE_DrawIndexedIndirect does: the GPU takes the index count, instance count, first
     // index, base vertex and base instance from the record. The shaders read the base vertex
     // and instance from c[0][0x640] and c[0][0x644], which the macro fills in from the record:
