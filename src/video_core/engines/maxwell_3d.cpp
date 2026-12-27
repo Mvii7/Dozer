@@ -3067,7 +3067,7 @@ void Maxwell3D::FrontDmaRead(VideoCommon::GpuSplit& split, FrontState& fs, u32 m
     if (gpu_dirty) {
         memory_manager.FlushRegion(source, read_bytes, VideoCommon::CacheType::BufferCache);
     }
-    if (!go_on && Common::Nx2SyncFixes::CounterReads()) {
+    if (Common::Nx2SyncFixes::CounterReads()) {
         memory_manager.FlushRegion(source, read_bytes, VideoCommon::CacheType::QueryCache);
     }
     for (u32 i = 0; i < words; ++i) {

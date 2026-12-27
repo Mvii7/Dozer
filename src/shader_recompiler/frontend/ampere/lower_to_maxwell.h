@@ -2203,7 +2203,9 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             const u32 loaded = combine_mask | (guarded ? (1U << guard_slot) | (1U << temporary) : 0U);
             const u32 mask = (1U << temporary) | loaded;
             const u64 guard = u64{guarded ? (native_predicate & 8) | guard_slot : 7U} << 16;
-            if (opcode == 0x88c) mov_imm(252, insn.words[1]);
+            // Unguarded: predicate still names the guest's P(n) here, not the UPn guard.
+            if (opcode == 0x88c)
+                emit(0x010000000007f000ULL | 252 | (u64{insn.words[1]} << 20));
             emit(0x38e8000000070000ULL | 253 | (u64{255} << 8) | (u64{mask} << 20));
             if (loaded) emit(0x38f0000000070000ULL | (u64{239} << 8) | (u64{loaded} << 20));
             emit(0x5b60000000000000ULL | guard | 7 | (u64{temporary} << 3) |

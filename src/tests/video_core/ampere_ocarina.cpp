@@ -165,6 +165,8 @@ TEST_CASE("UFLO reads the higher uniform registers", "[ampere][ocarina]") {
 TEST_CASE("UISETP takes a uniform guard", "[ampere][ocarina]") {
     // @UP1 UISETP.GT.U32.AND UP4, UPT, UR13, 0x1f, UPT
     const auto words = Lower({{0x0d00188c, 0x0000001f, 0x0bf84070, 0x000fe400}});
+    // The immediate is loaded whatever the guest's P1 holds.
+    REQUIRE(Has(words, 0x010000000007f000ULL | 252 | (u64{0x1f} << 20)));
     // UP1 and the old UP4 are loaded into P5 and P2.
     REQUIRE(Has(words, 0x38f0000000070000ULL | (u64{239} << 8) | (u64{0x24} << 20)));
     REQUIRE(Has(words, 0x5b60000000050000ULL | 7 | (u64{2} << 3) | (u64{229} << 8) |
