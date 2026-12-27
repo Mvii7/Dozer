@@ -25,6 +25,8 @@
 //   EDEN_NX2_ASYNC_READBACK=0          wrong or stretched objects
 //   EDEN_NX2_ASYNC_SKIP=0 and
 //   EDEN_NX2_ASYNC_TRANSLATION=0       objects missing or wrong while shaders build (more hitches)
+// Or Ocarina of Time's EDEN_NX2_COUNTER_READS=1 and EDEN_NX2_COUNTER_CARRY=1 when objects flash or
+// vanish for a frame: off elsewhere, as the GPU thread waits for each count still pending.
 // Yoshi also needs EDEN_NX2_MULTI_WATCH, STORE_AFTER, SHARED_PAGE_TRACK and COPYBACK_GUARD. They
 // are on for every game (common/nx2_sync_fixes.h).
 //
@@ -80,6 +82,8 @@ inline constexpr auto Table = std::to_array<Row>({
      "writes constant buffers in GPU-only regions from the CPU: unbacked, nothing is drawn"},
     {Duskbloods, "EDEN_NX2_RANGE_RUNS", "1",
      "runs at about half the frame rate without it"},
+    {Duskbloods, "EDEN_NX2_REPORT_WAIT", "3",
+     "flashes black now and then: semaphore releases land before the work they follow"},
     {Duskbloods, "EDEN_NX2_TABLE_TRACKING", "1",
      "binds storage buffers through tables of tables and reads texture handles (its grading "
      "table and lighting inputs) from memory: other games' tracking binds them wrong"},
@@ -114,15 +118,14 @@ inline constexpr auto Table = std::to_array<Row>({
 
     {OcarinaOfTime, "EDEN_NX2_COUNTER_CARRY", "1", "objects flash white"},
     {OcarinaOfTime, "EDEN_NX2_COUNTER_READS", "1", "objects flash white"},
-    {OcarinaOfTime, "EDEN_NX2_REPORT_WAIT", "1", "the picture flashes white"},
     {OcarinaOfTime, "EDEN_NX2_TABLE_TRACKING", "1",
      "reads its lights' shadow map handles from memory: other games' tracking looks for them in "
      "unrelated constant buffer words"},
     {OcarinaOfTime, "EDEN_NX2_VDEC_AHEAD", "1", "its movies stutter and fall behind their sound"},
 
-    {Orbitals, "EDEN_NX2_REPORT_WAIT", "1",
+    {Orbitals, "EDEN_NX2_REPORT_WAIT", "3",
      "see-through scenes, a freeze on load and split-screen flicker"},
-    {OrbitalsDeluxe, "EDEN_NX2_REPORT_WAIT", "1",
+    {OrbitalsDeluxe, "EDEN_NX2_REPORT_WAIT", "3",
      "see-through scenes, a freeze on load and split-screen flicker"},
 
     {Pokopia, "EDEN_NX2_BUFFER_DOWNLOADS", "1", "the sky is black or flickers"},

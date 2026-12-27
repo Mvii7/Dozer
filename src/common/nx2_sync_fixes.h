@@ -75,4 +75,24 @@ namespace Common::Nx2SyncFixes {
     return IsOn(cache, "EDEN_NX2_COUNTER_READS", false);
 }
 
+/// EDEN_NX2_REPORT_WAIT=2 or 3: the same, but a payload release's fence is made by the recording thread
+/// in its place in the stream instead of in a join.
+[[nodiscard]] inline bool ReportWaitSplit() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* value = Nx2Switch::GetEnv("EDEN_NX2_REPORT_WAIT");
+        return value != nullptr && (value[0] == '2' || value[0] == '3');
+    });
+}
+
+/// EDEN_NX2_REPORT_WAIT=3: as 2, but a release with nothing ahead of it is written at once, and one
+/// that landed is forgotten without a join.
+[[nodiscard]] inline bool ReportWaitLight() noexcept {
+    static Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        const char* value = Nx2Switch::GetEnv("EDEN_NX2_REPORT_WAIT");
+        return value != nullptr && value[0] == '3';
+    });
+}
+
 } // namespace Common::Nx2SyncFixes

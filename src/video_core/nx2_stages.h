@@ -209,7 +209,8 @@ void PostTarget(Ring ring, Tegra::Engines::Maxwell3D* primary);
 /// it, PLAN §7/19). No stage holds a release of work before a mark outside the query cache. A
 /// release behind a fence (IsAFence) B runs in a join instead (T7d: the fence manager takes the
 /// buffer cache mutex, never in a record of C's): in the query cache's pending releases once B
-/// passed it, before the mark, after what B sent C before it (the join's).
+/// passed it, before the mark, after what B sent C before it (the join's). EDEN_NX2_REPORT_WAIT=2
+/// and 3 send C a record for it instead, which C runs before the mark too.
 void PostMark(Ring ring, u64 ring1_position);
 
 /// A only, at a record boundary. The answer holds until A sends more work.

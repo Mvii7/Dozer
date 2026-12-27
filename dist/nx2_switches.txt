@@ -937,14 +937,17 @@
 # close the window that many seconds later (dozer-cli, for unattended measuring).
 
 # REPORT_WAIT: query reports a fence carries are written in fence order, after the downloads before
-# them, and a CPU read of a pending counter waits. With the split GPU thread each such report is a join. Off;
-# Orbitals' and Ocarina of Time's rows turn it on (see-through scenes, a freeze on load,
-# split-screen flicker; white flashes).
-#EDEN_NX2_REPORT_WAIT=1
+# them, and a CPU read of a pending counter waits. With the split GPU thread each such report is a join. Off,
+# but =3 for Orbitals (see-through scenes, a freeze on load, split-screen flicker) and The Duskbloods
+# network test (black flashes now and then).
+# =2: the same, but semaphore releases need no join.
+# =3: as 2, but a release with no fence ahead of it is written at once (the log's "held releases"
+# line counts them).
+#EDEN_NX2_REPORT_WAIT=2
 # COUNTER_CARRY: the occlusion counter keeps its count when the emulator submits work to the host GPU
 # between a game's reset and its report; without it the report misses what was drawn before.
 # COUNTER_READS: macros, conditional rendering and the guest CPU wait for a counter report that is
 # still pending instead of reading the last value, at any GPU accuracy.
-# Both on for Ocarina of Time only (objects flash white), being tested; =1 on for every title.
+# Both on for Ocarina of Time only (objects flash white); =1 on for every title.
 #EDEN_NX2_COUNTER_CARRY=0
 #EDEN_NX2_COUNTER_READS=0
