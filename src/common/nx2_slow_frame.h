@@ -65,7 +65,6 @@ enum class Counter : size_t {
     Draws,
     Dispatches,
     RenderPasses,
-    ClearPassDraws, ///< Passes begun by a clear that the next draw restarted (EDEN_NX2_CLEAR_PASS=1: kept)
     UploadsAhead,  ///< Buffer uploads in the upload command buffer, ahead of the draws
     CopiesInOrder, ///< Buffer uploads and copies among the draws, each with two barriers
     CopyPassEnds,  ///< CopiesInOrder that ended an active render pass

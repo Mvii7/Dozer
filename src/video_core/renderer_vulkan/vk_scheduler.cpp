@@ -18,7 +18,6 @@
 
 #include "common/logging.h"
 #include "common/nx2_reactive.h"
-#include "common/nx2_switch.h"
 #include "common/nx2_sync_fixes.h"
 #include "common/settings.h"
 #include "common/thread.h"
@@ -213,7 +212,6 @@ void Scheduler::BeginRenderPassImpl(const Framebuffer* framebuffer, VkRenderPass
     state.renderpass = renderpass;
     state.framebuffer = framebuffer_handle;
     state.render_area = render_area;
-    pass_began_with_clear = false;
 
     if (GPU::Logging::IsActive() && Settings::values.gpu_log_vulkan_calls.GetValue()) {
         const std::string render_pass_info =
@@ -289,7 +287,6 @@ void Scheduler::RealizeDeferredClear() {
         dc.color_clear_mask, dc.depth_stencil, color_discard_mask, depth_stencil_discard);
     EndRenderPass();
     BeginRenderPassImpl(dc.framebuffer, renderpass, clear_values.data(), count);
-    pass_began_with_clear = color_discard_mask == 0 && !depth_stencil_discard;
 }
 
 bool Scheduler::DeferColorClear(const Framebuffer* framebuffer, u32 rt_slot,
@@ -329,11 +326,6 @@ void Scheduler::FlushDeferredClear() {
     EndRenderPass();
 }
 
-static bool KeepsClearPass() {
-    static Common::Nx2Switch::Cache<bool> cache;
-    return cache.Get([] { return Common::Nx2SwitchMode("EDEN_NX2_CLEAR_PASS", 0) != 0; });
-}
-
 void Scheduler::RequestRenderpass(const Framebuffer* framebuffer) {
     if (deferred_clear.framebuffer == framebuffer) {
         RealizeDeferredClear();
@@ -342,21 +334,10 @@ void Scheduler::RequestRenderpass(const Framebuffer* framebuffer) {
     const VkRenderPass renderpass = framebuffer->RenderPass();
     const VkFramebuffer framebuffer_handle = framebuffer->Handle();
     const VkExtent2D render_area = framebuffer->RenderArea();
-    if (state.renderpass != VK_NULL_HANDLE && framebuffer_handle == state.framebuffer &&
+    if (renderpass == state.renderpass && framebuffer_handle == state.framebuffer &&
         render_area.width == state.render_area.width &&
         render_area.height == state.render_area.height) {
-        if (renderpass == state.renderpass) {
-            return;
-        }
-        if (pass_began_with_clear) {
-            // The active pass differs only in its load operations, already done.
-            Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::ClearPassDraws, 1);
-            if (KeepsClearPass()) {
-                // The next draws compare equal.
-                state.renderpass = renderpass;
-                return;
-            }
-        }
+        return;
     }
     // Ends any active pass and realizes a deferred clear
     EndRenderPass();
@@ -604,9 +585,6 @@ void Scheduler::EndRenderPass()
             return;
         }
 
-        pass_barrier_pending = false;
-        const bool full_barrier = std::exchange(full_barrier_owed, false);
-
         query_cache->CounterClose(VideoCommon::QueryType::StreamingByteCount);
 
         // Log render pass end
@@ -620,7 +598,7 @@ void Scheduler::EndRenderPass()
 
         Record([num_images = num_renderpass_images,
                        images = renderpass_images,
-                       ranges = renderpass_image_ranges, full_barrier,
+                       ranges = renderpass_image_ranges,
                        has_transform_feedback = device.IsExtTransformFeedbackSupported()](
                           vk::CommandBuffer cmdbuf) {
             std::array<VkImageMemoryBarrier, 9> barriers;
@@ -672,16 +650,6 @@ void Scheduler::EndRenderPass()
                 cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFORM_FEEDBACK_BIT_EXT,
                                        VK_PIPELINE_STAGE_VERTEX_INPUT_BIT | VK_PIPELINE_STAGE_TRANSFER_BIT,
                                        0, XFB_OUTPUT_BARRIER);
-            }
-            if (full_barrier) {
-                static constexpr VkMemoryBarrier OWED_BARRIER{
-                    .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER,
-                    .pNext = nullptr,
-                    .srcAccessMask = VK_ACCESS_MEMORY_WRITE_BIT,
-                    .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
-                };
-                cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                                       VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, OWED_BARRIER);
             }
         });
 
