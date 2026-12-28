@@ -1773,6 +1773,7 @@ private:
         const auto* w = ctx.CommandBuffer();
         ++m_presents;
         Core::g_nx2_present_count.fetch_add(1, std::memory_order_relaxed);
+        system.GPU().NotifyNx2Present();
         if (m_once_waiting) {
             SignalOnceEvents();
         }
