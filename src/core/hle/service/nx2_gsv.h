@@ -1457,6 +1457,22 @@ inline Nx2ImageLayout Nx2CalculateImageLayout(const u32* preference) {
     return layout;
 }
 
+inline Nx2ImageLayout Nx2CalculateNativeImageRequirements(std::span<const u32, 16> preference,
+                                                          u32 count) {
+    auto layout = Nx2CalculateImageLayout(preference.data());
+    if (count != 1 || preference[0] != 0 || preference[1] != 2 || preference[3] != 0 ||
+        preference[4] < 3 || preference[4] > 8 || (preference[6] != 1 && preference[6] != 4) ||
+        (preference[7] != 1 && preference[7] != 2) || layout.pitch != u64{preference[5]} * 64 ||
+        std::any_of(preference.begin() + 8, preference.end(),
+                    [](u32 value) { return value != 0; })) {
+        return layout;
+    }
+    // Both observed block-format variants allow page-aligned image base offsets, in RGBA8 and in
+    // RGB10A2 (Star Fox's HDR window places its first image at offset 0x1000 of its pool).
+    layout.alignment = 0x1000;
+    return layout;
+}
+
 // GameChat's graphics side (nn::chat::gsv), handed out by gsv 1202. Read from the SDK's
 // nn::chat::gsv::Initialize: TIPC 1() returns a u32 id at word 3 (it aborts with 2162-0001 if
 // the id is over 0x3ff), then TIPC 11(u32 id) returns an event (copy handle at word 3, result at
@@ -5233,7 +5249,8 @@ private:
     // size, u64 alignment; the client raises the alignment to at least 4 KiB and rounds the size.
     void CalculateRequirements(HLERequestContext& ctx) {
         const auto* w = ctx.CommandBuffer();
-        const auto layout = Nx2CalculateImageLayout(w + 2);
+        const auto layout =
+            Nx2CalculateNativeImageRequirements(std::span<const u32, 16>{w + 2, 16}, w[18]);
         LOG_DEBUG(Service, "nx2:gsv 1510 kind={} {}x{} block={} pitch={:#x} format={} -> size={:#x} align={:#x}",
                   w[3], layout.width, layout.height, layout.block_height_log2, layout.pitch, w[8],
                   layout.size, layout.alignment);
