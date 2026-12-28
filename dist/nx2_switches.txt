@@ -616,8 +616,8 @@
 # FRAME_TIMELINE=1 (diagnostic, off, with SLOW_FRAME_MS): one more line for each of those frames, with
 # when the game, the front, the back and the GPU were waited for.
 #EDEN_NX2_FRAME_TIMELINE=1
-# FS_READ_MBPS=<MB/s>: the rate game data (IStorage) reads are held to, 40 unless set; =0 no
-# limit (each read is charged at most 64 KiB).
+# FS_READ_MBPS=<MB/s>: the rate game data (IStorage) reads are held to (=0 no limit; each read
+# is charged at most 64 KiB). Unset: no limit for Switch 2 games, 40 for Switch 1 games.
 #EDEN_NX2_FS_READ_MBPS=0
 
 # --- Donkey Kong Bananza dynamic frame rate (game-specific; core/loader/nx2_dk_dynamic_fps.h) ---
