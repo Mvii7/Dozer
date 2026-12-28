@@ -10,6 +10,7 @@
 #include <thread>
 
 #include "common/nx2_slow_frame.h"
+#include "common/settings.h"
 #include "core/file_sys/errors.h"
 #include "core/hle/service/cmif_serialization.h"
 #include "core/hle/service/filesystem/fsp/fs_i_storage.h"
@@ -41,14 +42,18 @@ Result IStorage::Read(
     Slow::Timer slow_timer{Slow::Counter::FsReadNs};
     Slow::Add(Slow::Counter::FsReads, 1);
     Slow::Add(Slow::Counter::FsReadBytes, static_cast<u64>(length));
-    // EDEN_NX2_FS_READ_MBPS: the read rate held (40 MB/s unless set, =0 no limit).
-    static const s64 bytes_per_second = [] {
+    // EDEN_NX2_FS_READ_MBPS: the read rate held (=0 no limit). Unset: no limit for Switch 2
+    // games, 40 MB/s for Switch 1 (keeps the Mario Strikers / Absolum freeze fixes).
+    static const s64 env_bytes_per_second = []() -> s64 {
         const char* value = std::getenv("EDEN_NX2_FS_READ_MBPS");
         if (value == nullptr || value[0] == '\0') {
-            return ReadBytesPerSecond;
+            return -1;
         }
         return static_cast<s64>(std::strtoll(value, nullptr, 10)) * 1'000'000;
     }();
+    const s64 bytes_per_second = env_bytes_per_second >= 0
+                                     ? env_bytes_per_second
+                                     : (Settings::CurrentProgramIsSwitch2() ? 0 : ReadBytesPerSecond);
     if (bytes_per_second > 0) {
         const auto now = std::chrono::steady_clock::now();
         if (now < next_read_tick) {
