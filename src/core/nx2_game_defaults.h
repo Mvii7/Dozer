@@ -111,6 +111,9 @@ inline constexpr auto Table = std::to_array<Row>({
 
     {FastFusion, "EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE", "1",
      "one-time LUT and lighting draws skipped on a fresh shader cache leave the image dark"},
+    {FastFusion, "EDEN_NX2_FORCE_SDR_STATUS", "1",
+     "reports SDR to the game while keeping the host HDR swapchain active; Fast Fusion renders "
+     "extremely dark when told the display is HDR"},
     {FastFusion, "EDEN_NX2_TENSOR_SHADOWED", "0",
      "its race upscaler network's tensor passes are replaced by FSR 3.1 or NVIDIA DLSS"},
     {FastFusion, "EDEN_NX2_DLSS_REPLACEMENT", "temporal",

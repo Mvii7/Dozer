@@ -3022,10 +3022,18 @@ private:
         const auto display = monitor.Current();
         const bool vulkan =
             Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
-        const auto output = Common::ResolveGuestHdrOutput(
+        auto output = Common::ResolveGuestHdrOutput(
             display, vulkan ? Settings::values.hdr_mode.GetValue() : Settings::HdrMode::Off,
             Settings::values.hdr_peak_luminance.GetValue(),
             Settings::values.hdr_reference_white.GetValue(), monitor.PresentingHdr());
+        static Common::Nx2Switch::Cache<bool> force_sdr_cache;
+        const bool force_sdr = force_sdr_cache.Get([] {
+            const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_FORCE_SDR_STATUS");
+            return value != nullptr && value[0] == '1';
+        });
+        if (force_sdr) {
+            output.enabled = false;
+        }
         const u64 logged = (u64{output.enabled} << 32) | (u64{output.peak_luminance} << 16) |
                            output.reference_white;
         if (logged != m_logged_hdr_output) {
