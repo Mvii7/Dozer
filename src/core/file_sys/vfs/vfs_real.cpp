@@ -257,6 +257,13 @@ std::unique_lock<std::mutex> RealVfsFilesystem::RefreshReference(const std::stri
     return lk;
 }
 
+std::shared_ptr<Common::FS::IOFile> RealVfsFilesystem::AcquireFile(const std::string& path,
+                                                                   OpenMode perms,
+                                                                   FileReference& reference) {
+    auto lk = RefreshReference(path, perms, reference);
+    return reference.file;
+}
+
 void RealVfsFilesystem::DropReference(std::unique_ptr<FileReference>&& reference) {
     if (in_dtor)
         return;
@@ -355,6 +362,13 @@ bool RealVfsFile::IsReadable() const {
 }
 
 std::size_t RealVfsFile::Read(u8* data, std::size_t length, std::size_t offset) const {
+    if (!IsWritable()) {
+        const auto file = base.AcquireFile(path, perms, *reference);
+        if (!file) {
+            return 0;
+        }
+        return file->ReadAt(std::span{data, length}, offset);
+    }
     auto lk = base.RefreshReference(path, perms, *reference);
     if (!reference->file || !reference->file->Seek(static_cast<s64>(offset))) {
         return 0;
