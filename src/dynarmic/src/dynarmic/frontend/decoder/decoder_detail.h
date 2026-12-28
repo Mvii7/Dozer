@@ -62,6 +62,12 @@ struct detail {
         return std::make_tuple(mask, expect);
     }
 
+    /// @brief The mask and the expected value of a bitstring, computed at compile time. GetMaskAndExpect
+    /// isn't consteval with Clang, which leaves plain calls to it for run time: one for each entry that
+    /// a decoder tries.
+    template<auto bitstring>
+    static constexpr auto mask_and_expect = GetMaskAndExpect(bitstring);
+
     /// @brief Generates the masks and shifts for each argument.
     /// A '-' in a bitstring indicates that we don't care about that value.
     /// An argument is specified by a continuous string of the same character.
@@ -124,7 +130,7 @@ struct detail {
     }
 };
 
-#define DYNARMIC_DECODER_GET_MATCHER(MatcherT, fn, name, bitstring) Decoder::detail::detail<MatcherT<V>>::GetMaskAndExpect(bitstring)
+#define DYNARMIC_DECODER_GET_MATCHER(MatcherT, fn, name, bitstring) Decoder::detail::detail<MatcherT<V>>::template mask_and_expect<bitstring>
 
 #define DYNARMIC_DECODER_GET_MATCHER_FUNCTION(MatcherT, fn, name, bitstring) Decoder::detail::detail<MatcherT<V>>::template GetMatcherFunction<bitstring, V>(visitor, instruction, &V::fn)
 

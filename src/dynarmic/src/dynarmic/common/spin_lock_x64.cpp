@@ -28,6 +28,7 @@ void EmitSpinLockLock(Xbyak::CodeGenerator& code, Xbyak::Reg64 ptr, Xbyak::Reg32
     code.L(loop);
 
     if (waitpkg) {
+        Xbyak::Label released;
         // TODO: this is because we lack regalloc - so better to be safe :(
         code.push(Xbyak::util::rax);
         code.push(Xbyak::util::rbx);
@@ -42,6 +43,8 @@ void EmitSpinLockLock(Xbyak::CodeGenerator& code, Xbyak::Reg64 ptr, Xbyak::Reg32
         code.db(0x0F); code.db(0xAE);
         code.db(uint8_t((3 << 6) | ((6 & 7) << 3) | (ptr.getIdx() & 7)));
 
+        code.cmp(code.dword[ptr], 0);
+        code.je(released);
         // tmp.bit[0] = 0: C0.1 | Slow Wakup | Better Savings
         // tmp.bit[0] = 1: C0.2 | Fast Wakup | Lesser Savings
         // edx:eax is implicitly used as a 64-bit deadline timestamp
@@ -55,6 +58,7 @@ void EmitSpinLockLock(Xbyak::CodeGenerator& code, Xbyak::Reg64 ptr, Xbyak::Reg32
         code.umwait(Xbyak::util::ebx);
         // CF == 1 if we hit the OS-timeout in IA32_UMWAIT_CONTROL without a write
         // CF == 0 if we exited the wait for any other reason
+        code.L(released);
         code.pop(Xbyak::util::rdx);
         code.pop(Xbyak::util::rbx);
         code.pop(Xbyak::util::rax);
