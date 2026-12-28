@@ -710,6 +710,7 @@ struct GPU::Impl {
     std::deque<size_t> request_swap_counters;
     std::mutex request_swap_mutex;
     u64 pending_composite_fence{};
+    std::atomic<u64> ampere_anchor{};
 };
 
 GPU::GPU(Core::System& system, bool is_async, bool use_nvdec)
