@@ -169,10 +169,12 @@ static void EmitCSet(BlockOfCode& code, IR::Cond cond, Xbyak::Reg64 result) {
     case IR::Cond::HI:
         code.cmc();
         code.setbe(bit);
+        code.cmc();
         break;
     case IR::Cond::LS:
         code.cmc();
         code.seta(bit);
+        code.cmc();
         break;
     case IR::Cond::GE:
         code.setl(bit);
@@ -202,9 +204,7 @@ static void EmitConditionalSelect(BlockOfCode& code, EmitContext& ctx, IR::Inst*
         const auto result = ctx.reg_alloc.ScratchGpr(code);
         EmitCSet(code, cond, result);
         ctx.reg_alloc.DefineValue(code, inst, result);
-        if (cond != IR::Cond::HI && cond != IR::Cond::LS) {
-            code.nzcv_live_pos = code.getCurr();
-        }
+        code.nzcv_live_pos = code.getCurr();
         return;
     }
 
