@@ -244,7 +244,7 @@ bool TranslatorVisitor::CompareAndSwapPair(bool sz, bool L, Reg Rs, bool o0, Reg
         X(64, Rs, ir.ZeroExtendToLong(ir.LeastSignificantWord(old)));
         X(64, Rs2, ir.LogicalShiftRight(old, ir.Imm8(32)));
         return true;
-#endif
+#else
         const IR::U64 old = ExclusiveMem(address, 8, acctype);
         const IR::U64 equal = AtomicMaskIfZero(*this, ir.Eor(old, expected));
         const IR::U32 status = ExclusiveMem(address, 8, acctype, AtomicSelect(*this, equal, desired, old));
@@ -252,6 +252,7 @@ bool TranslatorVisitor::CompareAndSwapPair(bool sz, bool L, Reg Rs, bool o0, Reg
         AtomicCommitReg(*this, Rs, ok, ir.ZeroExtendToLong(ir.LeastSignificantWord(old)));
         AtomicCommitReg(*this, Rs2, ok, ir.LogicalShiftRight(old, ir.Imm8(32)));
         return AtomicFinish(*this, status);
+#endif
     }
 
     const IR::U128 old = ExclusiveMem(address, 16, acctype);
