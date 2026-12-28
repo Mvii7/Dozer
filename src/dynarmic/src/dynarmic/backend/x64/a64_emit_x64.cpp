@@ -107,10 +107,12 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
             case IR::Opcode::A64ReadMemory16:
             case IR::Opcode::A64ReadMemory32:
             case IR::Opcode::A64ReadMemory64:
+            case IR::Opcode::A64ReadMemory128:
             case IR::Opcode::A64WriteMemory8:
             case IR::Opcode::A64WriteMemory16:
             case IR::Opcode::A64WriteMemory32:
             case IR::Opcode::A64WriteMemory64:
+            case IR::Opcode::A64WriteMemory128:
                 break;
             default:
                 continue;
