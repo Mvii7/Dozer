@@ -136,6 +136,9 @@ public:
     void EmitAtomicRmw(A64EmitContext& ctx, IR::Inst* inst);
     template<std::size_t bitsize>
     void EmitAtomicCas(A64EmitContext& ctx, IR::Inst* inst);
+    enum class AtomicBitwiseOp { Clr, Eor, Set };
+    template<std::size_t bitsize, AtomicBitwiseOp op>
+    void EmitAtomicBitwise(A64EmitContext& ctx, IR::Inst* inst);
 
     // Terminal instruction emitters
     bool EmitLeafTerminal(IR::Term::LeafTerminal const& terminal, IR::LocationDescriptor initial_location, bool is_single_step) noexcept override;

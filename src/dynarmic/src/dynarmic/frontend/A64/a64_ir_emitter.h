@@ -253,6 +253,54 @@ public:
         return Inst<IR::U64>(Opcode::A64AtomicCas64, ImmCurrentLocationDescriptor(), vaddr, expected, desired);
     }
 
+    IR::U8 AtomicClr8(const IR::U64& vaddr, const IR::U8& value) noexcept {
+        return Inst<IR::U8>(Opcode::A64AtomicClr8, ImmCurrentLocationDescriptor(), vaddr, value);
+    }
+
+    IR::U16 AtomicClr16(const IR::U64& vaddr, const IR::U16& value) noexcept {
+        return Inst<IR::U16>(Opcode::A64AtomicClr16, ImmCurrentLocationDescriptor(), vaddr, value);
+    }
+
+    IR::U32 AtomicClr32(const IR::U64& vaddr, const IR::U32& value) noexcept {
+        return Inst<IR::U32>(Opcode::A64AtomicClr32, ImmCurrentLocationDescriptor(), vaddr, value);
+    }
+
+    IR::U64 AtomicClr64(const IR::U64& vaddr, const IR::U64& value) noexcept {
+        return Inst<IR::U64>(Opcode::A64AtomicClr64, ImmCurrentLocationDescriptor(), vaddr, value);
+    }
+
+    IR::U8 AtomicEor8(const IR::U64& vaddr, const IR::U8& value) noexcept {
+        return Inst<IR::U8>(Opcode::A64AtomicEor8, ImmCurrentLocationDescriptor(), vaddr, value);
+    }
+
+    IR::U16 AtomicEor16(const IR::U64& vaddr, const IR::U16& value) noexcept {
+        return Inst<IR::U16>(Opcode::A64AtomicEor16, ImmCurrentLocationDescriptor(), vaddr, value);
+    }
+
+    IR::U32 AtomicEor32(const IR::U64& vaddr, const IR::U32& value) noexcept {
+        return Inst<IR::U32>(Opcode::A64AtomicEor32, ImmCurrentLocationDescriptor(), vaddr, value);
+    }
+
+    IR::U64 AtomicEor64(const IR::U64& vaddr, const IR::U64& value) noexcept {
+        return Inst<IR::U64>(Opcode::A64AtomicEor64, ImmCurrentLocationDescriptor(), vaddr, value);
+    }
+
+    IR::U8 AtomicSet8(const IR::U64& vaddr, const IR::U8& value) noexcept {
+        return Inst<IR::U8>(Opcode::A64AtomicSet8, ImmCurrentLocationDescriptor(), vaddr, value);
+    }
+
+    IR::U16 AtomicSet16(const IR::U64& vaddr, const IR::U16& value) noexcept {
+        return Inst<IR::U16>(Opcode::A64AtomicSet16, ImmCurrentLocationDescriptor(), vaddr, value);
+    }
+
+    IR::U32 AtomicSet32(const IR::U64& vaddr, const IR::U32& value) noexcept {
+        return Inst<IR::U32>(Opcode::A64AtomicSet32, ImmCurrentLocationDescriptor(), vaddr, value);
+    }
+
+    IR::U64 AtomicSet64(const IR::U64& vaddr, const IR::U64& value) noexcept {
+        return Inst<IR::U64>(Opcode::A64AtomicSet64, ImmCurrentLocationDescriptor(), vaddr, value);
+    }
+
     IR::U32 GetW(Reg reg) noexcept {
         if (reg == Reg::ZR)
             return Imm32(0);

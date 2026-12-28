@@ -508,6 +508,22 @@ bool AtomicCasFallback(const A64::UserConfig* conf, u64 vaddr, u64* pair, const 
     });
 }
 
+// value: the operand in, the old memory value out.
+template<std::size_t bitsize, A64EmitX64::AtomicBitwiseOp op>
+bool AtomicBitwiseFallback(const A64::UserConfig* conf, u64 vaddr, u64* value, const u32* halt_reason) {
+    using T = mcl::unsigned_integer_of_size<bitsize>;
+    const T operand = static_cast<T>(*value);
+    return AtomicFallback<bitsize>(conf, vaddr, value, halt_reason, [operand](T old_val) -> T {
+        if constexpr (op == A64EmitX64::AtomicBitwiseOp::Clr) {
+            return static_cast<T>(old_val & static_cast<T>(~operand));
+        } else if constexpr (op == A64EmitX64::AtomicBitwiseOp::Eor) {
+            return static_cast<T>(old_val ^ operand);
+        } else {
+            return static_cast<T>(old_val | operand);
+        }
+    });
+}
+
 }  // namespace
 
 void A64EmitX64::EmitAtomicNotRetired(IR::Inst* inst) {
@@ -753,6 +769,147 @@ void A64EmitX64::EmitA64AtomicCas32(A64EmitContext& ctx, IR::Inst* inst) {
 }
 void A64EmitX64::EmitA64AtomicCas64(A64EmitContext& ctx, IR::Inst* inst) {
     EmitAtomicCas<64>(ctx, inst);
+}
+
+template<std::size_t bitsize, A64EmitX64::AtomicBitwiseOp op>
+void A64EmitX64::EmitAtomicBitwise(A64EmitContext& ctx, IR::Inst* inst) {
+    auto args = ctx.reg_alloc.GetArgumentInfo(inst);
+    const auto fastmem_marker =
+        (conf.fastmem_exclusive_access && conf.HasOptimization(OptimizationFlag::Unsafe_IgnoreGlobalMonitor))
+            ? ShouldFastmem(ctx, inst)
+            : std::nullopt;
+
+    if (!fastmem_marker) {
+        ctx.reg_alloc.HostCall(code, inst, {}, args[1], args[2]);
+        ctx.reg_alloc.AllocStackSpace(code, 16 + ABI_SHADOW_SPACE);
+        code.mov(qword[rsp + ABI_SHADOW_SPACE], code.ABI_PARAM3);
+        EmitAtomicHostCall(ctx, inst, &AtomicBitwiseFallback<bitsize, op>);
+        return;
+    }
+
+    ctx.reg_alloc.ScratchGpr(code, HostLoc::RAX);
+    const Xbyak::Reg64 vaddr = ctx.reg_alloc.UseGpr(code, args[1]);
+    const Xbyak::Reg64 operand = ctx.reg_alloc.UseGpr(code, args[2]);
+    const Xbyak::Reg64 tmp = ctx.reg_alloc.ScratchGpr(code);
+    SharedLabel abort = ctx.GenSharedLabel();
+    SharedLabel end = ctx.GenSharedLabel();
+    Xbyak::Label retry;
+    bool require_abort_handling = false;
+
+    const auto dest_ptr = EmitFastmemVAddr(code, ctx, *abort, vaddr, require_abort_handling);
+    const auto load_loc = code.getCurr();
+    switch (bitsize) {
+    case 8:
+        code.mov(al, code.byte[dest_ptr]);
+        break;
+    case 16:
+        code.mov(ax, word[dest_ptr]);
+        break;
+    case 32:
+        code.mov(eax, dword[dest_ptr]);
+        break;
+    case 64:
+        code.mov(rax, qword[dest_ptr]);
+        break;
+    default:
+        UNREACHABLE();
+    }
+    code.L(retry);
+    code.mov(tmp, operand);
+    if constexpr (op == AtomicBitwiseOp::Clr) {
+        code.not_(tmp);
+        code.and_(tmp, rax);
+    } else if constexpr (op == AtomicBitwiseOp::Eor) {
+        code.xor_(tmp, rax);
+    } else {
+        code.or_(tmp, rax);
+    }
+    const auto cas_loc = code.getCurr();
+    code.lock();
+    switch (bitsize) {
+    case 8:
+        code.cmpxchg(code.byte[dest_ptr], tmp.cvt8());
+        break;
+    case 16:
+        code.cmpxchg(word[dest_ptr], tmp.cvt16());
+        break;
+    case 32:
+        code.cmpxchg(dword[dest_ptr], tmp.cvt32());
+        break;
+    case 64:
+        code.cmpxchg(qword[dest_ptr], tmp);
+        break;
+    default:
+        UNREACHABLE();
+    }
+    code.jnz(retry);
+    const auto resume = code.getCurr();
+    if constexpr (bitsize == 8) {
+        code.movzx(eax, al);
+    } else if constexpr (bitsize == 16) {
+        code.movzx(eax, ax);
+    }
+    code.L(*end);
+
+    ColdEmits(code, ctx).emplace_back([=, this] {
+        const auto stub = code.getCurr<void (*)()>();
+        ABI_PushCallerSaveRegistersAndAdjustStackExcept(code, HostLoc::RAX);
+        code.sub(rsp, 16 + ABI_SHADOW_SPACE);
+        code.mov(qword[rsp + ABI_SHADOW_SPACE], operand);
+        if (vaddr.getIdx() != code.ABI_PARAM2.getIdx()) {
+            code.mov(code.ABI_PARAM2, vaddr);
+        }
+        EmitUserConfigPointer(code.ABI_PARAM1);
+        EmitAtomicStubCall(inst, rax, &AtomicBitwiseFallback<bitsize, op>);
+
+        AddFastmemPatch(load_loc, resume, stub, *fastmem_marker, conf.recompile_on_exclusive_fastmem_failure);
+        AddFastmemPatch(cas_loc, resume, stub, *fastmem_marker, conf.recompile_on_exclusive_fastmem_failure);
+
+        if (require_abort_handling) {
+            code.L(*abort);
+            code.call(stub);
+            code.jmp(*end, code.T_NEAR);
+        }
+    });
+
+    ctx.reg_alloc.DefineValue(code, inst, rax);
+}
+
+void A64EmitX64::EmitA64AtomicClr8(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitAtomicBitwise<8, AtomicBitwiseOp::Clr>(ctx, inst);
+}
+void A64EmitX64::EmitA64AtomicClr16(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitAtomicBitwise<16, AtomicBitwiseOp::Clr>(ctx, inst);
+}
+void A64EmitX64::EmitA64AtomicClr32(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitAtomicBitwise<32, AtomicBitwiseOp::Clr>(ctx, inst);
+}
+void A64EmitX64::EmitA64AtomicClr64(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitAtomicBitwise<64, AtomicBitwiseOp::Clr>(ctx, inst);
+}
+void A64EmitX64::EmitA64AtomicEor8(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitAtomicBitwise<8, AtomicBitwiseOp::Eor>(ctx, inst);
+}
+void A64EmitX64::EmitA64AtomicEor16(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitAtomicBitwise<16, AtomicBitwiseOp::Eor>(ctx, inst);
+}
+void A64EmitX64::EmitA64AtomicEor32(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitAtomicBitwise<32, AtomicBitwiseOp::Eor>(ctx, inst);
+}
+void A64EmitX64::EmitA64AtomicEor64(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitAtomicBitwise<64, AtomicBitwiseOp::Eor>(ctx, inst);
+}
+void A64EmitX64::EmitA64AtomicSet8(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitAtomicBitwise<8, AtomicBitwiseOp::Set>(ctx, inst);
+}
+void A64EmitX64::EmitA64AtomicSet16(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitAtomicBitwise<16, AtomicBitwiseOp::Set>(ctx, inst);
+}
+void A64EmitX64::EmitA64AtomicSet32(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitAtomicBitwise<32, AtomicBitwiseOp::Set>(ctx, inst);
+}
+void A64EmitX64::EmitA64AtomicSet64(A64EmitContext& ctx, IR::Inst* inst) {
+    EmitAtomicBitwise<64, AtomicBitwiseOp::Set>(ctx, inst);
 }
 
 void A64EmitX64::EmitCheckMemoryAbort(A64EmitContext&, IR::Inst* inst, Xbyak::Label* end) {
