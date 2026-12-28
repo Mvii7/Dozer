@@ -1616,6 +1616,34 @@ void EmitX64::EmitZeroExtendHalfToLong(EmitContext& ctx, IR::Inst* inst) {
     EmitZeroExtendHalfToWord(ctx, inst);
 }
 
+static bool IsLowWordOfScalar(const IR::Value& input) {
+    using enum IR::Opcode;
+    if (input.IsImmediate() || input.GetInst()->GetOpcode() != VectorGetElement32 ||
+        input.GetInst()->GetArg(1).GetU8() != 0) {
+        return false;
+    }
+    const auto vector = input.GetInst()->GetArg(0);
+    if (vector.IsImmediate() || vector.GetInst()->GetOpcode() != ZeroExtendLongToQuad) {
+        return false;
+    }
+    const auto scalar = vector.GetInst()->GetArg(0);
+    return !scalar.IsImmediate() && scalar.GetInst()->GetOpcode() == ZeroExtendWordToLong;
+}
+
+static bool HasZeroUpperLanes(const IR::Inst* producer) {
+    using enum IR::Opcode;
+    switch (producer->GetOpcode()) {
+    case FPAdd32:
+    case FPSub32:
+    case FPMul32:
+    case FPDiv32:
+        // Default NaN mode never copies the second operand's upper lanes.
+        return IsLowWordOfScalar(producer->GetArg(0));
+    default:
+        return false;
+    }
+}
+
 void EmitX64::EmitZeroExtendWordToLong(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     // Only a register is known to be zero-extended: a spill slot holds just the 32 bits written to
@@ -1624,7 +1652,12 @@ void EmitX64::EmitZeroExtendWordToLong(EmitContext& ctx, IR::Inst* inst) {
         ctx.reg_alloc.DefineValue(code, inst, args[0]);
         return;
     }
-    if (code.StaysInXmm(inst) && args[0].IsInXmm(ctx.reg_alloc)) {
+    if (code.StaysInXmm(inst) && !args[0].IsImmediate() && args[0].IsInXmm(ctx.reg_alloc)) {
+        if (code.elide_redundant_zext && ctx.FPCR().DN() &&
+            HasZeroUpperLanes(args[0].GetInst())) {
+            ctx.reg_alloc.DefineValue(code, inst, args[0]);
+            return;
+        }
         const Xbyak::Xmm source = ctx.reg_alloc.UseXmm(code, args[0]);
         const Xbyak::Xmm result = ctx.reg_alloc.ScratchXmm(code);
         code.xorps(result, result);
