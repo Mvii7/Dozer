@@ -296,6 +296,8 @@ ShaderTranslationKey MakeShaderTranslationKey(const GraphicsPipelineCacheKey& pi
     key.convert_depth_mode = state.ndc_minus_one_to_one != 0;
     key.force_early_z = state.early_z != 0;
     key.y_negate = state.y_negate != 0;
+    key.viewport_relative_layer =
+        state.viewport_relative_layer != 0 && device.IsNvViewportArray2Supported();
 
     if (state.dynamic_vertex_input) {
         for (size_t index = 0; index < Maxwell::NumVertexAttributes; ++index) {
@@ -401,6 +403,11 @@ Shader::RuntimeInfo MakeRuntimeInfo(std::span<const Shader::IR::Program> program
     const Shader::Stage stage{program.stage};
     const bool has_geometry{key.unique_hashes[4] != 0 && !programs[4].is_geometry_passthrough};
     const float point_size{std::bit_cast<float>(key.point_size)};
+    if (stage != Shader::Stage::Fragment && key.viewport_relative_layer) {
+        info.viewport_relative_layer =
+            program.info.stores[Shader::IR::Attribute::ViewportIndex] ||
+            program.info.stores[Shader::IR::Attribute::ViewportMask];
+    }
     switch (stage) {
     case Shader::Stage::VertexB:
         if (!has_geometry) {
