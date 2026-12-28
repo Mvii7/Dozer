@@ -236,10 +236,16 @@ bool TranslatorVisitor::CompareAndSwapPair(bool sz, bool L, Reg Rs, bool o0, Reg
     const IR::AccType acctype = AtomicAccType(L, o0);
 
     if (!sz) {
-        // Two 32-bit words, accessed as one 64-bit exclusive.
-        const IR::U64 old = ExclusiveMem(address, 8, acctype);
+        // Two 32-bit words, accessed as one 64-bit atomic/exclusive.
         const IR::U64 expected = ir.Pack2x32To1x64(X(32, Rs), X(32, Rs2));
         const IR::U64 desired = ir.Pack2x32To1x64(X(32, Rt), X(32, Rt2));
+#ifdef ARCHITECTURE_x86_64
+        const IR::U64 old = ir.AtomicCas64(address, expected, desired);
+        X(64, Rs, ir.ZeroExtendToLong(ir.LeastSignificantWord(old)));
+        X(64, Rs2, ir.LogicalShiftRight(old, ir.Imm8(32)));
+        return true;
+#endif
+        const IR::U64 old = ExclusiveMem(address, 8, acctype);
         const IR::U64 equal = AtomicMaskIfZero(*this, ir.Eor(old, expected));
         const IR::U32 status = ExclusiveMem(address, 8, acctype, AtomicSelect(*this, equal, desired, old));
         const IR::U64 ok = AtomicMaskIfZero(*this, ir.ZeroExtendToLong(status));
