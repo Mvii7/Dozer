@@ -800,6 +800,7 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
                                        device.GetMaxPerStageDescriptorSampledImages() >= 4096,
         .index_storage_buffer_array = driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
                                       device.IsStorageBufferArrayNonUniformIndexingSupported(),
+        .needs_merge_leftover_removal = driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY,
     };
     host_info.ApplyDescriptorLimitPolicy();
 

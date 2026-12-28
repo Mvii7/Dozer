@@ -46,6 +46,8 @@ struct HostTranslateInfo {
     /// an access finds its buffer at run time (NVIDIA: a case per buffer at each access builds
     /// slowly). Needs nonuniform storage buffer array indexing.
     bool index_storage_buffer_array{};
+    /// True when the driver may return the operand of a merge that its condition rules out
+    bool needs_merge_leftover_removal{};
 
     void ApplyDescriptorLimitPolicy() noexcept {
         if (min_ssbo_alignment == 0) {
