@@ -2567,7 +2567,8 @@ bool RasterizerVulkan::DispatchComputeB() {
     gpu_memory->FlushCaching();
     u64 native_key = 0;
     ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key)};
-    if (!pipeline || pipeline->SplitJoins() || native_key == COLLISION_MAP_PROGRAM) {
+    if (!pipeline || pipeline->SplitJoins() || native_key == COLLISION_MAP_PROGRAM ||
+        kepler_compute->ShouldInterceptNativeProgram(native_key)) {
         return false;
     }
     kepler_compute->NoteNativeProgram(native_key);
@@ -2679,6 +2680,9 @@ void RasterizerVulkan::DispatchCompute() {
         return;
     }
     kepler_compute->NoteNativeProgram(native_key);
+    if (kepler_compute->TryInterceptNativeProgram(native_key)) {
+        return;
+    }
     CheckBufferLockOffB("RasterizerVulkan::DispatchCompute");
     const bool needs_texture_lock =
         pipeline->UsesTextures() || native_key == COLLISION_MAP_PROGRAM;

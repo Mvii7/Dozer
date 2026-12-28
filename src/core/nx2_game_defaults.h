@@ -109,6 +109,10 @@ inline constexpr auto Table = std::to_array<Row>({
     {Duskbloods, "EDEN_NX2_DLSS_REPLACEMENT", "temporal",
      "renders a varying part of its frame for DLSS: a plain scale of it shimmers"},
 
+    {FastFusion, "EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE", "1",
+     "one-time LUT and lighting draws skipped on a fresh shader cache leave the image dark"},
+    {FastFusion, "EDEN_NX2_TENSOR_SHADOWED", "0",
+     "its race upscaler network's tensor passes are replaced by FSR 3.1 or NVIDIA DLSS"},
     {FastFusion, "EDEN_NX2_DLSS_REPLACEMENT", "temporal",
      "renders its race frame for DLSS: FSR 3.1 or NVIDIA DLSS replaces the upscaler"},
 

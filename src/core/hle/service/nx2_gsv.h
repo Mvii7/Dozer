@@ -1604,6 +1604,7 @@ public:
             {272, &INx2Vi2Session::UnbindNativeEvent, "UnbindDisplayModeCapabilityEvent"},
             // Title 1 calls these ~75 times a second with the display name "default".
             // EDEN_NX2_VI2_REPLY replaces them with its table's words.
+            {103, &INx2Vi2Session::QueryDisplayRefreshRate, "QueryDisplayRefreshRate"},
             {104, &INx2Vi2Session::QueryDisplayHdrStatus, "QueryDisplayHdrStatus"},
             {105, &INx2Vi2Session::QueryDisplayHdrPaperWhite, "QueryDisplayHdrPaperWhite"},
             {106, &INx2Vi2Session::GetBufferMaxResolution, "GetBufferMaxResolution"},
@@ -3040,6 +3041,11 @@ private:
                      monitor.PresentingHdr() ? "HDR" : "SDR");
         }
         return output;
+    }
+
+    // nn::vi2::QueryDisplayRefreshRate(display name): u64 mode bit (1 = 60 Hz, 2 = 120 Hz).
+    void QueryDisplayRefreshRate(HLERequestContext& ctx) {
+        TipcReplyWords(ctx, {1, 0});
     }
 
     // nn::vi2::QueryDisplayHdrPaperWhite(display name): u16 reference white in nits.

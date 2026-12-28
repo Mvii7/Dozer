@@ -1119,8 +1119,12 @@ void KeplerCompute::NoteNativeProgram(u64 native_key) {
     DlssPrepass prepass{};
     prepass.fast_fusion = fast_fusion;
     const u32 jitter_offset = fast_fusion ? 0x388U : 0x1b0U;
-    const std::array jitter{std::bit_cast<f32>(memory_manager.Read<u32>(address + jitter_offset)),
-                            std::bit_cast<f32>(memory_manager.Read<u32>(address + jitter_offset + 4))};
+    const f32 jitter_first = std::bit_cast<f32>(memory_manager.Read<u32>(address + jitter_offset));
+    const f32 jitter_second =
+        std::bit_cast<f32>(memory_manager.Read<u32>(address + jitter_offset + 4));
+    // Fast Fusion stores jitter at 0x388 as (y, x).
+    const std::array jitter =
+        fast_fusion ? std::array{jitter_second, jitter_first} : std::array{jitter_first, jitter_second};
     if (std::isfinite(jitter[0]) && std::isfinite(jitter[1]) && std::abs(jitter[0]) <= 0.5f &&
         std::abs(jitter[1]) <= 0.5f) {
         prepass.jitter = jitter;
@@ -1140,6 +1144,20 @@ void KeplerCompute::NoteNativeProgram(u64 native_key) {
         prepass.depth = VideoCommon::UpscaleDepth{.tic = *depth, .inverted = inverted};
     }
     dlss_prepass = prepass;
+}
+
+bool KeplerCompute::ShouldInterceptNativeProgram(u64 native_key) const {
+    constexpr u64 FastFusionOutputKey = 0xd4ae33b8c2daa40dULL;
+    return native_key == FastFusionOutputKey &&
+           VideoCommon::GetDlssReplacement() != VideoCommon::DlssReplacement::None;
+}
+
+bool KeplerCompute::TryInterceptNativeProgram(u64 native_key) {
+    if (!ShouldInterceptNativeProgram(native_key)) {
+        return false;
+    }
+    const NativeQmdScheduler::Descriptor empty_qmd{};
+    return UpscaleInsteadOfNativeProgram(empty_qmd);
 }
 
 // Title 4's upscaler reads the tonemapped frame through the texture handle at cbuf0+0x90 and
@@ -1364,9 +1382,13 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             const auto motion = use_history
                                     ? BlitSurface(*prepass->motion, RTFormat::R16G16_FLOAT)
                                     : Fermi2D::Surface{};
-            // The motion vectors are in output pixels and point to the previous position.
-            const std::array motion_scale{1.0f / static_cast<f32>(output_width),
-                                          1.0f / static_cast<f32>(output_height)};
+            // Fast Fusion's motion vectors are in clip space (2 units wide); The Duskbloods' are
+            // in output pixels pointing to the previous position.
+            const std::array motion_scale =
+                prepass && prepass->fast_fusion
+                    ? std::array{0.5f, 0.5f}
+                    : std::array{1.0f / static_cast<f32>(output_width),
+                                 1.0f / static_cast<f32>(output_height)};
             const std::array jitter = prepass && prepass->jitter ? *prepass->jitter
                                                                  : std::array{0.0f, 0.0f};
             const VideoCommon::UpscaleDepth* const depth =
