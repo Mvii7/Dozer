@@ -110,12 +110,18 @@ bool Value::IsImmediate() const noexcept {
     return current_type != Type::Opaque;
 }
 
+static const Value* ResolveIdentity(const Value* value) noexcept {
+    while (value->IsIdentity()) {
+        value = &value->GetInst()->GetArg(0);
+    }
+    return value;
+}
+
 Type Value::GetType() const noexcept {
-    if (IsIdentity())
-        return inner.inst->GetArg(0).GetType();
-    if (type == Type::Opaque)
-        return inner.inst->GetType();
-    return type;
+    const Value* const v = ResolveIdentity(this);
+    if (v->type == Type::Opaque)
+        return v->inner.inst->GetType();
+    return v->type;
 }
 
 A32::Reg Value::GetA32RegRef() const {
@@ -145,65 +151,55 @@ Inst* Value::GetInst() const {
 
 Inst* Value::GetInstRecursive() const {
     ASSERT(type == Type::Opaque);
-    if (IsIdentity())
-        return inner.inst->GetArg(0).GetInstRecursive();
-    return inner.inst;
+    return ResolveIdentity(this)->inner.inst;
 }
 
 bool Value::GetU1() const {
-    if (IsIdentity())
-        return inner.inst->GetArg(0).GetU1();
-    ASSERT(type == Type::U1);
-    return inner.imm_u1;
+    const Value* const v = ResolveIdentity(this);
+    ASSERT(v->type == Type::U1);
+    return v->inner.imm_u1;
 }
 
 u8 Value::GetU8() const {
-    if (IsIdentity())
-        return inner.inst->GetArg(0).GetU8();
-    ASSERT(type == Type::U8);
-    return inner.imm_u8;
+    const Value* const v = ResolveIdentity(this);
+    ASSERT(v->type == Type::U8);
+    return v->inner.imm_u8;
 }
 
 u16 Value::GetU16() const {
-    if (IsIdentity())
-        return inner.inst->GetArg(0).GetU16();
-    ASSERT(type == Type::U16);
-    return inner.imm_u16;
+    const Value* const v = ResolveIdentity(this);
+    ASSERT(v->type == Type::U16);
+    return v->inner.imm_u16;
 }
 
 u32 Value::GetU32() const {
-    if (IsIdentity())
-        return inner.inst->GetArg(0).GetU32();
-    ASSERT(type == Type::U32);
-    return inner.imm_u32;
+    const Value* const v = ResolveIdentity(this);
+    ASSERT(v->type == Type::U32);
+    return v->inner.imm_u32;
 }
 
 u64 Value::GetU64() const {
-    if (IsIdentity())
-        return inner.inst->GetArg(0).GetU64();
-    ASSERT(type == Type::U64);
-    return inner.imm_u64;
+    const Value* const v = ResolveIdentity(this);
+    ASSERT(v->type == Type::U64);
+    return v->inner.imm_u64;
 }
 
 Value::CoprocessorInfo Value::GetCoprocInfo() const {
-    if (IsIdentity())
-        return inner.inst->GetArg(0).GetCoprocInfo();
-    ASSERT(type == Type::CoprocInfo);
-    return inner.imm_coproc;
+    const Value* const v = ResolveIdentity(this);
+    ASSERT(v->type == Type::CoprocInfo);
+    return v->inner.imm_coproc;
 }
 
 Cond Value::GetCond() const {
-    if (IsIdentity())
-        return inner.inst->GetArg(0).GetCond();
-    ASSERT(type == Type::Cond);
-    return inner.imm_cond;
+    const Value* const v = ResolveIdentity(this);
+    ASSERT(v->type == Type::Cond);
+    return v->inner.imm_cond;
 }
 
 AccType Value::GetAccType() const {
-    if (IsIdentity())
-        return inner.inst->GetArg(0).GetAccType();
-    ASSERT(type == Type::AccType);
-    return inner.imm_acctype;
+    const Value* const v = ResolveIdentity(this);
+    ASSERT(v->type == Type::AccType);
+    return v->inner.imm_acctype;
 }
 
 s64 Value::GetImmediateAsS64() const {
