@@ -2039,12 +2039,13 @@ bool IndirectBatchEnabled() {
     return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_INDIRECT_BATCH");
 }
 
-// EDEN_NX2_SKIP_EMPTY_INDIRECT=1 (off by default): an indirect draw whose records draw nothing is
-// dropped before its setup, when their counts are known without waiting for the host GPU.
+// EDEN_NX2_SKIP_EMPTY_INDIRECT (on by default, 0 turns it off): an indirect draw whose records draw
+// nothing is dropped before its setup, when their counts are known without waiting for the host
+// GPU.
 bool SkipEmptyIndirect() {
     static Common::Nx2Switch::Cache<bool> cache;
     return cache.Get(
-        [] { return Common::Nx2SwitchMode("EDEN_NX2_SKIP_EMPTY_INDIRECT", 0) != 0; });
+        [] { return Common::Nx2SwitchMode("EDEN_NX2_SKIP_EMPTY_INDIRECT", 1) != 0; });
 }
 
 // On the back, in order. The counts come from guest memory, or for records the host GPU wrote from
