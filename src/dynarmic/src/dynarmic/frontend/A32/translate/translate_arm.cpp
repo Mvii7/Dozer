@@ -62,7 +62,7 @@ void TranslateArm(IR::Block& block, LocationDescriptor descriptor, TranslateCall
 
         visitor.ir.current_location = visitor.ir.current_location.AdvancePC(4);
         block.CycleCount() += ticks_for_instruction;
-    } while (should_continue && CondCanContinue(visitor.cond_state, visitor.ir) && !single_step);
+    } while (should_continue && CondCanContinue(visitor) && !single_step);
 
     if (visitor.cond_state == ConditionalState::Translating || visitor.cond_state == ConditionalState::Trailing || single_step) {
         if (should_continue) {
