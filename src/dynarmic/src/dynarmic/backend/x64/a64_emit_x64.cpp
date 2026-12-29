@@ -433,6 +433,7 @@ A64EmitX64::BlockDescriptor A64EmitX64::Emit(IR::Block& block) noexcept {
     };
 
     for (auto& inst : block.instructions) {
+        code.EnsureMemoryCommitted(64 * 1024);
         if (&inst == check_bit_source) {
             // Covers the SetCheckBit after it, the block's last instruction, too.
             EmitCheckBitFlag(ctx, &inst);
@@ -548,13 +549,17 @@ finish_this_inst:
     }
     FlushPendingExitStubs();
     emitting_block = false;
-    for (auto& deferred_emit : ctx.far_deferred_emits)
+    for (auto& deferred_emit : ctx.far_deferred_emits) {
+        code.EnsureMemoryCommitted(64 * 1024);
         deferred_emit();
+    }
     if (far_code) {
         code.SwitchToNearCode();
     }
-    for (auto& deferred_emit : ctx.deferred_emits)
+    for (auto& deferred_emit : ctx.deferred_emits) {
+        code.EnsureMemoryCommitted(64 * 1024);
         deferred_emit();
+    }
     code.int3();
 
     const size_t size = size_t(code.getCurr() - entrypoint);

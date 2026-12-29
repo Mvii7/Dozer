@@ -117,8 +117,12 @@ static Value ResolveIdentity(Value value) noexcept {
     return value;
 }
 
+Value Value::ResolveIdentity() const noexcept {
+    return ::Dynarmic::IR::ResolveIdentity(*this);
+}
+
 Type Value::GetType() const noexcept {
-    const Value v = ResolveIdentity(*this);
+    const Value v = ResolveIdentity();
     if (v.type == Type::Opaque)
         return v.inner.inst->GetType();
     return v.type;
@@ -151,53 +155,53 @@ Inst* Value::GetInst() const {
 
 Inst* Value::GetInstRecursive() const {
     ASSERT(type == Type::Opaque);
-    return ResolveIdentity(*this).GetInst();
+    return ResolveIdentity().GetInst();
 }
 
 bool Value::GetU1() const {
-    const Value v = ResolveIdentity(*this);
+    const Value v = ResolveIdentity();
     ASSERT(v.type == Type::U1);
     return v.inner.imm_u1;
 }
 
 u8 Value::GetU8() const {
-    const Value v = ResolveIdentity(*this);
+    const Value v = ResolveIdentity();
     ASSERT(v.type == Type::U8);
     return v.inner.imm_u8;
 }
 
 u16 Value::GetU16() const {
-    const Value v = ResolveIdentity(*this);
+    const Value v = ResolveIdentity();
     ASSERT(v.type == Type::U16);
     return v.inner.imm_u16;
 }
 
 u32 Value::GetU32() const {
-    const Value v = ResolveIdentity(*this);
+    const Value v = ResolveIdentity();
     ASSERT(v.type == Type::U32);
     return v.inner.imm_u32;
 }
 
 u64 Value::GetU64() const {
-    const Value v = ResolveIdentity(*this);
+    const Value v = ResolveIdentity();
     ASSERT(v.type == Type::U64);
     return v.inner.imm_u64;
 }
 
 Value::CoprocessorInfo Value::GetCoprocInfo() const {
-    const Value v = ResolveIdentity(*this);
+    const Value v = ResolveIdentity();
     ASSERT(v.type == Type::CoprocInfo);
     return v.inner.imm_coproc;
 }
 
 Cond Value::GetCond() const {
-    const Value v = ResolveIdentity(*this);
+    const Value v = ResolveIdentity();
     ASSERT(v.type == Type::Cond);
     return v.inner.imm_cond;
 }
 
 AccType Value::GetAccType() const {
-    const Value v = ResolveIdentity(*this);
+    const Value v = ResolveIdentity();
     ASSERT(v.type == Type::AccType);
     return v.inner.imm_acctype;
 }

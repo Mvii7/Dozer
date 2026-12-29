@@ -65,6 +65,10 @@ void Inst::ClearArgs() {
 }
 
 void Inst::ReplaceUsesWith(Value replacement) {
+    // Point at the value itself. An Identity of an Identity adds a link for each guest instruction
+    // that copies a register, and whatever reads the last one walks them all.
+    replacement = replacement.ResolveIdentity();
+
     Invalidate();
 
     op = Opcode::Identity;
