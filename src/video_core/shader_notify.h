@@ -44,7 +44,7 @@ public:
 private:
     std::atomic_int num_building{};
     std::atomic_int num_complete{};
-    std::atomic_bool overlay_enabled{true};
+    std::atomic_bool overlay_enabled{false};
     std::atomic_bool overlay_fullscreen{false};
     int report_base{};
 
