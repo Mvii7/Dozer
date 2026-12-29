@@ -139,9 +139,20 @@ void main() {
     // (1920 to 1919 pixels) samples within 1/256 of them near its edges too.
     vec2 texels_per_pixel = abs(source_crop.zw) * vec2(size) / vec2(destination_size);
     bool unscaled = all(lessThan(abs(texels_per_pixel - 1.0), vec2(1.0 / 65536.0)));
-    if (PqToPq() && unscaled && all(lessThan(min(f, 1.0 - f), vec2(1.0 / 256.0)))) {
-        // Unscaled: the nearest texel as it is.
-        frag_color = texelFetch(input_texture, clamp(ivec2(floor(position + 0.5)), ivec2(0), last), 0);
+    if (unscaled && all(lessThan(min(f, 1.0 - f), vec2(1.0 / 256.0)))) {
+        // Unscaled: read only the nearest texel (verbatim for PQ-to-PQ).
+        ivec2 nearest = clamp(ivec2(floor(position + 0.5)), ivec2(0), last);
+        if (PqToPq()) {
+            frag_color = texelFetch(input_texture, nearest, 0);
+            return;
+        }
+        vec4 src = texelFetch(input_texture, nearest, 0);
+        if (premultiplied != 0) {
+            vec3 color = src.a > 0.0 ? src.rgb / src.a : vec3(0.0);
+            frag_color = vec4(Encode(Decode(color)) * src.a, src.a);
+            return;
+        }
+        frag_color = vec4(Encode(Decode(src.rgb)), src.a);
         return;
     }
     vec4 t00 = DecodeTexel(clamp(base, ivec2(0), last));
