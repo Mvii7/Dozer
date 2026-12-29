@@ -18,7 +18,7 @@ layout(binding = 0) uniform sampler2D text_sdf;
 layout(location = 0) in vec2 in_local_pos;
 layout(location = 0) out vec4 frag_color;
 
-const float LOGICAL_W = 98.0;
+const float LOGICAL_W = 88.0;
 const float LOGICAL_H = 26.0;
 const float TWO_PI = 6.28318530718;
 
@@ -37,7 +37,7 @@ void main() {
     float pill_dist = SdRoundedBox(p - center, half_ext, LOGICAL_H * 0.5 - 0.5);
 
     // Sample text SDF and its screen-space derivative in uniform control flow.
-    vec2 text_uv = (p - vec2(24.50, 4.52)) / vec2(65.84, 16.97);
+    vec2 text_uv = (p - vec2(24.38, 5.65)) / vec2(57.02, 14.70);
     float sdf = texture(text_sdf, clamp(text_uv, 0.0, 1.0)).r;
     float sdf_fw = max(fwidth(sdf) * 0.7, 0.03);
 

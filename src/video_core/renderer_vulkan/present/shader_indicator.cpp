@@ -24,9 +24,10 @@ namespace {
 
 using namespace std::chrono_literals;
 
-constexpr float LOGICAL_WIDTH = 98.0f;
+constexpr float LOGICAL_WIDTH = 88.0f;
 constexpr float LOGICAL_HEIGHT = 26.0f;
-constexpr float SCREEN_MARGIN = 2.0f;
+constexpr float SCREEN_MARGIN_X = 4.0f;
+constexpr float SCREEN_MARGIN_Y = 2.0f;
 constexpr float FADE_IN_SECONDS = 0.12f;
 constexpr float FADE_OUT_SECONDS = 0.22f;
 constexpr float TWO_PI = 6.28318530718f;
@@ -136,13 +137,14 @@ void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkFramebuffer framebuffer, 
     const float scale = std::clamp(viewport_h / 1080.0f, 1.0f, 3.0f);
     const float pill_w = LOGICAL_WIDTH * scale;
     const float pill_h = LOGICAL_HEIGHT * scale;
-    const float margin = SCREEN_MARGIN * scale;
+    const float margin_x = SCREEN_MARGIN_X * scale;
+    const float margin_y = SCREEN_MARGIN_Y * scale;
 
     const PushConstants push{
         .viewport_w = viewport_w,
         .viewport_h = viewport_h,
-        .origin_x = viewport_w - pill_w - margin,
-        .origin_y = viewport_h - pill_h - margin,
+        .origin_x = viewport_w - pill_w - margin_x,
+        .origin_y = viewport_h - pill_h - margin_y,
         .width = pill_w,
         .height = pill_h,
         .opacity = opacity,
