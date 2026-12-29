@@ -1561,9 +1561,24 @@ namespace Kernel {
 
     void KThread::RecordStartupThread(KernelCore& kernel, KThread* thread) {
         ASSERT(this == GetCurrentThreadPointer(kernel));
-        ASSERT(KScheduler::IsSchedulerLockedByCurrentThread(kernel));
-        thread->Open(kernel);
-        m_pending_started_threads.push_back(thread);
+        ASSERT(!KScheduler::IsSchedulerLockedByCurrentThread(kernel));
+        std::vector<KThread*> finished;
+        {
+            KScopedSchedulerLock sl{kernel};
+            std::erase_if(m_pending_started_threads, [&](KThread* pending) {
+                if (pending->IsTerminationRequested() ||
+                    pending->GetState() == ThreadState::Terminated) {
+                    finished.push_back(pending);
+                    return true;
+                }
+                return false;
+            });
+            thread->Open(kernel);
+            m_pending_started_threads.push_back(thread);
+        }
+        for (KThread* pending : finished) {
+            pending->Close(kernel);
+        }
     }
 
     void KThread::WaitForStartupThreads(KernelCore& kernel) {

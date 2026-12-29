@@ -162,47 +162,59 @@ IPlatformServiceManager::IPlatformServiceManager(Core::System& system_, const ch
     const auto* nand = fsc.GetSystemNANDContents();
     std::size_t offset = 0;
     std::array<FontRegion, SHARED_FONTS.size()> type_regions{};
+    std::array<FontRegion, SHARED_FONTS.size()> shared_regions{};
     // Rebuild shared fonts from data ncas or synthesize
     for (size_t font_index = 0; font_index < SHARED_FONTS.size(); ++font_index) {
         const auto& font = SHARED_FONTS[font_index];
-        const auto open_font = [&](const FileSys::VirtualFile& romfs) -> FileSys::VirtualFile {
+        const auto load_font = [&](const FileSys::VirtualFile& romfs,
+                                   std::vector<u32>& out_data) -> bool {
             if (!romfs) {
-                return nullptr;
+                return false;
             }
             const auto extracted_romfs = FileSys::ExtractRomFS(romfs);
-            return extracted_romfs ? extracted_romfs->GetFile(font.second) : nullptr;
+            if (!extracted_romfs) {
+                return false;
+            }
+            const auto font_fp = extracted_romfs->GetFile(font.second);
+            if (!font_fp) {
+                return false;
+            }
+            const auto size = font_fp->GetSize();
+            if (size <= 2 * sizeof(u32) || size % sizeof(u32) != 0 ||
+                size >= SHARED_FONT_MEM_SIZE - offset) {
+                LOG_ERROR(Service_NS, "Invalid font size for \"{}\": {}", font.second, size);
+                return false;
+            }
+            std::vector<u32> data(size / sizeof(u32));
+            if (font_fp->ReadBytes<u32>(data.data(), size) != size ||
+                Common::swap32(data.front()) != EXPECTED_MAGIC) {
+                LOG_ERROR(Service_NS, "Invalid font data for \"{}\"", font.second);
+                return false;
+            }
+            out_data = std::move(data);
+            return true;
         };
 
-        FileSys::VirtualFile font_fp;
+        std::vector<u32> font_data_u32;
+        bool loaded = false;
         const auto nca =
             nand->GetEntry(static_cast<u64>(font.first), FileSys::ContentRecordType::Data);
         if (nca) {
-            font_fp = open_font(nca->GetRomFS());
-            if (!font_fp) {
+            loaded = load_font(nca->GetRomFS(), font_data_u32);
+            if (!loaded) {
                 LOG_WARNING(Service_NS,
                             "Cannot read \"{}\" from installed {:016X}, falling back to built-in font",
                             font.second, font.first);
             }
         }
-        if (!font_fp) {
-            font_fp = open_font(
-                FileSys::SystemArchive::SynthesizeSystemArchive(static_cast<u64>(font.first)));
+        if (!loaded) {
+            loaded = load_font(
+                FileSys::SystemArchive::SynthesizeSystemArchive(static_cast<u64>(font.first)),
+                font_data_u32);
         }
-        if (!font_fp) {
+        if (!loaded) {
             LOG_ERROR(Service_NS, "Failed to find or synthesize {:016X} (\"{}\")! Skipping",
                       font.first, font.second);
-            continue;
-        }
-        const auto size = font_fp->GetSize();
-        if (size <= 2 * sizeof(u32) || size % sizeof(u32) != 0 ||
-            size >= SHARED_FONT_MEM_SIZE - offset) {
-            LOG_ERROR(Service_NS, "Invalid font size for \"{}\": {}", font.second, size);
-            continue;
-        }
-        std::vector<u32> font_data_u32(size / sizeof(u32));
-        if (font_fp->ReadBytes<u32>(font_data_u32.data(), size) != size ||
-            Common::swap32(font_data_u32.front()) != EXPECTED_MAGIC) {
-            LOG_ERROR(Service_NS, "Invalid font data for \"{}\"", font.second);
             continue;
         }
         // We need to be BigEndian as u32s for the xor encryption
@@ -217,9 +229,12 @@ IPlatformServiceManager::IPlatformServiceManager(Core::System& system_, const ch
         std::memcpy(impl->builtin_font.data() + plain_offset, plain.data(), plain.size());
         type_regions[font_index] = {u32(plain_offset), u32(plain.size())};
         DecryptSharedFont(font_data_u32, impl->shared_font, offset);
-        impl->shared_font_regions.push_back(region);
+        shared_regions[font_index] = region;
     }
 
+    for (const auto& region : shared_regions) {
+        impl->shared_font_regions.push_back(region);
+    }
     for (const auto& region : type_regions) {
         impl->builtin_font_regions.push_back(region);
     }

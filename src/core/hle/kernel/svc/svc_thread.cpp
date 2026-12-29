@@ -110,11 +110,17 @@ Result StartThread(Core::System& system, Handle thread_handle) {
 
     constexpr u64 MarioTennisFeverProgramId = 0x0400D4201C6EA000ULL;
     if (GetCurrentProcess(system.Kernel()).GetProgramId() == MarioTennisFeverProgramId) {
-        KScopedSchedulerLock sl{system.Kernel()};
-        KThread& caller = GetCurrentThread(system.Kernel());
-        if (caller.GetActiveCore() >= 0 && caller.GetActiveCore() == thread->GetActiveCore() &&
-            thread->GetPriority() > caller.GetPriority()) {
-            caller.RecordStartupThread(system.Kernel(), thread.GetPointerUnsafe());
+        KThread* caller = nullptr;
+        {
+            KScopedSchedulerLock sl{system.Kernel()};
+            KThread& cur = GetCurrentThread(system.Kernel());
+            if (cur.GetActiveCore() >= 0 && cur.GetActiveCore() == thread->GetActiveCore() &&
+                thread->GetPriority() > cur.GetPriority()) {
+                caller = &cur;
+            }
+        }
+        if (caller != nullptr) {
+            caller->RecordStartupThread(system.Kernel(), thread.GetPointerUnsafe());
         }
     }
 
