@@ -4426,7 +4426,6 @@ void MainWindow::UpdateStatusBar() {
         shader_building_label->setVisible(false);
     }
     shader_notify.SetOverlayEnabled(UISettings::values.show_shader_overlay.GetValue());
-    shader_notify.SetOverlayFullscreen(ui->action_Fullscreen->isChecked());
 
     const auto res_info = Settings::values.resolution_info;
     const auto res_scale = res_info.up_factor;

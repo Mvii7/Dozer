@@ -11,15 +11,19 @@ namespace Vulkan {
 
 class Device;
 class Scheduler;
+struct HdrPresent;
 
 class ShaderIndicatorPass {
 public:
     explicit ShaderIndicatorPass(const Device& device, VkFormat frame_format);
     ~ShaderIndicatorPass();
 
-    /// Updates fade/spinner state and draws the pill into the frame if visible.
+    /// Advances fade/spinner animation state once per game frame. Returns true if visible.
+    [[nodiscard]] bool Update(bool should_show, bool is_building);
+
+    /// Draws the pill at the current animation state into the frame.
     void Draw(Scheduler& scheduler, VkFramebuffer framebuffer, VkExtent2D extent,
-              bool should_show, bool is_building);
+              const HdrPresent& output);
 
     [[nodiscard]] VkFormat Format() const noexcept {
         return format;
@@ -35,8 +39,10 @@ private:
         float height;
         float opacity;
         float angle;
+        u32 encoding;
+        float reference_white;
     };
-    static_assert(sizeof(PushConstants) == 32);
+    static_assert(sizeof(PushConstants) == 40);
 
     VkFormat format{};
     vk::PipelineLayout pipeline_layout;

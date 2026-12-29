@@ -9,6 +9,8 @@ layout(push_constant, std140) uniform PushConstants {
     vec2 pill_size;
     float opacity;
     float angle;
+    uint encoding;
+    float reference_white;
 };
 
 layout(location = 0) out vec2 out_local_pos;

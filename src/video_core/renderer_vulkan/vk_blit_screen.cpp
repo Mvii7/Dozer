@@ -192,10 +192,10 @@ void BlitScreen::DrawToFrame(const Device& device, RasterizerVulkan& rasterizer,
     }
 }
 
-void BlitScreen::DrawShaderIndicator(const Device& device, Frame* frame, bool should_show,
-                                     bool is_building) {
+bool BlitScreen::UpdateShaderIndicator(const Device& device, Frame* frame, bool should_show,
+                                       bool is_building) {
     if (!should_show && !shader_indicator) {
-        return;
+        return false;
     }
     if (!shader_indicator || shader_indicator->Format() != frame->format) {
         if (shader_indicator) {
@@ -203,8 +203,19 @@ void BlitScreen::DrawShaderIndicator(const Device& device, Frame* frame, bool sh
         }
         shader_indicator = std::make_unique<ShaderIndicatorPass>(device, frame->format);
     }
+    return shader_indicator->Update(should_show, is_building);
+}
+
+void BlitScreen::DrawShaderIndicator(const Device& device, Frame* frame, const HdrPresent& output) {
+    if (!shader_indicator) {
+        return;
+    }
+    if (shader_indicator->Format() != frame->format) {
+        WaitIdle(device);
+        shader_indicator = std::make_unique<ShaderIndicatorPass>(device, frame->format);
+    }
     shader_indicator->Draw(scheduler, *frame->framebuffer, VkExtent2D{frame->width, frame->height},
-                           should_show, is_building);
+                           output);
 }
 
 vk::Framebuffer BlitScreen::CreateFramebuffer(const Device& device, const Layout::FramebufferLayout& layout,

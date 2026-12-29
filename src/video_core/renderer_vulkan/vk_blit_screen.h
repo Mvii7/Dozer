@@ -66,8 +66,9 @@ public:
 
     void PrepareFrame(const Device& device, Frame* frame, const Layout::FramebufferLayout& layout);
 
-    void DrawShaderIndicator(const Device& device, Frame* frame, bool should_show,
-                             bool is_building);
+    [[nodiscard]] bool UpdateShaderIndicator(const Device& device, Frame* frame,
+                                             bool should_show, bool is_building);
+    void DrawShaderIndicator(const Device& device, Frame* frame, const HdrPresent& output);
 
     [[nodiscard]] vk::Framebuffer CreateFramebuffer(const Device& device, const Layout::FramebufferLayout& layout,
                                                     VkImageView image_view,

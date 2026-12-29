@@ -305,9 +305,6 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         blit_swapchain.DrawToFrame(device, rasterizer, frame, framebuffers,
                                    render_window.GetFramebufferLayout(),
                                    present_manager.SwapchainImageCount(), output_format.format, output);
-        const auto& shader_notify = gpu.ShaderNotify();
-        blit_swapchain.DrawShaderIndicator(device, frame, shader_notify.ShouldShowOverlay(),
-                                           shader_notify.IsBuilding());
     }
 
 #ifdef HAS_LSFG
@@ -315,7 +312,13 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames()));
 
     frame_gen.Process(device, frame, frame->image_format, GuestExtent(framebuffers));
+#endif
 
+    const auto& shader_notify = gpu.ShaderNotify();
+    const bool draw_shader_indicator = blit_swapchain.UpdateShaderIndicator(
+        device, frame, shader_notify.ShouldShowOverlay(), shader_notify.IsBuilding());
+
+#ifdef HAS_LSFG
     const size_t generated_frames = frame_gen.GeneratedFrameCount();
     for (size_t generation = 0; generation < generated_frames; ++generation) {
         Frame* generated = present_manager.GetRenderFrame();
@@ -324,10 +327,17 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         blit_swapchain.PrepareFrame(device, generated, render_window.GetFramebufferLayout());
         generated->color_space = output.color_space;
         frame_gen.GenerateInto(device, generated, generation);
+        if (draw_shader_indicator) {
+            blit_swapchain.DrawShaderIndicator(device, generated, output);
+        }
         scheduler.Flush(*generated->render_ready);
         present_manager.Present(generated);
     }
 #endif
+
+    if (draw_shader_indicator) {
+        blit_swapchain.DrawShaderIndicator(device, frame, output);
+    }
 
     {
         Profile::Scope timer{Profile::Zone::FrameSubmit};

@@ -9,6 +9,7 @@
 
 #include "video_core/host_shaders/vulkan_shader_indicator_frag_spv.h"
 #include "video_core/host_shaders/vulkan_shader_indicator_vert_spv.h"
+#include "video_core/renderer_vulkan/present/hdr_convert.h"
 #include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -57,8 +58,7 @@ ShaderIndicatorPass::ShaderIndicatorPass(const Device& device, VkFormat frame_fo
 
 ShaderIndicatorPass::~ShaderIndicatorPass() = default;
 
-void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkFramebuffer framebuffer, VkExtent2D extent,
-                               bool should_show, bool is_building) {
+bool ShaderIndicatorPass::Update(bool should_show, bool is_building) {
     const auto now = std::chrono::steady_clock::now();
     float dt = 0.0f;
     if (last_frame_time.time_since_epoch().count() != 0) {
@@ -69,7 +69,7 @@ void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkFramebuffer framebuffer, 
     if (!should_show) {
         opacity = 0.0f;
         had_activity = false;
-        return;
+        return false;
     }
 
     if (is_building) {
@@ -80,7 +80,7 @@ void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkFramebuffer framebuffer, 
     const bool active = is_building || (had_activity && (now - last_building_time) < HOLD_DURATION);
     if (!active && opacity <= 0.0f) {
         had_activity = false;
-        return;
+        return false;
     }
 
     if (active) {
@@ -91,10 +91,18 @@ void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkFramebuffer framebuffer, 
 
     if (opacity <= 0.001f) {
         opacity = 0.0f;
-        return;
+        return false;
     }
 
     angle = std::fmod(angle + dt * TWO_PI, TWO_PI);
+    return true;
+}
+
+void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkFramebuffer framebuffer, VkExtent2D extent,
+                               const HdrPresent& output) {
+    if (opacity <= 0.0f) {
+        return;
+    }
 
     const float viewport_w = static_cast<float>(extent.width);
     const float viewport_h = static_cast<float>(extent.height);
@@ -112,6 +120,8 @@ void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkFramebuffer framebuffer, 
         .height = pill_h,
         .opacity = opacity,
         .angle = angle,
+        .encoding = static_cast<u32>(EncodingOf(output.color_space)),
+        .reference_white = output.reference_white,
     };
 
     const VkRenderPass rp{*render_pass};

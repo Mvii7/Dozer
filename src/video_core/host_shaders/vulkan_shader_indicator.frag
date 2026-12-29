@@ -9,6 +9,8 @@ layout(push_constant, std140) uniform PushConstants {
     vec2 pill_size;
     float opacity;
     float angle;
+    uint encoding;
+    float reference_white;
 };
 
 layout(location = 0) in vec2 in_local_pos;
@@ -104,5 +106,28 @@ void main() {
         color.a = max(color.a, text_a);
     }
 
-    frag_color = vec4(color.rgb, color.a * opacity);
+    vec3 out_rgb = color.rgb;
+    if (encoding != 0u) {
+        // Convert sRGB BT.709 into linear BT.709 nits, then match vulkan_hdr_convert.frag.
+        vec3 linear = mix(out_rgb / 12.92, pow((out_rgb + 0.055) / 1.055, vec3(2.4)),
+                          step(0.04045, out_rgb));
+        vec3 nits = linear * reference_white;
+        if (encoding == 1u) {
+            const mat3 bt709_to_bt2020 = mat3(
+                0.6274, 0.0691, 0.0164,
+                0.3293, 0.9195, 0.0880,
+                0.0433, 0.0114, 0.8956);
+            const float pq_m1 = 0.1593017578125;
+            const float pq_m2 = 78.84375;
+            const float pq_c1 = 0.8359375;
+            const float pq_c2 = 18.8515625;
+            const float pq_c3 = 18.6875;
+            vec3 y = pow(clamp(max(bt709_to_bt2020 * nits, 0.0) / 10000.0, 0.0, 1.0), vec3(pq_m1));
+            out_rgb = pow((pq_c1 + pq_c2 * y) / (1.0 + pq_c3 * y), vec3(pq_m2));
+        } else {
+            out_rgb = nits / 80.0;
+        }
+    }
+
+    frag_color = vec4(out_rgb, color.a * opacity);
 }
