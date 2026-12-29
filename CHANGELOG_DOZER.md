@@ -6,6 +6,51 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Dozer 0.4.3 (`v0.4.3`)
+
+- **Fast Fusion: boot abort, rendering, HDR and upscaler fixes** (`#357`, `#376`): `nx2:vi2` commands
+  106 (`GetBufferMaxResolution`) and 103 (`QueryDisplayRefreshRate`) fix the startup abort. Sky depth
+  (`G8R24` as `D24_UNORM_S8_UINT` and deferred `Color2DRect` normalization), Pure mode color-only clear
+  clipping and `SULD.P`/`SUST.P` bounds are fixed. Race DLSS passes can use NVIDIA DLSS or FSR 3.1 with
+  validated TIC component types and isolated output interception, `EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1`
+  avoids skipped LUT/lighting draws, and `EDEN_NX2_FORCE_SDR_STATUS` keeps HDR output from looking dark.
+
+- **Mario Tennis Fever: boot crash, startup hang, shadows and resolution fixes** (`#354`): fixes
+  `GetBuiltInFontData` layout and plain built-in font shared memory, `CircularBufferSinkInfo::CleanUp`,
+  and startup worker thread cleanup. Defaults GPU accuracy/fence behavior to Low/Balanced with
+  `EDEN_NX2_COUNTER_READS=1` and `EDEN_NX2_COUNTER_CARRY=1`, adds `ViewportRelativeNV` for register
+  `0x11F0` shadow cascades, and implements `nx2:vi2` command 106 so it presents full 2560x1440 instead
+  of a 1280x720 crop.
+
+- **Star Fox: boot crash, shader lowering, frame pacing and HLE fixes** (`#356`): reports 4 KiB native
+  image alignment in `Nx2CalculateImageLayout`, lowers dual-output `PLOP3.LUT` and `SHF.R.S32.HI`,
+  rejects unencodable subword `ULDC` offsets, reports calibrated nanosecond GPU timestamps for Star Fox,
+  and adds `chat:u` events/stubs/`GetRoomInfo`, Switch 2 HID vibration commands 213/220, loopback TCP in
+  airplane mode and small `GetSockName`/`GetPeerName` buffer handling.
+
+- **dynarmic: x64/IR optimizations and native LSE atomics** (`#366`, `#367`, `#368`, `#370`, `#371`,
+  `#372`, `#377`): ports x64 and IR optimizations from Lichii and Eglantine (decoder masks, signed
+  32-bit immediates, 32-bit AND, `SETcc` flag reuse, 128-bit fastmem offset folding, `VectorZeroUpper`
+  forwarding, `FPRecipEstimate`/`FPRSqrtEstimate` fast paths, inline AVX NaN/min/max/FZ compares, XMM
+  vector inserts, FP compare flag reuse/fusion, scalar lane-clear elision and `umonitor`/`umwait`
+  re-checks). Removes the redundant spinlock `mfence`, adds TTAS spinning, flattens `IR::Value`
+  `Identity` walks, emits native x64 instructions/loops for A64 `LDADD`, `SWP`, `CAS`, `LDCLR`,
+  `LDEOR`, `LDSET` and 64-bit `CASP` with `A64GetSetElimination` barriers and bounded fallback retries,
+  adds far-region fallback for shared A64 blocks, demand-commits the Windows x64 code cache in 4 MiB
+  steps, and narrows A32 conditional block termination checks.
+
+- **Faster game data and VFS reads** (`#361`, `#362`): disables the default 40 MB/s `IStorage` read
+  throttle for Switch 2 games (Switch 1 keeps 40 MB/s; `EDEN_NX2_FS_READ_MBPS` overrides) and allows
+  concurrent positional reads on read-only host VFS files (`IOFile::ReadAt`) without holding the global
+  `list_lock`.
+
+- **HDR presentation, DXGI polling, fullscreen shader indicator and updater** (`#363`, `#365`, `#373`,
+  `#378`, `#379`): presents single opaque HDR10 layers in one pass (`HdrConvertPass`) with single-texel
+  unscaled conversions, creates a new DXGI factory per HDR state poll to avoid post-stop crashes, adds
+  an optional in-frame Vulkan fullscreen shader compilation indicator (disabled by default; enable in
+  Emulation > Configure > General > General), and makes "Don't Ask Again" on update prompts skip only
+  the dismissed release version.
+
 ## Dozer 0.4.2 (`v0.4.2`)
 
 - **Mario Kart World**: the dynamic frame rate now keeps the game at full speed down to 15 fps instead of 30
