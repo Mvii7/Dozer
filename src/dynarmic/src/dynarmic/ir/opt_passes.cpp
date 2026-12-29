@@ -676,7 +676,19 @@ static void A64GetSetElimination(IR::Block& block, bool scalar_forwarding) {
         case IR::Opcode::A64AtomicCas8:
         case IR::Opcode::A64AtomicCas16:
         case IR::Opcode::A64AtomicCas32:
-        case IR::Opcode::A64AtomicCas64: {
+        case IR::Opcode::A64AtomicCas64:
+        case IR::Opcode::A64AtomicClr8:
+        case IR::Opcode::A64AtomicClr16:
+        case IR::Opcode::A64AtomicClr32:
+        case IR::Opcode::A64AtomicClr64:
+        case IR::Opcode::A64AtomicEor8:
+        case IR::Opcode::A64AtomicEor16:
+        case IR::Opcode::A64AtomicEor32:
+        case IR::Opcode::A64AtomicEor64:
+        case IR::Opcode::A64AtomicSet8:
+        case IR::Opcode::A64AtomicSet16:
+        case IR::Opcode::A64AtomicSet32:
+        case IR::Opcode::A64AtomicSet64: {
             // An interrupted atomic fallback retries at this instruction's PC, so prior
             // register and flag writes must remain visible in the guest state.
             reg_info = {};
