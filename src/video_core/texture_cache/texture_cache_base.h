@@ -589,7 +589,8 @@ private:
 
     /// Upload data from guest to an image
     template <typename StagingBuffer>
-    void UploadImageContents(Image& image, StagingBuffer& staging_buffer);
+    void UploadImageContents(Image& image, StagingBuffer& staging_buffer,
+                             bool skip_zero_check = false);
 
     /// EDEN_NX2_ZERO_UPLOAD (on; =0 off): an image whose guest memory is all zeros is uploaded
     /// as zeros without the CPU unswizzle.
