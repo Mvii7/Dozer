@@ -564,6 +564,11 @@ static void A64GetSetElimination(IR::Block& block, bool scalar_forwarding) {
     const auto do_get = [&block, scalar_forwarding](RegisterInfo& info, Iterator get_inst, TrackingType tracking_type) {
         if (!info.register_value.IsEmpty() && info.tracking_type == tracking_type) {
             get_inst->ReplaceUsesWith(info.register_value);
+        } else if (info.set_instruction_present && info.tracking_type == TrackingType::D &&
+                   tracking_type == TrackingType::Q && !info.register_value.IsImmediate() &&
+                   info.register_value.GetInstRecursive()->GetOpcode() == IR::Opcode::VectorZeroUpper) {
+            // The D write already provides all 128 bits, including the cleared upper half.
+            get_inst->ReplaceUsesWith(info.register_value);
         } else if (scalar_forwarding && !info.register_value.IsEmpty() && tracking_type == TrackingType::Q
                    && ((info.tracking_type == TrackingType::S && IsZeroExtendedFrom(info.register_value, 32))
                        || (info.tracking_type == TrackingType::D && IsZeroExtendedFrom(info.register_value, 64)))) {
@@ -658,6 +663,26 @@ static void A64GetSetElimination(IR::Block& block, bool scalar_forwarding) {
         }
         case IR::Opcode::A64SetNZCVRaw: {
             do_set(nzcv_info, inst->GetArg(0), inst, TrackingType::NZCVRaw);
+            break;
+        }
+        case IR::Opcode::A64AtomicAdd8:
+        case IR::Opcode::A64AtomicAdd16:
+        case IR::Opcode::A64AtomicAdd32:
+        case IR::Opcode::A64AtomicAdd64:
+        case IR::Opcode::A64AtomicSwap8:
+        case IR::Opcode::A64AtomicSwap16:
+        case IR::Opcode::A64AtomicSwap32:
+        case IR::Opcode::A64AtomicSwap64:
+        case IR::Opcode::A64AtomicCas8:
+        case IR::Opcode::A64AtomicCas16:
+        case IR::Opcode::A64AtomicCas32:
+        case IR::Opcode::A64AtomicCas64: {
+            // An interrupted atomic fallback retries at this instruction's PC, so prior
+            // register and flag writes must remain visible in the guest state.
+            reg_info = {};
+            vec_info = {};
+            sp_info = {};
+            nzcv_info = {};
             break;
         }
         default: {
