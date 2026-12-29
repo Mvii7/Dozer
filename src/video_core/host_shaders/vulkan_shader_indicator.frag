@@ -76,7 +76,7 @@ void main() {
     // Tightly cropped real-font SDF "Shaders" label (baked from Liberation Sans Bold)
     bool in_text = text_uv.x >= 0.0 && text_uv.x <= 1.0 && text_uv.y >= 0.0 && text_uv.y <= 1.0;
     if (in_text) {
-        float text_a = smoothstep(0.54 - sdf_fw, 0.54 + sdf_fw, sdf) * 0.94 * pill_alpha;
+        float text_a = smoothstep(0.52 - sdf_fw, 0.52 + sdf_fw, sdf) * 0.94 * pill_alpha;
         if (text_a > 0.001) {
             vec3 text_rgb = vec3(248.0 / 255.0, 250.0 / 255.0, 252.0 / 255.0);
             color.rgb = mix(color.rgb, text_rgb, text_a);
