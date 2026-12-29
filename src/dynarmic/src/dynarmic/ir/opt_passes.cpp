@@ -665,6 +665,26 @@ static void A64GetSetElimination(IR::Block& block, bool scalar_forwarding) {
             do_set(nzcv_info, inst->GetArg(0), inst, TrackingType::NZCVRaw);
             break;
         }
+        case IR::Opcode::A64AtomicAdd8:
+        case IR::Opcode::A64AtomicAdd16:
+        case IR::Opcode::A64AtomicAdd32:
+        case IR::Opcode::A64AtomicAdd64:
+        case IR::Opcode::A64AtomicSwap8:
+        case IR::Opcode::A64AtomicSwap16:
+        case IR::Opcode::A64AtomicSwap32:
+        case IR::Opcode::A64AtomicSwap64:
+        case IR::Opcode::A64AtomicCas8:
+        case IR::Opcode::A64AtomicCas16:
+        case IR::Opcode::A64AtomicCas32:
+        case IR::Opcode::A64AtomicCas64: {
+            // An interrupted atomic fallback retries at this instruction's PC, so prior
+            // register and flag writes must remain visible in the guest state.
+            reg_info = {};
+            vec_info = {};
+            sp_info = {};
+            nzcv_info = {};
+            break;
+        }
         default: {
             if (ReadsFromCPSR(opcode) || WritesToCPSR(opcode)) {
                 nzcv_info = {};

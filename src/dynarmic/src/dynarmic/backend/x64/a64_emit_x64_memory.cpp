@@ -25,6 +25,7 @@
 #include "common/nx2_slow_frame.h"
 #include "dynarmic/backend/x64/exclusive_monitor_friend.h"
 #include "dynarmic/backend/x64/perf_map.h"
+#include "dynarmic/backend/x64/stack_layout.h"
 #include "dynarmic/common/spin_lock_x64.h"
 #include "dynarmic/interface/exclusive_monitor.h"
 
@@ -453,7 +454,8 @@ bool AtomicFallback(const A64::UserConfig* conf, u64 vaddr, u64* value, const u3
     const auto pending = [halt_reason](u32 mask) {
         return (std::atomic_ref<const u32>{*halt_reason}.load(std::memory_order_relaxed) & mask) != 0;
     };
-    for (;;) {
+    constexpr int MAX_RETRIES = 16;
+    for (int attempt = 0; attempt < MAX_RETRIES; ++attempt) {
         T old_val;
         if (use_monitor) {
             old_val = conf->global_monitor->ReadAndMark<T>(conf->processor_id, vaddr, [&]() -> T {
@@ -482,6 +484,7 @@ bool AtomicFallback(const A64::UserConfig* conf, u64 vaddr, u64* value, const u3
             return false;
         }
     }
+    return false;
 }
 
 // value: the operand in, the old memory value out.
@@ -509,6 +512,9 @@ bool AtomicCasFallback(const A64::UserConfig* conf, u64 vaddr, u64* pair, const 
 
 void A64EmitX64::EmitAtomicNotRetired(IR::Inst* inst) {
     const A64::LocationDescriptor current_location{IR::LocationDescriptor{inst->GetArg(0).GetU64()}};
+    if (conf.enable_cycle_counting) {
+        code.sub(qword[rsp + ABI_SHADOW_SPACE + offsetof(StackLayout, cycles_remaining)], 1);
+    }
     code.mov(rax, current_location.PC());
     code.mov(qword[code.ABI_JIT_PTR + offsetof(A64JitState, pc)], rax);
     code.ForceReturnFromRunCode();
