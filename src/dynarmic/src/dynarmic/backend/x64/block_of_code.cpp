@@ -291,7 +291,9 @@ void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
 #    else
             void* const committed = VirtualAlloc(top_ + prev_end, delta, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
 #    endif
-            ASSERT_MSG(committed != nullptr, "Failed to commit far JIT code cache memory");
+            if (!committed) {
+                UNREACHABLE_MSG("Failed to commit far JIT code cache memory");
+            }
             far_committed_end = new_end;
         }
         if (in_far_code) {
@@ -308,7 +310,9 @@ void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
 #    else
         void* const committed = VirtualAlloc(top_ + prev_size, delta, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
 #    endif
-        ASSERT_MSG(committed != nullptr, "Failed to commit JIT code cache memory");
+        if (!committed) {
+            UNREACHABLE_MSG("Failed to commit JIT code cache memory");
+        }
         committed_size = new_size;
     }
 #endif
