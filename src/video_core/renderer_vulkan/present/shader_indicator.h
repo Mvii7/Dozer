@@ -10,12 +10,14 @@
 namespace Vulkan {
 
 class Device;
+class MemoryAllocator;
 class Scheduler;
 struct HdrPresent;
 
 class ShaderIndicatorPass {
 public:
-    explicit ShaderIndicatorPass(const Device& device, VkFormat frame_format);
+    explicit ShaderIndicatorPass(const Device& device, MemoryAllocator& allocator,
+                                 Scheduler& scheduler, VkFormat frame_format);
     ~ShaderIndicatorPass();
 
     /// Advances fade/spinner animation state once per game frame. Returns true if visible.
@@ -45,11 +47,17 @@ private:
     static_assert(sizeof(PushConstants) == 40);
 
     VkFormat format{};
+    vk::DescriptorPool descriptor_pool;
+    vk::DescriptorSetLayout descriptor_set_layout;
+    vk::DescriptorSets descriptor_sets;
     vk::PipelineLayout pipeline_layout;
     vk::ShaderModule vertex_shader;
     vk::ShaderModule fragment_shader;
     vk::RenderPass render_pass;
     vk::Pipeline pipeline;
+    vk::Sampler text_sampler;
+    vk::Image text_image;
+    vk::ImageView text_image_view;
 
     std::chrono::steady_clock::time_point last_frame_time{};
     std::chrono::steady_clock::time_point last_building_time{};

@@ -205,6 +205,7 @@ add_library(video_core STATIC
     renderer_vulkan/present/util.h
     renderer_vulkan/present/shader_indicator.cpp
     renderer_vulkan/present/shader_indicator.h
+    renderer_vulkan/present/shader_indicator_sdf.h
     renderer_vulkan/present/window_adapt_pass.cpp
     renderer_vulkan/present/window_adapt_pass.h
     renderer_vulkan/blit_image.cpp

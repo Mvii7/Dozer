@@ -4,12 +4,15 @@
 #include "video_core/renderer_vulkan/present/shader_indicator.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <tuple>
+#include <vector>
 
 #include "video_core/host_shaders/vulkan_shader_indicator_frag_spv.h"
 #include "video_core/host_shaders/vulkan_shader_indicator_vert_spv.h"
 #include "video_core/renderer_vulkan/present/hdr_convert.h"
+#include "video_core/renderer_vulkan/present/shader_indicator_sdf.h"
 #include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -21,7 +24,7 @@ namespace {
 
 using namespace std::chrono_literals;
 
-constexpr float LOGICAL_WIDTH = 80.0f;
+constexpr float LOGICAL_WIDTH = 82.0f;
 constexpr float LOGICAL_HEIGHT = 26.0f;
 constexpr float SCREEN_MARGIN = 2.0f;
 constexpr float FADE_IN_SECONDS = 0.12f;
@@ -31,8 +34,14 @@ constexpr auto HOLD_DURATION = 2s;
 
 } // namespace
 
-ShaderIndicatorPass::ShaderIndicatorPass(const Device& device, VkFormat frame_format)
+ShaderIndicatorPass::ShaderIndicatorPass(const Device& device, MemoryAllocator& allocator,
+                                         Scheduler& scheduler, VkFormat frame_format)
     : format{frame_format} {
+    descriptor_set_layout = CreateWrappedDescriptorSetLayout(
+        device, {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER}, VK_SHADER_STAGE_FRAGMENT_BIT);
+    descriptor_pool = CreateWrappedDescriptorPool(device, 1, 1);
+    descriptor_sets = CreateWrappedDescriptorSets(descriptor_pool, {*descriptor_set_layout});
+
     const VkPushConstantRange range{
         .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
         .offset = 0,
@@ -43,11 +52,24 @@ ShaderIndicatorPass::ShaderIndicatorPass(const Device& device, VkFormat frame_fo
         .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
         .pNext = nullptr,
         .flags = 0,
-        .setLayoutCount = 0,
-        .pSetLayouts = nullptr,
+        .setLayoutCount = 1,
+        .pSetLayouts = descriptor_set_layout.address(),
         .pushConstantRangeCount = 1,
         .pPushConstantRanges = &range,
     });
+
+    const VkExtent2D sdf_extent{SHADER_INDICATOR_SDF_WIDTH, SHADER_INDICATOR_SDF_HEIGHT};
+    text_sampler = CreateWrappedSampler(device, VK_FILTER_LINEAR);
+    text_image = CreateWrappedImage(allocator, sdf_extent, VK_FORMAT_R8_UNORM);
+    UploadImage(device, allocator, scheduler, text_image, sdf_extent, VK_FORMAT_R8_UNORM,
+                SHADER_INDICATOR_TEXT_SDF);
+    text_image_view = CreateWrappedImageView(device, text_image, VK_FORMAT_R8_UNORM);
+
+    std::vector<VkDescriptorImageInfo> image_infos;
+    image_infos.reserve(1);
+    const VkWriteDescriptorSet write = CreateWriteDescriptorSet(
+        image_infos, *text_sampler, *text_image_view, descriptor_sets[0], 0);
+    device.GetLogical().UpdateDescriptorSets(std::array{write}, {});
 
     vertex_shader = BuildShader(device, VULKAN_SHADER_INDICATOR_VERT_SPV);
     fragment_shader = BuildShader(device, VULKAN_SHADER_INDICATOR_FRAG_SPV);
@@ -132,12 +154,14 @@ void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkFramebuffer framebuffer, 
     const VkRenderPass rp{*render_pass};
     const VkPipeline pipe{*pipeline};
     const VkPipelineLayout layout{*pipeline_layout};
+    const VkDescriptorSet desc_set{descriptor_sets[0]};
 
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
         BeginRenderPass(cmdbuf, rp, framebuffer, extent);
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         cmdbuf.PushConstants(layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
                              push);
+        cmdbuf.BindDescriptorSets(VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, desc_set, {});
         cmdbuf.Draw(4, 1, 0, 0);
         cmdbuf.EndRenderPass();
     });

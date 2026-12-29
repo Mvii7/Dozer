@@ -201,7 +201,8 @@ bool BlitScreen::UpdateShaderIndicator(const Device& device, Frame* frame, bool 
         if (shader_indicator) {
             WaitIdle(device);
         }
-        shader_indicator = std::make_unique<ShaderIndicatorPass>(device, frame->format);
+        shader_indicator = std::make_unique<ShaderIndicatorPass>(device, memory_allocator,
+                                                                 scheduler, frame->format);
     }
     return shader_indicator->Update(should_show, is_building, build_count);
 }
@@ -212,7 +213,8 @@ void BlitScreen::DrawShaderIndicator(const Device& device, Frame* frame, const H
     }
     if (shader_indicator->Format() != frame->format) {
         WaitIdle(device);
-        shader_indicator = std::make_unique<ShaderIndicatorPass>(device, frame->format);
+        shader_indicator = std::make_unique<ShaderIndicatorPass>(device, memory_allocator,
+                                                                 scheduler, frame->format);
     }
     shader_indicator->Draw(scheduler, *frame->framebuffer, VkExtent2D{frame->width, frame->height},
                            output);
