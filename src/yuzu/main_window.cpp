@@ -4276,6 +4276,10 @@ void MainWindow::OnEmulatorUpdateAvailable() {
     if (!version)
         return;
 
+    const auto& skipped = UISettings::values.skipped_update_version.GetValue();
+    if (!version->tag.empty() && version->tag == skipped)
+        return;
+
     UpdateDialog dialog(version.value(), this);
     dialog.exec();
 }

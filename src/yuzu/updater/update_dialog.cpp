@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
+#include <QPushButton>
 #include <QRadioButton>
 #include <QSaveFile>
 #include <QStandardPaths>
@@ -12,6 +13,7 @@
 #include "common/logging.h"
 #include "qt_common/abstract/frontend.h"
 #include "qt_common/abstract/progress.h"
+#include "qt_common/config/uisettings.h"
 #include "ui_update_dialog.h"
 #include "update_dialog.h"
 
@@ -72,6 +74,15 @@ UpdateDialog::UpdateDialog(const Common::Net::Release& release, QWidget* parent)
 
         connect(this, &QDialog::accepted, this, &UpdateDialog::Download);
     }
+
+    auto* skip_button =
+        ui->buttonBox->addButton(tr("Don't Ask Again"), QDialogButtonBox::DestructiveRole);
+    connect(skip_button, &QPushButton::clicked, this, [this, tag = release.tag]() {
+        if (!tag.empty()) {
+            UISettings::values.skipped_update_version.SetValue(tag);
+        }
+        reject();
+    });
 }
 
 UpdateDialog::~UpdateDialog() {
