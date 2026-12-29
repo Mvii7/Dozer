@@ -16,45 +16,94 @@ layout(push_constant, std140) uniform PushConstants {
 layout(location = 0) in vec2 in_local_pos;
 layout(location = 0) out vec4 frag_color;
 
-const float LOGICAL_W = 92.0;
+const float LOGICAL_W = 80.0;
 const float LOGICAL_H = 26.0;
+const float PI = 3.14159265359;
 const float TWO_PI = 6.28318530718;
-
-// 5x7 bitmap glyphs for "Shaders" (bit 4 = leftmost pixel, row 0 = top).
-const uint GLYPHS[49] = uint[49](
-    14u, 17u, 16u, 14u,  1u, 17u, 14u, // S
-    16u, 16u, 22u, 25u, 17u, 17u, 17u, // h
-     0u,  0u, 14u,  1u, 15u, 17u, 15u, // a
-     1u,  1u, 13u, 19u, 17u, 17u, 15u, // d
-     0u,  0u, 14u, 17u, 31u, 16u, 14u, // e
-     0u,  0u, 22u, 25u, 16u, 16u, 16u, // r
-     0u,  0u, 15u, 16u, 14u,  1u, 30u  // s
-);
 
 float SdRoundedBox(vec2 p, vec2 b, float r) {
     vec2 q = abs(p) - b + vec2(r);
     return length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
 
-float SampleText(vec2 p) {
-    vec2 text_origin = vec2(31.0, 8.625);
-    const float pixel_size = 1.25;
-    vec2 rel = (p - text_origin) / pixel_size;
-    if (rel.x < 0.0 || rel.y < 0.0 || rel.x >= 41.0 || rel.y >= 7.0) {
-        return 0.0;
-    }
+float SdSeg(vec2 p, vec2 a, vec2 b) {
+    vec2 pa = p - a;
+    vec2 ba = b - a;
+    float h = clamp(dot(pa, ba) / dot(ba, ba), 0.0, 1.0);
+    return length(pa - ba * h);
+}
 
-    int gx = int(floor(rel.x));
-    int glyph_idx = gx / 6;
-    int col = gx - glyph_idx * 6;
-    int row = int(floor(rel.y));
-    if (glyph_idx < 0 || glyph_idx >= 7 || col >= 5 || row < 0 || row >= 7) {
-        return 0.0;
+float SdRingArc(vec2 p, vec2 c, float r, float a0, float a1) {
+    vec2 d = p - c;
+    float ang = atan(d.y, d.x);
+    float rel = mod(ang - a0, TWO_PI);
+    float span = mod(a1 - a0, TWO_PI);
+    if (span == 0.0) {
+        span = TWO_PI;
     }
+    if (rel <= span) {
+        return abs(length(d) - r);
+    }
+    vec2 p0 = c + r * vec2(cos(a0), sin(a0));
+    vec2 p1 = c + r * vec2(cos(a1), sin(a1));
+    return min(length(p - p0), length(p - p1));
+}
 
-    uint bits = GLYPHS[glyph_idx * 7 + row];
-    uint mask = 1u << uint(4 - col);
-    return (bits & mask) != 0u ? 1.0 : 0.0;
+float SdUpperS(vec2 p) {
+    float d = SdRingArc(p, vec2(2.6, 2.32), 1.95, 0.52 * PI, 1.88 * PI);
+    d = min(d, SdRingArc(p, vec2(2.6, 6.68), 2.02, -0.48 * PI, 0.88 * PI));
+    return min(d, SdSeg(p, vec2(2.48, 4.27), vec2(2.72, 4.66)));
+}
+
+float SdH(vec2 p) {
+    float d = SdSeg(p, vec2(0.65, 0.35), vec2(0.65, 8.65));
+    d = min(d, SdRingArc(p, vec2(2.45, 5.15), 1.80, PI, TWO_PI));
+    return min(d, SdSeg(p, vec2(4.25, 5.15), vec2(4.25, 8.65)));
+}
+
+float SdA(vec2 p) {
+    float d = SdRingArc(p, vec2(2.15, 5.05), 1.65, -0.95 * PI, -0.05 * PI);
+    d = min(d, SdSeg(p, vec2(3.80, 5.05), vec2(3.80, 8.65)));
+    d = min(d, SdRingArc(p, vec2(2.05, 7.15), 1.55, 0.25 * PI, 1.65 * PI));
+    d = min(d, SdSeg(p, vec2(2.15, 5.60), vec2(3.70, 5.60)));
+    return min(d, SdSeg(p, vec2(2.05, 8.70), vec2(3.65, 8.00)));
+}
+
+float SdD(vec2 p) {
+    float d = SdSeg(p, vec2(4.05, 0.35), vec2(4.05, 8.65));
+    d = min(d, SdRingArc(p, vec2(2.25, 5.30), 1.80, PI, TWO_PI));
+    d = min(d, SdRingArc(p, vec2(2.25, 6.85), 1.80, 0.0, PI));
+    return min(d, SdSeg(p, vec2(0.45, 5.30), vec2(0.45, 6.85)));
+}
+
+float SdE(vec2 p) {
+    float d = SdRingArc(p, vec2(2.25, 5.35), 1.80, PI, TWO_PI);
+    d = min(d, SdRingArc(p, vec2(2.25, 6.80), 1.80, 0.20 * PI, PI));
+    d = min(d, SdSeg(p, vec2(0.45, 5.35), vec2(0.45, 6.80)));
+    d = min(d, SdSeg(p, vec2(0.45, 5.95), vec2(4.05, 5.95)));
+    return min(d, SdSeg(p, vec2(4.05, 5.35), vec2(4.05, 5.95)));
+}
+
+float SdR(vec2 p) {
+    float d = SdSeg(p, vec2(0.65, 3.45), vec2(0.65, 8.65));
+    return min(d, SdRingArc(p, vec2(2.15, 5.05), 1.50, PI, 1.72 * PI));
+}
+
+float SdLowerS(vec2 p) {
+    float d = SdRingArc(p, vec2(2.05, 4.72), 1.38, 0.52 * PI, 1.86 * PI);
+    d = min(d, SdRingArc(p, vec2(2.05, 7.38), 1.42, -0.48 * PI, 0.86 * PI));
+    return min(d, SdSeg(p, vec2(1.96, 6.10), vec2(2.14, 5.96)));
+}
+
+float TextSdf(vec2 p) {
+    vec2 t = p - vec2(29.0, 8.5);
+    float d = SdUpperS(t);
+    d = min(d, SdH(t - vec2(7.1, 0.0)));
+    d = min(d, SdA(t - vec2(13.5, 0.0)));
+    d = min(d, SdD(t - vec2(19.7, 0.0)));
+    d = min(d, SdE(t - vec2(26.2, 0.0)));
+    d = min(d, SdR(t - vec2(32.5, 0.0)));
+    return min(d, SdLowerS(t - vec2(36.6, 0.0)));
 }
 
 void main() {
@@ -82,7 +131,7 @@ void main() {
     color.a = max(color.a, border_a);
 
     // Spinner ring (track + rotating 90-degree blue arc)
-    vec2 sp = p - vec2(17.0, 13.0);
+    vec2 sp = p - vec2(16.5, 13.0);
     float sp_r = length(sp);
     float ring = 1.0 - smoothstep(0.9 - aa * 0.5, 0.9 + aa * 0.5, abs(sp_r - 6.0));
     if (ring > 0.001) {
@@ -98,8 +147,10 @@ void main() {
         color.a = max(color.a, arc_a);
     }
 
-    // "Shaders" label
-    float text_a = SampleText(p) * 0.92 * pill_alpha;
+    // Smooth vector "Shaders" label
+    float text_dist = TextSdf(p);
+    const float stroke_r = 0.58;
+    float text_a = (1.0 - smoothstep(stroke_r - aa * 0.5, stroke_r + aa * 0.5, text_dist)) * 0.92 * pill_alpha;
     if (text_a > 0.001) {
         vec3 text_rgb = vec3(248.0 / 255.0, 250.0 / 255.0, 252.0 / 255.0);
         color.rgb = mix(color.rgb, text_rgb, text_a);
