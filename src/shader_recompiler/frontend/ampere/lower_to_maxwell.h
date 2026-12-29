@@ -393,6 +393,7 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         // that would alias that state are shadowed (moved to an IR-only bank around the
         // instruction, see register_pressure.h) or rejected.
         const auto high_operand = [&](const Instruction& instruction, bool count_hmma) {
+            if (opcode == 0x81c) return false;
             bool high = false;
             for (u32 bit : {16U, 24U, 32U, 64U}) {
                 const u32 reg = instruction.Bits(bit, 8);
@@ -545,7 +546,8 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         }
         // Pd = LUT(a, b, c) over predicate operands (index | negate << 3): each input becomes
         // 0 or ~0 (SEL), and LOP3 sets Pd when the result is nonzero.
-        const auto predicate_lut = [&](u32 lut, u32 a, u32 b, u32 c, u32 target, bool uniform_c = false) {
+        const auto predicate_lut = [&](u32 lut, u32 a, u32 b, u32 c, u32 target,
+                                       bool uniform_c = false, u32 second_target = 7, u32 second_lut = 0) {
             const u32 inputs[3]{a, b, c};
             for (u32 i = 0; i < 3; ++i) {
                 if (i == 2 && uniform_c) {
@@ -558,11 +560,31 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                         emit(0x5c10000000000000ULL | predicate | 252 | (u64{255} << 8) |
                              (u64{252} << 20) | (u64{1} << 48));
                     }
-                    if (c & 8) lut = ((lut & 0x55) << 1) | ((lut & 0xaa) >> 1);
+                    if (c & 8) {
+                        lut = ((lut & 0x55) << 1) | ((lut & 0xaa) >> 1);
+                        second_lut = ((second_lut & 0x55) << 1) | ((second_lut & 0xaa) >> 1);
+                    }
                     continue;
                 }
                 emit(0x38a0000000000000ULL | predicate | (250 + i) | (u64{255} << 8) |
                      (u64{0x7ffff} << 20) | (u64{1} << 56) | (u64{inputs[i] ^ 8U} << 39));
+            }
+            if (second_target != 7) {
+                const u32 first_mask = target == 7 ? 0U : 1U << target;
+                const u32 second_mask = 1U << second_target;
+                for (u32 i = 0; i < 2; ++i) {
+                    const u32 reg = 248 + i;
+                    emit(0x5be0000000000000ULL | predicate | reg | (u64{250} << 8) |
+                         (u64{251} << 20) | (u64{i == 0 ? lut : second_lut} << 28) |
+                         (u64{252} << 39) | (u64{7} << 48));
+                    emit(0x0400000000000000ULL | predicate | reg | (u64{reg} << 8) |
+                         (u64{i == 0 ? first_mask : second_mask} << 20));
+                }
+                emit(0x5c40000000000000ULL | predicate | 248 | (u64{248} << 8) |
+                     (u64{249} << 20) | (u64{1} << 41) | (u64{7} << 48));
+                emit(0x38f0000000000000ULL | predicate | (u64{248} << 8) |
+                     (u64{first_mask | second_mask} << 20));
+                return;
             }
             emit(0x5be0000000000000ULL | predicate | 255 | (u64{250} << 8) | (u64{251} << 20) |
                  (u64{lut} << 28) | (u64{3} << 36) | (u64{252} << 39) | (u64{target} << 48));
@@ -1206,9 +1228,17 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
         }
         case 0x81c: { // PLOP3.LUT; bit 67 makes the third source a uniform predicate.
             const u32 target = insn.Bits(81, 3);
+            const u32 second_target = insn.Bits(84, 3);
             const u32 lut = insn.Bits(64, 3) | (insn.Bits(72, 5) << 3);
-            if (target == 7 || insn.Bits(84, 3) != 7 ||
-                insn.Bits(16, 8) || insn.words[1])
+            if (second_target != 7) {
+                if (target == second_target || insn.Bits(24, 8) || insn.words[1] ||
+                    insn.Bits(91, 5) || (insn.words[3] & 0xc00001ffU))
+                    return fail(index, "native dual predicate LUT mode");
+                predicate_lut(lut, insn.Bits(87, 4), insn.Bits(77, 4), insn.Bits(68, 4),
+                              target, insn.Bits(67, 1) != 0, second_target, insn.Bits(16, 8));
+                break;
+            }
+            if (target == 7 || insn.Bits(16, 8) || insn.words[1])
                 return fail(index, "native predicate LUT mode");
             if (!insn.Bits(67, 1) && (lut == 0xfe || lut == 0xa8)) {
                 emit(0x5090000000000000ULL | predicate | (u64{target} << 3) | 7 |
@@ -1280,7 +1310,9 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
             const u32 target = uniform_register(uniform_dest);
             const u32 index_target = opcode == 0xabb ? uniform_register(index_reg) : 255U;
             const u32 alignment = width < 4 ? 1U << (width / 2) : 4U;
+            // Maxwell LDC's immediate offset is signed 16-bit, so direct subword loads past 0x7fff can't be encoded.
             if (target == ~0U || target == 255 || (width > 5) ||
+                (opcode == 0xab9 && width < 4 && insn.Bits(38, 16) >= 0x8000) ||
                 (width == 5 && ((uniform_dest & 1) || uniform_register(uniform_dest + 1) != target + 1)) ||
                 bank() >= 18 || insn.Bits(38, 16) % alignment || insn.Bits(62, 2) ||
                 (insn.words[2] & ~0xe00U) != (opcode == 0xab9 ? 0U : 0x08000000U) ||
@@ -1831,6 +1863,18 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 emit(0x5c28000000000000ULL | predicate | 251 | (u64{high} << 8) | (u64{251} << 20));
                 emit(base(0x5c40000000000000ULL) | (u64{250} << 8) | (u64{251} << 20) |
                      (u64{1} << 41) | (u64{7} << 48));
+                break;
+            }
+            if ((opcode == 0x219 || constant) && low == 255 && shift_operand &&
+                (insn.words[2] & ~0x8ffU) == 0x00011400U &&
+                !(insn.words[3] & 0xc00001ffU)) {
+                load_shift();
+                const bool wrap = insn.Bits(75, 1) != 0;
+                if (!wrap)
+                    emit(0x3820000000000000ULL | predicate | 250 | (u64{shift} << 8) |
+                         (u64{31} << 20) | (u64{7} << 39));
+                emit(base(0x5c28000000000000ULL) | (u64{high} << 8) |
+                     (u64{wrap ? shift : 250U} << 20) | (u64{1} << 39) | (u64{1} << 48));
                 break;
             }
             // SHF.R.U32 of the low word with a zero high word: a plain logical right shift.

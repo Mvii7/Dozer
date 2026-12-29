@@ -45,6 +45,14 @@ bool IsConnectionBased(Type type) {
     }
 }
 
+bool LoopbackOnly(bool is_connection_based) {
+    return is_connection_based && Settings::values.airplane_mode.GetValue();
+}
+
+bool IsLoopback(const Network::SockAddrIn& addr) {
+    return addr.ip[0] == 127;
+}
+
 template <typename T>
 T GetValue(std::span<const u8> buffer) {
     T t{};
@@ -784,15 +792,10 @@ std::pair<s32, Errno> BSD_USA::SocketImpl(Domain domain, Type type, Protocol pro
     UNIMPLEMENTED_IF_MSG(unk_flag, "Unknown flag in type");
     type = static_cast<Type>(static_cast<u32>(type) & ~0x20000000);
 
-    // Checked before taking an fd. A joined room does not lift it: room TCP is only stubbed.
-    if (Settings::values.airplane_mode.GetValue() && IsConnectionBased(type)) {
-        LOG_ERROR(Service, "Airplane mode is enabled, cannot create socket");
-        return {-1, Errno::NOTCONN};
-    }
-
+    // A loopback-only socket is a host one even in a room: room TCP is only stubbed.
     std::shared_ptr<Network::SocketBase> socket;
     auto room_member = Network::GetRoomMember().lock();
-    if (room_member && room_member->IsConnected()) {
+    if (!LoopbackOnly(IsConnectionBased(type)) && room_member && room_member->IsConnected()) {
         socket = std::make_shared<Network::ProxySocket>();
     } else {
         socket = std::make_shared<Network::Socket>();
@@ -932,8 +935,15 @@ Errno BSD_USA::BindImpl(s32 fd, std::span<const u8> addr) {
     ASSERT(addr.size() >= 16);
 
     auto addr_in = GetValue<SockAddrIn>(addr);
+    auto host_addr = Translate(addr_in);
+    if (LoopbackOnly(descriptor->is_connection_based) && !IsLoopback(host_addr)) {
+        if (host_addr.ip != Network::IPv4Address{}) {
+            return Errno::ADDRNOTAVAIL;
+        }
+        host_addr.ip = {127, 0, 0, 1};
+    }
 
-    return Translate(descriptor->socket->Bind(Translate(addr_in)));
+    return Translate(descriptor->socket->Bind(host_addr));
 }
 
 Errno BSD_USA::ConnectImpl(s32 fd, std::span<const u8> addr) {
@@ -945,8 +955,12 @@ Errno BSD_USA::ConnectImpl(s32 fd, std::span<const u8> addr) {
     ASSERT(addr.size() >= 16);
 
     auto addr_in = GetValue<SockAddrIn>(addr);
+    const auto target = Translate(addr_in);
+    if (LoopbackOnly(descriptor->is_connection_based) && !IsLoopback(target)) {
+        return Errno::NETUNREACH;
+    }
 
-    const Errno result = Translate(descriptor->socket->Connect(Translate(addr_in)));
+    const Errno result = Translate(descriptor->socket->Connect(target));
 
     if (result == Errno::ISCONN) {
         LOG_DEBUG(Service, "returned ISCONN - socket already connected");
@@ -968,8 +982,8 @@ Errno BSD_USA::GetPeerNameImpl(s32 fd, std::vector<u8>& write_buffer) {
     }
     const SockAddrIn guest_addrin = Translate(addr_in);
 
-    ASSERT(write_buffer.size() >= sizeof(guest_addrin));
-    write_buffer.resize(sizeof(guest_addrin));
+    // Games may pass a plain 16-byte sockaddr_in buffer; fill what fits, as BSD does.
+    write_buffer.resize((std::min)(write_buffer.size(), std::size_t{guest_addrin.len}));
     PutValue(write_buffer, guest_addrin);
     return Translate(bsd_errno);
 }
@@ -986,8 +1000,8 @@ Errno BSD_USA::GetSockNameImpl(s32 fd, std::vector<u8>& write_buffer) {
     }
     const SockAddrIn guest_addrin = Translate(addr_in);
 
-    ASSERT(write_buffer.size() >= sizeof(guest_addrin));
-    write_buffer.resize(sizeof(guest_addrin));
+    // Games may pass a plain 16-byte sockaddr_in buffer; fill what fits, as BSD does.
+    write_buffer.resize((std::min)(write_buffer.size(), std::size_t{guest_addrin.len}));
     PutValue(write_buffer, guest_addrin);
     return Translate(bsd_errno);
 }
@@ -996,6 +1010,21 @@ Errno BSD_USA::ListenImpl(s32 fd, s32 backlog) {
     const auto descriptor = CopyDescriptor(fd);
     if (!descriptor) {
         return Errno::BADF;
+    }
+    if (LoopbackOnly(descriptor->is_connection_based)) {
+        const auto [name, name_errno] = descriptor->socket->GetSockName();
+        if (name_errno != Network::Errno::SUCCESS || name.portno == 0) {
+            const Network::SockAddrIn loopback{
+                .family = Network::Domain::INET,
+                .ip = {127, 0, 0, 1},
+            };
+            if (const auto bind_errno = descriptor->socket->Bind(loopback);
+                bind_errno != Network::Errno::SUCCESS) {
+                return Translate(bind_errno);
+            }
+        } else if (!IsLoopback(name)) {
+            return Errno::ADDRNOTAVAIL;
+        }
     }
     return Translate(descriptor->socket->Listen(backlog));
 }

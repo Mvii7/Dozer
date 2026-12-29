@@ -1453,7 +1453,10 @@ inline Nx2ImageLayout Nx2CalculateImageLayout(const u32* preference) {
     // ponytail: word 7 is unconfirmed and must not scale the size: multiplying by words 6/7 made
     // Mario Kart World abort at boot (0x3200F3 right after its first draws, bisect a0fae9746a).
     // Word 6 only picks the bytes per pixel above.
-    layout.alignment = std::max<u64>(64 * block_rows, 0x1000);
+    // 4 KiB, not one block (8 KiB at 128 rows): Star Fox places its window textures at offset
+    // 0x1000 in their memory, and NativeWindow::Initialize fails on a misaligned offset, leaving
+    // the NVN window without a native window (null call in NativeWindow::Acquire).
+    layout.alignment = 0x1000;
     return layout;
 }
 
@@ -1770,6 +1773,7 @@ private:
         const auto* w = ctx.CommandBuffer();
         ++m_presents;
         Core::g_nx2_present_count.fetch_add(1, std::memory_order_relaxed);
+        system.GPU().NotifyNx2Present();
         if (m_once_waiting) {
             SignalOnceEvents();
         }
