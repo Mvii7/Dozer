@@ -143,7 +143,7 @@ struct Values {
 
     Setting<bool> check_for_updates{linkage, true, "check_for_updates", Category::UiGeneral};
     Setting<std::string> skipped_update_version{linkage, {}, "skipped_update_version",
-                                                Category::UiGeneral};
+                                                Category::Ui};
 
     // Linux/MinGW may support (requires libdl support)
     SwitchableSetting<bool> enable_gamemode{linkage,
