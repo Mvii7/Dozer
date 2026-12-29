@@ -151,7 +151,7 @@ Inst* Value::GetInst() const {
 
 Inst* Value::GetInstRecursive() const {
     ASSERT(type == Type::Opaque);
-    return ResolveIdentity(*this).inner.inst;
+    return ResolveIdentity(*this).GetInst();
 }
 
 bool Value::GetU1() const {
