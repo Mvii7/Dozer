@@ -1083,18 +1083,20 @@ void KeplerCompute::NoteNativeProgram(u64 native_key) {
                                                regs.tic.limit, memory_manager);
     }
     constexpr u64 DuskbloodsPrepassKey = 0xe5efe04581720f15ULL;
-    if (native_key != DuskbloodsPrepassKey) {
+    constexpr u64 FastFusionPrepassKey = 0x7a06618494a29bcdULL;
+    const bool fast_fusion = native_key == FastFusionPrepassKey;
+    if (native_key != DuskbloodsPrepassKey && !fast_fusion) {
         return;
     }
     dlss_prepass.reset();
     const auto& cbuf = launch_description.const_buffer_config[0];
     const GPUVAddr address = (GPUVAddr{cbuf.address_high} << 32) | cbuf.address_low;
-    if (!(launch_description.const_buffer_enable_mask & 1) || cbuf.size.Value() < 0x294 ||
-        !memory_manager.IsFullyMappedRange(address, 0x294)) {
+    const u32 needed = fast_fusion ? 0x390U : 0x294U;
+    if (!(launch_description.const_buffer_enable_mask & 1) || cbuf.size.Value() < needed ||
+        !memory_manager.IsFullyMappedRange(address, needed)) {
         return;
     }
-    const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
-        const u32 index = memory_manager.Read<u32>(address + offset) & 0xfffff;
+    const auto entry = [&](u32 index) -> std::optional<Texture::TICEntry> {
         if (index > regs.tic.limit ||
             !memory_manager.IsFullyMappedRange(regs.tic.Address() + u64{index} *
                                                                         sizeof(Texture::TICEntry),
@@ -1103,31 +1105,78 @@ void KeplerCompute::NoteNativeProgram(u64 native_key) {
         }
         return GetTICEntry(index);
     };
-    const auto color = image(0x278);
-    if (!color || color->format != Texture::TextureFormat::B10G11R11 || !color->IsBlockLinear()) {
+    const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
+        return entry(memory_manager.Read<u32>(address + offset) & 0xfffff);
+    };
+    const u32 color_index =
+        memory_manager.Read<u32>(address + (fast_fusion ? 0x328U : 0x278U)) & 0xfffff;
+    const auto color = entry(color_index);
+    if (!color || !color->IsBlockLinear() ||
+        (color->format != Texture::TextureFormat::B10G11R11 &&
+         (!fast_fusion || color->format != Texture::TextureFormat::R16G16B16A16))) {
         return;
     }
     DlssPrepass prepass{};
-    const std::array jitter{std::bit_cast<f32>(memory_manager.Read<u32>(address + 0x1b0)),
-                            std::bit_cast<f32>(memory_manager.Read<u32>(address + 0x1b4))};
+    prepass.fast_fusion = fast_fusion;
+    const u32 jitter_offset = fast_fusion ? 0x388U : 0x1b0U;
+    const f32 jitter_first = std::bit_cast<f32>(memory_manager.Read<u32>(address + jitter_offset));
+    const f32 jitter_second =
+        std::bit_cast<f32>(memory_manager.Read<u32>(address + jitter_offset + 4));
+    // Fast Fusion stores jitter at 0x388 as (y, x).
+    const std::array jitter =
+        fast_fusion ? std::array{jitter_second, jitter_first} : std::array{jitter_first, jitter_second};
     if (std::isfinite(jitter[0]) && std::isfinite(jitter[1]) && std::abs(jitter[0]) <= 0.5f &&
         std::abs(jitter[1]) <= 0.5f) {
         prepass.jitter = jitter;
     }
-    const auto motion = image(0x290);
+    const auto motion = fast_fusion ? entry(color_index + 2) : image(0x290);
     if (motion && motion->format == Texture::TextureFormat::R16G16 && motion->Address() != 0 &&
         motion->IsBlockLinear()) {
         prepass.motion = *motion;
     }
-    const auto depth = image(0x288);
+    const auto depth = fast_fusion ? entry(color_index + 1) : image(0x288);
     if (depth && depth->Address() != 0 && depth->IsBlockLinear() &&
         VideoCommon::IsUpscaleDepthFormat(VideoCommon::PixelFormatFromTextureInfo(
             depth->format, depth->r_type, depth->g_type, depth->b_type, depth->a_type,
             depth->srgb_conversion != 0))) {
-        prepass.depth = VideoCommon::UpscaleDepth{
-            .tic = *depth, .inverted = memory_manager.Read<u32>(address + 0x218) != 0};
+        const bool inverted =
+            fast_fusion ? false : memory_manager.Read<u32>(address + 0x218) != 0;
+        prepass.depth = VideoCommon::UpscaleDepth{.tic = *depth, .inverted = inverted};
     }
     dlss_prepass = prepass;
+}
+
+bool KeplerCompute::ShouldInterceptNativeProgram(u64 native_key) const {
+    constexpr u64 FastFusionOutputKey = 0xd4ae33b8c2daa40dULL;
+    return native_key == FastFusionOutputKey &&
+           VideoCommon::GetDlssReplacement() != VideoCommon::DlssReplacement::None;
+}
+
+bool KeplerCompute::TryInterceptNativeProgram(u64 native_key) {
+    if (!ShouldInterceptNativeProgram(native_key) || !dlss_prepass || !dlss_prepass->fast_fusion) {
+        return false;
+    }
+    const auto& cbuf = launch_description.const_buffer_config[0];
+    if (cbuf.size.Value() < 0x270) {
+        return false;
+    }
+    const GPUVAddr cbuf_address = (GPUVAddr{cbuf.address_high} << 32) | cbuf.address_low;
+    const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
+        const u32 tic_index = memory_manager.Read<u32>(cbuf_address + offset) & 0xfffff;
+        if (tic_index > regs.tic.limit) {
+            return std::nullopt;
+        }
+        return GetTICEntry(tic_index);
+    };
+    const auto in = image(0x220), out = image(0x26c);
+    if (!in || !out || in->Address() == 0 || out->Address() == 0 ||
+        in->Address() == out->Address() || !in->IsBlockLinear() || !out->IsBlockLinear() ||
+        !BlitFormat(in->format) || !BlitFormat(out->format) || in->Width() < 64 ||
+        in->Height() < 64 || out->Width() < in->Width() || out->Height() < in->Height()) {
+        return false;
+    }
+    const NativeQmdScheduler::Descriptor empty_qmd{};
+    return UpscaleInsteadOfNativeProgram(empty_qmd);
 }
 
 // Title 4's upscaler reads the tonemapped frame through the texture handle at cbuf0+0x90 and
@@ -1171,7 +1220,8 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     // the output is smaller: the region only has to fit the colour.
     std::optional<std::pair<u32, u32>> region;
     const auto replacement = VideoCommon::GetDlssReplacement();
-    if (replacement != VideoCommon::DlssReplacement::None && cbuf.size.Value() >= 0x3a0) {
+    if (replacement != VideoCommon::DlssReplacement::None && cbuf.size.Value() >= 0x3a0 &&
+        !(dlss_prepass && dlss_prepass->fast_fusion)) {
         const auto in = image(0x328), out = image(0x348);
         if (in && out && in->Address() != 0 && out->Address() != 0 &&
             in->Address() != out->Address() && in->IsBlockLinear() && out->IsBlockLinear() &&
@@ -1186,6 +1236,19 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
                 output_format = BlitFormat(out->format);
                 region = std::pair{width, height};
             }
+        }
+    } else if (replacement != VideoCommon::DlssReplacement::None && dlss_prepass &&
+               dlss_prepass->fast_fusion && cbuf.size.Value() >= 0x270) {
+        const auto in = image(0x220), out = image(0x26c);
+        if (in && out && in->Address() != 0 && out->Address() != 0 &&
+            in->Address() != out->Address() && in->IsBlockLinear() && out->IsBlockLinear() &&
+            BlitFormat(in->format) && BlitFormat(out->format) && in->Width() >= 64 &&
+            in->Height() >= 64 && out->Width() >= in->Width() && out->Height() >= in->Height()) {
+            input = in;
+            output = out;
+            input_format = BlitFormat(in->format);
+            output_format = BlitFormat(out->format);
+            region = std::pair{in->Width(), in->Height()};
         }
     }
     if (region) {
@@ -1232,7 +1295,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     // top-left 1536x864 of the output to the 1080p panel; filling all of the output showed
     // handheld zoomed into the top-left corner.
     std::optional<std::array<u32, 2>> output_region;
-    if (region) {
+    if (region && !(dlss_prepass && dlss_prepass->fast_fusion)) {
         if (dlss_prepass && dlss_prepass->motion) {
             dlss_motion_size = {dlss_prepass->motion->Width(), dlss_prepass->motion->Height()};
         }
@@ -1324,9 +1387,13 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     bool temporal = false;
     if (region) {
         const auto prepass = std::exchange(dlss_prepass, std::nullopt);
+        const bool supported_hdr =
+            input->format == Texture::TextureFormat::B10G11R11 ||
+            (prepass && prepass->fast_fusion &&
+             input->format == Texture::TextureFormat::R16G16B16A16);
         if (replacement != VideoCommon::DlssReplacement::Spatial &&
-            source.Address() == input->Address() &&
-            input->format == Texture::TextureFormat::B10G11R11 && output->format == input->format) {
+            source.Address() == input->Address() && supported_hdr &&
+            output->format == input->format) {
             const auto& [width, height] = *region;
             const bool use_history = prepass && prepass->jitter && prepass->motion &&
                                      width <= prepass->motion->Width() &&
@@ -1334,9 +1401,13 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             const auto motion = use_history
                                     ? BlitSurface(*prepass->motion, RTFormat::R16G16_FLOAT)
                                     : Fermi2D::Surface{};
-            // The motion vectors are in output pixels and point to the previous position.
-            const std::array motion_scale{1.0f / static_cast<f32>(output_width),
-                                          1.0f / static_cast<f32>(output_height)};
+            // Fast Fusion's motion vectors are in clip space (2 units wide); The Duskbloods' are
+            // in output pixels pointing to the previous position.
+            const std::array motion_scale =
+                prepass && prepass->fast_fusion
+                    ? std::array{0.5f, 0.5f}
+                    : std::array{1.0f / static_cast<f32>(output_width),
+                                 1.0f / static_cast<f32>(output_height)};
             const std::array jitter = prepass && prepass->jitter ? *prepass->jitter
                                                                  : std::array{0.0f, 0.0f};
             const VideoCommon::UpscaleDepth* const depth =

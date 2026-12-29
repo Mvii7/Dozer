@@ -366,6 +366,12 @@ public:
     /// UpdateRenderTargets should be called before this
     Framebuffer* GetFramebuffer();
 
+    /// Find a color-only framebuffer for clearing a single slot without smaller unrelated targets.
+    Framebuffer* GetColorClearFramebuffer(u32 slot) {
+        const auto id = GetFramebufferId(render_targets.ForColorClear(slot));
+        return &slot_framebuffers[id];
+    }
+
     /// Mark images in a range as modified from the CPU
     void WriteMemory(DAddr cpu_addr, size_t size);
 

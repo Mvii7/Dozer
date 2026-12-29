@@ -64,6 +64,7 @@
 #include "core/hle/kernel/k_session.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/k_transfer_memory.h"
+#include "core/hle/kernel/svc_results.h"
 #include "core/memory.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/host1x/nx2_video_decoder.h"
@@ -1606,6 +1607,7 @@ public:
             {272, &INx2Vi2Session::UnbindNativeEvent, "UnbindDisplayModeCapabilityEvent"},
             // Title 1 calls these ~75 times a second with the display name "default".
             // EDEN_NX2_VI2_REPLY replaces them with its table's words.
+            {103, &INx2Vi2Session::QueryDisplayRefreshRate, "QueryDisplayRefreshRate"},
             {104, &INx2Vi2Session::QueryDisplayHdrStatus, "QueryDisplayHdrStatus"},
             {105, &INx2Vi2Session::QueryDisplayHdrPaperWhite, "QueryDisplayHdrPaperWhite"},
             {106, &INx2Vi2Session::GetBufferMaxResolution, "GetBufferMaxResolution"},
@@ -3024,10 +3026,18 @@ private:
         const auto display = monitor.Current();
         const bool vulkan =
             Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
-        const auto output = Common::ResolveGuestHdrOutput(
+        auto output = Common::ResolveGuestHdrOutput(
             display, vulkan ? Settings::values.hdr_mode.GetValue() : Settings::HdrMode::Off,
             Settings::values.hdr_peak_luminance.GetValue(),
             Settings::values.hdr_reference_white.GetValue(), monitor.PresentingHdr());
+        static Common::Nx2Switch::Cache<bool> force_sdr_cache;
+        const bool force_sdr = force_sdr_cache.Get([] {
+            const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_FORCE_SDR_STATUS");
+            return value != nullptr && value[0] == '1';
+        });
+        if (force_sdr) {
+            output.enabled = false;
+        }
         const u64 logged = (u64{output.enabled} << 32) | (u64{output.peak_luminance} << 16) |
                            output.reference_white;
         if (logged != m_logged_hdr_output) {
@@ -3043,6 +3053,11 @@ private:
                      monitor.PresentingHdr() ? "HDR" : "SDR");
         }
         return output;
+    }
+
+    // nn::vi2::QueryDisplayRefreshRate(display name): u64 mode bit (1 = 60 Hz, 2 = 120 Hz).
+    void QueryDisplayRefreshRate(HLERequestContext& ctx) {
+        TipcReplyWords(ctx, {1, 0});
     }
 
     // nn::vi2::QueryDisplayHdrPaperWhite(display name): u16 reference white in nits.
