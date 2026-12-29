@@ -1171,22 +1171,34 @@ bool KeplerCompute::TryInterceptNativeProgram(u64 native_key) {
     const auto in = image(0x220), out = image(0x26c);
     if (!in || !out || in->Address() == 0 || out->Address() == 0 ||
         in->Address() == out->Address() || !in->IsBlockLinear() || !out->IsBlockLinear() ||
-        !BlitFormat(in->format) || !BlitFormat(out->format) || in->Width() < 64 ||
-        in->Height() < 64 || out->Width() < in->Width() || out->Height() < in->Height()) {
+        in->Width() < 64 || in->Height() < 64 || out->Width() < in->Width() ||
+        out->Height() < in->Height()) {
         return false;
     }
+    const auto in_format = ScannedBlitFormat(*in);
+    const auto out_format = ScannedBlitFormat(*out);
+    if (!in_format || !out_format) {
+        return false;
+    }
+    const FastFusionUpscalePair pair{
+        .input = *in,
+        .output = *out,
+        .input_format = *in_format,
+        .output_format = *out_format,
+    };
     const NativeQmdScheduler::Descriptor empty_qmd{};
-    return UpscaleInsteadOfNativeProgram(empty_qmd);
+    return UpscaleInsteadOfNativeProgram(empty_qmd, &pair);
 }
 
 // Title 4's upscaler reads the tonemapped frame through the texture handle at cbuf0+0x90 and
 // writes the output resolution image through the surface handle at cbuf0+0xa0 (from its
 // TLD/SUST operands). Blit one to the other with bilinear filtering when both are plain 2D images
 // of the same format and the output is larger.
-bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Descriptor& qmd) {
+bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Descriptor& qmd,
+                                                  const FastFusionUpscalePair* fast_fusion_pair) {
     // Bananza's upscalers (their bank 0 holds their sizes) have buffer addresses at 0x90 / 0xa0,
     // not handles: only the size-matched stand-in, never a blit between what those words name.
-    if (GetUpscaleOptions().scan &&
+    if (!fast_fusion_pair && GetUpscaleOptions().scan &&
         Nx2UpscalePick::SizesFromBank0(ReadNativeBank(0, 0x100),
                                        launch_description.block_dim_x.Value(), qmd[12],
                                        qmd[13] & 0xffff)) {
@@ -1212,7 +1224,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         }
         return ScannedBlitFormat(tic);
     };
-    std::optional<Texture::TICEntry> input = image(0x90), output = image(0xa0);
+    std::optional<Texture::TICEntry> input, output;
     std::optional<RTFormat> input_format, output_format;
     // The Duskbloods network test (EDEN_NX2_DLSS_REPLACEMENT, from Lichii and Eglantine's catalog):
     // colour at +0x328, output at +0x348. The game renders a varying region of the colour, whose
@@ -1220,35 +1232,32 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     // the output is smaller: the region only has to fit the colour.
     std::optional<std::pair<u32, u32>> region;
     const auto replacement = VideoCommon::GetDlssReplacement();
-    if (replacement != VideoCommon::DlssReplacement::None && cbuf.size.Value() >= 0x3a0 &&
-        !(dlss_prepass && dlss_prepass->fast_fusion)) {
-        const auto in = image(0x328), out = image(0x348);
-        if (in && out && in->Address() != 0 && out->Address() != 0 &&
-            in->Address() != out->Address() && in->IsBlockLinear() && out->IsBlockLinear() &&
-            BlitFormat(in->format) && BlitFormat(out->format) && out->Width() <= in->Width() &&
-            out->Height() <= in->Height()) {
-            const u32 width = memory_manager.Read<u32>(cbuf_address + 0x39c) + 1;
-            const u32 height = memory_manager.Read<u32>(cbuf_address + 0x394) + 1;
-            if (width >= 64 && height >= 64 && width <= in->Width() && height <= in->Height()) {
-                input = in;
-                output = out;
-                input_format = BlitFormat(in->format);
-                output_format = BlitFormat(out->format);
-                region = std::pair{width, height};
+    if (fast_fusion_pair) {
+        input = fast_fusion_pair->input;
+        output = fast_fusion_pair->output;
+        input_format = fast_fusion_pair->input_format;
+        output_format = fast_fusion_pair->output_format;
+        region = std::pair{input->Width(), input->Height()};
+    } else {
+        input = image(0x90);
+        output = image(0xa0);
+        if (replacement != VideoCommon::DlssReplacement::None && cbuf.size.Value() >= 0x3a0 &&
+            !(dlss_prepass && dlss_prepass->fast_fusion)) {
+            const auto in = image(0x328), out = image(0x348);
+            if (in && out && in->Address() != 0 && out->Address() != 0 &&
+                in->Address() != out->Address() && in->IsBlockLinear() && out->IsBlockLinear() &&
+                BlitFormat(in->format) && BlitFormat(out->format) && out->Width() <= in->Width() &&
+                out->Height() <= in->Height()) {
+                const u32 width = memory_manager.Read<u32>(cbuf_address + 0x39c) + 1;
+                const u32 height = memory_manager.Read<u32>(cbuf_address + 0x394) + 1;
+                if (width >= 64 && height >= 64 && width <= in->Width() && height <= in->Height()) {
+                    input = in;
+                    output = out;
+                    input_format = BlitFormat(in->format);
+                    output_format = BlitFormat(out->format);
+                    region = std::pair{width, height};
+                }
             }
-        }
-    } else if (replacement != VideoCommon::DlssReplacement::None && dlss_prepass &&
-               dlss_prepass->fast_fusion && cbuf.size.Value() >= 0x270) {
-        const auto in = image(0x220), out = image(0x26c);
-        if (in && out && in->Address() != 0 && out->Address() != 0 &&
-            in->Address() != out->Address() && in->IsBlockLinear() && out->IsBlockLinear() &&
-            BlitFormat(in->format) && BlitFormat(out->format) && in->Width() >= 64 &&
-            in->Height() >= 64 && out->Width() >= in->Width() && out->Height() >= in->Height()) {
-            input = in;
-            output = out;
-            input_format = BlitFormat(in->format);
-            output_format = BlitFormat(out->format);
-            region = std::pair{in->Width(), in->Height()};
         }
     }
     if (region) {

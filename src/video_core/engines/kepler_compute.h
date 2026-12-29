@@ -304,7 +304,14 @@ private:
     void ProcessNativeReportSemaphore(u32 argument);
     void DescribeNativeResources(const NativeQmdScheduler::Descriptor& qmd);
     void DescribeUpscaleInputs(const NativeQmdScheduler::Descriptor& qmd);
-    bool UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Descriptor& qmd);
+    struct FastFusionUpscalePair {
+        Texture::TICEntry input;
+        Texture::TICEntry output;
+        Tegra::RenderTargetFormat input_format;
+        Tegra::RenderTargetFormat output_format;
+    };
+    bool UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Descriptor& qmd,
+                                       const FastFusionUpscalePair* fast_fusion_pair = nullptr);
     /// The Duskbloods' DLSS prepass inputs, taken by the output pass's stand-in.
     struct DlssPrepass {
         std::optional<std::array<f32, 2>> jitter;
