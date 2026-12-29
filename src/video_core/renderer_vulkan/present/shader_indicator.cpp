@@ -24,9 +24,9 @@ namespace {
 
 using namespace std::chrono_literals;
 
-constexpr float LOGICAL_WIDTH = 88.0f;
+constexpr float LOGICAL_WIDTH = 82.0f;
 constexpr float LOGICAL_HEIGHT = 26.0f;
-constexpr float SCREEN_MARGIN_X = 4.0f;
+constexpr float SCREEN_MARGIN_X = 3.0f;
 constexpr float SCREEN_MARGIN_Y = 2.0f;
 constexpr float FADE_IN_SECONDS = 0.12f;
 constexpr float FADE_OUT_SECONDS = 0.22f;
