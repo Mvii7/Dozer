@@ -102,6 +102,22 @@ struct SmallReadCache {
     std::array<u8, NumSlots> write_ok{};        ///< 1 if big page is not EntryType::Reserved
 };
 thread_local SmallReadCache t_small_reads{};
+
+// EDEN_NX2_GPU_TLB (on by default, 0 turns it off): caches GpuToCpuAddress page translations per
+// thread, invalidated by mapping_epoch whenever PageTableOp/BigPageTableOp changes a mapping.
+bool GpuTlbEnabled() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_GPU_TLB");
+}
+
+struct GpuToCpuCache {
+    static constexpr std::size_t NumSlots = 128;
+    std::size_t owner = ~std::size_t{0}; ///< MemoryManager::GetID of the entries
+    u64 mapping_epoch = 0;
+    std::array<u64, NumSlots> pages{};     ///< 4 KiB page number + 1; 0 is an empty slot
+    std::array<DAddr, NumSlots> dev_pages{}; ///< Device address of the page's first byte
+};
+thread_local GpuToCpuCache t_gpu_to_cpu{};
 } // Anonymous namespace
 
 std::atomic<size_t> MemoryManager::unique_identifier_generator{};
@@ -339,14 +355,42 @@ std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr gpu_addr) const {
     if (!IsWithinGPUAddressRange(gpu_addr)) [[unlikely]] {
         return std::nullopt;
     }
+    const bool use_tlb = GpuTlbEnabled() && page_bits >= cpu_page_bits;
+    u64 page{};
+    std::size_t slot{};
+    u64 offset{};
+    if (use_tlb) {
+        GpuToCpuCache& cache = t_gpu_to_cpu;
+        // Read before translating: a change made meanwhile leaves entries that are dropped next time.
+        const u64 epoch = mapping_epoch.load(std::memory_order_acquire);
+        if (cache.owner != unique_identifier || cache.mapping_epoch != epoch) {
+            cache.owner = unique_identifier;
+            cache.mapping_epoch = epoch;
+            cache.pages.fill(0);
+        }
+        page = (gpu_addr >> cpu_page_bits) + 1;
+        slot = static_cast<std::size_t>(page) & (GpuToCpuCache::NumSlots - 1);
+        offset = gpu_addr & ((u64{1} << cpu_page_bits) - 1);
+        if (cache.pages[slot] == page) {
+            return cache.dev_pages[slot] + offset;
+        }
+    }
+    DAddr dev_addr{};
     if (GetEntry(gpu_addr, true) != EntryType::Mapped) [[unlikely]] {
         if (GetEntry(gpu_addr, false) != EntryType::Mapped)
             return std::nullopt;
         const DAddr dev_addr_base = DAddr(page_table[PageEntryIndex(gpu_addr, false)]) << cpu_page_bits;
-        return dev_addr_base + (gpu_addr & page_mask);
+        dev_addr = dev_addr_base + (gpu_addr & page_mask);
+    } else {
+        const DAddr dev_addr_base = DAddr(big_page_table_dev[PageEntryIndex(gpu_addr, true)]) << cpu_page_bits;
+        dev_addr = dev_addr_base + (gpu_addr & big_page_mask);
     }
-    const DAddr dev_addr_base = DAddr(big_page_table_dev[PageEntryIndex(gpu_addr, true)]) << cpu_page_bits;
-    return dev_addr_base + (gpu_addr & big_page_mask);
+    if (use_tlb) {
+        GpuToCpuCache& cache = t_gpu_to_cpu;
+        cache.pages[slot] = page;
+        cache.dev_pages[slot] = dev_addr - offset;
+    }
+    return dev_addr;
 }
 
 std::optional<DAddr> MemoryManager::GpuToCpuAddress(GPUVAddr addr, std::size_t size) const {
