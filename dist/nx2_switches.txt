@@ -182,6 +182,15 @@
 #EDEN_NX2_TC_EXPECTED_MIB=21322
 #EDEN_NX2_TC_CRITICAL_MIB=22346
 #EDEN_NX2_TC_STALE_COSTLY=150
+# TC_EVICT_BAD_OVERLAP=<frames> (0 = off): past expected_memory, evict unused BadOverlap images
+# (no GPU download/Finish wait) older than <frames>, capped at 256/frame and pass_budget_us.
+#EDEN_NX2_TC_EVICT_BAD_OVERLAP=4
+# TC_DIAG=1 (0 = off): log BadOverlap image count/MiB and top 10 created shapes at Info level
+# every 600 frames.
+#EDEN_NX2_TC_DIAG=1
+# ZERO_GPU_CLEAR=1 (0 = off): when guest memory is all zeros for an uncompressed color/depth
+# image, clear it directly on the GPU instead of allocating/memsetting/uploading a staging buffer.
+#EDEN_NX2_ZERO_GPU_CLEAR=1
 # TRANSCODE_REUSE=0 (on by default): ASTC textures recompressed on the GPU go through temporary
 # images a size class larger, which any texture that fits reuses, instead of one image per exact
 # size. A course that streams in makes far fewer of them. The slow frame line counts them.
