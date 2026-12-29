@@ -18,7 +18,7 @@ layout(binding = 0) uniform sampler2D text_sdf;
 layout(location = 0) in vec2 in_local_pos;
 layout(location = 0) out vec4 frag_color;
 
-const float LOGICAL_W = 84.0;
+const float LOGICAL_W = 98.0;
 const float LOGICAL_H = 26.0;
 const float TWO_PI = 6.28318530718;
 
@@ -37,7 +37,7 @@ void main() {
     float pill_dist = SdRoundedBox(p - center, half_ext, LOGICAL_H * 0.5 - 0.5);
 
     // Sample text SDF and its screen-space derivative in uniform control flow.
-    vec2 text_uv = (p - vec2(25.0, 5.5)) / vec2(54.0, 13.5);
+    vec2 text_uv = (p - vec2(24.50, 4.52)) / vec2(65.84, 16.97);
     float sdf = texture(text_sdf, clamp(text_uv, 0.0, 1.0)).r;
     float sdf_fw = max(fwidth(sdf) * 0.7, 0.03);
 
@@ -46,22 +46,22 @@ void main() {
         discard;
     }
 
-    // Dark translucent background with enough opacity to stay legible over bright scenes
-    vec4 color = vec4(12.0 / 255.0, 14.0 / 255.0, 18.0 / 255.0, 0.86 * pill_alpha);
+    // Dark translucent background
+    vec4 color = vec4(12.0 / 255.0, 14.0 / 255.0, 18.0 / 255.0, 0.72 * pill_alpha);
 
     // Subtle 1px light border
     float border = (1.0 - smoothstep(-aa * 0.5, aa * 0.5, abs(pill_dist + 0.5) - 0.5)) * pill_alpha;
     vec3 border_rgb = vec3(1.0);
-    float border_a = 0.16 * border;
+    float border_a = 0.14 * border;
     color.rgb = mix(color.rgb, border_rgb, border_a);
     color.a = max(color.a, border_a);
 
-    // Spinner ring (track + rotating 90-degree blue arc)
-    vec2 sp = p - vec2(15.5, 13.0);
+    // Spinner ring (matched in height to the Shaders label)
+    vec2 sp = p - vec2(14.90, 13.0);
     float sp_r = length(sp);
-    float ring = 1.0 - smoothstep(1.05 - aa * 0.5, 1.05 + aa * 0.5, abs(sp_r - 5.8));
+    float ring = 1.0 - smoothstep(0.9 - aa * 0.5, 0.9 + aa * 0.5, abs(sp_r - 5.0));
     if (ring > 0.001) {
-        float track_a = 0.28 * ring;
+        float track_a = 0.22 * ring;
         color.rgb = mix(color.rgb, vec3(1.0), track_a);
         color.a = max(color.a, track_a);
 
@@ -73,10 +73,10 @@ void main() {
         color.a = max(color.a, arc_a);
     }
 
-    // Real-font SDF "Shaders" label (baked from Liberation Sans Bold)
+    // Tightly cropped real-font SDF "Shaders" label (baked from Liberation Sans Bold)
     bool in_text = text_uv.x >= 0.0 && text_uv.x <= 1.0 && text_uv.y >= 0.0 && text_uv.y <= 1.0;
     if (in_text) {
-        float text_a = smoothstep(0.5 - sdf_fw, 0.5 + sdf_fw, sdf) * 0.96 * pill_alpha;
+        float text_a = smoothstep(0.5 - sdf_fw, 0.5 + sdf_fw, sdf) * 0.94 * pill_alpha;
         if (text_a > 0.001) {
             vec3 text_rgb = vec3(248.0 / 255.0, 250.0 / 255.0, 252.0 / 255.0);
             color.rgb = mix(color.rgb, text_rgb, text_a);
