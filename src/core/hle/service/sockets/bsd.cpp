@@ -1022,6 +1022,8 @@ Errno BSD_USA::ListenImpl(s32 fd, s32 backlog) {
                 bind_errno != Network::Errno::SUCCESS) {
                 return Translate(bind_errno);
             }
+        } else if (!IsLoopback(name)) {
+            return Errno::ADDRNOTAVAIL;
         }
     }
     return Translate(descriptor->socket->Listen(backlog));
