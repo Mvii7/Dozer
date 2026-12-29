@@ -91,6 +91,9 @@ bool TranslatorVisitor::AtomicMemOp(Imm<2> size, bool A, bool R, Reg Rs, Imm<4> 
     if (opv <= 0b0011 || opv == 0b1000) {
         IR::U64 old_val;
         const auto emit_op = [&]<typename T>(T value) -> IR::U64 {
+            static_assert(std::is_same_v<T, IR::U8> || std::is_same_v<T, IR::U16> ||
+                          std::is_same_v<T, IR::U32> || std::is_same_v<T, IR::U64>,
+                          "AtomicMemOp operand must have an explicit width type");
             switch (opv) {
             case 0b0000:
                 if constexpr (std::is_same_v<T, IR::U8>) return ir.ZeroExtendToLong(ir.AtomicAdd8(address, value));
@@ -121,16 +124,16 @@ bool TranslatorVisitor::AtomicMemOp(Imm<2> size, bool A, bool R, Reg Rs, Imm<4> 
         };
         switch (bytes) {
         case 1:
-            old_val = emit_op(ir.LeastSignificantByte(X(32, Rs)));
+            old_val = emit_op(ir.LeastSignificantByte(ir.GetW(Rs)));
             break;
         case 2:
-            old_val = emit_op(ir.LeastSignificantHalf(X(32, Rs)));
+            old_val = emit_op(ir.LeastSignificantHalf(ir.GetW(Rs)));
             break;
         case 4:
-            old_val = emit_op(X(32, Rs));
+            old_val = emit_op(ir.GetW(Rs));
             break;
         default:
-            old_val = emit_op(X(64, Rs));
+            old_val = emit_op(ir.GetX(Rs));
             break;
         }
         if (Rt != Reg::ZR) {
