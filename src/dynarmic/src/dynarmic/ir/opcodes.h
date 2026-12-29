@@ -152,6 +152,18 @@ constexpr bool IsExclusiveMemoryRead(const Opcode op) noexcept {
     case Opcode::A64AtomicCas16:
     case Opcode::A64AtomicCas32:
     case Opcode::A64AtomicCas64:
+    case Opcode::A64AtomicClr8:
+    case Opcode::A64AtomicClr16:
+    case Opcode::A64AtomicClr32:
+    case Opcode::A64AtomicClr64:
+    case Opcode::A64AtomicEor8:
+    case Opcode::A64AtomicEor16:
+    case Opcode::A64AtomicEor32:
+    case Opcode::A64AtomicEor64:
+    case Opcode::A64AtomicSet8:
+    case Opcode::A64AtomicSet16:
+    case Opcode::A64AtomicSet32:
+    case Opcode::A64AtomicSet64:
         return true;
 
     default:
@@ -183,6 +195,18 @@ constexpr bool IsExclusiveMemoryWrite(const Opcode op) noexcept {
     case Opcode::A64AtomicCas16:
     case Opcode::A64AtomicCas32:
     case Opcode::A64AtomicCas64:
+    case Opcode::A64AtomicClr8:
+    case Opcode::A64AtomicClr16:
+    case Opcode::A64AtomicClr32:
+    case Opcode::A64AtomicClr64:
+    case Opcode::A64AtomicEor8:
+    case Opcode::A64AtomicEor16:
+    case Opcode::A64AtomicEor32:
+    case Opcode::A64AtomicEor64:
+    case Opcode::A64AtomicSet8:
+    case Opcode::A64AtomicSet16:
+    case Opcode::A64AtomicSet32:
+    case Opcode::A64AtomicSet64:
         return true;
 
     default:
