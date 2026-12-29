@@ -73,6 +73,21 @@ repository's Issues, not to them.</p>
 <td>May dip to 40.<br>Launch with <a href="https://github.com/sikoGD/playDB-CNT">sikoGD/playDB-CNT</a>.</td>
 </tr>
 <tr>
+<td>Fast Fusion</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Mario Tennis Fever</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Star Fox</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
 <td>Super Mario Bros. Wonder (Nintendo Switch 2 Edition)</td>
 <td>60</td>
 <td></td>
