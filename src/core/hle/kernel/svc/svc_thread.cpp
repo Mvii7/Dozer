@@ -59,6 +59,9 @@ Result CreateThread(Core::System& system, Handle* out_handle, u64 entry_point, u
              ResultInvalidPriority);
     R_UNLESS(process.CheckThreadPriority(priority), ResultInvalidPriority);
 
+    // Release any finished startup worker references before reserving a new thread slot.
+    GetCurrentThread(kernel).PruneStartupThreads(kernel);
+
     // Reserve a new thread from the process resource limit (waiting up to 100ms).
     KScopedResourceReservation thread_reservation(system.Kernel(), std::addressof(process),
                                                   LimitableResource::ThreadCountMax, 1,

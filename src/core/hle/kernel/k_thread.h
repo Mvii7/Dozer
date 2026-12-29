@@ -356,6 +356,7 @@ public:
     Result Sleep(KernelCore& kernel, s64 timeout);
 
     void RecordStartupThread(KernelCore& kernel, KThread* thread);
+    void PruneStartupThreads(KernelCore& kernel);
     void WaitForStartupThreads(KernelCore& kernel);
 
     s64 GetYieldScheduleCount() const {

@@ -1559,9 +1559,12 @@ namespace Kernel {
         return kernel.GetCurrentEmuThread();
     }
 
-    void KThread::RecordStartupThread(KernelCore& kernel, KThread* thread) {
+    void KThread::PruneStartupThreads(KernelCore& kernel) {
         ASSERT(this == GetCurrentThreadPointer(kernel));
         ASSERT(!KScheduler::IsSchedulerLockedByCurrentThread(kernel));
+        if (m_pending_started_threads.empty()) {
+            return;
+        }
         std::vector<KThread*> finished;
         {
             KScopedSchedulerLock sl{kernel};
@@ -1573,12 +1576,19 @@ namespace Kernel {
                 }
                 return false;
             });
-            thread->Open(kernel);
-            m_pending_started_threads.push_back(thread);
         }
         for (KThread* pending : finished) {
             pending->Close(kernel);
         }
+    }
+
+    void KThread::RecordStartupThread(KernelCore& kernel, KThread* thread) {
+        ASSERT(this == GetCurrentThreadPointer(kernel));
+        ASSERT(!KScheduler::IsSchedulerLockedByCurrentThread(kernel));
+        PruneStartupThreads(kernel);
+        KScopedSchedulerLock sl{kernel};
+        thread->Open(kernel);
+        m_pending_started_threads.push_back(thread);
     }
 
     void KThread::WaitForStartupThreads(KernelCore& kernel) {
