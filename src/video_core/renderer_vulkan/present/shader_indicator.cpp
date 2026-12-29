@@ -1,0 +1,131 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#include "video_core/renderer_vulkan/present/shader_indicator.h"
+
+#include <algorithm>
+#include <cmath>
+#include <tuple>
+
+#include "video_core/host_shaders/vulkan_shader_indicator_frag_spv.h"
+#include "video_core/host_shaders/vulkan_shader_indicator_vert_spv.h"
+#include "video_core/renderer_vulkan/present/util.h"
+#include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_shader_util.h"
+#include "video_core/vulkan_common/vulkan_device.h"
+
+namespace Vulkan {
+
+namespace {
+
+using namespace std::chrono_literals;
+
+constexpr float LOGICAL_WIDTH = 92.0f;
+constexpr float LOGICAL_HEIGHT = 26.0f;
+constexpr float SCREEN_MARGIN = 2.0f;
+constexpr float FADE_IN_SECONDS = 0.12f;
+constexpr float FADE_OUT_SECONDS = 0.22f;
+constexpr float TWO_PI = 6.28318530718f;
+constexpr auto HOLD_DURATION = 2s;
+
+} // namespace
+
+ShaderIndicatorPass::ShaderIndicatorPass(const Device& device, VkFormat frame_format)
+    : format{frame_format} {
+    const VkPushConstantRange range{
+        .stageFlags = VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+        .offset = 0,
+        .size = sizeof(PushConstants),
+    };
+
+    pipeline_layout = device.GetLogical().CreatePipelineLayout(VkPipelineLayoutCreateInfo{
+        .sType = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO,
+        .pNext = nullptr,
+        .flags = 0,
+        .setLayoutCount = 0,
+        .pSetLayouts = nullptr,
+        .pushConstantRangeCount = 1,
+        .pPushConstantRanges = &range,
+    });
+
+    vertex_shader = BuildShader(device, VULKAN_SHADER_INDICATOR_VERT_SPV);
+    fragment_shader = BuildShader(device, VULKAN_SHADER_INDICATOR_FRAG_SPV);
+    render_pass = CreateWrappedRenderPass(device, frame_format, VK_IMAGE_LAYOUT_GENERAL);
+    pipeline = CreateWrappedCoverageBlendingPipeline(device, render_pass, pipeline_layout,
+                                                     std::tie(vertex_shader, fragment_shader));
+}
+
+ShaderIndicatorPass::~ShaderIndicatorPass() = default;
+
+void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkFramebuffer framebuffer, VkExtent2D extent,
+                               bool should_show, bool is_building) {
+    const auto now = std::chrono::steady_clock::now();
+    float dt = 0.0f;
+    if (last_frame_time.time_since_epoch().count() != 0) {
+        dt = std::clamp(std::chrono::duration<float>(now - last_frame_time).count(), 0.0f, 0.1f);
+    }
+    last_frame_time = now;
+
+    if (!should_show) {
+        opacity = 0.0f;
+        had_activity = false;
+        return;
+    }
+
+    if (is_building) {
+        last_building_time = now;
+        had_activity = true;
+    }
+
+    const bool active = is_building || (had_activity && (now - last_building_time) < HOLD_DURATION);
+    if (!active && opacity <= 0.0f) {
+        had_activity = false;
+        return;
+    }
+
+    if (active) {
+        opacity = std::min(1.0f, opacity + dt / FADE_IN_SECONDS);
+    } else {
+        opacity = std::max(0.0f, opacity - dt / FADE_OUT_SECONDS);
+    }
+
+    if (opacity <= 0.001f) {
+        opacity = 0.0f;
+        return;
+    }
+
+    angle = std::fmod(angle + dt * TWO_PI, TWO_PI);
+
+    const float viewport_w = static_cast<float>(extent.width);
+    const float viewport_h = static_cast<float>(extent.height);
+    const float scale = std::clamp(viewport_h / 1080.0f, 1.0f, 3.0f);
+    const float pill_w = LOGICAL_WIDTH * scale;
+    const float pill_h = LOGICAL_HEIGHT * scale;
+    const float margin = SCREEN_MARGIN * scale;
+
+    const PushConstants push{
+        .viewport_w = viewport_w,
+        .viewport_h = viewport_h,
+        .origin_x = viewport_w - pill_w - margin,
+        .origin_y = viewport_h - pill_h - margin,
+        .width = pill_w,
+        .height = pill_h,
+        .opacity = opacity,
+        .angle = angle,
+    };
+
+    const VkRenderPass rp{*render_pass};
+    const VkPipeline pipe{*pipeline};
+    const VkPipelineLayout layout{*pipeline_layout};
+
+    scheduler.Record([=](vk::CommandBuffer cmdbuf) {
+        BeginRenderPass(cmdbuf, rp, framebuffer, extent);
+        cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
+        cmdbuf.PushConstants(layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,
+                             push);
+        cmdbuf.Draw(4, 1, 0, 0);
+        cmdbuf.EndRenderPass();
+    });
+}
+
+} // namespace Vulkan

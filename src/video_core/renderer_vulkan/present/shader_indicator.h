@@ -1,0 +1,55 @@
+// SPDX-FileCopyrightText: Copyright 2026 Eden Emulator Project
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+#pragma once
+
+#include <chrono>
+
+#include "video_core/vulkan_common/vulkan_wrapper.h"
+
+namespace Vulkan {
+
+class Device;
+class Scheduler;
+
+class ShaderIndicatorPass {
+public:
+    explicit ShaderIndicatorPass(const Device& device, VkFormat frame_format);
+    ~ShaderIndicatorPass();
+
+    /// Updates fade/spinner state and draws the pill into the frame if visible.
+    void Draw(Scheduler& scheduler, VkFramebuffer framebuffer, VkExtent2D extent,
+              bool should_show, bool is_building);
+
+    [[nodiscard]] VkFormat Format() const noexcept {
+        return format;
+    }
+
+private:
+    struct PushConstants {
+        float viewport_w;
+        float viewport_h;
+        float origin_x;
+        float origin_y;
+        float width;
+        float height;
+        float opacity;
+        float angle;
+    };
+    static_assert(sizeof(PushConstants) == 32);
+
+    VkFormat format{};
+    vk::PipelineLayout pipeline_layout;
+    vk::ShaderModule vertex_shader;
+    vk::ShaderModule fragment_shader;
+    vk::RenderPass render_pass;
+    vk::Pipeline pipeline;
+
+    std::chrono::steady_clock::time_point last_frame_time{};
+    std::chrono::steady_clock::time_point last_building_time{};
+    float opacity = 0.0f;
+    float angle = 0.0f;
+    bool had_activity = false;
+};
+
+} // namespace Vulkan

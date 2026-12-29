@@ -2286,6 +2286,9 @@ void MainWindow::OnEmulationStopped() {
     // Disable status bar updates
     status_bar_update_timer.stop();
     shader_building_label->setVisible(false);
+    if (QtCommon::system->IsPoweredOn()) {
+        QtCommon::system->GPU().ShaderNotify().SetOverlayFullscreen(false);
+    }
     res_scale_label->setVisible(false);
     emu_speed_label->setVisible(false);
     game_fps_label->setVisible(false);
@@ -3442,9 +3445,15 @@ void MainWindow::ShowFullscreen() {
         UISettings::values.renderwindow_geometry = render_window->saveGeometry();
         show_fullscreen(render_window);
     }
+    if (QtCommon::system->IsPoweredOn()) {
+        QtCommon::system->GPU().ShaderNotify().SetOverlayFullscreen(true);
+    }
 }
 
 void MainWindow::HideFullscreen() {
+    if (QtCommon::system->IsPoweredOn()) {
+        QtCommon::system->GPU().ShaderNotify().SetOverlayFullscreen(false);
+    }
     if (ui->action_Single_Window_Mode->isChecked()) {
         if (UsingExclusiveFullscreen()) {
             showNormal();
@@ -4416,6 +4425,8 @@ void MainWindow::UpdateStatusBar() {
     } else {
         shader_building_label->setVisible(false);
     }
+    shader_notify.SetOverlayEnabled(UISettings::values.show_shader_overlay.GetValue());
+    shader_notify.SetOverlayFullscreen(ui->action_Fullscreen->isChecked());
 
     const auto res_info = Settings::values.resolution_info;
     const auto res_scale = res_info.up_factor;

@@ -13,6 +13,7 @@
 #include "video_core/present.h"
 #include "video_core/renderer_vulkan/present/filters.h"
 #include "video_core/renderer_vulkan/present/layer.h"
+#include "video_core/renderer_vulkan/present/shader_indicator.h"
 #include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_blit_screen.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
@@ -189,6 +190,21 @@ void BlitScreen::DrawToFrame(const Device& device, RasterizerVulkan& rasterizer,
     if (++image_index >= image_count) {
         image_index = 0;
     }
+}
+
+void BlitScreen::DrawShaderIndicator(const Device& device, Frame* frame, bool should_show,
+                                     bool is_building) {
+    if (!should_show && !shader_indicator) {
+        return;
+    }
+    if (!shader_indicator || shader_indicator->Format() != frame->format) {
+        if (shader_indicator) {
+            WaitIdle(device);
+        }
+        shader_indicator = std::make_unique<ShaderIndicatorPass>(device, frame->format);
+    }
+    shader_indicator->Draw(scheduler, *frame->framebuffer, VkExtent2D{frame->width, frame->height},
+                           should_show, is_building);
 }
 
 vk::Framebuffer BlitScreen::CreateFramebuffer(const Device& device, const Layout::FramebufferLayout& layout,

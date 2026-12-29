@@ -25,6 +25,7 @@
 #include "core/perf_stats.h"
 #include "video_core/capture.h"
 #include "video_core/gpu.h"
+#include "video_core/shader_notify.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/present.h"
 #include "video_core/renderer_vulkan/pipeline_stats.h"
@@ -304,6 +305,9 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         blit_swapchain.DrawToFrame(device, rasterizer, frame, framebuffers,
                                    render_window.GetFramebufferLayout(),
                                    present_manager.SwapchainImageCount(), output_format.format, output);
+        const auto& shader_notify = gpu.ShaderNotify();
+        blit_swapchain.DrawShaderIndicator(device, frame, shader_notify.ShouldShowOverlay(),
+                                           shader_notify.IsBuilding());
     }
 
 #ifdef HAS_LSFG

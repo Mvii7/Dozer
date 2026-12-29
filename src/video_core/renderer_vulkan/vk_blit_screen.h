@@ -37,6 +37,7 @@ class Device;
 class RasterizerVulkan;
 class Scheduler;
 class PresentManager;
+class ShaderIndicatorPass;
 class WindowAdaptPass;
 
 struct Frame;
@@ -65,6 +66,9 @@ public:
 
     void PrepareFrame(const Device& device, Frame* frame, const Layout::FramebufferLayout& layout);
 
+    void DrawShaderIndicator(const Device& device, Frame* frame, bool should_show,
+                             bool is_building);
+
     [[nodiscard]] vk::Framebuffer CreateFramebuffer(const Device& device, const Layout::FramebufferLayout& layout,
                                                     VkImageView image_view,
                                                     VkFormat current_view_format);
@@ -92,6 +96,7 @@ private:
 
     Settings::ScalingFilter scaling_filter{};
     std::unique_ptr<WindowAdaptPass> window_adapt{};
+    std::unique_ptr<ShaderIndicatorPass> shader_indicator{};
     std::list<Layer> layers{};
 
     struct Hdr10Composite {
