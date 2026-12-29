@@ -412,6 +412,8 @@ u32 NumDescriptors(const Descriptors& descriptors) {
 /// Elements of the descriptor array of a handle read from a table at an index each invocation
 /// reads for itself (a light's shadow map): the entries bound, larger indices taking the last one.
 constexpr u32 HANDLE_TABLE_SIZE = 64;
+/// A dispatch's table can reach past 64: Kirby Air Riders' light bake indexes over 400 entries.
+constexpr u32 COMPUTE_HANDLE_TABLE_SIZE = 512;
 
 /// Operations of a handle program, a stack machine over 32-bit words. Operands follow the
 /// operation code in the program; values are popped right operand first.

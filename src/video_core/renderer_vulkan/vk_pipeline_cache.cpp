@@ -1266,6 +1266,12 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline) {
 }
 
 bool PipelineCache::WaitForUnbuiltDispatch(ComputePipeline& pipeline) {
+    // Kirby Air Riders empties a particle emitter in this compute shader before reusing it;
+    // skipping it lets the next effect return old blocks with its own page count (Lichii #4194).
+    if (Settings::GetCurrentProgramID() == 0x040077201BE50000ULL &&
+        pipeline.ShaderHash() == 0x7d63fb0c018396d9ULL) {
+        return true;
+    }
     switch (native_draw_wait) {
     case NativeDrawWait::Full:
         return true;
