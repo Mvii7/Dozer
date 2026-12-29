@@ -58,7 +58,7 @@ ShaderIndicatorPass::ShaderIndicatorPass(const Device& device, VkFormat frame_fo
 
 ShaderIndicatorPass::~ShaderIndicatorPass() = default;
 
-bool ShaderIndicatorPass::Update(bool should_show, bool is_building) {
+bool ShaderIndicatorPass::Update(bool should_show, bool is_building, int build_count) {
     const auto now = std::chrono::steady_clock::now();
     float dt = 0.0f;
     if (last_frame_time.time_since_epoch().count() != 0) {
@@ -66,18 +66,23 @@ bool ShaderIndicatorPass::Update(bool should_show, bool is_building) {
     }
     last_frame_time = now;
 
+    const bool started_new = build_count_initialized && build_count != last_build_count;
+    last_build_count = build_count;
+    build_count_initialized = true;
+
     if (!should_show) {
         opacity = 0.0f;
         had_activity = false;
         return false;
     }
 
-    if (is_building) {
+    const bool building = is_building || started_new;
+    if (building) {
         last_building_time = now;
         had_activity = true;
     }
 
-    const bool active = is_building || (had_activity && (now - last_building_time) < HOLD_DURATION);
+    const bool active = building || (had_activity && (now - last_building_time) < HOLD_DURATION);
     if (!active && opacity <= 0.0f) {
         had_activity = false;
         return false;

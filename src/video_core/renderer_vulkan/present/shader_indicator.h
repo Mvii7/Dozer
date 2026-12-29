@@ -19,7 +19,7 @@ public:
     ~ShaderIndicatorPass();
 
     /// Advances fade/spinner animation state once per game frame. Returns true if visible.
-    [[nodiscard]] bool Update(bool should_show, bool is_building);
+    [[nodiscard]] bool Update(bool should_show, bool is_building, int build_count);
 
     /// Draws the pill at the current animation state into the frame.
     void Draw(Scheduler& scheduler, VkFramebuffer framebuffer, VkExtent2D extent,
@@ -55,6 +55,8 @@ private:
     std::chrono::steady_clock::time_point last_building_time{};
     float opacity = 0.0f;
     float angle = 0.0f;
+    int last_build_count = 0;
+    bool build_count_initialized = false;
     bool had_activity = false;
 };
 

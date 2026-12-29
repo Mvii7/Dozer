@@ -316,7 +316,8 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
 
     const auto& shader_notify = gpu.ShaderNotify();
     const bool draw_shader_indicator = blit_swapchain.UpdateShaderIndicator(
-        device, frame, shader_notify.ShouldShowOverlay(), shader_notify.IsBuilding());
+        device, frame, shader_notify.ShouldShowOverlay(), shader_notify.IsBuilding(),
+        shader_notify.BuildCount());
 
 #ifdef HAS_LSFG
     const size_t generated_frames = frame_gen.GeneratedFrameCount();

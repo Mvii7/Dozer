@@ -193,7 +193,7 @@ void BlitScreen::DrawToFrame(const Device& device, RasterizerVulkan& rasterizer,
 }
 
 bool BlitScreen::UpdateShaderIndicator(const Device& device, Frame* frame, bool should_show,
-                                       bool is_building) {
+                                       bool is_building, int build_count) {
     if (!should_show && !shader_indicator) {
         return false;
     }
@@ -203,7 +203,7 @@ bool BlitScreen::UpdateShaderIndicator(const Device& device, Frame* frame, bool 
         }
         shader_indicator = std::make_unique<ShaderIndicatorPass>(device, frame->format);
     }
-    return shader_indicator->Update(should_show, is_building);
+    return shader_indicator->Update(should_show, is_building, build_count);
 }
 
 void BlitScreen::DrawShaderIndicator(const Device& device, Frame* frame, const HdrPresent& output) {

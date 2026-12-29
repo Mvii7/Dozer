@@ -24,6 +24,10 @@ public:
                num_building.load(std::memory_order_relaxed);
     }
 
+    [[nodiscard]] int BuildCount() const noexcept {
+        return num_building.load(std::memory_order_relaxed);
+    }
+
     void SetOverlayEnabled(bool enabled) noexcept {
         overlay_enabled.store(enabled, std::memory_order_relaxed);
     }
