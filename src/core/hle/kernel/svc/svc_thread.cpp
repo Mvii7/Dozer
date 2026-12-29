@@ -9,6 +9,7 @@
 #include "core/core_timing.h"
 #include "core/hle/kernel/k_hardware_timer.h"
 #include "core/hle/kernel/k_process.h"
+#include "core/hle/kernel/k_scheduler.h"
 #include "core/hle/kernel/k_scoped_resource_reservation.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/svc.h"
@@ -58,6 +59,9 @@ Result CreateThread(Core::System& system, Handle* out_handle, u64 entry_point, u
              ResultInvalidPriority);
     R_UNLESS(process.CheckThreadPriority(priority), ResultInvalidPriority);
 
+    // Release any finished startup worker references before reserving a new thread slot.
+    GetCurrentThread(kernel).PruneStartupThreads(kernel);
+
     // Reserve a new thread from the process resource limit (waiting up to 100ms).
     KScopedResourceReservation thread_reservation(system.Kernel(), std::addressof(process),
                                                   LimitableResource::ThreadCountMax, 1,
@@ -106,6 +110,22 @@ Result StartThread(Core::System& system, Handle thread_handle) {
 
     // Try to start the thread.
     R_TRY(thread->Run(system.Kernel()));
+
+    constexpr u64 MarioTennisFeverProgramId = 0x0400D4201C6EA000ULL;
+    if (GetCurrentProcess(system.Kernel()).GetProgramId() == MarioTennisFeverProgramId) {
+        KThread* caller = nullptr;
+        {
+            KScopedSchedulerLock sl{system.Kernel()};
+            KThread& cur = GetCurrentThread(system.Kernel());
+            if (cur.GetActiveCore() >= 0 && cur.GetActiveCore() == thread->GetActiveCore() &&
+                thread->GetPriority() > cur.GetPriority()) {
+                caller = &cur;
+            }
+        }
+        if (caller != nullptr) {
+            caller->RecordStartupThread(system.Kernel(), thread.GetPointerUnsafe());
+        }
+    }
 
     R_SUCCEED();
 }
