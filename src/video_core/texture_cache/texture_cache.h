@@ -444,13 +444,14 @@ void TextureCache<P>::RunGarbageCollector() {
             lru_cache.ForEachItemBelow(frame_tick - grace, Cleanup);
         }
     }
-    // EDEN_NX2_TC_EVICT_BAD_OVERLAP=<frames> (0 = off): past the expected line, evict unused
-    // BadOverlap images (no GPU download/Finish wait) with a shorter age and higher per-frame cap.
+    // EDEN_NX2_TC_EVICT_BAD_OVERLAP=<frames> (default 4, 0 = off): past the expected line, evict
+    // unused BadOverlap images (no GPU download/Finish wait) with a shorter age and higher
+    // per-frame cap. Skipped when collector write-back is enabled so GPU-written overlaps are kept.
     static const u64 bad_overlap_age = [] {
         const char* value = std::getenv("EDEN_NX2_TC_EVICT_BAD_OVERLAP");
-        return value != nullptr ? std::strtoull(value, nullptr, 10) : 0ULL;
+        return value != nullptr ? std::strtoull(value, nullptr, 10) : 4ULL;
     }();
-    if (bad_overlap_age != 0 && total_used_memory >= expected_memory &&
+    if (!write_back_overlaps && bad_overlap_age != 0 && total_used_memory >= expected_memory &&
         frame_tick >= bad_overlap_age) {
         const auto bad_start = std::chrono::steady_clock::now();
         size_t bad_deleted = 0;
@@ -2773,9 +2774,9 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     if constexpr (requires { runtime.ClearImageZero(image); }) {
         static const bool zero_gpu_clear = [] {
             const char* value = std::getenv("EDEN_NX2_ZERO_GPU_CLEAR");
-            return value != nullptr && value[0] != '\0' && value[0] != '0';
+            return value == nullptr || value[0] == '\0' || value[0] != '0';
         }();
-        if (zero_gpu_clear && ZeroUploadEnabled() &&
+        if (zero_gpu_clear && ZeroUploadMode() == 1 &&
             False(image.flags & (ImageFlagBits::Converted | ImageFlagBits::Sparse |
                                  ImageFlagBits::Unbacked | ImageFlagBits::TrimmedLevels)) &&
             image.info.num_samples == 1 &&
