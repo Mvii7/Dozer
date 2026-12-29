@@ -1454,7 +1454,10 @@ inline Nx2ImageLayout Nx2CalculateImageLayout(const u32* preference) {
     // ponytail: word 7 is unconfirmed and must not scale the size: multiplying by words 6/7 made
     // Mario Kart World abort at boot (0x3200F3 right after its first draws, bisect a0fae9746a).
     // Word 6 only picks the bytes per pixel above.
-    layout.alignment = std::max<u64>(64 * block_rows, 0x1000);
+    // 4 KiB, not one block (8 KiB at 128 rows): Star Fox places its window textures at offset
+    // 0x1000 in their memory, and NativeWindow::Initialize fails on a misaligned offset, leaving
+    // the NVN window without a native window (null call in NativeWindow::Acquire).
+    layout.alignment = 0x1000;
     return layout;
 }
 
@@ -1773,6 +1776,7 @@ private:
         const auto* w = ctx.CommandBuffer();
         ++m_presents;
         Core::g_nx2_present_count.fetch_add(1, std::memory_order_relaxed);
+        system.GPU().NotifyNx2Present();
         if (m_once_waiting) {
             SignalOnceEvents();
         }
@@ -3069,8 +3073,8 @@ private:
         TipcReplyWords(ctx, {output.enabled ? 2U : 1U, 0, output.peak_luminance});
     }
 
-    // The highest buffer resolution mode of the "default" display: 1 -> 720p, 2 -> 1080p,
-    // 4/8 -> 1440p. Docked reports 4, handheld 2; EDEN_VI2_MAX_RESOLUTION_MODE overrides.
+    // nn::vi2::GetBufferMaxResolution(display name): returns mode 4 docked / 2 handheld instead of
+    // auto-stubbing to 0.
     void GetBufferMaxResolution(HLERequestContext& ctx) {
         const auto* packet = ctx.CommandBuffer();
         const u64 name = u64{packet[2]} | (u64{packet[3]} << 32);
@@ -3088,9 +3092,8 @@ private:
         IPC::ResponseBuilder rb{ctx, 4};
         rb.Push(result.raw);
         rb.Push(mode);
-        LOG_DEBUG(Service_VI,
-                  "nx2:vi2 max resolution: name={:#x} docked={} result={:#x} mode={}",
-                  name, Settings::IsDockedMode(), result.raw, mode);
+        LOG_INFO(Service, "nx2:vi2 106 GetBufferMaxResolution name={:#x} docked={} result={:#x} mode={}",
+                 name, Settings::IsDockedMode(), result.raw, mode);
     }
 
     // 107 with EDEN_NX2_DK_DYN applied: VRR supported (Nx2DkDynPace::VrrReply). Auto-stubbed (an

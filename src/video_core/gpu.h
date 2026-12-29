@@ -224,6 +224,8 @@ public:
     void RecordNx2VideoFrame();
     [[nodiscard]] bool IsNx2VideoPlaying() const;
 
+    void NotifyNx2Present();
+
     /// `on_composited` runs right after the renderer composited these layers. It may run under the
     /// SyncpointManager's lock.
     void RequestComposite(std::vector<Tegra::FramebufferConfig>&& layers,

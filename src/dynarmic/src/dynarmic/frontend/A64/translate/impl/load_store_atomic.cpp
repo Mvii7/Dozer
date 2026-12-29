@@ -8,6 +8,8 @@
 // store fails (another core touched the monitor in between) no register is changed and the
 // same instruction is executed again, so the operation stays atomic with multiple cores.
 
+#include <type_traits>
+
 #include "dynarmic/frontend/A64/translate/impl/impl.h"
 
 namespace Dynarmic::A64 {
@@ -85,6 +87,61 @@ bool TranslatorVisitor::AtomicMemOp(Imm<2> size, bool A, bool R, Reg Rs, Imm<4> 
     }
 
     const IR::U64 address = AtomicAddress(*this, Rn);
+#ifdef ARCHITECTURE_x86_64
+    if (opv <= 0b0011 || opv == 0b1000) {
+        IR::U64 old_val;
+        const auto emit_op = [&]<typename T>(T value) -> IR::U64 {
+            static_assert(std::is_same_v<T, IR::U8> || std::is_same_v<T, IR::U16> ||
+                          std::is_same_v<T, IR::U32> || std::is_same_v<T, IR::U64>,
+                          "AtomicMemOp operand must have an explicit width type");
+            switch (opv) {
+            case 0b0000:
+                if constexpr (std::is_same_v<T, IR::U8>) return ir.ZeroExtendToLong(ir.AtomicAdd8(address, value));
+                else if constexpr (std::is_same_v<T, IR::U16>) return ir.ZeroExtendToLong(ir.AtomicAdd16(address, value));
+                else if constexpr (std::is_same_v<T, IR::U32>) return ir.ZeroExtendToLong(ir.AtomicAdd32(address, value));
+                else return ir.AtomicAdd64(address, value);
+            case 0b0001:
+                if constexpr (std::is_same_v<T, IR::U8>) return ir.ZeroExtendToLong(ir.AtomicClr8(address, value));
+                else if constexpr (std::is_same_v<T, IR::U16>) return ir.ZeroExtendToLong(ir.AtomicClr16(address, value));
+                else if constexpr (std::is_same_v<T, IR::U32>) return ir.ZeroExtendToLong(ir.AtomicClr32(address, value));
+                else return ir.AtomicClr64(address, value);
+            case 0b0010:
+                if constexpr (std::is_same_v<T, IR::U8>) return ir.ZeroExtendToLong(ir.AtomicEor8(address, value));
+                else if constexpr (std::is_same_v<T, IR::U16>) return ir.ZeroExtendToLong(ir.AtomicEor16(address, value));
+                else if constexpr (std::is_same_v<T, IR::U32>) return ir.ZeroExtendToLong(ir.AtomicEor32(address, value));
+                else return ir.AtomicEor64(address, value);
+            case 0b0011:
+                if constexpr (std::is_same_v<T, IR::U8>) return ir.ZeroExtendToLong(ir.AtomicSet8(address, value));
+                else if constexpr (std::is_same_v<T, IR::U16>) return ir.ZeroExtendToLong(ir.AtomicSet16(address, value));
+                else if constexpr (std::is_same_v<T, IR::U32>) return ir.ZeroExtendToLong(ir.AtomicSet32(address, value));
+                else return ir.AtomicSet64(address, value);
+            default:
+                if constexpr (std::is_same_v<T, IR::U8>) return ir.ZeroExtendToLong(ir.AtomicSwap8(address, value));
+                else if constexpr (std::is_same_v<T, IR::U16>) return ir.ZeroExtendToLong(ir.AtomicSwap16(address, value));
+                else if constexpr (std::is_same_v<T, IR::U32>) return ir.ZeroExtendToLong(ir.AtomicSwap32(address, value));
+                else return ir.AtomicSwap64(address, value);
+            }
+        };
+        switch (bytes) {
+        case 1:
+            old_val = emit_op(ir.LeastSignificantByte(ir.GetW(Rs)));
+            break;
+        case 2:
+            old_val = emit_op(ir.LeastSignificantHalf(ir.GetW(Rs)));
+            break;
+        case 4:
+            old_val = emit_op(ir.GetW(Rs));
+            break;
+        default:
+            old_val = emit_op(ir.GetX(Rs));
+            break;
+        }
+        if (Rt != Reg::ZR) {
+            X(64, Rt, old_val);
+        }
+        return true;
+    }
+#endif
     const IR::AccType acctype = AtomicAccType(A, R);
     const IR::U64 old = AtomicLoadZext(*this, address, bytes, acctype);
     const IR::U64 s = AtomicZeroExtendReg(*this, Rs, bytes);
@@ -137,6 +194,27 @@ bool TranslatorVisitor::LDAPR_sz(Imm<2> size, Reg Rn, Reg Rt) {
 bool TranslatorVisitor::CompareAndSwap(Imm<2> size, bool L, Reg Rs, bool o0, Reg Rn, Reg Rt) {
     const size_t bytes = size_t{1} << size.ZeroExtend<size_t>();
     const IR::U64 address = AtomicAddress(*this, Rn);
+#ifdef ARCHITECTURE_x86_64
+    IR::U64 old_val;
+    switch (bytes) {
+    case 1:
+        old_val = ir.ZeroExtendToLong(ir.AtomicCas8(address, ir.LeastSignificantByte(X(32, Rs)), ir.LeastSignificantByte(X(32, Rt))));
+        break;
+    case 2:
+        old_val = ir.ZeroExtendToLong(ir.AtomicCas16(address, ir.LeastSignificantHalf(X(32, Rs)), ir.LeastSignificantHalf(X(32, Rt))));
+        break;
+    case 4:
+        old_val = ir.ZeroExtendToLong(ir.AtomicCas32(address, X(32, Rs), X(32, Rt)));
+        break;
+    default:
+        old_val = ir.AtomicCas64(address, X(64, Rs), X(64, Rt));
+        break;
+    }
+    if (Rs != Reg::ZR) {
+        X(64, Rs, old_val);
+    }
+    return true;
+#endif
     const IR::AccType acctype = AtomicAccType(L, o0);
 
     const IR::U64 old = AtomicLoadZext(*this, address, bytes, acctype);
@@ -161,16 +239,23 @@ bool TranslatorVisitor::CompareAndSwapPair(bool sz, bool L, Reg Rs, bool o0, Reg
     const IR::AccType acctype = AtomicAccType(L, o0);
 
     if (!sz) {
-        // Two 32-bit words, accessed as one 64-bit exclusive.
-        const IR::U64 old = ExclusiveMem(address, 8, acctype);
+        // Two 32-bit words, accessed as one 64-bit atomic/exclusive.
         const IR::U64 expected = ir.Pack2x32To1x64(X(32, Rs), X(32, Rs2));
         const IR::U64 desired = ir.Pack2x32To1x64(X(32, Rt), X(32, Rt2));
+#ifdef ARCHITECTURE_x86_64
+        const IR::U64 old = ir.AtomicCas64(address, expected, desired);
+        X(64, Rs, ir.ZeroExtendToLong(ir.LeastSignificantWord(old)));
+        X(64, Rs2, ir.LogicalShiftRight(old, ir.Imm8(32)));
+        return true;
+#else
+        const IR::U64 old = ExclusiveMem(address, 8, acctype);
         const IR::U64 equal = AtomicMaskIfZero(*this, ir.Eor(old, expected));
         const IR::U32 status = ExclusiveMem(address, 8, acctype, AtomicSelect(*this, equal, desired, old));
         const IR::U64 ok = AtomicMaskIfZero(*this, ir.ZeroExtendToLong(status));
         AtomicCommitReg(*this, Rs, ok, ir.ZeroExtendToLong(ir.LeastSignificantWord(old)));
         AtomicCommitReg(*this, Rs2, ok, ir.LogicalShiftRight(old, ir.Imm8(32)));
         return AtomicFinish(*this, status);
+#endif
     }
 
     const IR::U128 old = ExclusiveMem(address, 16, acctype);

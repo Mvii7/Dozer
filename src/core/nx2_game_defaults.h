@@ -49,6 +49,7 @@ inline constexpr Game DonkeyKongBananza{0x040074A01BF12000ULL, "Donkey Kong Bana
 inline constexpr Game Duskbloods{0x0400D1D02399A000ULL, "The Duskbloods network test"};
 inline constexpr Game FastFusion{0x040041E0212AE000ULL, "Fast Fusion"};
 inline constexpr Game MarioKartWorld{0x0400C3F00006E000ULL, "Mario Kart World"};
+inline constexpr Game MarioTennisFever{0x0400D4201C6EA000ULL, "Mario Tennis Fever"};
 inline constexpr Game MarioWonder{0x040015100B514000ULL, "Super Mario Bros. Wonder"};
 inline constexpr Game OcarinaOfTime{0x0400486024DEC000ULL, "Ocarina of Time"};
 inline constexpr Game Orbitals{0x040004F027560000ULL, "Orbitals"};
@@ -123,6 +124,11 @@ inline constexpr auto Table = std::to_array<Row>({
      "draws into the top-left corner of its present images"},
     {MarioKartWorld, "EDEN_NX2_VDEC_EOS_DRAIN", "1",
      "aborts on a loading screen after a movie"},
+
+    {MarioTennisFever, "EDEN_NX2_COUNTER_CARRY", "1",
+     "occlusion counts reset across host submits and hide characters"},
+    {MarioTennisFever, "EDEN_NX2_COUNTER_READS", "1",
+     "conditional rendering reads stale occlusion reports and skips drawing characters"},
 
     {MarioWonder, "EDEN_NX2_CNTFRQ", "19200000",
      "converts ticks at 19.2 MHz (older SDK): 1.63x too fast otherwise"},

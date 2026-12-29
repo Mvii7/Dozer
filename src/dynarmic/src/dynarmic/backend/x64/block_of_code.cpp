@@ -60,6 +60,33 @@ namespace {
 
 constexpr size_t CONSTANT_POOL_SIZE = 2 * 1024 * 1024;
 constexpr size_t PRELUDE_COMMIT_SIZE = 16 * 1024 * 1024;
+#ifdef _WIN32
+constexpr size_t COMMIT_STEP = 4 * 1024 * 1024;
+
+// Reserves the code space; EnsureMemoryCommitted commits it as code is emitted. Xbyak's default
+// allocator commits all of it up front.
+struct ReservingAllocator final : Xbyak::Allocator {
+    uint8_t* alloc(size_t size) override {
+        return static_cast<uint8_t*>(VirtualAlloc(nullptr, size, MEM_RESERVE, PAGE_NOACCESS));
+    }
+    void free(uint8_t* p) override {
+        VirtualFree(p, 0, MEM_RELEASE);
+    }
+    bool useProtect() const override {
+        return false;
+    }
+};
+
+Xbyak::Allocator* CodeAllocator() {
+    // Never destroyed: code blocks may outlive static destruction.
+    static auto* const allocator = new ReservingAllocator;
+    return allocator;
+}
+#else
+Xbyak::Allocator* CodeAllocator() {
+    return nullptr;
+}
+#endif
 
 #ifdef DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT
 void ProtectMemory(const void* base, size_t size, bool is_executable) {
@@ -149,7 +176,7 @@ BlockOfCode::BlockOfCode(RunCodeCallbacks cb, JitStateInfo jsi, size_t total_cod
 #else
         , nullptr //Allow RWE
 #endif
-        , nullptr)
+        , CodeAllocator())
     , constant_pool(*this, CONSTANT_POOL_SIZE)
     , jsi(jsi)
     , cb(std::move(cb))
@@ -195,6 +222,7 @@ void BlockOfCode::ClearCache() {
     ASSERT(!in_far_code);
     SetCodePtr(code_begin);
     far_code_ptr = far_code_begin;
+    far_code_full = false;
 }
 
 void BlockOfCode::EnableFarCode([[maybe_unused]] size_t far_size) {
@@ -208,8 +236,19 @@ void BlockOfCode::EnableFarCode([[maybe_unused]] size_t far_size) {
 #endif
 }
 
+bool BlockOfCode::TryInlineFarCode(size_t reserve) {
+    ASSERT(prelude_complete && !in_far_code);
+    const u8* const current = getCurr<const u8*>();
+    if (!HasFarCode() || current >= far_code_begin || size_t(far_code_begin - current) < reserve) {
+        return false;
+    }
+    // Keep far_code_begin as the hard limit for near code. Nothing already emitted moves.
+    far_code_full = true;
+    return true;
+}
+
 void BlockOfCode::SwitchToFarCode() {
-    ASSERT(far_code_begin && !in_far_code);
+    ASSERT(HasFarCode() && !in_far_code);
     near_code_ptr = getCurr<const u8*>();
     in_far_code = true;
     SetCodePtr(far_code_ptr);
@@ -229,7 +268,7 @@ size_t BlockOfCode::SpaceRemaining() const {
     if (current_ptr >= near_end)
         return 0;
     size_t remaining = near_end - current_ptr;
-    if (far_code_begin) {
+    if (HasFarCode()) {
         const u8* const far_ptr = in_far_code ? getCurr<const u8*>() : far_code_ptr;
         remaining = far_ptr >= &top_[maxSize_] ? 0 : (std::min<size_t>)(remaining, &top_[maxSize_] - far_ptr);
     }
@@ -238,20 +277,23 @@ size_t BlockOfCode::SpaceRemaining() const {
 
 void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
 #ifdef _WIN32
-    if (far_code_begin) {
+    if (HasFarCode()) {
         // The far region has its own commit front.
         const size_t far_begin = far_code_begin - top_;
         const size_t far_need = (in_far_code ? size_ : size_t(far_code_ptr - top_)) + codesize;
         if (far_committed_end < far_need) {
             const size_t prev_end = (std::max)(far_committed_end, far_begin);
-            const size_t raw_end = (std::max)(prev_end + codesize, far_need);
+            const size_t raw_end = (std::max)(prev_end + COMMIT_STEP, far_need);
             const size_t new_end = (std::min<size_t>)(maxSize_, (raw_end + 4095) & ~size_t(4095));
             const size_t delta = new_end - prev_end;
 #    ifdef DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT
-            VirtualAlloc(top_ + prev_end, delta, MEM_COMMIT, PAGE_READWRITE);
+            void* const committed = VirtualAlloc(top_ + prev_end, delta, MEM_COMMIT, PAGE_READWRITE);
 #    else
-            VirtualAlloc(top_ + prev_end, delta, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+            void* const committed = VirtualAlloc(top_ + prev_end, delta, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
 #    endif
+            if (!committed) {
+                UNREACHABLE_MSG("Failed to commit far JIT code cache memory");
+            }
             far_committed_end = new_end;
         }
         if (in_far_code) {
@@ -260,14 +302,17 @@ void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
     }
     if (committed_size < size_ + codesize) {
         const size_t prev_size = committed_size;
-        const size_t raw_size = (std::max)(prev_size + codesize, size_ + codesize);
+        const size_t raw_size = (std::max)(prev_size + COMMIT_STEP, size_ + codesize);
         const size_t new_size = (std::min<size_t>)(maxSize_, (raw_size + 4095) & ~size_t(4095));
         const size_t delta = new_size - prev_size;
 #    ifdef DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT
-        VirtualAlloc(top_ + prev_size, delta, MEM_COMMIT, PAGE_READWRITE);
+        void* const committed = VirtualAlloc(top_ + prev_size, delta, MEM_COMMIT, PAGE_READWRITE);
 #    else
-        VirtualAlloc(top_ + prev_size, delta, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+        void* const committed = VirtualAlloc(top_ + prev_size, delta, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
 #    endif
+        if (!committed) {
+            UNREACHABLE_MSG("Failed to commit JIT code cache memory");
+        }
         committed_size = new_size;
     }
 #endif

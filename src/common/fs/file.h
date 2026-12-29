@@ -289,6 +289,17 @@ public:
     }
 
     /**
+     * Reads bytes from a file at an explicit byte offset using positional OS I/O
+     * (pread on POSIX, ReadFile with OVERLAPPED offset on Windows).
+     *
+     * @param data Destination byte span
+     * @param offset Byte offset from the start of the file
+     *
+     * @returns Number of bytes successfully read.
+     */
+    [[nodiscard]] size_t ReadAt(std::span<u8> data, u64 offset) const;
+
+    /**
      * Writes a span of T data to a file sequentially.
      * This function writes from the current position of the file pointer and
      * advances it by the (count of T * sizeof(T)) bytes successfully written.

@@ -190,7 +190,7 @@ void AxxEmitX64::EmitMemoryRead(AxxEmitContext& ctx, IR::Inst* inst) {
                 const auto stub = code.getCurr<void (*)()>();
                 code.lea(vaddr, code.ptr[vaddr + FoldedDisp(*disp)]);
                 code.jmp(reinterpret_cast<const void*>(wrapped_fn), code.T_NEAR);
-                AddFastmemPatch(location, resume, stub, *fastmem_marker, conf.recompile_on_fastmem_failure);
+                AddFastmemPatch(location, resume, stub, *fastmem_marker, conf.recompile_on_fastmem_failure, true);
                 return;
             }
             code.L(*abort);
