@@ -131,7 +131,7 @@ struct Values {
         linkage, true, "hideInactiveMouse", Category::UiGeneral, Settings::Specialization::Default,
         true,    true};
     Setting<bool> show_shader_overlay{linkage,
-                                      true,
+                                      false,
                                       "showShaderOverlay",
                                       Category::UiGeneral,
                                       Settings::Specialization::Default,
