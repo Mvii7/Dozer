@@ -287,10 +287,11 @@ void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
             const size_t new_end = (std::min<size_t>)(maxSize_, (raw_end + 4095) & ~size_t(4095));
             const size_t delta = new_end - prev_end;
 #    ifdef DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT
-            VirtualAlloc(top_ + prev_end, delta, MEM_COMMIT, PAGE_READWRITE);
+            void* const committed = VirtualAlloc(top_ + prev_end, delta, MEM_COMMIT, PAGE_READWRITE);
 #    else
-            VirtualAlloc(top_ + prev_end, delta, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+            void* const committed = VirtualAlloc(top_ + prev_end, delta, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
 #    endif
+            ASSERT_MSG(committed != nullptr, "Failed to commit far JIT code cache memory");
             far_committed_end = new_end;
         }
         if (in_far_code) {
@@ -303,10 +304,11 @@ void BlockOfCode::EnsureMemoryCommitted([[maybe_unused]] size_t codesize) {
         const size_t new_size = (std::min<size_t>)(maxSize_, (raw_size + 4095) & ~size_t(4095));
         const size_t delta = new_size - prev_size;
 #    ifdef DYNARMIC_ENABLE_NO_EXECUTE_SUPPORT
-        VirtualAlloc(top_ + prev_size, delta, MEM_COMMIT, PAGE_READWRITE);
+        void* const committed = VirtualAlloc(top_ + prev_size, delta, MEM_COMMIT, PAGE_READWRITE);
 #    else
-        VirtualAlloc(top_ + prev_size, delta, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
+        void* const committed = VirtualAlloc(top_ + prev_size, delta, MEM_COMMIT, PAGE_EXECUTE_READWRITE);
 #    endif
+        ASSERT_MSG(committed != nullptr, "Failed to commit JIT code cache memory");
         committed_size = new_size;
     }
 #endif

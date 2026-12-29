@@ -95,29 +95,37 @@ bool Value::IsIdentity() const noexcept {
     return false;
 }
 
-/// The value at the end of a chain of Identity instructions, or this value when it isn't one.
-/// A guest block decides how long a chain is, so it is walked in a loop: one call per link would
-/// let the guest choose how much host stack a compile takes.
-Value Value::ResolveIdentity() const noexcept {
-    Value value = *this;
-    while (value.IsIdentity())
-        value = value.inner.inst->GetArg(0);
-    return value;
-}
-
 bool Value::IsEmpty() const noexcept {
     return type == Type::Void;
 }
 
 bool Value::IsImmediate() const noexcept {
-    return ResolveIdentity().type != Type::Opaque;
+    IR::Type current_type = type;
+    IR::Inst const* current_inst = inner.inst;
+    while (current_type == Type::Opaque && current_inst->GetOpcode() == Opcode::Identity) {
+        Value const& arg = current_inst->GetArg(0);
+        current_type = arg.type;
+        current_inst = arg.inner.inst;
+    }
+    return current_type != Type::Opaque;
+}
+
+static Value ResolveIdentity(Value value) noexcept {
+    while (value.IsIdentity()) {
+        value = value.GetInst()->GetArg(0);
+    }
+    return value;
+}
+
+Value Value::ResolveIdentity() const noexcept {
+    return ::Dynarmic::IR::ResolveIdentity(*this);
 }
 
 Type Value::GetType() const noexcept {
-    const Value value = ResolveIdentity();
-    if (value.type == Type::Opaque)
-        return value.inner.inst->GetType();
-    return value.type;
+    const Value v = ResolveIdentity(*this);
+    if (v.type == Type::Opaque)
+        return v.inner.inst->GetType();
+    return v.type;
 }
 
 A32::Reg Value::GetA32RegRef() const {
@@ -146,57 +154,56 @@ Inst* Value::GetInst() const {
 }
 
 Inst* Value::GetInstRecursive() const {
-    const Value value = ResolveIdentity();
-    ASSERT(value.type == Type::Opaque);
-    return value.inner.inst;
+    ASSERT(type == Type::Opaque);
+    return ResolveIdentity(*this).GetInst();
 }
 
 bool Value::GetU1() const {
-    const Value value = ResolveIdentity();
-    ASSERT(value.type == Type::U1);
-    return value.inner.imm_u1;
+    const Value v = ResolveIdentity(*this);
+    ASSERT(v.type == Type::U1);
+    return v.inner.imm_u1;
 }
 
 u8 Value::GetU8() const {
-    const Value value = ResolveIdentity();
-    ASSERT(value.type == Type::U8);
-    return value.inner.imm_u8;
+    const Value v = ResolveIdentity(*this);
+    ASSERT(v.type == Type::U8);
+    return v.inner.imm_u8;
 }
 
 u16 Value::GetU16() const {
-    const Value value = ResolveIdentity();
-    ASSERT(value.type == Type::U16);
-    return value.inner.imm_u16;
+    const Value v = ResolveIdentity(*this);
+    ASSERT(v.type == Type::U16);
+    return v.inner.imm_u16;
 }
 
 u32 Value::GetU32() const {
-    const Value value = ResolveIdentity();
-    ASSERT(value.type == Type::U32);
-    return value.inner.imm_u32;
+    const Value v = ResolveIdentity(*this);
+    ASSERT(v.type == Type::U32);
+    return v.inner.imm_u32;
 }
 
 u64 Value::GetU64() const {
-    const Value value = ResolveIdentity();
-    ASSERT(value.type == Type::U64);
-    return value.inner.imm_u64;
+    const Value v = ResolveIdentity(*this);
+    ASSERT(v.type == Type::U64);
+    return v.inner.imm_u64;
 }
 
 Value::CoprocessorInfo Value::GetCoprocInfo() const {
-    const Value value = ResolveIdentity();
-    ASSERT(value.type == Type::CoprocInfo);
-    return value.inner.imm_coproc;
+    const Value v = ResolveIdentity(*this);
+    ASSERT(v.type == Type::CoprocInfo);
+    return v.inner.imm_coproc;
 }
 
 Cond Value::GetCond() const {
-    const Value value = ResolveIdentity();
-    ASSERT(value.type == Type::Cond);
-    return value.inner.imm_cond;
+    const Value v = ResolveIdentity(*this);
+    ASSERT(v.type == Type::Cond);
+    return v.inner.imm_cond;
 }
 
 AccType Value::GetAccType() const {
-    const Value value = ResolveIdentity();
-    ASSERT(value.type == Type::AccType);
-    return value.inner.imm_acctype;
+    const Value v = ResolveIdentity(*this);
+    ASSERT(v.type == Type::AccType);
+    return v.inner.imm_acctype;
 }
 
 s64 Value::GetImmediateAsS64() const {
