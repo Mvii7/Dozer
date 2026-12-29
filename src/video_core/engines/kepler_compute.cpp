@@ -1153,7 +1153,26 @@ bool KeplerCompute::ShouldInterceptNativeProgram(u64 native_key) const {
 }
 
 bool KeplerCompute::TryInterceptNativeProgram(u64 native_key) {
-    if (!ShouldInterceptNativeProgram(native_key)) {
+    if (!ShouldInterceptNativeProgram(native_key) || !dlss_prepass || !dlss_prepass->fast_fusion) {
+        return false;
+    }
+    const auto& cbuf = launch_description.const_buffer_config[0];
+    if (cbuf.size.Value() < 0x270) {
+        return false;
+    }
+    const GPUVAddr cbuf_address = (GPUVAddr{cbuf.address_high} << 32) | cbuf.address_low;
+    const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
+        const u32 tic_index = memory_manager.Read<u32>(cbuf_address + offset) & 0xfffff;
+        if (tic_index > regs.tic.limit) {
+            return std::nullopt;
+        }
+        return GetTICEntry(tic_index);
+    };
+    const auto in = image(0x220), out = image(0x26c);
+    if (!in || !out || in->Address() == 0 || out->Address() == 0 ||
+        in->Address() == out->Address() || !in->IsBlockLinear() || !out->IsBlockLinear() ||
+        !BlitFormat(in->format) || !BlitFormat(out->format) || in->Width() < 64 ||
+        in->Height() < 64 || out->Width() < in->Width() || out->Height() < in->Height()) {
         return false;
     }
     const NativeQmdScheduler::Descriptor empty_qmd{};

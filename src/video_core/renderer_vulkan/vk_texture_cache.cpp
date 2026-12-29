@@ -1970,7 +1970,9 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
     if (!fits(input_color, render_size) || !fits(dst, {output_extent.width, output_extent.height})) {
         return declined("render size or output does not fit its image");
     }
-    if (input_color.format != PixelFormat::B10G11R11_FLOAT || dst.format != input_color.format ||
+    const bool supported_format = input_color.format == PixelFormat::B10G11R11_FLOAT ||
+                                  input_color.format == PixelFormat::R16G16B16A16_FLOAT;
+    if (!supported_format || dst.format != input_color.format ||
         input_color.ImageHandle() == dst.ImageHandle()) {
         return declined("input and output formats");
     }
