@@ -2462,6 +2462,13 @@ namespace {
 /// WaterSurfaceCollisionHeightMap
 constexpr u64 COLLISION_MAP_PROGRAM = 0x6e0ae200ee9aa220ULL;
 
+const bool g_stage_counter_diag = [] {
+    const char* value = std::getenv("EDEN_NX2_STAGE_COUNTER_DIAG");
+    return value != nullptr && value[0] != '\0' && value[0] != '0';
+}();
+std::array<u64, 32> g_stage_counter_query_hits{};
+u64 g_stage_counter_reset_hits{};
+
 // Earlier writes must be visible to the dispatch, including its indirect arguments (read at the
 // draw indirect stage, on every GPU), and on AMD what it writes must reach the next render pass.
 constexpr VkMemoryBarrier DISPATCH_READ_BARRIER{
@@ -2897,6 +2904,9 @@ void RasterizerVulkan::ResetCounter(VideoCommon::QueryType type) {
         NoteLightWork();
         stage_query_since_wfi = true;
         stage_counters = true;
+        if (g_stage_counter_diag) {
+            ++g_stage_counter_reset_hits;
+        }
         StageToC([this, type] { ResetCounter(type); });
         return;
     }
@@ -2955,6 +2965,11 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
         NoteLightWork();
         stage_query_since_wfi = true;
         stage_counters = true;
+        if (g_stage_counter_diag) {
+            const size_t idx =
+                (std::min)(static_cast<size_t>(type), g_stage_counter_query_hits.size() - 1);
+            ++g_stage_counter_query_hits[idx];
+        }
         if (!VideoCommon::Nx2Stages::QueryGoesToC(type, flags)) {
             // A report a fence carries (T7c review finding 1): the old body in a join, C parked;
             // its fence takes the buffer cache mutex, which a record C runs never may.
@@ -6296,6 +6311,16 @@ void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
     if ((stage_fences_split + stage_fences_joined) % 65536 == 1) {
         LOG_INFO(Render_Vulkan, "nx2 fences to C: {} without a join, {} in one after a counter",
                  stage_fences_split, stage_fences_joined);
+        if (g_stage_counter_diag) {
+            std::string breakdown;
+            for (size_t i = 0; i < g_stage_counter_query_hits.size(); ++i) {
+                if (g_stage_counter_query_hits[i] != 0) {
+                    breakdown += fmt::format(" type{}={}", i, g_stage_counter_query_hits[i]);
+                }
+            }
+            LOG_INFO(Render_Vulkan, "nx2 stage_counters sources: reset={}{}",
+                     g_stage_counter_reset_hits, breakdown);
+        }
     }
     if (stage_counters) {
         // The query cache's sync takes the buffer cache's mutex (F3).
@@ -6330,8 +6355,10 @@ void RasterizerVulkan::SyncPayloads(bool before_fence) {
         return;
     }
     if (before_fence) {
-        // A fence made the old way syncs the counters.
+        // A fence made the old way runs CommitAsyncFlushes -> NotifyWFI (or skips only when
+        // HasPendingFenceWork is false), so both counter and WFI flags are cleared.
         stage_counters = false;
+        stage_query_since_wfi = false;
     }
     if (stage_payloads.empty()) {
         return;
