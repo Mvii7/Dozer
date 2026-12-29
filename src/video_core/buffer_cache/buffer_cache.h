@@ -49,6 +49,9 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     reuse_compute_reads = !reads || *reads != '0';
     const char* ids = std::getenv("EDEN_NX2_AB_BUFFER_ID");
     reuse_compute_ids = !ids || *ids != '0';
+    static Common::Nx2Switch::Cache<bool> touch_skip_cache;
+    touch_skip_enabled =
+        Common::Nx2Switch::DefaultOnCached(touch_skip_cache, "EDEN_NX2_TOUCH_SKIP");
     // Ensure the first slot is used for the null buffer
     void(slot_buffers.insert(runtime, NullBufferParams{}));
     gpu_modified_ranges.Clear();
@@ -4140,30 +4143,21 @@ void BufferCache<P>::ChangeRegister(BufferId buffer_id) {
 }
 
 template <class P>
-void BufferCache<P>::TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
-    if (buffer_id != NULL_BUFFER_ID) {
-        // The LRU list moves a buffer to its end once per frame tick (Touch returns at once when
-        // its item already has the tick), but finding the item is two dependent loads into a
-        // std::deque of one-item blocks, for each of ~20 bindings a draw (~2.8% of the GPU thread
-        // on title 1). The tick each slot was last touched in, kept in a flat array, skips that;
-        // a slot reused within the tick holds a buffer inserted with this tick, which Touch
-        // skips too. EDEN_NX2_TOUCH_SKIP=0 turns it off.
-        static Common::Nx2Switch::Cache<bool> touch_skip_cache;
-        const bool touch_skip =
-            Common::Nx2Switch::DefaultOnCached(touch_skip_cache, "EDEN_NX2_TOUCH_SKIP");
-        if (touch_skip) {
-            const size_t index = buffer_id.index;
-            if (index < touch_ticks.size()) {
-                if (touch_ticks[index] == frame_tick) {
-                    return;
-                }
-            } else {
-                touch_ticks.resize(index + 1 + index / 2, ~u64{});
-            }
-            touch_ticks[index] = frame_tick;
+void BufferCache<P>::TouchBufferSlow(Buffer& buffer, BufferId buffer_id) noexcept {
+    // The LRU list moves a buffer to its end once per frame tick (Touch returns at once when
+    // its item already has the tick), but finding the item is two dependent loads into a
+    // std::deque of one-item blocks, for each of ~20 bindings a draw (~2.8% of the GPU thread
+    // on title 1). The tick each slot was last touched in, kept in a flat array, skips that;
+    // a slot reused within the tick holds a buffer inserted with this tick, which Touch
+    // skips too. EDEN_NX2_TOUCH_SKIP=0 turns it off.
+    if (touch_skip_enabled) {
+        const size_t index = buffer_id.index;
+        if (index >= touch_ticks.size()) {
+            touch_ticks.resize(index + 1 + index / 2, ~u64{});
         }
-        lru_cache.Touch(buffer.getLRUID(), frame_tick);
+        touch_ticks[index] = frame_tick;
     }
+    lru_cache.Touch(buffer.getLRUID(), frame_tick);
 }
 
 template <class P>

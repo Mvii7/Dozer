@@ -983,7 +983,20 @@ private:
     template <bool insert>
     void ChangeRegister(BufferId buffer_id);
 
-    void TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept;
+    void TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
+        if (buffer_id == NULL_BUFFER_ID) {
+            return;
+        }
+        if (touch_skip_enabled) {
+            const size_t index = buffer_id.index;
+            if (index < touch_ticks.size() && touch_ticks[index] == frame_tick) {
+                return;
+            }
+        }
+        TouchBufferSlow(buffer, buffer_id);
+    }
+
+    void TouchBufferSlow(Buffer& buffer, BufferId buffer_id) noexcept;
 
     bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size);
 
@@ -1621,6 +1634,7 @@ private:
     Common::LeastRecentlyUsedCache<LRUItemParams> lru_cache;
     /// Frame tick of each buffer slot's last LRU touch (TouchBuffer, EDEN_NX2_TOUCH_SKIP).
     std::vector<u64> touch_ticks;
+    bool touch_skip_enabled = true;
     VirtualRangeCache virtual_ranges;
     std::vector<MultiRangeSegment> graphics_segments;
     std::vector<MultiRangeSegment> compute_segments;
