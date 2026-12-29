@@ -329,7 +329,7 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         generated->color_space = output.color_space;
         frame_gen.GenerateInto(device, generated, generation);
         if (draw_shader_indicator) {
-            blit_swapchain.DrawShaderIndicator(device, generated, output);
+            blit_swapchain.DrawShaderIndicator(device, generated, output, true);
         }
         scheduler.Flush(*generated->render_ready);
         present_manager.Present(generated);

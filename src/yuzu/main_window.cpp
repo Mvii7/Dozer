@@ -2093,6 +2093,10 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         game_list->hide();
         game_list_placeholder->hide();
     }
+    if (QtCommon::system->IsPoweredOn()) {
+        QtCommon::system->GPU().ShaderNotify().SetOverlayEnabled(
+            UISettings::values.show_shader_overlay.GetValue());
+    }
     status_bar_update_timer.start(500);
 #ifdef HAS_LSFG
     frame_gen_frames = Core::g_generated_frames.load(std::memory_order_relaxed);
@@ -3446,7 +3450,9 @@ void MainWindow::ShowFullscreen() {
         show_fullscreen(render_window);
     }
     if (QtCommon::system->IsPoweredOn()) {
-        QtCommon::system->GPU().ShaderNotify().SetOverlayFullscreen(true);
+        auto& shader_notify = QtCommon::system->GPU().ShaderNotify();
+        shader_notify.SetOverlayEnabled(UISettings::values.show_shader_overlay.GetValue());
+        shader_notify.SetOverlayFullscreen(true);
     }
 }
 

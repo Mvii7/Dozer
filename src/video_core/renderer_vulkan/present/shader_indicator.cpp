@@ -84,51 +84,53 @@ ShaderIndicatorPass::~ShaderIndicatorPass() = default;
 bool ShaderIndicatorPass::Update(bool should_show, bool is_building, int build_count) {
     const auto now = std::chrono::steady_clock::now();
     float dt = 0.0f;
-    if (last_frame_time.time_since_epoch().count() != 0) {
-        dt = std::clamp(std::chrono::duration<float>(now - last_frame_time).count(), 0.0f, 0.1f);
+    const bool was_active = state.had_activity || state.opacity > 0.0f;
+    if (was_active && state.last_frame_time.time_since_epoch().count() != 0) {
+        dt = std::max(0.0f, std::chrono::duration<float>(now - state.last_frame_time).count());
     }
-    last_frame_time = now;
+    state.last_frame_time = now;
 
-    const bool started_new = build_count_initialized && build_count != last_build_count;
-    last_build_count = build_count;
-    build_count_initialized = true;
+    const bool started_new = state.build_count_initialized && build_count != state.last_build_count;
+    state.last_build_count = build_count;
+    state.build_count_initialized = true;
 
     if (!should_show) {
-        opacity = 0.0f;
-        had_activity = false;
+        state.opacity = 0.0f;
+        state.had_activity = false;
         return false;
     }
 
     const bool building = is_building || started_new;
     if (building) {
-        last_building_time = now;
-        had_activity = true;
+        state.last_building_time = now;
+        state.had_activity = true;
     }
 
-    const bool active = building || (had_activity && (now - last_building_time) < HOLD_DURATION);
-    if (!active && opacity <= 0.0f) {
-        had_activity = false;
+    const bool active =
+        building || (state.had_activity && (now - state.last_building_time) < HOLD_DURATION);
+    if (!active && state.opacity <= 0.0f) {
+        state.had_activity = false;
         return false;
     }
 
     if (active) {
-        opacity = std::min(1.0f, opacity + dt / FADE_IN_SECONDS);
+        state.opacity = std::min(1.0f, state.opacity + dt / FADE_IN_SECONDS);
     } else {
-        opacity = std::max(0.0f, opacity - dt / FADE_OUT_SECONDS);
+        state.opacity = std::max(0.0f, state.opacity - dt / FADE_OUT_SECONDS);
     }
 
-    if (opacity <= 0.001f) {
-        opacity = 0.0f;
+    if (state.opacity <= 0.001f) {
+        state.opacity = 0.0f;
         return false;
     }
 
-    angle = std::fmod(angle + dt * TWO_PI, TWO_PI);
+    state.angle = std::fmod(state.angle + dt * TWO_PI, TWO_PI);
     return true;
 }
 
-void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkFramebuffer framebuffer, VkExtent2D extent,
-                               const HdrPresent& output) {
-    if (opacity <= 0.0f) {
+void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkImage image, VkFramebuffer framebuffer,
+                               VkExtent2D extent, const HdrPresent& output, bool after_compute) {
+    if (state.opacity <= 0.0f) {
         return;
     }
 
@@ -147,8 +149,8 @@ void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkFramebuffer framebuffer, 
         .origin_y = viewport_h - pill_h - margin_y,
         .width = pill_w,
         .height = pill_h,
-        .opacity = opacity,
-        .angle = angle,
+        .opacity = state.opacity,
+        .angle = state.angle,
         .encoding = static_cast<u32>(EncodingOf(output.color_space)),
         .reference_white = output.reference_white,
     };
@@ -159,6 +161,31 @@ void ShaderIndicatorPass::Draw(Scheduler& scheduler, VkFramebuffer framebuffer, 
     const VkDescriptorSet desc_set{descriptor_sets[0]};
 
     scheduler.Record([=](vk::CommandBuffer cmdbuf) {
+        if (after_compute) {
+            const VkImageMemoryBarrier barrier{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+                .pNext = nullptr,
+                .srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT,
+                .dstAccessMask =
+                    VK_ACCESS_COLOR_ATTACHMENT_READ_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT,
+                .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = image,
+                .subresourceRange =
+                    {
+                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+                        .baseMipLevel = 0,
+                        .levelCount = 1,
+                        .baseArrayLayer = 0,
+                        .layerCount = 1,
+                    },
+            };
+            cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                   VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT, 0, {}, {},
+                                   barrier);
+        }
         BeginRenderPass(cmdbuf, rp, framebuffer, extent);
         cmdbuf.BindPipeline(VK_PIPELINE_BIND_POINT_GRAPHICS, pipe);
         cmdbuf.PushConstants(layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT,

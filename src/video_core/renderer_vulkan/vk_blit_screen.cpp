@@ -198,26 +198,34 @@ bool BlitScreen::UpdateShaderIndicator(const Device& device, Frame* frame, bool 
         return false;
     }
     if (!shader_indicator || shader_indicator->Format() != frame->format) {
+        std::optional<ShaderIndicatorPass::State> saved_state;
         if (shader_indicator) {
+            saved_state = shader_indicator->GetState();
             WaitIdle(device);
         }
         shader_indicator = std::make_unique<ShaderIndicatorPass>(device, memory_allocator,
                                                                  scheduler, frame->format);
+        if (saved_state) {
+            shader_indicator->SetState(*saved_state);
+        }
     }
     return shader_indicator->Update(should_show, is_building, build_count);
 }
 
-void BlitScreen::DrawShaderIndicator(const Device& device, Frame* frame, const HdrPresent& output) {
+void BlitScreen::DrawShaderIndicator(const Device& device, Frame* frame, const HdrPresent& output,
+                                     bool after_compute) {
     if (!shader_indicator) {
         return;
     }
     if (shader_indicator->Format() != frame->format) {
+        const ShaderIndicatorPass::State saved_state = shader_indicator->GetState();
         WaitIdle(device);
         shader_indicator = std::make_unique<ShaderIndicatorPass>(device, memory_allocator,
                                                                  scheduler, frame->format);
+        shader_indicator->SetState(saved_state);
     }
-    shader_indicator->Draw(scheduler, *frame->framebuffer, VkExtent2D{frame->width, frame->height},
-                           output);
+    shader_indicator->Draw(scheduler, *frame->image, *frame->framebuffer,
+                           VkExtent2D{frame->width, frame->height}, output, after_compute);
 }
 
 vk::Framebuffer BlitScreen::CreateFramebuffer(const Device& device, const Layout::FramebufferLayout& layout,
