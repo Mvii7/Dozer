@@ -611,32 +611,62 @@ void BufferCacheRuntime::NoteStageUniform(size_t stage, u32 index, const Uniform
 const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::KeptUniform(size_t stage, u32 index,
                                                                          DAddr device_addr,
                                                                          u32 size,
-                                                                         u64 sync_serial) const {
+                                                                         u64 sync_serial,
+                                                                         u64& out_writes,
+                                                                         u64& out_cb_writes,
+                                                                         bool& from_slice) const {
     if (size == 0 || stage >= UNIFORM_STAGES || index >= UNIFORM_STAGE_SLOTS) {
         return nullptr;
     }
-    const StageUniform& last = stage_uniforms[stage][index];
-    if (last.serial == 0 || last.keep_sync != sync_serial || last.keep_addr != device_addr ||
-        last.keep_size != size) {
-        return nullptr;
-    }
-    const UniformSlice& slice = uniform_slices[last.slot];
     const u64 tick = staged ? StagedUniformTick() : scheduler.CurrentTick();
-    if (slice.serial != last.serial || slice.tick != tick || slice.size < size) {
-        return nullptr;
+    const StageUniform& last = stage_uniforms[stage][index];
+    if (last.serial != 0 && last.keep_sync == sync_serial && last.keep_addr == device_addr &&
+        last.keep_size == size) {
+        const UniformSlice& slice = uniform_slices[last.slot];
+        if (slice.serial == last.serial && slice.tick == tick && slice.size >= size) {
+            out_writes = last.keep_writes;
+            out_cb_writes = last.keep_cb_writes;
+            from_slice = false;
+            return &slice;
+        }
     }
-    return &slice;
+    static const bool keep_slice = [] {
+        const char* value = std::getenv("EDEN_NX2_UBO_KEEP_SLICE");
+        return value != nullptr && value[0] != '\0' && value[0] != '0';
+    }();
+    if (keep_slice) {
+        const auto slot =
+            ((device_addr >> 8) * 0x9E3779B97F4A7C15ULL) >> (64 - UNIFORM_SLICE_BITS);
+        const UniformSlice& slice = uniform_slices[slot];
+        if (slice.serial != 0 && slice.tick == tick && slice.device_addr == device_addr &&
+            slice.size >= size && slice.keep_sync == sync_serial) {
+            out_writes = slice.keep_writes;
+            out_cb_writes = slice.keep_cb_writes;
+            from_slice = true;
+            return &slice;
+        }
+    }
+    return nullptr;
 }
 
 void BufferCacheRuntime::BindKeptUniform(size_t stage, u32 index, const UniformSlice& slice,
-                                         u32 size, u64 writes, u64 cb_writes) {
+                                         DAddr device_addr, u32 size, u64 sync_serial, u64 writes,
+                                         u64 cb_writes) {
     if (staged) {
         stage_pool->HoldStream(slice.offset, size);
     }
     descriptor_queue->AddBuffer(slice.buffer, slice.buffer_address, slice.offset, size);
-    StageUniform& su = stage_uniforms[stage][index];
-    su.keep_writes = writes;
-    su.keep_cb_writes = cb_writes;
+    NoteStageUniform(stage, index, slice, device_addr, size, sync_serial, writes, cb_writes);
+    const auto slot = static_cast<size_t>(&slice - uniform_slices.data());
+    if (slot < uniform_slices.size()) {
+        UniformSlice& mutable_slice = uniform_slices[slot];
+        // Only advance the slice baseline when the full streamed range was verified unchanged.
+        if (mutable_slice.device_addr == device_addr && mutable_slice.size == size &&
+            mutable_slice.keep_sync == sync_serial) {
+            mutable_slice.keep_writes = writes;
+            mutable_slice.keep_cb_writes = cb_writes;
+        }
+    }
 }
 
 bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, DAddr device_addr,
@@ -678,6 +708,9 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuse(size_t stage, u32 index, D
     slice.offset = static_cast<u32>(ref.offset);
     slice.size = size;
     slice.serial = ++uniform_serial;
+    slice.keep_sync = sync_serial;
+    slice.keep_writes = writes;
+    slice.keep_cb_writes = cb_writes;
     NoteStageUniform(stage, index, slice, device_addr, size, sync_serial, writes, cb_writes);
     VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformStreamed, 1);
     return false;
@@ -729,6 +762,9 @@ bool BufferCacheRuntime::BindMappedUniformBufferReuseStaged(size_t stage, u32 in
     slice.offset = static_cast<u32>(ref.offset);
     slice.size = size;
     slice.serial = ++uniform_serial;
+    slice.keep_sync = sync_serial;
+    slice.keep_writes = writes;
+    slice.keep_cb_writes = cb_writes;
     NoteStageUniform(stage, index, slice, device_addr, size, sync_serial, writes, cb_writes);
     return false;
 }

@@ -2812,16 +2812,19 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                 static u64 miss_writes_overlap{};
                 static u64 miss_cb_overflow{};
                 static u64 miss_cb_overlap{};
+                static u64 kept_from_slice{};
                 if (keep_mode != 0) {
+                    u64 kept_writes = 0;
+                    u64 kept_cb_writes = 0;
+                    bool from_slice = false;
                     const auto* const kept =
-                        runtime.KeptUniform(stage, index, device_addr, size, sync_serial);
+                        runtime.KeptUniform(stage, index, device_addr, size, sync_serial,
+                                            kept_writes, kept_cb_writes, from_slice);
                     if (kept == nullptr) {
                         if (ubo_diag) {
                             ++miss_kept_null;
                         }
                     } else {
-                        const u64 kept_writes = runtime.KeptUniformWrites(stage, index);
-                        const u64 kept_cb_writes = runtime.KeptUniformCbWrites(stage, index);
                         const bool writes_ovf =
                             writes - kept_writes > UniformWriteLog::SIZE;
                         const bool writes_hit =
@@ -2833,9 +2836,12 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                             (cb_ovf || CbUniformWrittenSince(kept_cb_writes, device_addr, size));
                         if (!writes_hit && !cb_hit) {
                             if (keep_mode != 2) {
-                                runtime.BindKeptUniform(stage, index, *kept, size, writes,
-                                                        cb_writes);
+                                runtime.BindKeptUniform(stage, index, *kept, device_addr, size,
+                                                        sync_serial, writes, cb_writes);
                                 ++uniform_keeps;
+                                if (ubo_diag && from_slice) {
+                                    ++kept_from_slice;
+                                }
                                 Nx2Profile::Add(Nx2Profile::Counter::UniformKept, 1);
                                 return;
                             }
@@ -2899,9 +2905,9 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                     if (ubo_diag) {
                         LOG_INFO(HW_GPU,
                                  "UBO_KEEP misses: kept_null={}, writes_overflow={}, "
-                                 "writes_overlap={}, cb_overflow={}, cb_overlap={}",
+                                 "writes_overlap={}, cb_overflow={}, cb_overlap={}, kept_slice={}",
                                  miss_kept_null, miss_writes_overflow, miss_writes_overlap,
-                                 miss_cb_overflow, miss_cb_overlap);
+                                 miss_cb_overflow, miss_cb_overlap, kept_from_slice);
                     }
                 }
                 return;

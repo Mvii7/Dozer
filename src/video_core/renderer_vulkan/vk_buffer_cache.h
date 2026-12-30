@@ -587,6 +587,9 @@ private:
         u32 offset{};
         u32 size{};
         u64 serial{}; ///< A new one each time the slice is streamed (EDEN_NX2_UBO_STAGE)
+        u64 keep_sync{};
+        u64 keep_writes{};
+        u64 keep_cb_writes{};
         std::vector<u8> bytes;
     };
     static constexpr u32 UNIFORM_SLICE_BITS = 7;
@@ -613,22 +616,15 @@ private:
     u64 uniform_stage_reuses{};
 
 public:
-    /// EDEN_NX2_UBO_KEEP: the slice this stage slot's last bind used, when that bind read
-    /// [device_addr, device_addr + size) while the sync serial was `sync_serial` and the slice
-    /// still holds what it streamed then in this tick (while staged, epoch). Null otherwise.
+    /// EDEN_NX2_UBO_KEEP: the slice this stage slot's last bind used (or, with
+    /// EDEN_NX2_UBO_KEEP_SLICE=1, the address-indexed slice in uniform_slices), when it covers
+    /// [device_addr, device_addr + size) for `sync_serial` in this tick/epoch. Null otherwise.
     [[nodiscard]] const UniformSlice* KeptUniform(size_t stage, u32 index, DAddr device_addr,
-                                                  u32 size, u64 sync_serial) const;
-    /// The buffer cache's write count when the slot's last bind read guest memory.
-    [[nodiscard]] u64 KeptUniformWrites(size_t stage, u32 index) const {
-        return stage_uniforms[stage][index].keep_writes;
-    }
-    /// The GPUBack CB-only write count when the slot's last bind read guest memory.
-    [[nodiscard]] u64 KeptUniformCbWrites(size_t stage, u32 index) const {
-        return stage_uniforms[stage][index].keep_cb_writes;
-    }
+                                                  u32 size, u64 sync_serial, u64& out_writes,
+                                                  u64& out_cb_writes, bool& from_slice) const;
     /// Binds a KeptUniform slice again; `writes`/`cb_writes` are the write counts it holds for.
-    void BindKeptUniform(size_t stage, u32 index, const UniformSlice& slice, u32 size, u64 writes,
-                         u64 cb_writes = 0);
+    void BindKeptUniform(size_t stage, u32 index, const UniformSlice& slice, DAddr device_addr,
+                         u32 size, u64 sync_serial, u64 writes, u64 cb_writes = 0);
 
 private:
     /// A slice streamed in this tick whose bytes start with `bytes` (`size` of them), to bind
