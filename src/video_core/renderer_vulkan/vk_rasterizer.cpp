@@ -6522,8 +6522,9 @@ void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
                      g_stage_counter_reset_hits, breakdown);
         }
     }
-    if (stage_counters) {
-        // The query cache's sync takes the buffer cache's mutex (F3).
+    if (stage_counters || stage_query_later.Size() >= 512) {
+        // The query cache's sync takes the buffer cache's mutex (F3); joining also runs DropIf
+        // on stage_query_later so it cannot grow unboundedly when split ZPass skips other joins.
         JoinB(joined);
         return;
     }

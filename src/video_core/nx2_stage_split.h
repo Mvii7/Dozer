@@ -186,6 +186,9 @@ public:
         if (!std::ranges::any_of(ranges, meets)) {
             return false;
         }
+        if (ran == 0) {
+            return true;
+        }
         Drop(ran);
         return std::ranges::any_of(ranges, meets);
     }
@@ -275,6 +278,9 @@ private:
     static constexpr u32 PageBits = 12;
 
     void Drop(u64 ran) {
+        if (ran == 0) {
+            return;
+        }
         std::erase_if(ranges, [ran](const Range& range) { return range.seq <= ran; });
     }
 
