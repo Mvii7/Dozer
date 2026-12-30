@@ -831,6 +831,9 @@ void RasterizerVulkan::PrepareDraw(bool is_indexed, bool indirect, Func&& draw_f
         mesh_emulation_draw = {};
     }
     const u64 render_pass_begins = scheduler.RenderPassBegins();
+    if (pipeline->StoresGlobalMemory()) {
+        buffer_cache.indirect_records.OnUnknownWrite();
+    }
     if (Profile::Scope scope{Profile::Zone::Configure}; !pipeline->Configure(is_indexed)) {
         report_failure("configure failed");
         return;
@@ -2622,6 +2625,7 @@ bool RasterizerVulkan::DispatchComputeB() {
         pipeline->ConfigureBuffers(*kepler_compute, *gpu_memory, buffer_cache, head,
                                    stage_dispatch_tail);
         head.records = buffer_cache_runtime.EndRecords();
+        NoteRecordDispatch(*pipeline);
     }
     if (pipeline->UsesTextures()) {
         NotePoolB(head.tic_address, head.tic_limit, head.seq);
@@ -2634,6 +2638,14 @@ bool RasterizerVulkan::DispatchComputeB() {
     }
     SendStageDispatch(head);
     return true;
+}
+
+void RasterizerVulkan::NoteRecordDispatch(const ComputePipeline& pipeline) {
+    auto& pages = buffer_cache.indirect_records;
+    if (pipeline.StoresGlobalMemory()) {
+        pages.OnUnknownWrite();
+    }
+    pages.OnDispatch();
 }
 
 void RasterizerVulkan::SendStageDispatch(const ComputePipeline::StageDispatch& head) {
@@ -2725,6 +2737,7 @@ void RasterizerVulkan::DispatchCompute() {
     } else {
         buf_lock.lock();
     }
+    NoteRecordDispatch(*pipeline);
     const auto& qmd{kepler_compute->launch_description};
     const auto indirect_address = kepler_compute->GetIndirectComputeAddress();
     const bool deferred = kepler_compute->DeferredGridDispatch();
@@ -3249,6 +3262,115 @@ VideoCore::RasterizerInterface::ListPoll RasterizerVulkan::SnapshotListOwned(
         return PollList(slot, size);
     }
     return {};
+}
+
+void RasterizerVulkan::CopyIndirectRecords(bool after_draws) {
+    namespace Stages = VideoCommon::Nx2Stages;
+    auto& pages = buffer_cache.indirect_records;
+    if (!pages.CopyDue(after_draws)) {
+        return;
+    }
+    if (!Stages::Get().fused || buffer_cache_runtime.Target().list != nullptr) {
+        pages.SkipCopy();
+        return;
+    }
+    RecordSlot& slot = record_slots[pages.NextSlot()];
+    if (!scheduler.IsFree(slot.tick)) {
+        scheduler.GetMasterSemaphore().Refresh();
+        if (!scheduler.IsFree(slot.tick)) {
+            pages.SkipCopy();
+            return;
+        }
+    }
+    NoteLightWork();
+    JoinB([&] {
+        static constexpr u32 page_size = VideoCommon::Nx2IndirectRecords::PageSize;
+        std::scoped_lock lock{buffer_cache.mutex};
+        std::vector<u64> wanted = pages.BeginCopy();
+        std::erase_if(wanted, [&](u64 page) {
+            return !buffer_cache.IsRegionGpuModified(page, page_size);
+        });
+        if (wanted.empty()) {
+            return;
+        }
+        if (!slot.staging.buffer) {
+            slot.staging = buffer_cache_runtime.DownloadStagingBuffer(
+                VideoCommon::Nx2IndirectRecords::MaxPages * page_size, true);
+        }
+        static u64 copies{};
+        static u64 copied_pages{};
+        u32 offset = 0;
+        for (size_t first = 0; first < wanted.size();) {
+            size_t last = first + 1;
+            while (last < wanted.size() && wanted[last] == wanted[last - 1] + page_size) {
+                ++last;
+            }
+            const u32 size = static_cast<u32>(last - first) * page_size;
+            const auto [source, source_offset] = buffer_cache.ObtainCPUBuffer(
+                wanted[first], size, VideoCommon::ObtainBufferSynchronize::FullSynchronize,
+                VideoCommon::ObtainBufferOperation::DoNothing);
+            if (source->Handle()) {
+                const std::array regions{VideoCommon::BufferCopy{
+                    source_offset, slot.staging.offset + offset, size}};
+                buffer_cache_runtime.CopyBuffer(slot.staging.buffer, source->Handle(), regions,
+                                                true);
+                for (size_t i = first; i < last; ++i) {
+                    pages.SetCopied(wanted[i], offset + static_cast<u32>(i - first) * page_size);
+                }
+            }
+            offset += size;
+            first = last;
+        }
+        slot.tick = scheduler.CurrentTick();
+        buffer_cache_runtime.SubmitForRead();
+        copied_pages += wanted.size();
+        if (++copies == 1 || copies % 2048 == 0) {
+            LOG_INFO(Render_Vulkan, "nx2 indirect record copies: {} of {} pages; {} pages known",
+                     copies, copied_pages, pages.Size());
+        }
+    });
+}
+
+VideoCore::RasterizerInterface::IndirectRecord RasterizerVulkan::ReadIndirectRecord(
+    DAddr addr, std::array<u32, 2>& counts) {
+    static constexpr u64 page_size = VideoCommon::Nx2IndirectRecords::PageSize;
+    if (!SplitOnB() || addr % page_size > page_size - sizeof(counts)) {
+        return IndirectRecord::New;
+    }
+    Nx2Record::CacheLock lock{buffer_cache.mutex};
+    bool known = false;
+    const auto page = buffer_cache.indirect_records.Use(addr, known);
+    if (!known) {
+        return IndirectRecord::New;
+    }
+    // Bytes the guest wrote since are no longer GPU-modified, or wait for their upload.
+    if (!page || !buffer_cache.IsRegionFullyGpuModified(addr, sizeof(counts)) ||
+        buffer_cache.IsRegionCpuModified(addr, sizeof(counts))) {
+        return IndirectRecord::Changed;
+    }
+    const RecordSlot& slot = record_slots[page->slot];
+    if (!scheduler.IsFree(slot.tick)) {
+        // Asking the driver costs more than the check: not for every draw.
+        if (++record_polls % 8 != 0) {
+            return IndirectRecord::Pending;
+        }
+        scheduler.GetMasterSemaphore().Refresh();
+        if (!scheduler.IsFree(slot.tick)) {
+            return IndirectRecord::Pending;
+        }
+    }
+    std::memcpy(counts.data(),
+                slot.staging.mapped_span.data() + page->offset + addr % page_size, sizeof(counts));
+    return IndirectRecord::Read;
+}
+
+bool RasterizerVulkan::HasPendingQueryWrite(DAddr addr, u64 size) {
+    const DAddr begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
+    const size_t span = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE) - begin;
+    if (SplitOnB()) {
+        return VideoCommon::Nx2Stages::GpuPages().Holds(begin, span);
+    }
+    return query_cache.HoldsQueries(begin, span);
 }
 
 void RasterizerVulkan::WaitForRead(u64 tick) {
@@ -6821,6 +6943,7 @@ void RasterizerVulkan::SaveAnchorC(const StageDrawReader& in, std::span<const u3
 }
 
 void RasterizerVulkan::DrawB(bool is_indexed, u32 instance_count) {
+    CopyIndirectRecords(false);
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
     Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Draws, 1);
     Tegra::Engines::Maxwell3D& mb = EngineB();
@@ -6921,6 +7044,7 @@ void RasterizerVulkan::ReadBackBones(VideoCommon::Nx2BugProbe::BoneCheck&& check
 }
 
 void RasterizerVulkan::DrawIndirectB() {
+    CopyIndirectRecords(buffer_cache.written_since_indirect);
     VideoCommon::Nx2Profile::Scope profile_scope{VideoCommon::Nx2Profile::Zone::Draw};
     Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Draws, 1);
     Tegra::Engines::Maxwell3D& mb = EngineB();
@@ -7253,6 +7377,9 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
                 NotePoolsB(mb, seq);
                 PreSetTargets(mb, seq, true);
                 if (pipeline.WritesMemory()) {
+                    if (pipeline.StoresGlobalMemory()) {
+                        buffer_cache.indirect_records.OnUnknownWrite();
+                    }
                     VideoCommon::Nx2Stages::GpuPages().PreSetAll(seq);
                 }
             }
@@ -7350,6 +7477,9 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
                 !PrepareMeshEmulation(*pipeline, params.num_vertices)) {
                 return;
             }
+            if (pipeline->StoresGlobalMemory()) {
+                buffer_cache.indirect_records.OnUnknownWrite();
+            }
             if (Profile::Scope scope{Profile::Zone::Configure}; !pipeline->Configure(is_indexed)) {
                 return;
             }
@@ -7413,6 +7543,9 @@ void RasterizerVulkan::PrepareDrawB(bool is_indexed, bool indirect, bool shape_o
             // T8 (PLAN §7/25): what C may write for this packet, before it is sent.
             PreSetTargets(mb, seq);
             if (pipeline->WritesMemory()) {
+                if (pipeline->StoresGlobalMemory()) {
+                    buffer_cache.indirect_records.OnUnknownWrite();
+                }
                 // Storage images / global stores B does not place.
                 VideoCommon::Nx2Stages::GpuPages().PreSetAll(seq);
             }

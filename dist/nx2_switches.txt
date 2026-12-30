@@ -360,6 +360,11 @@
 # INDIRECT_BATCH=0: one host draw per call of NVN's multi-draw macro (default: calls whose
 # records follow each other share one host draw).
 #EDEN_NX2_INDIRECT_BATCH=0
+# SKIP_EMPTY_INDIRECT=0: keep NVN's indirect draws whose records have no indices or no instances
+# (default: dropped before their setup; records the GPU writes are copied back once after the
+# compute work or the draws that wrote them, without waiting). "nx2 empty indirect draws" in the
+# log counts them.
+#EDEN_NX2_SKIP_EMPTY_INDIRECT=0
 # STATE_RUNS=0: every state register write goes through all of a method call's steps (default: the
 # ones that only set a register are stored in one loop).
 #EDEN_NX2_STATE_RUNS=0
