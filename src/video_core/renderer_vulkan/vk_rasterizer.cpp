@@ -2468,7 +2468,7 @@ const bool g_stage_counter_diag = [] {
 }();
 const bool g_split_zpass_sync = [] {
     const char* value = std::getenv("EDEN_NX2_SPLIT_ZPASS_SYNC");
-    return value != nullptr && value[0] != '\0' && value[0] != '0';
+    return value == nullptr || value[0] == '\0' || value[0] != '0';
 }();
 std::array<u64, 32> g_stage_counter_query_hits{};
 u64 g_stage_counter_reset_hits{};
