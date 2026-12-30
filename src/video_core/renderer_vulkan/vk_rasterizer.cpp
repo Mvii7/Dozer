@@ -2988,26 +2988,24 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
         }
         return;
     }
-    if (g_split_zpass_sync && type == VideoCommon::QueryType::ZPassPixelCount64 && SplitOnB() &&
-        VideoCommon::Nx2Stages::QueryGoesToC(type, flags) && SplitsFencesNow()) {
-        if (const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr)) {
-            NoteLightWork();
-            RecordStageZpassPage(*cpu_addr);
-            StageToC([this, gpu_addr, type, flags, payload, subreport] {
-                Query(gpu_addr, type, flags, payload, subreport);
-            });
-            return;
-        }
-    }
     if (SplitOnB()) [[unlikely]] {
         // The query cache is C's (F3: the next WaitForIdle joins).
         NoteLightWork();
-        stage_query_since_wfi = true;
-        stage_counters = true;
-        if (g_stage_counter_diag) {
-            const size_t idx =
-                (std::min)(static_cast<size_t>(type), g_stage_counter_query_hits.size() - 1);
-            ++g_stage_counter_query_hits[idx];
+        const bool split_zpass =
+            g_split_zpass_sync && type == VideoCommon::QueryType::ZPassPixelCount64 &&
+            VideoCommon::Nx2Stages::QueryGoesToC(type, flags) && SplitsFencesNow();
+        const std::optional<DAddr> cpu_addr =
+            VideoCommon::Nx2Stages::QueryGoesToC(type, flags)
+                ? gpu_memory->GpuToCpuAddress(gpu_addr)
+                : std::nullopt;
+        if (!split_zpass || !cpu_addr) {
+            stage_query_since_wfi = true;
+            stage_counters = true;
+            if (g_stage_counter_diag) {
+                const size_t idx =
+                    (std::min)(static_cast<size_t>(type), g_stage_counter_query_hits.size() - 1);
+                ++g_stage_counter_query_hits[idx];
+            }
         }
         if (!VideoCommon::Nx2Stages::QueryGoesToC(type, flags)) {
             // A report a fence carries (T7c review finding 1): the old body in a join, C parked;
@@ -3024,7 +3022,10 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
             JoinB(run);
             return;
         }
-        if (const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr)) {
+        if (cpu_addr) {
+            if (split_zpass) {
+                RecordStageZpassPage(*cpu_addr);
+            }
             // CounterReport's mark, made here before the query leaves B: the page summary B asks
             // (Nx2GpuPages::Holds) covers the page from this point of the stream on.
             Tegra::Nx2MarkUntrackedWrite(*cpu_addr, 16);
@@ -6349,8 +6350,6 @@ static std::vector<QueryCacheRuntime::PreresolvedBuffer>* ResolveStageZpassBuffe
     std::ranges::sort(g_stage_zpass_pages);
     auto* const out = new std::vector<QueryCacheRuntime::PreresolvedBuffer>();
     out->reserve(g_stage_zpass_pages.size());
-    DAddr cur_first = g_stage_zpass_pages[0].first;
-    DAddr cur_second = g_stage_zpass_pages[0].second;
     const auto flush_range = [&](DAddr first, DAddr second) {
         const u32 size = static_cast<u32>(second - first);
         static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
@@ -6361,6 +6360,9 @@ static std::vector<QueryCacheRuntime::PreresolvedBuffer>* ResolveStageZpassBuffe
         buffer_cache.OutdateReadDownloads(first, size);
     };
     buffer_cache.BufferOperations([&] {
+        out->clear();
+        DAddr cur_first = g_stage_zpass_pages[0].first;
+        DAddr cur_second = g_stage_zpass_pages[0].second;
         for (size_t i = 1; i < g_stage_zpass_pages.size(); ++i) {
             const auto [first, second] = g_stage_zpass_pages[i];
             if (first <= cur_second) {
