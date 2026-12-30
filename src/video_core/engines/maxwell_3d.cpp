@@ -2084,6 +2084,9 @@ bool IndirectRecordsEmpty(const MemoryManager& memory, VideoCore::RasterizerInte
             }
             if (!memory.IsMemoryDirty(at, sizeof(counts), VideoCommon::CacheType::BufferCache)) {
                 memory.ReadBlockUnsafe(at, counts.data(), sizeof(counts));
+            } else if (memory.HasPendingInvalidation(at, sizeof(counts), *device)) {
+                unknown = Found::Changed;
+                return;
             } else if (const Found found = rasterizer.ReadIndirectRecord(*device, counts);
                        found != Found::Read) {
                 unknown = found;

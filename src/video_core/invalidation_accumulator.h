@@ -48,6 +48,22 @@ public:
         return start_address == 0;
     }
 
+    [[nodiscard]] bool Overlaps(GPUVAddr address, size_t size) const noexcept {
+        if (start_address == 0 || size == 0) {
+            return false;
+        }
+        const GPUVAddr end = address + size;
+        if (address < start_address + accumulated_size && end > start_address) {
+            return true;
+        }
+        for (const auto& [buf_start, buf_size] : buffer) {
+            if (address < buf_start + buf_size && end > buf_start) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     [[nodiscard]] bool TakeSingleRange(GPUVAddr& out_address, size_t& out_size) noexcept {
         if (start_address == 0 || !buffer.empty()) {
             return false;

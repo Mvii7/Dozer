@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include "video_core/invalidation_accumulator.h"
 #include "video_core/nx2_indirect_records.h"
 
 using VideoCommon::Nx2IndirectRecords;
@@ -135,4 +136,26 @@ TEST_CASE("Nx2IndirectRecords: limits", "[video_core]") {
     }
     REQUIRE(records.Size() == 0);
     REQUIRE(!records.CopyDue(false));
+}
+
+TEST_CASE("InvalidationAccumulator: Overlaps", "[video_core]") {
+    VideoCommon::InvalidationAccumulator acc;
+    REQUIRE(!acc.Overlaps(0x1000, 8));
+
+    acc.Add(0x1000, 8);
+    REQUIRE(acc.Overlaps(0x1000, 8));
+    REQUIRE(acc.Overlaps(0x101c, 8));
+    REQUIRE(!acc.Overlaps(0x1020, 8));
+    REQUIRE(!acc.Overlaps(0x0ff8, 8));
+    REQUIRE(!acc.Overlaps(0x1000, 0));
+
+    // Disjoint write moves the first range into buffer.
+    acc.Add(0x2000, 8);
+    REQUIRE(acc.Overlaps(0x1000, 8));
+    REQUIRE(acc.Overlaps(0x2000, 8));
+    REQUIRE(!acc.Overlaps(0x1800, 8));
+
+    static_cast<void>(acc.InvalidateAll([](GPUVAddr, size_t) {}));
+    REQUIRE(!acc.Overlaps(0x1000, 8));
+    REQUIRE(!acc.Overlaps(0x2000, 8));
 }

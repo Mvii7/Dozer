@@ -261,6 +261,23 @@ public:
         return cached_writes;
     }
 
+    /// True if a queued invalidation for FlushCaching overlaps the range.
+    [[nodiscard]] bool HasPendingInvalidation(GPUVAddr gpu_addr, std::size_t size,
+                                              DAddr dev_addr) const noexcept {
+        if (accumulator.Overlaps(gpu_addr, size)) {
+            return true;
+        }
+        if (!cb_inval_ranges.empty()) {
+            const DAddr dev_end = dev_addr + size;
+            for (const auto& [cb_start, cb_size] : cb_inval_ranges) {
+                if (dev_addr < cb_start + cb_size && dev_end > cb_start) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
     /// Also return the device address behind a successful read when requested.
     const u8* GetSpan(GPUVAddr src_addr, std::size_t size, DAddr* device = nullptr) const;
     u8* GetSpan(const GPUVAddr src_addr, const std::size_t size);
