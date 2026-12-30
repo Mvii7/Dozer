@@ -2801,29 +2801,62 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                 const u64 sync_serial = Common::Nx2SyncSerial::Get();
                 const u64 writes = uniform_write_log.count;
                 const u64 cb_writes = cb_uniform_write_log.count;
+                static const bool ubo_diag = [] {
+                    const char* value = std::getenv("EDEN_NX2_UBO_DIAG");
+                    return value != nullptr && value[0] != '\0' && value[0] != '0';
+                }();
+                static u64 miss_kept_null{};
+                static u64 miss_writes_overflow{};
+                static u64 miss_writes_overlap{};
+                static u64 miss_cb_overflow{};
+                static u64 miss_cb_overlap{};
                 if (keep_mode != 0) {
                     const auto* const kept =
                         runtime.KeptUniform(stage, index, device_addr, size, sync_serial);
-                    if (kept != nullptr &&
-                        !UniformWrittenSince(runtime.KeptUniformWrites(stage, index), device_addr,
-                                             size) &&
-                        !CbUniformWrittenSince(runtime.KeptUniformCbWrites(stage, index),
-                                               device_addr, size)) {
-                        if (keep_mode != 2) {
-                            runtime.BindKeptUniform(stage, index, *kept, size, writes, cb_writes);
-                            ++uniform_keeps;
-                            Nx2Profile::Add(Nx2Profile::Counter::UniformKept, 1);
-                            return;
+                    if (kept == nullptr) {
+                        if (ubo_diag) {
+                            ++miss_kept_null;
                         }
-                        const std::span<u8> bytes = runtime.UniformReuseScratch(size);
-                        device_memory.ReadBlockUnsafe(device_addr, bytes.data(), size);
-                        ++uniform_keep_checks;
-                        if (std::memcmp(kept->bytes.data(), bytes.data(), size) != 0 &&
-                            uniform_keep_mismatches++ < 16) {
-                            LOG_ERROR(HW_GPU,
-                                      "EDEN_NX2_UBO_KEEP: stage {} slot {} range {:#x}+{:#x} "
-                                      "changed without a write notice or sync",
-                                      stage, index, device_addr, size);
+                    } else {
+                        const u64 kept_writes = runtime.KeptUniformWrites(stage, index);
+                        const u64 kept_cb_writes = runtime.KeptUniformCbWrites(stage, index);
+                        const bool writes_ovf =
+                            writes - kept_writes > UniformWriteLog::SIZE;
+                        const bool writes_hit =
+                            writes_ovf || UniformWrittenSince(kept_writes, device_addr, size);
+                        const bool cb_ovf =
+                            cb_writes - kept_cb_writes > UniformWriteLog::SIZE;
+                        const bool cb_hit =
+                            !writes_hit &&
+                            (cb_ovf || CbUniformWrittenSince(kept_cb_writes, device_addr, size));
+                        if (!writes_hit && !cb_hit) {
+                            if (keep_mode != 2) {
+                                runtime.BindKeptUniform(stage, index, *kept, size, writes,
+                                                        cb_writes);
+                                ++uniform_keeps;
+                                Nx2Profile::Add(Nx2Profile::Counter::UniformKept, 1);
+                                return;
+                            }
+                            const std::span<u8> bytes = runtime.UniformReuseScratch(size);
+                            device_memory.ReadBlockUnsafe(device_addr, bytes.data(), size);
+                            ++uniform_keep_checks;
+                            if (std::memcmp(kept->bytes.data(), bytes.data(), size) != 0 &&
+                                uniform_keep_mismatches++ < 16) {
+                                LOG_ERROR(HW_GPU,
+                                          "EDEN_NX2_UBO_KEEP: stage {} slot {} range {:#x}+{:#x} "
+                                          "changed without a write notice or sync",
+                                          stage, index, device_addr, size);
+                            }
+                        } else if (ubo_diag) {
+                            if (writes_ovf) {
+                                ++miss_writes_overflow;
+                            } else if (writes_hit) {
+                                ++miss_writes_overlap;
+                            } else if (cb_ovf) {
+                                ++miss_cb_overflow;
+                            } else {
+                                ++miss_cb_overlap;
+                            }
                         }
                     }
                 }
@@ -2861,6 +2894,13 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                              "reading (EDEN_NX2_UBO_KEEP), {} checked, {} changed",
                              reuses, binds, reused_bytes >> 20, runtime.UniformStageReuses(),
                              uniform_keeps, uniform_keep_checks, uniform_keep_mismatches);
+                    if (ubo_diag) {
+                        LOG_INFO(HW_GPU,
+                                 "UBO_KEEP misses: kept_null={}, writes_overflow={}, "
+                                 "writes_overlap={}, cb_overflow={}, cb_overlap={}",
+                                 miss_kept_null, miss_writes_overflow, miss_writes_overlap,
+                                 miss_cb_overflow, miss_cb_overlap);
+                    }
                 }
                 return;
             }
