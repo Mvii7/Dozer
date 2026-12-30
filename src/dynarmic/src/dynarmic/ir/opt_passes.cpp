@@ -665,6 +665,38 @@ static void A64GetSetElimination(IR::Block& block, bool scalar_forwarding) {
             do_set(nzcv_info, inst->GetArg(0), inst, TrackingType::NZCVRaw);
             break;
         }
+        case IR::Opcode::A64AtomicAdd8:
+        case IR::Opcode::A64AtomicAdd16:
+        case IR::Opcode::A64AtomicAdd32:
+        case IR::Opcode::A64AtomicAdd64:
+        case IR::Opcode::A64AtomicSwap8:
+        case IR::Opcode::A64AtomicSwap16:
+        case IR::Opcode::A64AtomicSwap32:
+        case IR::Opcode::A64AtomicSwap64:
+        case IR::Opcode::A64AtomicCas8:
+        case IR::Opcode::A64AtomicCas16:
+        case IR::Opcode::A64AtomicCas32:
+        case IR::Opcode::A64AtomicCas64:
+        case IR::Opcode::A64AtomicClr8:
+        case IR::Opcode::A64AtomicClr16:
+        case IR::Opcode::A64AtomicClr32:
+        case IR::Opcode::A64AtomicClr64:
+        case IR::Opcode::A64AtomicEor8:
+        case IR::Opcode::A64AtomicEor16:
+        case IR::Opcode::A64AtomicEor32:
+        case IR::Opcode::A64AtomicEor64:
+        case IR::Opcode::A64AtomicSet8:
+        case IR::Opcode::A64AtomicSet16:
+        case IR::Opcode::A64AtomicSet32:
+        case IR::Opcode::A64AtomicSet64: {
+            // An interrupted atomic fallback retries at this instruction's PC, so prior
+            // register and flag writes must remain visible in the guest state.
+            reg_info = {};
+            vec_info = {};
+            sp_info = {};
+            nzcv_info = {};
+            break;
+        }
         default: {
             if (ReadsFromCPSR(opcode) || WritesToCPSR(opcode)) {
                 nzcv_info = {};
@@ -1241,6 +1273,17 @@ static void DeadCodeElimination(IR::Block& block) {
             it->Invalidate();
 }
 
+/// Points each Identity at the value that its chain ends at. FlagsPass goes from the last instruction
+/// to the first: a read of the carry or of the GE flags is replaced with the read before it, which
+/// only becomes an Identity after that. The passes that follow would walk that chain for each link.
+/// The users of an Identity are left as they are: a pseudo-operation among them would move to the
+/// instruction that makes the value, and constant propagation doesn't fold one that has any.
+static void FlattenIdentities(IR::Block& block) {
+    for (auto& inst : block.instructions)
+        if (inst.GetOpcode() == IR::Opcode::Identity && inst.GetArg(0).IsIdentity())
+            inst.SetArg(0, inst.GetArg(0).ResolveIdentity());
+}
+
 static void IdentityRemovalPass(IR::Block& block) {
     boost::container::small_vector<IR::Inst*, 128> to_invalidate;
     for (auto it = block.instructions.begin(); it != block.instructions.end();) {
@@ -1490,6 +1533,7 @@ void Optimize(IR::Block& block, const A32::UserConfig& conf, const Optimization:
     Optimization::NamingPass(block);
     if (conf.HasOptimization(OptimizationFlag::GetSetElimination)) {
         Optimization::A32GetSetElimination(block, {.convert_nzc_to_nz = true});
+        Optimization::FlattenIdentities(block);
         Optimization::DeadCodeElimination(block);
     }
     if (conf.HasOptimization(OptimizationFlag::ConstProp)) {

@@ -13,6 +13,7 @@
 #include "video_core/present.h"
 #include "video_core/renderer_vulkan/present/filters.h"
 #include "video_core/renderer_vulkan/present/layer.h"
+#include "video_core/renderer_vulkan/present/shader_indicator.h"
 #include "video_core/renderer_vulkan/present/util.h"
 #include "video_core/renderer_vulkan/vk_blit_screen.h"
 #include "video_core/renderer_vulkan/vk_present_manager.h"
@@ -191,6 +192,42 @@ void BlitScreen::DrawToFrame(const Device& device, RasterizerVulkan& rasterizer,
     }
 }
 
+bool BlitScreen::UpdateShaderIndicator(const Device& device, Frame* frame, bool should_show,
+                                       bool is_building, int build_count) {
+    if (!should_show && !shader_indicator) {
+        return false;
+    }
+    if (!shader_indicator || shader_indicator->Format() != frame->format) {
+        std::optional<ShaderIndicatorPass::State> saved_state;
+        if (shader_indicator) {
+            saved_state = shader_indicator->GetState();
+            WaitIdle(device);
+        }
+        shader_indicator = std::make_unique<ShaderIndicatorPass>(device, memory_allocator,
+                                                                 scheduler, frame->format);
+        if (saved_state) {
+            shader_indicator->SetState(*saved_state);
+        }
+    }
+    return shader_indicator->Update(should_show, is_building, build_count);
+}
+
+void BlitScreen::DrawShaderIndicator(const Device& device, Frame* frame, const HdrPresent& output,
+                                     bool after_compute) {
+    if (!shader_indicator) {
+        return;
+    }
+    if (shader_indicator->Format() != frame->format) {
+        const ShaderIndicatorPass::State saved_state = shader_indicator->GetState();
+        WaitIdle(device);
+        shader_indicator = std::make_unique<ShaderIndicatorPass>(device, memory_allocator,
+                                                                 scheduler, frame->format);
+        shader_indicator->SetState(saved_state);
+    }
+    shader_indicator->Draw(scheduler, *frame->image, *frame->framebuffer,
+                           VkExtent2D{frame->width, frame->height}, output, after_compute);
+}
+
 vk::Framebuffer BlitScreen::CreateFramebuffer(const Device& device, const Layout::FramebufferLayout& layout,
                                               VkImageView image_view,
                                               VkFormat current_view_format) {
@@ -219,6 +256,38 @@ void BlitScreen::DrawHdr10(const Device& device, RasterizerVulkan& rasterizer, F
                            std::span<const Tegra::FramebufferConfig> framebuffers,
                            const Layout::FramebufferLayout& layout, const HdrPresent& output) {
     const VkExtent2D extent{frame->width, frame->height};
+    // One opaque layer has nothing to blend in linear light: it is converted to PQ and scaled
+    // into the frame in one draw, without the linear composite (two 4K passes fewer). Its clear
+    // is black, so a coloured background around a frame that doesn't fill the screen keeps the
+    // composite path.
+    const bool fills_frame = layout.screen.left == 0 && layout.screen.top == 0 &&
+                             layout.screen.GetWidth() == extent.width &&
+                             layout.screen.GetHeight() == extent.height;
+    const bool black_background = Settings::values.bg_red.GetValue() == 0 &&
+                                  Settings::values.bg_green.GetValue() == 0 &&
+                                  Settings::values.bg_blue.GetValue() == 0;
+    if (framebuffers.size() == 1 && layers.size() == 1 &&
+        framebuffers[0].blending == Tegra::BlendMode::Opaque &&
+        (fills_frame || black_background)) {
+        const Tegra::FramebufferConfig& framebuffer = framebuffers[0];
+        const Layer::DirectSource source =
+            layers.front().PrepareDirectSource(device, rasterizer, image_index, framebuffer);
+        HdrConvertParams params = MakeHdrConvertParams(framebuffer, output);
+        params.output = HdrEncoding::Pq;
+        const auto& screen = layout.screen;
+        const HdrConvertPass::Region region{
+            .source = source.region,
+            .destination =
+                {
+                    .offset = {static_cast<s32>(screen.left), static_cast<s32>(screen.top)},
+                    .extent = {screen.GetWidth(), screen.GetHeight()},
+                },
+        };
+        hdr10_encode->Record(device, scheduler, image_index, params, source.image,
+                             source.image_view, *frame->image, *frame->framebuffer, extent,
+                             region);
+        return;
+    }
     if (hdr10_composite.size() != image_count || hdr10_composite_extent.width != extent.width ||
         hdr10_composite_extent.height != extent.height) {
         for (const auto& composite : hdr10_composite) {

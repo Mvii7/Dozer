@@ -464,6 +464,7 @@ public:
     /// guest memory gets the value when the query cache writes it): read downloads taken before
     /// it no longer bring the newest bytes, nor are early-landed ones the GPU's any more.
     void OutdateReadDownloads(DAddr device_addr, u64 size) {
+        indirect_records.OnWrite(device_addr, size);
         if (!read_downloads.empty()) [[unlikely]] {
             for (ReadDownload& download : read_downloads) {
                 download.clean_ranges.Subtract(device_addr, size);

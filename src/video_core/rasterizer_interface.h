@@ -180,6 +180,10 @@ public:
     virtual IndirectRecord ReadIndirectRecord(DAddr, std::array<u32, 2>& /*counts*/) {
         return IndirectRecord::New;
     }
+    /// True if a pending query/host-only write may hold newer bytes than guest memory.
+    virtual bool HasPendingQueryWrite(DAddr, u64) {
+        return false;
+    }
 
     virtual ListPoll SnapshotList(DAddr, u32, u64* /*grid_ticket*/) {
         return {};

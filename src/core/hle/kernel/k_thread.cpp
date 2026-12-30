@@ -23,6 +23,7 @@
 #include "common/fiber.h"
 #include "common/logging.h"
 #include "common/nx2_switch.h"
+#include "common/scope_exit.h"
 #include "common/settings.h"
 #include "common/random.h"
 #include "core/core.h"
@@ -30,6 +31,7 @@
 #include "core/hardware_properties.h"
 #include "core/hle/kernel/k_condition_variable.h"
 #include "core/hle/kernel/k_handle_table.h"
+#include "core/hle/kernel/k_hardware_timer.h"
 #include "core/hle/kernel/k_memory_layout.h"
 #include "core/hle/kernel/k_process.h"
 #include "core/hle/kernel/k_resource_limit.h"
@@ -452,6 +454,11 @@ namespace Kernel {
     }
 
     void KThread::Finalize(KernelCore& kernel) {
+        for (KThread* thread : m_pending_started_threads) {
+            thread->Close(kernel);
+        }
+        m_pending_started_threads.clear();
+
         // If the thread has an owner process, unregister it.
         if (m_parent != nullptr) {
             m_parent->UnregisterThread(kernel, this);
@@ -1550,6 +1557,79 @@ namespace Kernel {
 
     KThread* GetCurrentThreadPointer(KernelCore& kernel) {
         return kernel.GetCurrentEmuThread();
+    }
+
+    void KThread::PruneStartupThreads(KernelCore& kernel) {
+        ASSERT(this == GetCurrentThreadPointer(kernel));
+        ASSERT(!KScheduler::IsSchedulerLockedByCurrentThread(kernel));
+        if (m_pending_started_threads.empty()) {
+            return;
+        }
+        std::vector<KThread*> finished;
+        {
+            KScopedSchedulerLock sl{kernel};
+            std::erase_if(m_pending_started_threads, [&](KThread* pending) {
+                if (pending->IsTerminationRequested() ||
+                    pending->GetState() == ThreadState::Terminated) {
+                    finished.push_back(pending);
+                    return true;
+                }
+                return false;
+            });
+        }
+        for (KThread* pending : finished) {
+            pending->Close(kernel);
+        }
+    }
+
+    void KThread::RecordStartupThread(KernelCore& kernel, KThread* thread) {
+        ASSERT(this == GetCurrentThreadPointer(kernel));
+        ASSERT(!KScheduler::IsSchedulerLockedByCurrentThread(kernel));
+        PruneStartupThreads(kernel);
+        KScopedSchedulerLock sl{kernel};
+        thread->Open(kernel);
+        m_pending_started_threads.push_back(thread);
+    }
+
+    void KThread::WaitForStartupThreads(KernelCore& kernel) {
+        ASSERT(this == GetCurrentThreadPointer(kernel));
+        if (m_pending_started_threads.empty()) {
+            return;
+        }
+        SCOPE_EXIT {
+            for (KThread* thread : m_pending_started_threads) {
+                thread->Close(kernel);
+            }
+            m_pending_started_threads.clear();
+        };
+
+        // Mario Tennis Fever passes stack-backed arguments to lower-priority workers on the same
+        // core; near-instant HLE IPC replies can preempt them before they read those arguments.
+        // Give the startup cohort short guest sleep slices within a bounded 20 ms host budget.
+        constexpr auto StartupGraceLimit = std::chrono::milliseconds{20};
+        constexpr s64 StartupSleepNanoseconds = 50'000;
+        const auto start = std::chrono::steady_clock::now();
+        bool interrupted = false;
+        for (KThread* thread : m_pending_started_threads) {
+            while (!interrupted) {
+                bool wait = false;
+                {
+                    KScopedSchedulerLock sl{kernel};
+                    const bool terminating =
+                        IsTerminationRequested() || thread->IsTerminationRequested();
+                    const bool still_starting = thread->GetState() == ThreadState::Runnable ||
+                                                thread->GetWaitingLockInfo() != nullptr;
+                    wait = !terminating &&
+                           (std::chrono::steady_clock::now() - start) < StartupGraceLimit &&
+                           still_starting;
+                }
+                if (!wait) {
+                    break;
+                }
+                interrupted = R_FAILED(
+                    Sleep(kernel, kernel.HardwareTimer().GetTick() + StartupSleepNanoseconds));
+            }
+        }
     }
 
     KThread& GetCurrentThread(KernelCore& kernel) {

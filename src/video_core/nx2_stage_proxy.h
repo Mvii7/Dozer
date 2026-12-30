@@ -63,6 +63,9 @@ public:
     IndirectRecord ReadIndirectRecord(DAddr addr, std::array<u32, 2>& counts) override {
         return real.ReadIndirectRecord(addr, counts);
     }
+    bool HasPendingQueryWrite(DAddr addr, u64 size) override {
+        return real.HasPendingQueryWrite(addr, size);
+    }
     bool BufferDefinitelyClean(DAddr addr, u64 size) const override {
         return real.BufferDefinitelyClean(addr, size);
     }

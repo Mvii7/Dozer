@@ -119,10 +119,14 @@ struct IPlatformServiceManager::Impl {
     // Automatically populated based on shared_fonts dump or system archives.
     // 6 builtin fonts + extra 2 for whatever may come after
     boost::container::static_vector<FontRegion, 8> shared_font_regions;
-    /// Plain TTF copies of the same fonts (Switch 2 GetBuiltInFontData), after the BFTTF data.
+    /// Plain TTF copies of the same fonts (Switch 2 GetBuiltInFontData), offsets into builtin_font.
     boost::container::static_vector<FontRegion, 8> builtin_font_regions;
     /// Backing memory for the shared font data
     std::array<u8, SHARED_FONT_MEM_SIZE> shared_font;
+    /// Plain TTF copies get their own shared memory so installed firmware fonts don't crowd them out.
+    std::vector<u8> builtin_font;
+    Kernel::KSharedMemory* builtin_font_mem{};
+    std::size_t builtin_font_mem_size{};
 };
 
 IPlatformServiceManager::IPlatformServiceManager(Core::System& system_, const char* service_name_)
@@ -157,37 +161,62 @@ IPlatformServiceManager::IPlatformServiceManager(Core::System& system_, const ch
     // Attempt to load shared font data from disk
     const auto* nand = fsc.GetSystemNANDContents();
     std::size_t offset = 0;
-    std::vector<std::vector<u8>> plain_fonts;
+    std::array<FontRegion, SHARED_FONTS.size()> type_regions{};
+    std::array<FontRegion, SHARED_FONTS.size()> shared_regions{};
     // Rebuild shared fonts from data ncas or synthesize
-    for (auto& font : SHARED_FONTS) {
-        FileSys::VirtualFile romfs;
+    for (size_t font_index = 0; font_index < SHARED_FONTS.size(); ++font_index) {
+        const auto& font = SHARED_FONTS[font_index];
+        const auto load_font = [&](const FileSys::VirtualFile& romfs,
+                                   std::vector<u32>& out_data) -> bool {
+            if (!romfs) {
+                return false;
+            }
+            const auto extracted_romfs = FileSys::ExtractRomFS(romfs);
+            if (!extracted_romfs) {
+                return false;
+            }
+            const auto font_fp = extracted_romfs->GetFile(font.second);
+            if (!font_fp) {
+                return false;
+            }
+            const auto size = font_fp->GetSize();
+            if (size <= 2 * sizeof(u32) || size % sizeof(u32) != 0 ||
+                size >= SHARED_FONT_MEM_SIZE - offset) {
+                LOG_ERROR(Service_NS, "Invalid font size for \"{}\": {}", font.second, size);
+                return false;
+            }
+            std::vector<u32> data(size / sizeof(u32));
+            if (font_fp->ReadBytes<u32>(data.data(), size) != size ||
+                Common::swap32(data.front()) != EXPECTED_MAGIC) {
+                LOG_ERROR(Service_NS, "Invalid font data for \"{}\"", font.second);
+                return false;
+            }
+            out_data = std::move(data);
+            return true;
+        };
+
+        std::vector<u32> font_data_u32;
+        bool loaded = false;
         const auto nca =
             nand->GetEntry(static_cast<u64>(font.first), FileSys::ContentRecordType::Data);
         if (nca) {
-            romfs = nca->GetRomFS();
+            loaded = load_font(nca->GetRomFS(), font_data_u32);
+            if (!loaded) {
+                LOG_WARNING(Service_NS,
+                            "Cannot read \"{}\" from installed {:016X}, falling back to built-in font",
+                            font.second, font.first);
+            }
         }
-
-        if (!romfs) {
-            romfs = FileSys::SystemArchive::SynthesizeSystemArchive(static_cast<u64>(font.first));
+        if (!loaded) {
+            loaded = load_font(
+                FileSys::SystemArchive::SynthesizeSystemArchive(static_cast<u64>(font.first)),
+                font_data_u32);
         }
-
-        if (!romfs) {
-            LOG_ERROR(Service_NS, "Failed to find or synthesize {:016X}! Skipping", font.first);
+        if (!loaded) {
+            LOG_ERROR(Service_NS, "Failed to find or synthesize {:016X} (\"{}\")! Skipping",
+                      font.first, font.second);
             continue;
         }
-
-        const auto extracted_romfs = FileSys::ExtractRomFS(romfs);
-        if (!extracted_romfs) {
-            LOG_ERROR(Service_NS, "Failed to extract RomFS for {:016X}! Skipping", font.first);
-            continue;
-        }
-        const auto font_fp = extracted_romfs->GetFile(font.second);
-        if (!font_fp) {
-            LOG_ERROR(Service_NS, "{:016X} has no file \"{}\"! Skipping", font.first, font.second);
-            continue;
-        }
-        std::vector<u32> font_data_u32(font_fp->GetSize() / sizeof(u32));
-        font_fp->ReadBytes<u32>(font_data_u32.data(), font_fp->GetSize());
         // We need to be BigEndian as u32s for the xor encryption
         std::transform(font_data_u32.begin(), font_data_u32.end(), font_data_u32.begin(),
                        Common::swap32);
@@ -195,20 +224,19 @@ IPlatformServiceManager::IPlatformServiceManager(Core::System& system_, const ch
         const FontRegion region{u32(offset + 8), u32((font_data_u32.size() * sizeof(u32)) - 8)};
         std::vector<u8> plain(region.size);
         DecryptSharedFontToTTF(font_data_u32, plain);
-        plain_fonts.push_back(std::move(plain));
+        const std::size_t plain_offset = Common::AlignUp(impl->builtin_font.size(), 0x1000);
+        impl->builtin_font.resize(plain_offset + plain.size());
+        std::memcpy(impl->builtin_font.data() + plain_offset, plain.data(), plain.size());
+        type_regions[font_index] = {u32(plain_offset), u32(plain.size())};
         DecryptSharedFont(font_data_u32, impl->shared_font, offset);
-        impl->shared_font_regions.push_back(region);
+        shared_regions[font_index] = region;
     }
 
-    for (const auto& plain : plain_fonts) {
-        offset = Common::AlignUp(offset, 0x1000);
-        if (offset + plain.size() > SHARED_FONT_MEM_SIZE) {
-            LOG_WARNING(Service_NS, "No shared memory left for plain built-in font copies");
-            break;
-        }
-        std::memcpy(impl->shared_font.data() + offset, plain.data(), plain.size());
-        impl->builtin_font_regions.push_back({u32(offset), u32(plain.size())});
-        offset += plain.size();
+    for (const auto& region : shared_regions) {
+        impl->shared_font_regions.push_back(region);
+    }
+    for (const auto& region : type_regions) {
+        impl->builtin_font_regions.push_back(region);
     }
 }
 
@@ -241,7 +269,7 @@ void IPlatformServiceManager::RequestLoadNxFont(HLERequestContext& ctx) {
     const auto address = transfer->GetSourceAddress();
     for (const auto& region : impl->builtin_font_regions) {
         if (region.size != 0) {
-            memory.WriteBlock(address + region.offset, impl->shared_font.data() + region.offset,
+            memory.WriteBlock(address + region.offset, impl->builtin_font.data() + region.offset,
                               region.size);
         }
     }
@@ -253,41 +281,69 @@ void IPlatformServiceManager::RequestLoadNxFont(HLERequestContext& ctx) {
 }
 
 // Switch 2: the shared memory GetBuiltInFontData offsets point into (copy handle, u32 size); the
-// SDK maps it read-only. Eden serves its font shared memory, which holds plain copies too.
+// SDK maps it read-only. Created on first use, so Switch 1 programs don't pay for it.
 void IPlatformServiceManager::GetBuiltInFontSharedMemory(HLERequestContext& ctx) {
     LOG_WARNING(Service_NS, "(STUBBED) Switch 2 GetBuiltInFontSharedMemory");
-    std::memcpy(kernel.GetFontSharedMem().GetPointer(), impl->shared_font.data(), impl->shared_font.size());
+    if (impl->builtin_font_mem == nullptr) {
+        const std::size_t size =
+            Common::AlignUp((std::max<std::size_t>)(impl->builtin_font.size(), 1), 0x1000);
+        auto* const memory = Kernel::KSharedMemory::Create(kernel);
+        if (memory == nullptr) {
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(Kernel::ResultOutOfResource);
+            return;
+        }
+        const Result result = memory->Initialize(
+            kernel, system.DeviceMemory(), nullptr, Kernel::Svc::MemoryPermission::None,
+            Kernel::Svc::MemoryPermission::Read, size);
+        if (result.IsError()) {
+            LOG_ERROR(Service_NS, "Failed to create built-in font shared memory ({:#x} bytes)", size);
+            memory->Close(kernel);
+            IPC::ResponseBuilder rb{ctx, 2};
+            rb.Push(result);
+            return;
+        }
+        Kernel::KSharedMemory::Register(kernel, memory);
+        std::memset(memory->GetPointer(), 0, size);
+        if (!impl->builtin_font.empty()) {
+            std::memcpy(memory->GetPointer(), impl->builtin_font.data(), impl->builtin_font.size());
+        }
+        impl->builtin_font_mem = memory;
+        impl->builtin_font_mem_size = size;
+    }
     IPC::ResponseBuilder rb{ctx, 3, 1};
     rb.Push(ResultSuccess);
-    rb.Push<u32>(static_cast<u32>(SHARED_FONT_MEM_SIZE));
-    rb.PushCopyObjects(ctx, kernel.GetFontSharedMem());
+    rb.Push<u32>(static_cast<u32>(impl->builtin_font_mem_size));
+    rb.PushCopyObjects(ctx, *impl->builtin_font_mem);
 }
 
-// nn::pl::GetBuiltInFontData(BuiltInFontDataOunce*, BuiltInFontTypeOunce, bool): returns a 16-byte
-// bool that says whether the font exists and a 16-byte descriptor (u8 flags, u8 flag bit, u16,
-// u32 offset into the font shared memory, u32 size, u32). The client expects plain TrueType/OpenType data
-// there. The type numbering is unknown, so types map onto Eden's shared fonts in order.
+// nn::pl::GetBuiltInFontData(BuiltInFontDataOunce*, BuiltInFontTypeOunce, bool): returns a bool
+// indicating whether the font exists and the font's offset/size in built-in font shared memory.
 void IPlatformServiceManager::GetBuiltInFontData(HLERequestContext& ctx) {
+    // The SDK packs the type in the first byte and the bool in the second; the upper two bytes are
+    // uninitialized stack padding.
     IPC::RequestParser rp{ctx};
-    const u32 type = rp.Pop<u32>();
-    const bool flag = rp.Pop<u8>() != 0;
+    const u32 args = rp.Pop<u32>();
+    const u32 type = args & 0xff;
+    const bool flag = ((args >> 8) & 1) != 0;
     const auto& regions = impl->builtin_font_regions;
-    const bool found = !regions.empty();
-    const FontRegion region = found ? regions[std::min<size_t>(type, regions.size() - 1)] : EMPTY_REGION;
+    const bool found = type < regions.size() && regions[type].size != 0;
+    const FontRegion region = found ? regions[type] : EMPTY_REGION;
     LOG_WARNING(Service_NS, "(STUBBED) Switch 2 GetBuiltInFontData type={} flag={} -> offset={:#x} size={:#x}",
                 type, flag, region.offset, region.size);
-    // Raw reply: the bool at offset 0, the descriptor at offset 8.
-    IPC::ResponseBuilder rb{ctx, 2 + 6};
+    IPC::ResponseBuilder rb{ctx, 2 + 4};
     rb.Push(ResultSuccess);
     rb.Push<u32>(found ? 1 : 0);
     rb.Push<u32>(0);
-    rb.Push<u32>(0);
     rb.Push<u32>(region.offset);
     rb.Push<u32>(region.size);
-    rb.Push<u32>(0);
 }
 
-IPlatformServiceManager::~IPlatformServiceManager() = default;
+IPlatformServiceManager::~IPlatformServiceManager() {
+    if (impl->builtin_font_mem != nullptr) {
+        impl->builtin_font_mem->Close(kernel);
+    }
+}
 
 Result IPlatformServiceManager::RequestLoad(SharedFontType type) {
     // Games don't call this so all fonts should be loaded

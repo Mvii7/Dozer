@@ -2260,7 +2260,17 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
 
     std::scoped_lock lock{texture_cache.mutex};
     texture_cache.UpdateRenderTargets(true);
-    const Framebuffer* const framebuffer = texture_cache.GetFramebuffer();
+    const Framebuffer* framebuffer = texture_cache.GetFramebuffer();
+    // An unrelated attachment can shrink the Vulkan render area. Fast Fusion leaves a
+    // 128x128 cubemap depth target bound when it clears the full-size lighting target.
+    const auto& targets = texture_cache.GetRenderTargets();
+    const u32 slot = regs.clear_surface.RT;
+    if (use_color && !use_depth && !use_stencil && slot < targets.color_buffer_ids.size() &&
+        targets.color_buffer_ids[slot] &&
+        (framebuffer->RenderArea().width < targets.size.width ||
+         framebuffer->RenderArea().height < targets.size.height)) {
+        framebuffer = texture_cache.GetColorClearFramebuffer(slot);
+    }
     const VkExtent2D render_area = framebuffer->RenderArea();
     // Vulkan clears reach only the framebuffer's layers
     const u32 base_array_layer = regs.clear_surface.layer;
@@ -2455,6 +2465,38 @@ namespace {
 /// WaterSurfaceCollisionHeightMap
 constexpr u64 COLLISION_MAP_PROGRAM = 0x6e0ae200ee9aa220ULL;
 
+const bool g_stage_counter_diag = [] {
+    const char* value = std::getenv("EDEN_NX2_STAGE_COUNTER_DIAG");
+    return value != nullptr && value[0] != '\0' && value[0] != '0';
+}();
+const bool g_split_zpass_sync = [] {
+    const char* value = std::getenv("EDEN_NX2_SPLIT_ZPASS_SYNC");
+    return value == nullptr || value[0] == '\0' || value[0] != '0';
+}();
+std::array<u64, 32> g_stage_counter_query_hits{};
+u64 g_stage_counter_reset_hits{};
+// Page-aligned ZPassPixelCount64 destination ranges collected on stage B between fences/WFIs.
+std::vector<std::pair<DAddr, DAddr>> g_stage_zpass_pages{};
+
+void RecordStageZpassPage(DAddr cpu_addr) {
+    const DAddr base = Common::AlignDown(cpu_addr, Core::DEVICE_PAGESIZE);
+    const DAddr end = base + Core::DEVICE_PAGESIZE;
+    for (auto& range : g_stage_zpass_pages) {
+        if (base >= range.first && end <= range.second) {
+            return;
+        }
+        if (range.first == end) {
+            range.first = base;
+            return;
+        }
+        if (range.second == base) {
+            range.second = end;
+            return;
+        }
+    }
+    g_stage_zpass_pages.emplace_back(base, end);
+}
+
 // Earlier writes must be visible to the dispatch, including its indirect arguments (read at the
 // draw indirect stage, on every GPU), and on AMD what it writes must reach the next render pass.
 constexpr VkMemoryBarrier DISPATCH_READ_BARRIER{
@@ -2560,7 +2602,8 @@ bool RasterizerVulkan::DispatchComputeB() {
     gpu_memory->FlushCaching();
     u64 native_key = 0;
     ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key)};
-    if (!pipeline || pipeline->SplitJoins() || native_key == COLLISION_MAP_PROGRAM) {
+    if (!pipeline || pipeline->SplitJoins() || native_key == COLLISION_MAP_PROGRAM ||
+        kepler_compute->ShouldInterceptNativeProgram(native_key)) {
         return false;
     }
     kepler_compute->NoteNativeProgram(native_key);
@@ -2681,6 +2724,9 @@ void RasterizerVulkan::DispatchCompute() {
         return;
     }
     kepler_compute->NoteNativeProgram(native_key);
+    if (kepler_compute->TryInterceptNativeProgram(native_key)) {
+        return;
+    }
     CheckBufferLockOffB("RasterizerVulkan::DispatchCompute");
     const bool needs_texture_lock =
         pipeline->UsesTextures() || native_key == COLLISION_MAP_PROGRAM;
@@ -2894,8 +2940,14 @@ void RasterizerVulkan::ResetCounter(VideoCommon::QueryType type) {
     if (SplitOnB()) [[unlikely]] {
         // The query cache is C's (F3: the next WaitForIdle joins).
         NoteLightWork();
-        stage_query_since_wfi = true;
-        stage_counters = true;
+        if (!(g_split_zpass_sync && type == VideoCommon::QueryType::ZPassPixelCount64 &&
+              SplitsFencesNow())) {
+            stage_query_since_wfi = true;
+            stage_counters = true;
+            if (g_stage_counter_diag) {
+                ++g_stage_counter_reset_hits;
+            }
+        }
         StageToC([this, type] { ResetCounter(type); });
         return;
     }
@@ -2952,8 +3004,22 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
     if (SplitOnB()) [[unlikely]] {
         // The query cache is C's (F3: the next WaitForIdle joins).
         NoteLightWork();
-        stage_query_since_wfi = true;
-        stage_counters = true;
+        const bool split_zpass =
+            g_split_zpass_sync && type == VideoCommon::QueryType::ZPassPixelCount64 &&
+            VideoCommon::Nx2Stages::QueryGoesToC(type, flags) && SplitsFencesNow();
+        const std::optional<DAddr> cpu_addr =
+            VideoCommon::Nx2Stages::QueryGoesToC(type, flags)
+                ? gpu_memory->GpuToCpuAddress(gpu_addr)
+                : std::nullopt;
+        if (!split_zpass || !cpu_addr) {
+            stage_query_since_wfi = true;
+            stage_counters = true;
+            if (g_stage_counter_diag) {
+                const size_t idx =
+                    (std::min)(static_cast<size_t>(type), g_stage_counter_query_hits.size() - 1);
+                ++g_stage_counter_query_hits[idx];
+            }
+        }
         if (!VideoCommon::Nx2Stages::QueryGoesToC(type, flags)) {
             // A report a fence carries (T7c review finding 1): the old body in a join, C parked;
             // its fence takes the buffer cache mutex, which a record C runs never may.
@@ -2969,7 +3035,10 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
             JoinB(run);
             return;
         }
-        if (const std::optional<DAddr> cpu_addr = gpu_memory->GpuToCpuAddress(gpu_addr)) {
+        if (cpu_addr) {
+            if (split_zpass) {
+                RecordStageZpassPage(*cpu_addr);
+            }
             // CounterReport's mark, made here before the query leaves B: the page summary B asks
             // (Nx2GpuPages::Holds) covers the page from this point of the stream on.
             Tegra::Nx2MarkUntrackedWrite(*cpu_addr, 16);
@@ -3293,6 +3362,15 @@ VideoCore::RasterizerInterface::IndirectRecord RasterizerVulkan::ReadIndirectRec
     std::memcpy(counts.data(),
                 slot.staging.mapped_span.data() + page->offset + addr % page_size, sizeof(counts));
     return IndirectRecord::Read;
+}
+
+bool RasterizerVulkan::HasPendingQueryWrite(DAddr addr, u64 size) {
+    const DAddr begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
+    const size_t span = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE) - begin;
+    if (SplitOnB()) {
+        return VideoCommon::Nx2Stages::GpuPages().Holds(begin, span);
+    }
+    return query_cache.HoldsQueries(begin, span);
 }
 
 void RasterizerVulkan::WaitForRead(u64 tick) {
@@ -6165,6 +6243,7 @@ void RasterizerVulkan::BeginStagesHook(void* context) {
     rasterizer->target_ranges.Clear();
     rasterizer->stage_query_since_wfi = true;
     rasterizer->stage_counters = true;
+    g_stage_zpass_pages.clear();
     // Nothing in flight from a run before.
     rasterizer->stage_pools.Clear();
     rasterizer->stage_query_writes.Clear();
@@ -6385,6 +6464,43 @@ void RasterizerVulkan::HoldPayload(GPUVAddr gpu_addr, DAddr addr,
     stage_query_later.Note(addr, addr + 16, NextStageSeq(), 0);
 }
 
+static std::vector<QueryCacheRuntime::PreresolvedBuffer>* ResolveStageZpassBuffers(
+    Vulkan::BufferCache& buffer_cache) {
+    if (g_stage_zpass_pages.empty()) {
+        return nullptr;
+    }
+    std::ranges::sort(g_stage_zpass_pages);
+    auto* const out = new std::vector<QueryCacheRuntime::PreresolvedBuffer>();
+    out->reserve(g_stage_zpass_pages.size());
+    const auto flush_range = [&](DAddr first, DAddr second) {
+        const u32 size = static_cast<u32>(second - first);
+        static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
+        const auto post_op = VideoCommon::ObtainBufferOperation::MarkQuery;
+        const auto [buffer, offset] =
+            buffer_cache.ObtainCPUBuffer(first, size, sync_info, post_op);
+        out->push_back({first, size, buffer->Handle(), offset});
+        buffer_cache.OutdateReadDownloads(first, size);
+    };
+    buffer_cache.BufferOperations([&] {
+        out->clear();
+        DAddr cur_first = g_stage_zpass_pages[0].first;
+        DAddr cur_second = g_stage_zpass_pages[0].second;
+        for (size_t i = 1; i < g_stage_zpass_pages.size(); ++i) {
+            const auto [first, second] = g_stage_zpass_pages[i];
+            if (first <= cur_second) {
+                cur_second = (std::max)(cur_second, second);
+            } else {
+                flush_range(cur_first, cur_second);
+                cur_first = first;
+                cur_second = second;
+            }
+        }
+        flush_range(cur_first, cur_second);
+    });
+    g_stage_zpass_pages.clear();
+    return out;
+}
+
 template <typename Joined, typename Record>
 void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
                                   std::optional<DAddr> writes) {
@@ -6395,6 +6511,16 @@ void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
     if ((stage_fences_split + stage_fences_joined) % 65536 == 1) {
         LOG_INFO(Render_Vulkan, "nx2 fences to C: {} without a join, {} in one after a counter",
                  stage_fences_split, stage_fences_joined);
+        if (g_stage_counter_diag) {
+            std::string breakdown;
+            for (size_t i = 0; i < g_stage_counter_query_hits.size(); ++i) {
+                if (g_stage_counter_query_hits[i] != 0) {
+                    breakdown += fmt::format(" type{}={}", i, g_stage_counter_query_hits[i]);
+                }
+            }
+            LOG_INFO(Render_Vulkan, "nx2 stage_counters sources: reset={}{}",
+                     g_stage_counter_reset_hits, breakdown);
+        }
     }
     if (stage_counters) {
         // The query cache's sync takes the buffer cache's mutex (F3).
@@ -6404,11 +6530,13 @@ void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
     NoteLightWork();
     Profile::Add(Profile::Counter::FencesSignaled, 1);
     bool committed = false;
+    std::vector<QueryCacheRuntime::PreresolvedBuffer>* preresolved = nullptr;
     StageBufferWork([&] {
         const bool reports = !stage_payloads.empty();
         if (reports) {
             RecordPayloadSync();
         }
+        preresolved = ResolveStageZpassBuffers(buffer_cache);
         committed = fence_manager.CommitBufferStaged(reports);
     });
     if (writes) {
@@ -6416,7 +6544,16 @@ void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
         stage_query_writes.Note(*writes, *writes + 16, NextStageSeq(),
                                 Stages::GpuPages().RanSeq());
     }
-    StageToC([record, committed] { record(committed); });
+    if (preresolved != nullptr) {
+        StageToC([this, record, committed, preresolved] {
+            query_cache_runtime.SetPreresolvedBuffers(*preresolved);
+            record(committed);
+            query_cache_runtime.ClearPreresolvedBuffers();
+            delete preresolved;
+        });
+    } else {
+        StageToC([record, committed] { record(committed); });
+    }
     // The guest may wait for it.
     Stages::Publish(Stages::Ring::ToC);
     InvalidateGPUCache();
@@ -6429,8 +6566,11 @@ void RasterizerVulkan::SyncPayloads(bool before_fence) {
         return;
     }
     if (before_fence) {
-        // A fence made the old way syncs the counters.
+        // A fence made the old way runs CommitAsyncFlushes -> NotifyWFI (or skips only when
+        // HasPendingFenceWork is false), so both counter and WFI flags are cleared.
         stage_counters = false;
+        stage_query_since_wfi = false;
+        g_stage_zpass_pages.clear();
     }
     if (stage_payloads.empty()) {
         return;
@@ -7840,11 +7980,24 @@ void RasterizerVulkan::WaitForIdleB() {
         return;
     }
     // No query since: B the ordering signal (the Vulkan fence manager: the buffer cache's flushes
-    // to gather); C the query cache (nothing to sync) and the wait recorded.
+    // to gather); C the query cache (nothing to sync or pre-resolved ZPass pages) and the wait.
     NoteLightWork();
     SyncPayloads(false);
+    std::vector<QueryCacheRuntime::PreresolvedBuffer>* preresolved = nullptr;
+    if (!g_stage_zpass_pages.empty()) {
+        StageBufferWork([&] { preresolved = ResolveStageZpassBuffers(buffer_cache); });
+    }
     fence_manager.SignalOrdering();
-    StageToC([this] { WaitForIdleRecord(); });
+    if (preresolved != nullptr) {
+        StageToC([this, preresolved] {
+            query_cache_runtime.SetPreresolvedBuffers(*preresolved);
+            WaitForIdleRecord();
+            query_cache_runtime.ClearPreresolvedBuffers();
+            delete preresolved;
+        });
+    } else {
+        StageToC([this] { WaitForIdleRecord(); });
+    }
 }
 
 void RasterizerVulkan::Nx2MembarB() {
@@ -7856,8 +8009,21 @@ void RasterizerVulkan::Nx2MembarB() {
     }
     NoteLightWork();
     SyncPayloads(false);
+    std::vector<QueryCacheRuntime::PreresolvedBuffer>* preresolved = nullptr;
+    if (!g_stage_zpass_pages.empty()) {
+        StageBufferWork([&] { preresolved = ResolveStageZpassBuffers(buffer_cache); });
+    }
     fence_manager.SignalOrdering();
-    StageToC([this] { Nx2MembarRecord(); });
+    if (preresolved != nullptr) {
+        StageToC([this, preresolved] {
+            query_cache_runtime.SetPreresolvedBuffers(*preresolved);
+            Nx2MembarRecord();
+            query_cache_runtime.ClearPreresolvedBuffers();
+            delete preresolved;
+        });
+    } else {
+        StageToC([this] { Nx2MembarRecord(); });
+    }
 }
 
 // C takes from the pipeline cache only what the packet names, the GraphicsPipeline (DrawToC::

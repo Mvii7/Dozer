@@ -173,7 +173,11 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
     private fun checkForUpdates() {
         Thread {
             val latestVersion = NativeLibrary.checkForUpdate()
-            if (latestVersion != null) {
+            val skippedVersion = PreferenceManager.getDefaultSharedPreferences(applicationContext)
+                .getString(Settings.PREF_SKIPPED_UPDATE_VERSION, null)
+            if (latestVersion != null &&
+                (latestVersion.tag.isEmpty() || latestVersion.tag != skippedVersion)
+            ) {
                 runOnUiThread {
                     showUpdateDialog(latestVersion)
                 }
@@ -199,8 +203,11 @@ class MainActivity : AppCompatActivity(), ThemeProvider {
                 dialog.dismiss()
             }
             .setNegativeButton(R.string.dont_show_again) { dialog, _ ->
-                BooleanSetting.ENABLE_UPDATE_CHECKS.setBoolean(false)
-                NativeConfig.saveGlobalConfig()
+                if (release.tag.isNotEmpty()) {
+                    PreferenceManager.getDefaultSharedPreferences(applicationContext).edit {
+                        putString(Settings.PREF_SKIPPED_UPDATE_VERSION, release.tag)
+                    }
+                }
                 dialog.dismiss()
             }
             .show()

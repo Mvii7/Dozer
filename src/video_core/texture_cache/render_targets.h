@@ -18,6 +18,15 @@ namespace VideoCommon {
 struct RenderTargets {
     constexpr bool operator==(const RenderTargets&) const noexcept = default;
 
+    [[nodiscard]] constexpr RenderTargets ForColorClear(u32 slot) const noexcept {
+        RenderTargets result{};
+        result.color_buffer_ids[slot] = color_buffer_ids[slot];
+        result.draw_buffers = draw_buffers;
+        result.size = size;
+        result.is_rescaled = is_rescaled;
+        return result;
+    }
+
     constexpr bool Contains(std::span<const ImageViewId> elements) const noexcept {
         const auto contains = [elements](ImageViewId item) {
             return std::ranges::find(elements, item) != elements.end();

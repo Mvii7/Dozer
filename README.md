@@ -73,6 +73,21 @@ repository's Issues, not to them.</p>
 <td>May dip to 40.<br>Launch with <a href="https://github.com/sikoGD/playDB-CNT">sikoGD/playDB-CNT</a>.</td>
 </tr>
 <tr>
+<td>Fast Fusion</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Mario Tennis Fever</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>Star Fox</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
 <td>Super Mario Bros. Wonder (Nintendo Switch 2 Edition)</td>
 <td>60</td>
 <td></td>
@@ -136,7 +151,7 @@ World options, and frame generation.
 - Changes: [`CHANGELOG_DOZER.md`](CHANGELOG_DOZER.md). Every switch: `dist/nx2_switches.txt`.
 - Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md). Contributing:
   [`CONTRIBUTING.md`](CONTRIBUTING.md).
-- This is an experimental preview release (0.4.2) with no warranty. The commit is in the window
+- This is an experimental preview release (0.4.3) with no warranty. The commit is in the window
   title and the log.
 
 ## AI disclosure

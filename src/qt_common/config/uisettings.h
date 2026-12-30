@@ -130,6 +130,13 @@ struct Values {
     Setting<bool> hide_mouse{
         linkage, true, "hideInactiveMouse", Category::UiGeneral, Settings::Specialization::Default,
         true,    true};
+    Setting<bool> show_shader_overlay{linkage,
+                                      false,
+                                      "showShaderOverlay",
+                                      Category::UiGeneral,
+                                      Settings::Specialization::Default,
+                                      true,
+                                      true};
     // Set when Vulkan is known to crash the application
     bool has_broken_vulkan = false;
 
@@ -142,6 +149,8 @@ struct Values {
                                       true};
 
     Setting<bool> check_for_updates{linkage, true, "check_for_updates", Category::UiGeneral};
+    Setting<std::string> skipped_update_version{linkage, {}, "skipped_update_version",
+                                                Category::Ui};
 
     // Linux/MinGW may support (requires libdl support)
     SwitchableSetting<bool> enable_gamemode{linkage,

@@ -304,6 +304,23 @@ struct GPU::Impl {
         if (VideoCommon::Nx2BusyClock::Enabled()) [[unlikely]] {
             return GetBusyTicks();
         }
+        // Star Fox paces its frame throttle by comparing GPU report timestamps against CPU time
+        // in nanoseconds. Raw Maxwell ticks / 256 (Boost) break that calibration and hold the
+        // game at ~31.7 ms (~32 fps) and cutscenes at ~48.6 ms (~21 fps) with 0 us GPU wait.
+        constexpr u64 StarFoxProgramId = 0x0400E88025B1A000ULL;
+        if (system.GetApplicationProcessProgramID() == StarFoxProgramId) {
+            const u64 now = static_cast<u64>(system.CoreTiming().GetGlobalTimeNs().count());
+            const u64 bits = ampere_anchor.load(std::memory_order_relaxed);
+            const u64 present_ns = bits >> 2;
+            if (present_ns == 0 || now <= present_ns) {
+                return now;
+            }
+            const auto clock = static_cast<Settings::GpuClock>(bits & 3);
+            const u64 divisor = clock == Settings::GpuClock::Overclock ? 16
+                              : clock == Settings::GpuClock::Boost     ? 4
+                                                                       : 1;
+            return present_ns + (now - present_ns) / divisor;
+        }
         const u64 gpu_tick = system.CoreTiming().GetGPUTicks();
         // EDEN_NX2_GPU_TICK_DIV=<d> (decimal, 1-512): divide the GPU timer by d instead of the
         // fast_gpu_time setting's 1, 256 or 512. Donkey Kong Bananza picks its 60 / 30 / 20 fps
@@ -693,6 +710,7 @@ struct GPU::Impl {
     std::deque<size_t> request_swap_counters;
     std::mutex request_swap_mutex;
     u64 pending_composite_fence{};
+    std::atomic<u64> ampere_anchor{};
 };
 
 GPU::GPU(Core::System& system, bool is_async, bool use_nvdec)
@@ -846,6 +864,12 @@ void GPU::RecordNx2VideoFrame() {
 
 bool GPU::IsNx2VideoPlaying() const {
     return impl->IsNx2VideoPlaying();
+}
+
+void GPU::NotifyNx2Present() {
+    const u64 present_ns = static_cast<u64>(impl->system.CoreTiming().GetGlobalTimeNs().count());
+    const u64 clock = static_cast<u64>(Settings::values.gpu_clock.GetValue()) & 3;
+    impl->ampere_anchor.store((present_ns << 2) | clock, std::memory_order_relaxed);
 }
 
 void GPU::Start() {
