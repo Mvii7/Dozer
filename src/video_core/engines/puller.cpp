@@ -732,14 +732,17 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
         note(&NoDrainStats::drain_queued, SyncDiag::DrainWhy::Queued);
         return AcquireCheck::Drain;
     }
-    // Without a queued release the word in memory decides only for the words that only advance.
+    // Without a queued release (and no unknown write or GPU-written page above), memory already
+    // holds every release sent to the back.
+    const u32 current = dma_pusher.memory_manager.Read<u32>(acquire.address);
+    if (acquire.Matches(current)) {
+        return AcquireCheck::Met;
+    }
     if (equal) {
         note(&NoDrainStats::drain_operation, SyncDiag::DrainWhy::Operation);
         return AcquireCheck::Drain;
     }
-    return acquire.Matches(dma_pusher.memory_manager.Read<u32>(acquire.address))
-               ? AcquireCheck::Met
-               : AcquireCheck::NotMet;
+    return AcquireCheck::NotMet;
 }
 
 // Verify mode: drains anyway and counts where the word after it disagrees with `decided`. A
