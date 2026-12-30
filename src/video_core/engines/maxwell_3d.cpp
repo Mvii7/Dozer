@@ -2083,6 +2083,10 @@ bool IndirectRecordsEmpty(const MemoryManager& memory, VideoCore::RasterizerInte
                 return;
             }
             if (!memory.IsMemoryDirty(at, sizeof(counts), VideoCommon::CacheType::BufferCache)) {
+                if (rasterizer.HasPendingQueryWrite(*device, sizeof(counts))) {
+                    unknown = Found::Changed;
+                    return;
+                }
                 memory.ReadBlockUnsafe(at, counts.data(), sizeof(counts));
             } else if (memory.HasPendingInvalidation(at, sizeof(counts), *device)) {
                 unknown = Found::Changed;

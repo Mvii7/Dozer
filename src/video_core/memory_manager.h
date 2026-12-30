@@ -261,14 +261,31 @@ public:
         return cached_writes;
     }
 
-    /// True if a queued invalidation for FlushCaching overlaps the range.
+    /// True if a queued invalidation for FlushCaching overlaps the range (including GPU aliases).
     [[nodiscard]] bool HasPendingInvalidation(GPUVAddr gpu_addr, std::size_t size,
                                               DAddr dev_addr) const noexcept {
         if (accumulator.Overlaps(gpu_addr, size)) {
             return true;
         }
+        const DAddr dev_end = dev_addr + size;
+        const bool alias_hit = accumulator.AnyOverlaps([this, dev_addr, dev_end](GPUVAddr start,
+                                                                                 size_t len) {
+            if (len == 0) {
+                return false;
+            }
+            if ((start >> cpu_page_bits) != ((start + len - 1) >> cpu_page_bits)) {
+                return true;
+            }
+            const auto mapped = GpuToCpuAddress(start);
+            if (!mapped) {
+                return true;
+            }
+            return dev_addr < *mapped + len && dev_end > *mapped;
+        });
+        if (alias_hit) {
+            return true;
+        }
         if (!cb_inval_ranges.empty()) {
-            const DAddr dev_end = dev_addr + size;
             for (const auto& [cb_start, cb_size] : cb_inval_ranges) {
                 if (dev_addr < cb_start + cb_size && dev_end > cb_start) {
                     return true;

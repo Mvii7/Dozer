@@ -148,6 +148,7 @@ public:
         DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     ListPoll SnapshotList(DAddr addr, u32 size, u64* grid_ticket) override;
     IndirectRecord ReadIndirectRecord(DAddr addr, std::array<u32, 2>& counts) override;
+    bool HasPendingQueryWrite(DAddr addr, u64 size) override;
     void WaitForRead(u64 tick) override;
     void FinishRead(DAddr addr, u64 size, u64 seq, bool on_gpu_thread) override;
     void FinishGpuSideWrite(DAddr addr, u64 size) override;

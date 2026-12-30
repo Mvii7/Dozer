@@ -64,6 +64,22 @@ public:
         return false;
     }
 
+    template <typename F>
+    [[nodiscard]] bool AnyOverlaps(F&& pred) const noexcept {
+        if (start_address == 0) {
+            return false;
+        }
+        if (pred(start_address, accumulated_size)) {
+            return true;
+        }
+        for (const auto& [buf_start, buf_size] : buffer) {
+            if (pred(buf_start, buf_size)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     [[nodiscard]] bool TakeSingleRange(GPUVAddr& out_address, size_t& out_size) noexcept {
         if (start_address == 0 || !buffer.empty()) {
             return false;

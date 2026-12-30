@@ -3295,6 +3295,15 @@ VideoCore::RasterizerInterface::IndirectRecord RasterizerVulkan::ReadIndirectRec
     return IndirectRecord::Read;
 }
 
+bool RasterizerVulkan::HasPendingQueryWrite(DAddr addr, u64 size) {
+    const DAddr begin = Common::AlignDown(addr, Core::DEVICE_PAGESIZE);
+    const size_t span = Common::AlignUp(addr + size, Core::DEVICE_PAGESIZE) - begin;
+    if (SplitOnB()) {
+        return VideoCommon::Nx2Stages::GpuPages().Holds(begin, span);
+    }
+    return query_cache.HoldsQueries(begin, span);
+}
+
 void RasterizerVulkan::WaitForRead(u64 tick) {
     buffer_cache.WaitForReadDownload(tick);
 }
