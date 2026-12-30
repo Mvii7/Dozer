@@ -37,6 +37,18 @@ public:
                                DescriptorPool& descriptor_pool, TextureCache& texture_cache_);
     ~QueryCacheRuntime();
 
+    struct PreresolvedBuffer {
+        DAddr base{};
+        u32 size{};
+        VkBuffer buffer{};
+        u64 offset{};
+    };
+
+    /// Installs page-aligned destination buffers pre-resolved on stage B so SyncValues on C
+    /// can avoid locking buffer_cache.mutex (EDEN_NX2_SPLIT_ZPASS_SYNC=1).
+    void SetPreresolvedBuffers(std::span<const PreresolvedBuffer> buffers);
+    void ClearPreresolvedBuffers();
+
     template <typename SyncValuesType>
     void SyncValues(std::span<SyncValuesType> values, VkBuffer base_src_buffer = VkBuffer{});
 

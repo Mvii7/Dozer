@@ -189,6 +189,12 @@
 # TC_DIAG=1 (0 = off): log BadOverlap image count/MiB and top 10 created shapes at Info level
 # every 600 frames.
 #EDEN_NX2_TC_DIAG=1
+# STAGE_COUNTER_DIAG=1 (0 = off): log which ResetCounter / Query types set stage_counters
+# alongside the periodic "nx2 fences to C:" line.
+#EDEN_NX2_STAGE_COUNTER_DIAG=1
+# SPLIT_ZPASS_SYNC=0 (on by default): pre-resolve ZPassPixelCount64 destination 4 KiB pages on
+# stage B so StageFence / WaitForIdleB / Nx2MembarB avoid joining C just for SyncValues.
+#EDEN_NX2_SPLIT_ZPASS_SYNC=0
 # ZERO_GPU_CLEAR=0 (on by default): when guest memory is all zeros for an uncompressed color/depth
 # image, clear it directly on the GPU instead of allocating/memsetting/uploading a staging buffer.
 # Skipped when EDEN_NX2_ZERO_UPLOAD=2 so verification still runs.
