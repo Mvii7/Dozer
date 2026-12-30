@@ -1240,6 +1240,9 @@ bool DmaPusher::IsGpuWrittenRange(GPUVAddr address, size_t size) const {
         if (!device) {
             continue;
         }
+        // Intentional trade-off for EDEN_NX2_WRITTEN_AGE (default 600 frames): command lists and
+        // macro parameter blocks skip drains on aged-out pages, accepting rare stale reads if a
+        // producer is queued after aging out. EDEN_NX2_WRITTEN_AGE=0 restores exact checking.
         if (Tegra::Nx2RecentlyGpuWritten(*device)) {
             return true;
         }

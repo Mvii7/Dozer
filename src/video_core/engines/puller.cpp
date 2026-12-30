@@ -733,7 +733,12 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
         return AcquireCheck::Drain;
     }
     // Without a queued release (and no unknown write or GPU-written page above), memory already
-    // holds every release sent to the back.
+    // holds every release sent to the back. With EDEN_NX2_FRONT_QMD=0, a pending compute launch
+    // only sets compute_launch_position (no word entry), so still drain for equal acquires.
+    if (equal && split.ComputeLaunchQueued()) {
+        note(&NoDrainStats::drain_compute, SyncDiag::DrainWhy::Compute);
+        return AcquireCheck::Drain;
+    }
     const u32 current = dma_pusher.memory_manager.Read<u32>(acquire.address);
     if (acquire.Matches(current)) {
         return AcquireCheck::Met;
