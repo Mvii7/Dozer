@@ -3946,13 +3946,6 @@ void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
         });
         return;
     }
-    if (pending_zpass_ticket) {
-        func = [this, write = std::move(func),
-                ticket = *std::exchange(pending_zpass_ticket, std::nullopt)] {
-            write();
-            zpass_landed.store(ticket, std::memory_order_release);
-        };
-    }
     if (held_ticket) {
         func = [this, write = std::move(func), ticket = *std::exchange(held_ticket, std::nullopt)] {
             write();
@@ -6274,7 +6267,6 @@ void RasterizerVulkan::BeginStagesHook(void* context) {
     rasterizer->stage_query_later.Clear();
     rasterizer->stage_zpass_later.Clear();
     rasterizer->zpass_ticket = 0;
-    rasterizer->pending_zpass_ticket.reset();
     rasterizer->zpass_landed.store(0, std::memory_order_relaxed);
     rasterizer->stage_holds.Clear();
     rasterizer->stage_c_ranges.clear();
@@ -6579,9 +6571,10 @@ void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
         const u64 ticket = ++zpass_ticket;
         StageToC([this, record, committed, preresolved, ticket] {
             query_cache_runtime.SetPreresolvedBuffers(*preresolved);
-            pending_zpass_ticket = ticket;
+            fence_manager.SyncOperation(
+                [this, ticket] { zpass_landed.store(ticket, std::memory_order_release); },
+                VideoCommon::FenceOperation::Cleanup);
             record(committed);
-            pending_zpass_ticket.reset();
             query_cache_runtime.ClearPreresolvedBuffers();
             delete preresolved;
         });
