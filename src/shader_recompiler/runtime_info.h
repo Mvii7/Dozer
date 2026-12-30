@@ -106,6 +106,9 @@ struct RuntimeInfo {
     u32 mesh_task_payload_stride{};
     std::map<IR::Attribute, IR::Attribute> previous_stage_legacy_stores_mapping;
 
+    /// The viewport a primitive goes to is added to its layer (needs Profile::support_viewport_mask).
+    bool viewport_relative_layer{};
+
     bool convert_depth_mode{};
     bool force_early_z{};
 

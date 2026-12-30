@@ -444,6 +444,46 @@ void TextureCache<P>::RunGarbageCollector() {
             lru_cache.ForEachItemBelow(frame_tick - grace, Cleanup);
         }
     }
+    // EDEN_NX2_TC_EVICT_BAD_OVERLAP=<frames> (default 4, 0 = off): past the expected line, evict
+    // unused BadOverlap images (no GPU download/Finish wait) with a shorter age and higher
+    // per-frame cap. Skipped when collector write-back is enabled so GPU-written overlaps are kept.
+    static const u64 bad_overlap_age = [] {
+        const char* value = std::getenv("EDEN_NX2_TC_EVICT_BAD_OVERLAP");
+        return value != nullptr ? std::strtoull(value, nullptr, 10) : 4ULL;
+    }();
+    if (!write_back_overlaps && bad_overlap_age != 0 && total_used_memory >= expected_memory &&
+        frame_tick >= bad_overlap_age) {
+        size_t bad_deleted = 0;
+        size_t bad_examined = 0;
+        constexpr size_t MaxBadOverlapDeletes = 256;
+        constexpr size_t MaxBadOverlapExamined = 2048;
+        const auto CleanupBadOverlap = [&](ImageId image_id) {
+            if (bad_deleted >= MaxBadOverlapDeletes || bad_examined >= MaxBadOverlapExamined) {
+                return true;
+            }
+            if (pass_budget_us != 0 && std::chrono::steady_clock::now() - start_time >
+                                           std::chrono::microseconds{pass_budget_us}) {
+                return true;
+            }
+            ++bad_examined;
+            auto& image = slot_images[image_id];
+            if (False(image.flags & ImageFlagBits::BadOverlap) ||
+                True(image.flags & ImageFlagBits::IsDecoding) ||
+                True(image.flags & ImageFlagBits::CostlyLoad)) {
+                return false;
+            }
+            if (True(image.flags & ImageFlagBits::Tracked)) {
+                UntrackImage(image, image_id);
+            }
+            ++gc_deletes;
+            UnregisterImage(image_id);
+            DeleteImage(image_id, image.scale_tick > frame_tick + 5);
+            gc_deleted_any = true;
+            ++bad_deleted;
+            return total_used_memory < expected_memory;
+        };
+        lru_cache.ForEachItemBelow(frame_tick - bad_overlap_age, CleanupBadOverlap);
+    }
     if (total_used_memory >= critical_memory) {
         Configure(true);
         allow_costly = false;
@@ -587,12 +627,22 @@ void TextureCache<P>::TickFrame() {
     if (static u64 frames{}; ++frames % 600 == 0) {
         u64 image_bytes{};
         size_t images{};
+        u64 bad_overlap_bytes{};
+        size_t bad_overlap_images{};
+        static const bool tc_diag = [] {
+            const char* value = std::getenv("EDEN_NX2_TC_DIAG");
+            return value != nullptr && value[0] != '\0' && value[0] != '0';
+        }();
         std::vector<std::pair<u64, const Image*>> largest;
         std::map<u32, std::pair<u64, u32>> by_format;
         for (const auto [image_id, image] : slot_images) {
             const u64 bytes = GetScaledImageSizeBytes(*image);
             image_bytes += bytes;
             ++images;
+            if (True(image->flags & ImageFlagBits::BadOverlap)) {
+                bad_overlap_bytes += bytes;
+                ++bad_overlap_images;
+            }
             largest.emplace_back(bytes, image);
             auto& format = by_format[static_cast<u32>(image->info.format)];
             format.first += bytes;
@@ -601,6 +651,10 @@ void TextureCache<P>::TickFrame() {
         LOG_INFO(HW_GPU, "Texture cache: device memory {} MiB (expected {} MiB, critical {} MiB), {} images {} MiB",
                  total_used_memory >> 20, expected_memory >> 20, critical_memory >> 20, images,
                  image_bytes >> 20);
+        if (tc_diag) {
+            LOG_INFO(HW_GPU, "Texture cache bad overlaps: {} images {} MiB", bad_overlap_images,
+                     bad_overlap_bytes >> 20);
+        }
         std::partial_sort(largest.begin(), largest.begin() + std::min<size_t>(12, largest.size()),
                           largest.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
         for (size_t i = 0; i < std::min<size_t>(12, largest.size()); ++i) {
@@ -646,10 +700,17 @@ void TextureCache<P>::TickFrame() {
         std::sort(shapes.rbegin(), shapes.rend());
         for (size_t i = 0; i < std::min<size_t>(10, shapes.size()); ++i) {
             const u64 key = shapes[i].second;
-            LOG_DEBUG(HW_GPU, "  created {}x: format {} type {} levels {} layers {} {}x{} (last at {:#x})",
-                     shapes[i].first, key >> 56, (key >> 52) & 0xF, (key >> 48) & 0xF,
-                     (key >> 36) & 0xFFF, (key >> 18) & 0x3FFFF, key & 0x3FFFF,
-                     created_shapes[key].second);
+            if (tc_diag) {
+                LOG_INFO(HW_GPU, "  created {}x: format {} type {} levels {} layers {} {}x{} (last at {:#x})",
+                         shapes[i].first, key >> 56, (key >> 52) & 0xF, (key >> 48) & 0xF,
+                         (key >> 36) & 0xFFF, (key >> 18) & 0x3FFFF, key & 0x3FFFF,
+                         created_shapes[key].second);
+            } else {
+                LOG_DEBUG(HW_GPU, "  created {}x: format {} type {} levels {} layers {} {}x{} (last at {:#x})",
+                          shapes[i].first, key >> 56, (key >> 52) & 0xF, (key >> 48) & 0xF,
+                          (key >> 36) & 0xFFF, (key >> 18) & 0x3FFFF, key & 0x3FFFF,
+                          created_shapes[key].second);
+            }
         }
         created_shapes.clear();
         gc_deletes = gc_costly_deletes = gc_download_deletes = async_decodes_queued = 0;
@@ -2750,13 +2811,40 @@ void TextureCache<P>::RefreshContents(Image& image, ImageId image_id) {
     uploaded_bytes += image.guest_size_bytes;
     Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::UploadBytes, image.guest_size_bytes);
     largest_upload = (std::max<u64>)(largest_upload, image.guest_size_bytes);
+    bool skip_zero_check = false;
+    if constexpr (requires { runtime.ClearImageZero(image); }) {
+        static const bool zero_gpu_clear = [] {
+            const char* value = std::getenv("EDEN_NX2_ZERO_GPU_CLEAR");
+            return value == nullptr || value[0] == '\0' || value[0] != '0';
+        }();
+        if (zero_gpu_clear && ZeroUploadMode() == 1 &&
+            False(image.flags & (ImageFlagBits::Converted | ImageFlagBits::Sparse |
+                                 ImageFlagBits::Unbacked | ImageFlagBits::TrimmedLevels)) &&
+            image.info.num_samples == 1 &&
+            (image.info.type == ImageType::e2D || image.info.type == ImageType::e3D) &&
+            VideoCore::Surface::DefaultBlockWidth(image.info.format) == 1 &&
+            VideoCore::Surface::DefaultBlockHeight(image.info.format) == 1) {
+            const s64 scan_start =
+                Common::Nx2SlowFrame::Enabled() ? Common::Nx2SlowFrame::NowNs() : 0;
+            const bool zero = gpu_memory->IsZeroUnsafe(image.gpu_addr, image.guest_size_bytes);
+            Common::Nx2SlowFrame::AddSince(Common::Nx2SlowFrame::Counter::UploadZeroScanNs,
+                                           scan_start);
+            if (zero && runtime.ClearImageZero(image)) {
+                Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::ZeroUploadBytes,
+                                           image.guest_size_bytes);
+                runtime.InsertUploadMemoryBarrier();
+                return;
+            }
+            skip_zero_check = !zero;
+        }
+    }
     if (!UploadInChunks(image)) {
         const s64 staging_start =
             Common::Nx2SlowFrame::Enabled() ? Common::Nx2SlowFrame::NowNs() : 0;
         auto staging = runtime.UploadStagingBuffer(MapSizeBytes(image));
         Common::Nx2SlowFrame::AddSince(Common::Nx2SlowFrame::Counter::UploadStagingNs,
                                        staging_start);
-        UploadImageContents(image, staging);
+        UploadImageContents(image, staging, skip_zero_check);
         runtime.InsertUploadMemoryBarrier();
     }
     constexpr u64 ColdHintMinBytes = u64{64} << 10;
@@ -2919,7 +3007,8 @@ void TextureCache<P>::UploadLayers(Image& image, std::span<const u32> layers) {
 
 template <class P>
 template <typename StagingBuffer>
-void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging) {
+void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging,
+                                          bool skip_zero_check) {
     const std::span<u8> mapped_span = staging.mapped_span;
     const GPUVAddr gpu_addr = image.gpu_addr;
 
@@ -2967,7 +3056,7 @@ void TextureCache<P>::UploadImageContents(Image& image, StagingBuffer& staging) 
         return;
     }
 
-    if (False(image.flags & ImageFlagBits::Converted) && ZeroUploadEnabled()) {
+    if (!skip_zero_check && False(image.flags & ImageFlagBits::Converted) && ZeroUploadEnabled()) {
         const bool zero = gpu_memory->IsZeroUnsafe(gpu_addr, image.guest_size_bytes);
         slow_phase(Slow::Counter::UploadZeroScanNs);
         if (zero) {

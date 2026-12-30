@@ -25,6 +25,7 @@
 #include "core/perf_stats.h"
 #include "video_core/capture.h"
 #include "video_core/gpu.h"
+#include "video_core/shader_notify.h"
 #include "video_core/nx2_profile.h"
 #include "video_core/present.h"
 #include "video_core/renderer_vulkan/pipeline_stats.h"
@@ -311,7 +312,14 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
     void(frame_gen.WantedGenerations(present_manager.MaxExtraFrames()));
 
     frame_gen.Process(device, frame, frame->image_format, GuestExtent(framebuffers));
+#endif
 
+    const auto& shader_notify = gpu.ShaderNotify();
+    const bool draw_shader_indicator = blit_swapchain.UpdateShaderIndicator(
+        device, frame, shader_notify.ShouldShowOverlay(), shader_notify.IsBuilding(),
+        shader_notify.BuildCount());
+
+#ifdef HAS_LSFG
     const size_t generated_frames = frame_gen.GeneratedFrameCount();
     for (size_t generation = 0; generation < generated_frames; ++generation) {
         Frame* generated = present_manager.GetRenderFrame();
@@ -320,10 +328,17 @@ void RendererVulkan::Composite(std::span<const Tegra::FramebufferConfig> framebu
         blit_swapchain.PrepareFrame(device, generated, render_window.GetFramebufferLayout());
         generated->color_space = output.color_space;
         frame_gen.GenerateInto(device, generated, generation);
+        if (draw_shader_indicator) {
+            blit_swapchain.DrawShaderIndicator(device, generated, output, true);
+        }
         scheduler.Flush(*generated->render_ready);
         present_manager.Present(generated);
     }
 #endif
+
+    if (draw_shader_indicator) {
+        blit_swapchain.DrawShaderIndicator(device, frame, output);
+    }
 
     {
         Profile::Scope timer{Profile::Zone::FrameSubmit};

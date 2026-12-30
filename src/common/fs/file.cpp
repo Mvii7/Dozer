@@ -4,6 +4,9 @@
 // SPDX-FileCopyrightText: Copyright 2021 yuzu Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
+#include <cerrno>
+#include <limits>
 #include <vector>
 
 #include "common/assert.h"
@@ -17,6 +20,7 @@
 #ifdef _WIN32
 #include <io.h>
 #include <share.h>
+#include <windows.h>
 #else
 #include <unistd.h>
 #endif
@@ -316,6 +320,58 @@ std::string IOFile::ReadString(size_t length) const {
     const auto string_size = chars_read != length ? chars_read : length;
 
     return std::string{string_buffer.data(), string_size};
+}
+
+size_t IOFile::ReadAt(std::span<u8> data, u64 offset) const {
+    if (!IsOpen() || data.empty()) {
+        return 0;
+    }
+
+    size_t total_read = 0;
+#ifdef _WIN32
+    const HANDLE handle = reinterpret_cast<HANDLE>(_get_osfhandle(fileno(file)));
+    if (handle == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+
+    while (total_read < data.size()) {
+        const u64 pos = offset + total_read;
+        OVERLAPPED overlapped{};
+        overlapped.Offset = static_cast<DWORD>(pos & 0xFFFFFFFFULL);
+        overlapped.OffsetHigh = static_cast<DWORD>(pos >> 32);
+        const DWORD to_read = static_cast<DWORD>((std::min)(
+            data.size() - total_read, static_cast<size_t>((std::numeric_limits<DWORD>::max)())));
+        DWORD bytes_read = 0;
+        if (!ReadFile(handle, data.data() + total_read, to_read, &bytes_read, &overlapped)) {
+            if (GetLastError() == ERROR_HANDLE_EOF) {
+                break;
+            }
+            return total_read;
+        }
+        if (bytes_read == 0) {
+            break;
+        }
+        total_read += bytes_read;
+    }
+#else
+    const int fd = fileno(file);
+    while (total_read < data.size()) {
+        const ssize_t bytes_read =
+            pread(fd, data.data() + total_read, data.size() - total_read,
+                  static_cast<off_t>(offset + total_read));
+        if (bytes_read < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return total_read;
+        }
+        if (bytes_read == 0) {
+            break;
+        }
+        total_read += static_cast<size_t>(bytes_read);
+    }
+#endif
+    return total_read;
 }
 
 size_t IOFile::WriteString(std::span<const char> string) const {

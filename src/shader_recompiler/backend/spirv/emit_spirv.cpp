@@ -511,7 +511,8 @@ void SetupCapabilities(const Profile& profile, const Info& info, EmitContext& ct
     if (info.stores[IR::Attribute::ViewportIndex] && profile.support_multi_viewport) {
         ctx.AddCapability(spv::Capability::MultiViewport);
     }
-    if (info.stores[IR::Attribute::ViewportMask] && profile.support_viewport_mask) {
+    if ((info.stores[IR::Attribute::ViewportMask] && profile.support_viewport_mask) ||
+        ctx.runtime_info.viewport_relative_layer) {
         ctx.AddExtension("SPV_NV_viewport_array2");
         ctx.AddCapability(spv::Capability::ShaderViewportMaskNV);
     }

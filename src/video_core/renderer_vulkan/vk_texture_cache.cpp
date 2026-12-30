@@ -1970,7 +1970,9 @@ bool TextureCacheRuntime::TemporalUpscale(Framebuffer* dst_framebuffer, ImageVie
     if (!fits(input_color, render_size) || !fits(dst, {output_extent.width, output_extent.height})) {
         return declined("render size or output does not fit its image");
     }
-    if (input_color.format != PixelFormat::B10G11R11_FLOAT || dst.format != input_color.format ||
+    const bool supported_format = input_color.format == PixelFormat::B10G11R11_FLOAT ||
+                                  input_color.format == PixelFormat::R16G16B16A16_FLOAT;
+    if (!supported_format || dst.format != input_color.format ||
         input_color.ImageHandle() == dst.ImageHandle()) {
         return declined("input and output formats");
     }
@@ -4684,6 +4686,65 @@ void TextureCacheRuntime::TransitionImageLayout(Image& image) {
                                    vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0, barrier);
         });
     }
+}
+
+bool TextureCacheRuntime::ClearImageZero(Image& image) {
+    const VkImageAspectFlags aspect = image.AspectMask();
+    const bool is_color = aspect == VK_IMAGE_ASPECT_COLOR_BIT;
+    const bool is_depth_stencil =
+        (aspect & (VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) != 0 &&
+        (aspect & ~(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT)) == 0;
+    if (!is_color && !is_depth_stencil) {
+        return false;
+    }
+    const bool initialized = image.ExchangeInitialization();
+    const VkImage handle = image.Handle();
+    const VkImageSubresourceRange range{
+        .aspectMask = aspect,
+        .baseMipLevel = 0,
+        .levelCount = VK_REMAINING_MIP_LEVELS,
+        .baseArrayLayer = 0,
+        .layerCount = VK_REMAINING_ARRAY_LAYERS,
+    };
+    const VkImageMemoryBarrier pre_barrier{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .pNext = nullptr,
+        .srcAccessMask = initialized ? VkAccessFlags{VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT}
+                                     : VkAccessFlags{VK_ACCESS_NONE},
+        .dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .oldLayout = initialized ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_UNDEFINED,
+        .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = handle,
+        .subresourceRange = range,
+    };
+    const VkImageMemoryBarrier post_barrier{
+        .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER,
+        .pNext = nullptr,
+        .srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT,
+        .dstAccessMask = VK_ACCESS_MEMORY_READ_BIT | VK_ACCESS_MEMORY_WRITE_BIT,
+        .oldLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+        .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+        .image = handle,
+        .subresourceRange = range,
+    };
+    scheduler.RequestOutsideRenderPassOperationContext();
+    scheduler.Record([pre_barrier, post_barrier, handle, range, is_color](vk::CommandBuffer cmdbuf) {
+        cmdbuf.PipelineBarrier(vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER,
+                               VK_PIPELINE_STAGE_TRANSFER_BIT, 0, pre_barrier);
+        if (is_color) {
+            cmdbuf.ClearColorImage(handle, VK_IMAGE_LAYOUT_GENERAL, VkClearColorValue{}, range);
+        } else {
+            cmdbuf.ClearDepthStencilImage(handle, VK_IMAGE_LAYOUT_GENERAL,
+                                          VkClearDepthStencilValue{0.0f, 0}, range);
+        }
+        cmdbuf.PipelineBarrier(VK_PIPELINE_STAGE_TRANSFER_BIT,
+                               vk::PIPELINE_STAGE_GRAPHICS_COMPUTE_TRANSFER, 0, post_barrier);
+    });
+    return true;
 }
 
 } // namespace Vulkan

@@ -8,8 +8,6 @@
 
 #include "dynarmic/frontend/A32/translate/conditional_state.h"
 
-#include <algorithm>
-
 #include "common/assert.h"
 #include "common/common_types.h"
 
@@ -20,15 +18,25 @@
 
 namespace Dynarmic::A32 {
 
-bool CondCanContinue(const ConditionalState cond_state, const A32::IREmitter& ir) {
-    ASSERT(cond_state != ConditionalState::Break && "Should never happen.");
-    if (cond_state == ConditionalState::None)
+bool CondCanContinue(TranslatorVisitor& v) {
+    ASSERT(v.cond_state != ConditionalState::Break && "Should never happen.");
+    if (v.cond_state == ConditionalState::None)
         return true;
 
+    // Translation only appends, and the block ends at the first write to the CPSR, so only the
+    // instructions added since the last call can have one. PreCodeReadHook and PreCodeTranslationHook
+    // get the emitter too, and have to keep to that. If the last one checked weren't in the block any
+    // more, this would go through the whole block again.
     // TODO: This is more conservative than necessary.
-    return std::all_of(ir.block.instructions.begin(), ir.block.instructions.end(), [](const IR::Inst& inst) {
-        return !WritesToCPSR(inst.GetOpcode());
-    });
+    const auto& instructions = v.ir.block.instructions;
+    const IR::Inst* const last_checked = v.last_checked_inst;
+    for (auto it = instructions.rbegin(); it != instructions.rend() && &*it != last_checked; ++it) {
+        if (WritesToCPSR(it->GetOpcode()))
+            return false;
+    }
+    if (!instructions.empty())
+        v.last_checked_inst = &instructions.back();
+    return true;
 }
 
 bool IsConditionPassed(TranslatorVisitor& v, IR::Cond cond) {

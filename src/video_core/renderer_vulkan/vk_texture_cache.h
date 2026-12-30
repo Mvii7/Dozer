@@ -139,6 +139,9 @@ public:
 
     void TransitionImageLayout(Image& image);
 
+    /// Clears all subresources of an uncompressed image to zero on the GPU (EDEN_NX2_ZERO_GPU_CLEAR=1).
+    bool ClearImageZero(Image& image);
+
     bool HasBrokenTextureViewFormats() const noexcept {
         // No known Vulkan driver has broken image views
         return false;

@@ -257,6 +257,8 @@ public:
 
     /// The rasterizer reports the native program (its Ampere program key) a dispatch runs.
     void NoteNativeProgram(u64 native_key);
+    [[nodiscard]] bool ShouldInterceptNativeProgram(u64 native_key) const;
+    bool TryInterceptNativeProgram(u64 native_key);
 
     /// GPU thread split with macros on its front half (gpu_split.h, EDEN_NX2_SPLIT=2), called by
     /// the front instead of CallMethod for native compute engines: runs their macros and macro
@@ -302,12 +304,20 @@ private:
     void ProcessNativeReportSemaphore(u32 argument);
     void DescribeNativeResources(const NativeQmdScheduler::Descriptor& qmd);
     void DescribeUpscaleInputs(const NativeQmdScheduler::Descriptor& qmd);
-    bool UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Descriptor& qmd);
+    struct FastFusionUpscalePair {
+        Texture::TICEntry input;
+        Texture::TICEntry output;
+        Tegra::RenderTargetFormat input_format;
+        Tegra::RenderTargetFormat output_format;
+    };
+    bool UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Descriptor& qmd,
+                                       const FastFusionUpscalePair* fast_fusion_pair = nullptr);
     /// The Duskbloods' DLSS prepass inputs, taken by the output pass's stand-in.
     struct DlssPrepass {
         std::optional<std::array<f32, 2>> jitter;
         std::optional<Texture::TICEntry> motion;
         std::optional<VideoCommon::UpscaleDepth> depth;
+        bool fast_fusion{};
     };
     std::optional<DlssPrepass> dlss_prepass;
     /// The size of the last prepass's motion target, the DLSS output's size (see

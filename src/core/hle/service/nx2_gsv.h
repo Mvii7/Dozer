@@ -64,6 +64,7 @@
 #include "core/hle/kernel/k_session.h"
 #include "core/hle/kernel/k_thread.h"
 #include "core/hle/kernel/k_transfer_memory.h"
+#include "core/hle/kernel/svc_results.h"
 #include "core/memory.h"
 #include "video_core/host1x/host1x.h"
 #include "video_core/host1x/nx2_video_decoder.h"
@@ -1453,7 +1454,10 @@ inline Nx2ImageLayout Nx2CalculateImageLayout(const u32* preference) {
     // ponytail: word 7 is unconfirmed and must not scale the size: multiplying by words 6/7 made
     // Mario Kart World abort at boot (0x3200F3 right after its first draws, bisect a0fae9746a).
     // Word 6 only picks the bytes per pixel above.
-    layout.alignment = std::max<u64>(64 * block_rows, 0x1000);
+    // 4 KiB, not one block (8 KiB at 128 rows): Star Fox places its window textures at offset
+    // 0x1000 in their memory, and NativeWindow::Initialize fails on a misaligned offset, leaving
+    // the NVN window without a native window (null call in NativeWindow::Acquire).
+    layout.alignment = 0x1000;
     return layout;
 }
 
@@ -1603,8 +1607,10 @@ public:
             {272, &INx2Vi2Session::UnbindNativeEvent, "UnbindDisplayModeCapabilityEvent"},
             // Title 1 calls these ~75 times a second with the display name "default".
             // EDEN_NX2_VI2_REPLY replaces them with its table's words.
+            {103, &INx2Vi2Session::QueryDisplayRefreshRate, "QueryDisplayRefreshRate"},
             {104, &INx2Vi2Session::QueryDisplayHdrStatus, "QueryDisplayHdrStatus"},
             {105, &INx2Vi2Session::QueryDisplayHdrPaperWhite, "QueryDisplayHdrPaperWhite"},
+            {106, &INx2Vi2Session::GetBufferMaxResolution, "GetBufferMaxResolution"},
             // Display/client setup (title 2): nothing to track while presents composite directly.
             {51, &INx2Vi2Session::SucceedQuietly, "ConfigureRequestGroups"},
             {101, &INx2Vi2Session::OpenDisplay, "OpenDisplay"},
@@ -1770,6 +1776,7 @@ private:
         const auto* w = ctx.CommandBuffer();
         ++m_presents;
         Core::g_nx2_present_count.fetch_add(1, std::memory_order_relaxed);
+        system.GPU().NotifyNx2Present();
         if (m_once_waiting) {
             SignalOnceEvents();
         }
@@ -3019,10 +3026,18 @@ private:
         const auto display = monitor.Current();
         const bool vulkan =
             Settings::values.renderer_backend.GetValue() == Settings::RendererBackend::Vulkan;
-        const auto output = Common::ResolveGuestHdrOutput(
+        auto output = Common::ResolveGuestHdrOutput(
             display, vulkan ? Settings::values.hdr_mode.GetValue() : Settings::HdrMode::Off,
             Settings::values.hdr_peak_luminance.GetValue(),
             Settings::values.hdr_reference_white.GetValue(), monitor.PresentingHdr());
+        static Common::Nx2Switch::Cache<bool> force_sdr_cache;
+        const bool force_sdr = force_sdr_cache.Get([] {
+            const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_FORCE_SDR_STATUS");
+            return value != nullptr && value[0] == '1';
+        });
+        if (force_sdr) {
+            output.enabled = false;
+        }
         const u64 logged = (u64{output.enabled} << 32) | (u64{output.peak_luminance} << 16) |
                            output.reference_white;
         if (logged != m_logged_hdr_output) {
@@ -3040,6 +3055,11 @@ private:
         return output;
     }
 
+    // nn::vi2::QueryDisplayRefreshRate(display name): u64 mode bit (1 = 60 Hz, 2 = 120 Hz).
+    void QueryDisplayRefreshRate(HLERequestContext& ctx) {
+        TipcReplyWords(ctx, {1, 0});
+    }
+
     // nn::vi2::QueryDisplayHdrPaperWhite(display name): u16 reference white in nits.
     void QueryDisplayHdrPaperWhite(HLERequestContext& ctx) {
         TipcReplyWords(ctx, {HostHdrOutput().reference_white});
@@ -3051,6 +3071,29 @@ private:
         const auto output = HostHdrOutput();
         m_told_hdr = output.enabled;
         TipcReplyWords(ctx, {output.enabled ? 2U : 1U, 0, output.peak_luminance});
+    }
+
+    // nn::vi2::GetBufferMaxResolution(display name): returns mode 4 docked / 2 handheld instead of
+    // auto-stubbing to 0.
+    void GetBufferMaxResolution(HLERequestContext& ctx) {
+        const auto* packet = ctx.CommandBuffer();
+        const u64 name = u64{packet[2]} | (u64{packet[3]} << 32);
+        constexpr u64 DefaultDisplay = 0x00746c7561666564ULL; // "default"
+        Result result = Kernel::ResultInvalidCombination;
+        u64 mode{};
+        if (packet[0] == 0x7a && packet[1] == 2) {
+            result = Result{ErrorModule::VI, 7};
+            if (name == DefaultDisplay) {
+                static const char* forced = std::getenv("EDEN_VI2_MAX_RESOLUTION_MODE");
+                mode = forced ? std::strtoull(forced, nullptr, 0) : Settings::IsDockedMode() ? 4 : 2;
+                result = ResultSuccess;
+            }
+        }
+        IPC::ResponseBuilder rb{ctx, 4};
+        rb.Push(result.raw);
+        rb.Push(mode);
+        LOG_INFO(Service, "nx2:vi2 106 GetBufferMaxResolution name={:#x} docked={} result={:#x} mode={}",
+                 name, Settings::IsDockedMode(), result.raw, mode);
     }
 
     // 107 with EDEN_NX2_DK_DYN applied: VRR supported (Nx2DkDynPace::VrrReply). Auto-stubbed (an

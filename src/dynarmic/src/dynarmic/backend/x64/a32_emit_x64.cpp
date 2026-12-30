@@ -143,6 +143,7 @@ A32EmitX64::BlockDescriptor A32EmitX64::Emit(IR::Block& block) {
     };
 
     for (auto& inst : block.instructions) {
+        code.EnsureMemoryCommitted(64 * 1024);
         auto const opcode = inst.GetOpcode();
         // Call the relevant Emit* member function.
         switch (opcode) {
@@ -178,8 +179,10 @@ finish_this_inst:
     EmitTerminal(block.terminal, ctx.Location().SetSingleStepping(false), ctx.IsSingleStep());
     code.int3();
 
-    for (auto& deferred_emit : ctx.deferred_emits)
+    for (auto& deferred_emit : ctx.deferred_emits) {
+        code.EnsureMemoryCommitted(64 * 1024);
         deferred_emit();
+    }
     code.int3();
 
     const size_t size = size_t(code.getCurr() - entrypoint);

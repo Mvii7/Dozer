@@ -442,6 +442,7 @@ GraphicsPipeline::GraphicsPipeline(
                                [](const auto& desc) { return desc.is_written; });
         };
         writes_storage_images |= any_written(info->image_descriptors);
+        stores_global_memory |= info->stores_global_memory;
         writes_memory |= info->stores_global_memory ||
                          any_written(info->storage_buffers_descriptors) ||
                          any_written(info->image_buffer_descriptors) ||

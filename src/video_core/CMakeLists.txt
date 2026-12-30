@@ -134,6 +134,7 @@ add_library(video_core STATIC
     nx2_mode_pace_logic.h
     nx2_mode_pace21_logic.h
     nx2_indirect_diag.h
+    nx2_indirect_records.h
     nx2_cond_diag.h
     nx2_sync_diag.h
     nx2_hle_render_enable.h
@@ -203,6 +204,9 @@ add_library(video_core STATIC
     renderer_vulkan/present/sgsr.h
     renderer_vulkan/present/util.cpp
     renderer_vulkan/present/util.h
+    renderer_vulkan/present/shader_indicator.cpp
+    renderer_vulkan/present/shader_indicator.h
+    renderer_vulkan/present/shader_indicator_sdf.h
     renderer_vulkan/present/window_adapt_pass.cpp
     renderer_vulkan/present/window_adapt_pass.h
     renderer_vulkan/blit_image.cpp
