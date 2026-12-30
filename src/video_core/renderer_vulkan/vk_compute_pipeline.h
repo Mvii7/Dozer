@@ -107,6 +107,10 @@ public:
 
     /// Whether it writes memory the buffer cache does not place.
     [[nodiscard]] bool WritesMemory() const noexcept;
+    /// Stores at addresses the buffer cache does not see.
+    [[nodiscard]] bool StoresGlobalMemory() const noexcept {
+        return info.stores_global_memory;
+    }
 
     /// B, inside a packet: Configure's buffer half. Sets head's pipeline and counts, and tail.
     void ConfigureBuffers(const Tegra::Engines::KeplerCompute& kepler_compute,

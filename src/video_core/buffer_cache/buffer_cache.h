@@ -240,6 +240,7 @@ void BufferCache<P>::TickFrame() {
         uploaded_buffer_ranges.clear();
     }
     ++frame_tick;
+    indirect_records.TickFrame();
     {
         Nx2Profile::Scope timer{Nx2Profile::Zone::BufferDestroy};
         delayed_destruction_ring.Tick();
@@ -1304,6 +1305,7 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     const bool has_new_downloads = tmp_intervals.size() != 0;
     for (const auto& pair : tmp_intervals) {
         gpu_modified_ranges.Add(pair.first, pair.second);
+        indirect_records.OnWrite(pair.first, pair.second);
         NoteReadBackWrite(pair.first, pair.second);
         if (Tegra::g_nx2_ampere.load(std::memory_order_relaxed)) {
             Tegra::Nx2MarkGpuWritten(pair.first, pair.second);
@@ -3871,6 +3873,7 @@ void BufferCache<P>::UpdateComputeTextureBuffers() {
 
 template <class P>
 void BufferCache<P>::MarkWrittenBuffer(BufferId buffer_id, DAddr device_addr, u32 size, bool needs_sync) {
+    indirect_records.OnWrite(device_addr, size);
     if constexpr (!IS_OPENGL) {
         if (needs_sync) {
             Buffer& buffer = slot_buffers[buffer_id];
@@ -4426,6 +4429,9 @@ template <class P>
 void BufferCache<P>::UploadMemory(Buffer& buffer, u64 total_size_bytes, u64 largest_copy,
                                   std::span<BufferCopy> copies) {
     buffer.content_serial = ++next_content_serial;
+    for (const BufferCopy& copy : copies) {
+        indirect_records.OnWrite(buffer.CpuAddr() + copy.dst_offset, copy.size);
+    }
     if constexpr (USE_MEMORY_MAPS_FOR_UPLOADS) {
         MappedUploadMemory(buffer, total_size_bytes, copies);
     } else {

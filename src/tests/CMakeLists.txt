@@ -77,6 +77,7 @@ add_executable(tests
     video_core/nx2_even_present.cpp
     video_core/nx2_front_same.cpp
     video_core/nx2_hle_direct.cpp
+    video_core/nx2_indirect_records.cpp
     video_core/nx2_macro_jit.cpp
     video_core/nx2_reactive.cpp
     video_core/nx2_record_list.cpp

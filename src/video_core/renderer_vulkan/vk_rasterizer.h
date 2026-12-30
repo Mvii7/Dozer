@@ -147,6 +147,8 @@ public:
     std::optional<VideoCore::ReadPoint> FlushRegionForRead(
         DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     ListPoll SnapshotList(DAddr addr, u32 size, u64* grid_ticket) override;
+    IndirectRecord ReadIndirectRecord(DAddr addr, std::array<u32, 2>& counts) override;
+    bool HasPendingQueryWrite(DAddr addr, u64 size) override;
     void WaitForRead(u64 tick) override;
     void FinishRead(DAddr addr, u64 size, u64 seq, bool on_gpu_thread) override;
     void FinishGpuSideWrite(DAddr addr, u64 size) override;
@@ -656,6 +658,17 @@ private:
         }
     };
     ListSlot* FindGridSlot(u64 ticket);
+    /// EDEN_NX2_SKIP_EMPTY_INDIRECT: host copies of the pages with indirect draw records.
+    struct RecordSlot {
+        StagingBufferRef staging;
+        u64 tick{};
+    };
+    std::array<RecordSlot, VideoCommon::Nx2IndirectRecords::NumSlots> record_slots{};
+    u32 record_polls{};
+    void NoteRecordDispatch(const ComputePipeline& pipeline);
+    /// B, before a draw: copies the record pages compute work or draws wrote and submits the
+    /// copies (Nx2IndirectRecords::CopyDue).
+    void CopyIndirectRecords(bool after_draws);
     std::unique_ptr<GridResolvePass> grid_resolve;
     u64 next_grid_ticket{};
     std::array<std::shared_ptr<ListSlot>, 32> list_slots{};
