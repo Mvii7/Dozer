@@ -570,7 +570,8 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
         if (last.serial != 0 && candidate.serial == last.serial && candidate.tick == tick &&
             candidate.size >= size) {
             if (std::memcmp(candidate.bytes.data(), bytes, size) == 0) {
-                if ((&candidate != &slice || candidate.device_addr != device_addr ||
+                if (VideoCommon::Nx2Profile::Enabled() &&
+                    (&candidate != &slice || candidate.device_addr != device_addr ||
                      candidate.size != size) &&
                     !plain_match()) {
                     ++uniform_stage_reuses;
@@ -584,7 +585,7 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
     }
     if (!slice_differs && slice.tick == tick && slice.device_addr == device_addr &&
         slice.size >= size && std::memcmp(slice.bytes.data(), bytes, size) == 0) {
-        if (slice.size != size) {
+        if (VideoCommon::Nx2Profile::Enabled() && slice.size != size) {
             ++uniform_stage_reuses;
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformStageReuses, 1);
         }

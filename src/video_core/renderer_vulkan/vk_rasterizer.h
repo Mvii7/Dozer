@@ -147,6 +147,8 @@ public:
     std::optional<VideoCore::ReadPoint> FlushRegionForRead(
         DAddr addr, u64 size, VideoCommon::CacheType which = VideoCommon::CacheType::All) override;
     ListPoll SnapshotList(DAddr addr, u32 size, u64* grid_ticket) override;
+    IndirectRecord ReadIndirectRecord(DAddr addr, std::array<u32, 2>& counts) override;
+    bool HasPendingQueryWrite(DAddr addr, u64 size) override;
     void WaitForRead(u64 tick) override;
     void FinishRead(DAddr addr, u64 size, u64 seq, bool on_gpu_thread) override;
     void FinishGpuSideWrite(DAddr addr, u64 size) override;
@@ -656,6 +658,17 @@ private:
         }
     };
     ListSlot* FindGridSlot(u64 ticket);
+    /// EDEN_NX2_SKIP_EMPTY_INDIRECT: host copies of the pages with indirect draw records.
+    struct RecordSlot {
+        StagingBufferRef staging;
+        u64 tick{};
+    };
+    std::array<RecordSlot, VideoCommon::Nx2IndirectRecords::NumSlots> record_slots{};
+    u32 record_polls{};
+    void NoteRecordDispatch(const ComputePipeline& pipeline);
+    /// B, before a draw: copies the record pages compute work or draws wrote and submits the
+    /// copies (Nx2IndirectRecords::CopyDue).
+    void CopyIndirectRecords(bool after_draws);
     std::unique_ptr<GridResolvePass> grid_resolve;
     u64 next_grid_ticket{};
     std::array<std::shared_ptr<ListSlot>, 32> list_slots{};
@@ -712,6 +725,9 @@ private:
     std::optional<u64> held_ticket;
     u64 holds_sent{};                ///< B: HoldPayload's tickets
     std::atomic<u64> holds_landed{}; ///< The last ticket whose release is in guest memory
+    u64 zpass_ticket{}; ///< B: monotonic ticket for split ZPass queries
+    bool zpass_since_fence{}; ///< B: split ZPass noted since the last ticketed StageFence
+    std::atomic<u64> zpass_landed{}; ///< The last ticket whose split ZPass fence signaled
     u64 holds_at_once{};             ///< C: written without a fence (logged)
     u64 holds_queued{};              ///< C: written from one (logged)
     u64 stage_fences_split{};  ///< B: fences sent to C (logged)
@@ -788,6 +804,8 @@ private:
     /// B: the counters B sent C, which C writes from a fence after them (QueryWritesAtOnce): kept
     /// until a join finds the query cache no longer holds them, or B cancels them before a write.
     VideoCommon::Nx2Stages::InFlightRanges stage_query_later;
+    /// B: split ZPassPixelCount64 writes, by ticket: dropped once their fence signals.
+    VideoCommon::Nx2Stages::InFlightRanges stage_zpass_later;
     /// B: the same for EDEN_NX2_REPORT_WAIT=3's held releases, by ticket: dropped once landed.
     VideoCommon::Nx2Stages::InFlightRanges stage_holds;
     /// B (geometry mirror): the next draw packet sends every vertex stream (GeometryForced).

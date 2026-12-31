@@ -62,6 +62,8 @@ private:
     friend class RealVfsFile;
     std::unique_lock<std::mutex> RefreshReference(const std::string& path, OpenMode perms,
                                                   FileReference& reference);
+    std::shared_ptr<Common::FS::IOFile> AcquireFile(const std::string& path, OpenMode perms,
+                                                    FileReference& reference);
     void DropReference(std::unique_ptr<FileReference>&& reference);
 
 private:

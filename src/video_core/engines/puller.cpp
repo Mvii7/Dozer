@@ -133,8 +133,10 @@ void NoteSplitRelease(DmaPusher& dma_pusher, GPUVAddr address, u32 payload, bool
     if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address)) {
         split.NoteSemaphoreWrite(*device, payload, true);
         if (timestamp) {
-            // The payload as 64 bits (a timestamp follows).
+            // The payload as 64 bits, followed by a 64-bit timestamp.
             split.NoteSemaphoreWrite(*device + 4, 0, true);
+            split.NoteSemaphoreWrite(*device + 8, 0, false);
+            split.NoteSemaphoreWrite(*device + 12, 0, false);
         }
     } else {
         split.NoteUnknownSemaphoreWrite();
@@ -732,14 +734,22 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
         note(&NoDrainStats::drain_queued, SyncDiag::DrainWhy::Queued);
         return AcquireCheck::Drain;
     }
-    // Without a queued release the word in memory decides only for the words that only advance.
+    // Without a queued release (and no unknown write or GPU-written page above), memory already
+    // holds every release sent to the back. With EDEN_NX2_FRONT_QMD=0, a pending compute launch
+    // only sets compute_launch_position (no word entry), so still drain for equal acquires.
+    if (equal && split.ComputeLaunchQueued()) {
+        note(&NoDrainStats::drain_compute, SyncDiag::DrainWhy::Compute);
+        return AcquireCheck::Drain;
+    }
+    const u32 current = dma_pusher.memory_manager.Read<u32>(acquire.address);
+    if (acquire.Matches(current)) {
+        return AcquireCheck::Met;
+    }
     if (equal) {
         note(&NoDrainStats::drain_operation, SyncDiag::DrainWhy::Operation);
         return AcquireCheck::Drain;
     }
-    return acquire.Matches(dma_pusher.memory_manager.Read<u32>(acquire.address))
-               ? AcquireCheck::Met
-               : AcquireCheck::NotMet;
+    return AcquireCheck::NotMet;
 }
 
 // Verify mode: drains anyway and counts where the word after it disagrees with `decided`. A

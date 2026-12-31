@@ -366,6 +366,12 @@ public:
     /// UpdateRenderTargets should be called before this
     Framebuffer* GetFramebuffer();
 
+    /// Find a color-only framebuffer for clearing a single slot without smaller unrelated targets.
+    Framebuffer* GetColorClearFramebuffer(u32 slot) {
+        const auto id = GetFramebufferId(render_targets.ForColorClear(slot));
+        return &slot_framebuffers[id];
+    }
+
     /// Mark images in a range as modified from the CPU
     void WriteMemory(DAddr cpu_addr, size_t size);
 
@@ -583,7 +589,8 @@ private:
 
     /// Upload data from guest to an image
     template <typename StagingBuffer>
-    void UploadImageContents(Image& image, StagingBuffer& staging_buffer);
+    void UploadImageContents(Image& image, StagingBuffer& staging_buffer,
+                             bool skip_zero_check = false);
 
     /// EDEN_NX2_ZERO_UPLOAD (on; =0 off): an image whose guest memory is all zeros is uploaded
     /// as zeros without the CPU unswizzle.
@@ -869,6 +876,37 @@ private:
     }
     u64 modification_tick = 0;
     u64 frame_tick = 0;
+    std::vector<ImageId> bad_overlap_ids;
+
+    [[nodiscard]] static u64 BadOverlapEvictAge() noexcept {
+        static const u64 age = [] {
+            const char* value = std::getenv("EDEN_NX2_TC_EVICT_BAD_OVERLAP");
+            return value != nullptr ? std::strtoull(value, nullptr, 10) : 4ULL;
+        }();
+        return age;
+    }
+
+    void TrackBadOverlap(ImageBase& image, ImageId image_id) {
+        image.flags |= ImageFlagBits::BadOverlap;
+        if (CollectorWritebackEnabled() || BadOverlapEvictAge() == 0 ||
+            image.bad_overlap_index != SIZE_MAX) {
+            return;
+        }
+        image.bad_overlap_index = bad_overlap_ids.size();
+        bad_overlap_ids.push_back(image_id);
+    }
+
+    void UntrackBadOverlap(ImageBase& image) noexcept {
+        const size_t idx = image.bad_overlap_index;
+        if (idx == SIZE_MAX) {
+            return;
+        }
+        const ImageId last_id = bad_overlap_ids.back();
+        bad_overlap_ids[idx] = last_id;
+        slot_images[last_id].bad_overlap_index = idx;
+        bad_overlap_ids.pop_back();
+        image.bad_overlap_index = SIZE_MAX;
+    }
     /// EDEN_NX2_READ_LATCH_AGE (0: off; nx2_reactive_flush.h)
     const u64 read_latch_age = Nx2Reactive::ReadLatchAge();
     /// EDEN_NX2_RX_NO_RT_LATCH (diagnostic: CPU reads latch no image)

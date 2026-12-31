@@ -186,6 +186,9 @@ public:
         if (!std::ranges::any_of(ranges, meets)) {
             return false;
         }
+        if (ran == 0) {
+            return true;
+        }
         Drop(ran);
         return std::ranges::any_of(ranges, meets);
     }
@@ -251,6 +254,28 @@ public:
         prune_at = (std::max)(MinPrune, ranges.size() * 2);
     }
 
+    /// Collapses duplicate (begin, end) entries, keeping the highest seq.
+    void Deduplicate() {
+        if (ranges.size() < 2) {
+            return;
+        }
+        std::ranges::sort(ranges, [](const Range& lhs, const Range& rhs) {
+            return lhs.begin != rhs.begin ? lhs.begin < rhs.begin : lhs.end < rhs.end;
+        });
+        size_t write = 0;
+        for (size_t read = 1; read < ranges.size(); ++read) {
+            if (ranges[read].begin == ranges[write].begin &&
+                ranges[read].end == ranges[write].end) {
+                ranges[write].seq = (std::max)(ranges[write].seq, ranges[read].seq);
+            } else {
+                ++write;
+                ranges[write] = ranges[read];
+            }
+        }
+        ranges.resize(write + 1);
+        prune_at = (std::max)(MinPrune, ranges.size() * 2);
+    }
+
     void Clear() noexcept {
         ranges.clear();
         prune_at = MinPrune;
@@ -275,6 +300,9 @@ private:
     static constexpr u32 PageBits = 12;
 
     void Drop(u64 ran) {
+        if (ran == 0) {
+            return;
+        }
         std::erase_if(ranges, [ran](const Range& range) { return range.seq <= ran; });
     }
 

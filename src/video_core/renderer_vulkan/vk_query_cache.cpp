@@ -1378,6 +1378,7 @@ struct QueryCacheRuntimeImpl {
 
     std::vector<std::pair<DAddr, DAddr>> little_cache;
     std::vector<std::pair<VkBuffer, VkDeviceSize>> buffers_to_upload_to;
+    std::span<const QueryCacheRuntime::PreresolvedBuffer> preresolved_buffers{};
     std::vector<size_t> redirect_cache;
     std::vector<std::vector<VkBufferCopy>> copies_setup;
 
@@ -1641,6 +1642,14 @@ void QueryCacheRuntime::Barriers(bool is_prebarrier) {
     }
 }
 
+void QueryCacheRuntime::SetPreresolvedBuffers(std::span<const PreresolvedBuffer> buffers) {
+    impl->preresolved_buffers = buffers;
+}
+
+void QueryCacheRuntime::ClearPreresolvedBuffers() {
+    impl->preresolved_buffers = {};
+}
+
 template <typename SyncValuesType>
 void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer base_src_buffer) {
     if (values.size() == 0) {
@@ -1681,23 +1690,50 @@ void QueryCacheRuntime::SyncValues(std::span<SyncValuesType> values, VkBuffer ba
         }
     }
 
-    // Vulkan part. With cut c the buffer cache is B's: query writes sync in B's join (a
-    // WaitForIdle after a query, F3) or C's ParkB, never in a record C runs.
-    VideoCommon::Nx2Stages::CheckBufferLock("QueryCacheRuntime::SyncValues");
-    std::scoped_lock lk(impl->buffer_cache.mutex);
-    impl->buffer_cache.BufferOperations([&] {
+    bool used_preresolved = false;
+    if (!impl->preresolved_buffers.empty()) {
         impl->buffers_to_upload_to.clear();
-        for (auto& pair : impl->little_cache) {
-            static constexpr auto sync_info = VideoCommon::ObtainBufferSynchronize::FullSynchronize;
-            const auto post_op = VideoCommon::ObtainBufferOperation::MarkQuery;
-            const auto [buffer, offset] = impl->buffer_cache.ObtainCPUBuffer(
-                pair.first, static_cast<u32>(pair.second - pair.first), sync_info, post_op);
-            impl->buffers_to_upload_to.emplace_back(buffer->Handle(), offset);
+        impl->buffers_to_upload_to.reserve(impl->little_cache.size());
+        used_preresolved = true;
+        for (const auto& pair : impl->little_cache) {
+            bool matched = false;
+            for (const auto& entry : impl->preresolved_buffers) {
+                const DAddr entry_end = entry.base + entry.size;
+                if (pair.first >= entry.base && pair.second <= entry_end) {
+                    impl->buffers_to_upload_to.emplace_back(
+                        entry.buffer, entry.offset + (pair.first - entry.base));
+                    matched = true;
+                    break;
+                }
+            }
+            if (!matched) {
+                used_preresolved = false;
+                break;
+            }
         }
-    });
-    // EDEN_NX2_ASYNC_READBACK: the copies below are GPU writes the buffer cache doesn't record.
-    for (const auto& value : values) {
-        impl->buffer_cache.OutdateReadDownloads(value.address, value.size);
+    }
+
+    if (!used_preresolved) {
+        // Vulkan part. With cut c the buffer cache is B's: query writes sync in B's join (a
+        // WaitForIdle after a query, F3) or C's ParkB, never in a record C runs.
+        VideoCommon::Nx2Stages::CheckBufferLock("QueryCacheRuntime::SyncValues");
+        std::scoped_lock lk(impl->buffer_cache.mutex);
+        impl->buffer_cache.BufferOperations([&] {
+            impl->buffers_to_upload_to.clear();
+            for (auto& pair : impl->little_cache) {
+                static constexpr auto sync_info =
+                    VideoCommon::ObtainBufferSynchronize::FullSynchronize;
+                const auto post_op = VideoCommon::ObtainBufferOperation::MarkQuery;
+                const auto [buffer, offset] = impl->buffer_cache.ObtainCPUBuffer(
+                    pair.first, static_cast<u32>(pair.second - pair.first), sync_info, post_op);
+                impl->buffers_to_upload_to.emplace_back(buffer->Handle(), offset);
+            }
+        });
+        // EDEN_NX2_ASYNC_READBACK: the copies below are GPU writes the buffer cache doesn't
+        // record.
+        for (const auto& value : values) {
+            impl->buffer_cache.OutdateReadDownloads(value.address, value.size);
+        }
     }
 
     VkBuffer src_buffer;

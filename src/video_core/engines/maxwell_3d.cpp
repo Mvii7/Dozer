@@ -1928,6 +1928,10 @@ struct Maxwell3D::FrontState {
     bool hle_indirect{};
     bool front_verify{};
     bool indirect_batch{};
+    /// EDEN_NX2_COND_DIAG: cached once in Front().
+    bool cond_diag{};
+    /// EDEN_NX2_MACRO_DUMP: cached once in Front().
+    bool macro_dump{};
     /// EDEN_NX2_COND_DIAG: the macro running is NVN's render enable macro (FrontDmaRead counts
     /// its read).
     bool cond_call{};
@@ -2037,6 +2041,83 @@ bool HleIndirectEnabled() {
 bool IndirectBatchEnabled() {
     static Common::Nx2Switch::Cache<bool> cache;
     return Common::Nx2Switch::DefaultOnCached(cache, "EDEN_NX2_INDIRECT_BATCH");
+}
+
+// EDEN_NX2_SKIP_EMPTY_INDIRECT (on by default, 0 turns it off): an indirect draw whose records draw
+// nothing is dropped before its setup, when their counts are known without waiting for the host
+// GPU.
+bool SkipEmptyIndirect() {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get(
+        [] { return Common::Nx2SwitchMode("EDEN_NX2_SKIP_EMPTY_INDIRECT", 1) != 0; });
+}
+
+// On the back, in order. The counts come from guest memory, or for records the host GPU wrote from
+// the rasterizer's copies of them (ReadIndirectRecord). False when they are not known.
+bool IndirectRecordsEmpty(const MemoryManager& memory, VideoCore::RasterizerInterface& rasterizer,
+                          GPUVAddr record, u32 count, u32 stride) {
+    using Found = VideoCore::RasterizerInterface::IndirectRecord;
+    struct Stats {
+        u64 calls{};
+        u64 empty{};
+        u64 drawn{};
+        std::array<u64, 4> unknown{}; // By Found; Read: not mapped, or not the cache's owner
+    };
+    static thread_local Stats stats;
+    if (stats.calls == 1 || (stats.calls != 0 && stats.calls % (u64{1} << 18) == 0)) {
+        LOG_INFO(HW_GPU,
+                 "nx2 empty indirect draws: {} dropped, {} drawn; unknown: {} page new, {} written "
+                 "after the copy, {} copy not finished, {} other",
+                 stats.empty, stats.drawn, stats.unknown[static_cast<size_t>(Found::New)],
+                 stats.unknown[static_cast<size_t>(Found::Changed)],
+                 stats.unknown[static_cast<size_t>(Found::Pending)],
+                 stats.unknown[static_cast<size_t>(Found::Read)]);
+    }
+    ++stats.calls;
+    std::optional<Found> unknown = Found::Read;
+    bool empty = false;
+    const auto check = [&] {
+        unknown.reset();
+        for (u32 i = 0; i < count; ++i) {
+            const GPUVAddr at = record + u64{i} * stride;
+            std::array<u32, 2> counts{}; // Indices, instances
+            const std::optional<DAddr> device = memory.GpuToCpuAddress(at);
+            if (!device || !memory.GpuToCpuAddress(at + sizeof(counts) - 1)) {
+                unknown = Found::Read;
+                return;
+            }
+            if (!memory.IsMemoryDirty(at, sizeof(counts), VideoCommon::CacheType::BufferCache)) {
+                if (rasterizer.HasPendingQueryWrite(*device, sizeof(counts))) {
+                    unknown = Found::Changed;
+                    return;
+                }
+                memory.ReadBlockUnsafe(at, counts.data(), sizeof(counts));
+            } else if (memory.HasPendingInvalidation(at, sizeof(counts), *device)) {
+                unknown = Found::Changed;
+                return;
+            } else if (const Found found = rasterizer.ReadIndirectRecord(*device, counts);
+                       found != Found::Read) {
+                unknown = found;
+                return;
+            }
+            if (counts[0] != 0 && counts[1] != 0) {
+                return;
+            }
+        }
+        empty = true;
+    };
+    if (!VideoCommon::Nx2Stages::Forwarding()) {
+        check();
+    } else if (VideoCommon::Nx2Stages::Get().ab_primary) {
+        // AB: this thread owns the buffer cache, as B.
+        VideoCommon::Nx2Stages::RunAsB(check);
+    }
+    if (unknown) {
+        ++stats.unknown[static_cast<size_t>(*unknown)];
+    } else {
+        ++(empty ? stats.empty : stats.drawn);
+    }
+    return empty;
 }
 
 // Topologies an indirect draw takes as they are (HLE_DrawIndexedIndirect's IsTopologySafe).
@@ -2314,6 +2395,8 @@ Maxwell3D::FrontState& Maxwell3D::Front(Core::System& system, VideoCommon::GpuSp
             front->hle_indirect = HleIndirectEnabled();
             front->front_verify = FrontVerifyEnabled();
             front->indirect_batch = IndirectBatchEnabled();
+            front->cond_diag = VideoCommon::Nx2CondDiag::On();
+            front->macro_dump = VideoCommon::Nx2MacroDump::On();
             front->hle_render_enable = VideoCommon::Nx2HleRenderEnable::Mode();
             if (front->hle_render_enable != 0) {
                 LOG_INFO(HW_GPU, "NVN's render enable macro: EDEN_NX2_HLE_RENDER_ENABLE={}",
@@ -2480,8 +2563,10 @@ void Maxwell3D::FrontNoteReport(VideoCommon::GpuSplit& split, const FrontState& 
     const bool payload = report.query.report == Regs::ReportSemaphore::Report::Payload;
     split.NoteSemaphoreWrite(*device, report.payload, payload);
     if (report.query.short_query == 0) {
-        // 64 bits (a timestamp follows).
+        // 64 bits, followed by a 64-bit timestamp.
         split.NoteSemaphoreWrite(*device + 4, 0, payload);
+        split.NoteSemaphoreWrite(*device + 8, 0, false);
+        split.NoteSemaphoreWrite(*device + 12, 0, false);
     }
 }
 
@@ -2640,7 +2725,7 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
         return;
     }
     // EDEN_NX2_MACRO_DUMP: before the C++ macros below take theirs.
-    if (VideoCommon::Nx2MacroDump::On() && fs.indirect_record == 0) [[unlikely]] {
+    if (fs.macro_dump && fs.indirect_record == 0) [[unlikely]] {
         VideoCommon::Nx2MacroDump::Get().Note(engine.native_code, engine.native_code_generation,
                                               start, fs.parameters, native_data_ram, fs.regs);
     }
@@ -2880,7 +2965,7 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
         };
         // =1: BackRenderEnable notes the calls, with the mode it set.
         const bool cond_diag =
-            VideoCommon::Nx2CondDiag::On() && fs.hle_render_enable != 1 &&
+            fs.cond_diag && fs.hle_render_enable != 1 &&
             VideoCommon::Nx2CondDiag::Get().IsMacro(engine.native_code,
                                                     engine.native_code_generation, start);
         const u32 cond_parameter = cond_diag && !fs.parameters.empty() ? fs.parameters[0] : 0;
@@ -3419,6 +3504,11 @@ void Maxwell3D::BackDrawIndexedIndirect(Core::System& system, u32 topology, GPUV
     // What CallMacroMethod does around a macro.
     ConsumeSink(system);
     draw_manager.DrawDeferred(*this);
+    // Transform feedback begins and ends its counters around draws, empty ones too.
+    if (SkipEmptyIndirect() && regs.transform_feedback_enabled == 0 &&
+        IndirectRecordsEmpty(memory_manager, *rasterizer, record, count, stride)) {
+        return;
+    }
     // As HLE_DrawIndexedIndirect does: the GPU takes the index count, instance count, first
     // index, base vertex and base instance from the record. The shaders read the base vertex
     // and instance from c[0][0x640] and c[0][0x644], which the macro fills in from the record:

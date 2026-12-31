@@ -47,7 +47,9 @@ struct Game {
 inline constexpr Game BreathOfTheWild{0x04007EF00011E001ULL, "Breath of the Wild"};
 inline constexpr Game DonkeyKongBananza{0x040074A01BF12000ULL, "Donkey Kong Bananza"};
 inline constexpr Game Duskbloods{0x0400D1D02399A000ULL, "The Duskbloods network test"};
+inline constexpr Game FastFusion{0x040041E0212AE000ULL, "Fast Fusion"};
 inline constexpr Game MarioKartWorld{0x0400C3F00006E000ULL, "Mario Kart World"};
+inline constexpr Game MarioTennisFever{0x0400D4201C6EA000ULL, "Mario Tennis Fever"};
 inline constexpr Game MarioWonder{0x040015100B514000ULL, "Super Mario Bros. Wonder"};
 inline constexpr Game OcarinaOfTime{0x0400486024DEC000ULL, "Ocarina of Time"};
 inline constexpr Game Orbitals{0x040004F027560000ULL, "Orbitals"};
@@ -108,10 +110,25 @@ inline constexpr auto Table = std::to_array<Row>({
     {Duskbloods, "EDEN_NX2_DLSS_REPLACEMENT", "temporal",
      "renders a varying part of its frame for DLSS: a plain scale of it shimmers"},
 
+    {FastFusion, "EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE", "1",
+     "one-time LUT and lighting draws skipped on a fresh shader cache leave the image dark"},
+    {FastFusion, "EDEN_NX2_FORCE_SDR_STATUS", "1",
+     "reports SDR to the game while keeping the host HDR swapchain active; Fast Fusion renders "
+     "extremely dark when told the display is HDR"},
+    {FastFusion, "EDEN_NX2_TENSOR_SHADOWED", "0",
+     "its race upscaler network's tensor passes are replaced by FSR 3.1 or NVIDIA DLSS"},
+    {FastFusion, "EDEN_NX2_DLSS_REPLACEMENT", "temporal",
+     "renders its race frame for DLSS: FSR 3.1 or NVIDIA DLSS replaces the upscaler"},
+
     {MarioKartWorld, "EDEN_NX2_PRESENT_CORNER", "1",
      "draws into the top-left corner of its present images"},
     {MarioKartWorld, "EDEN_NX2_VDEC_EOS_DRAIN", "1",
      "aborts on a loading screen after a movie"},
+
+    {MarioTennisFever, "EDEN_NX2_COUNTER_CARRY", "1",
+     "occlusion counts reset across host submits and hide characters"},
+    {MarioTennisFever, "EDEN_NX2_COUNTER_READS", "1",
+     "conditional rendering reads stale occlusion reports and skips drawing characters"},
 
     {MarioWonder, "EDEN_NX2_CNTFRQ", "19200000",
      "converts ticks at 19.2 MHz (older SDK): 1.63x too fast otherwise"},

@@ -323,7 +323,7 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "From 20 to 60, Switch 2 games also get this as their vsync rate (60 Hz otherwise)."));
     INSERT(Settings, nvidia_dlss, tr("Use NVIDIA DLSS in place of a game's DLSS (experimental)"),
            tr("Runs NVIDIA DLSS on GeForce RTX cards where FSR 3.1 stands in for a game's own DLSS "
-              "(The Duskbloods). Vulkan on Windows only.\nNeeds NVIDIA's Streamline and DLSS "
+              "(The Duskbloods, Fast Fusion). Vulkan on Windows only.\nNeeds NVIDIA's Streamline and DLSS "
               "files, which are not included: the button below downloads them from NVIDIA. "
               "Without them, or if DLSS fails, FSR 3.1 is used and the log says why.\nTakes "
               "effect when a game starts."));
@@ -401,6 +401,9 @@ std::unique_ptr<TranslationMap> InitializeTranslations(QObject* parent) {
               "it bypasses such prompts and directly exits the emulation."));
     INSERT(UISettings, hide_mouse, tr("Hide mouse on inactivity"),
            tr("Hides the mouse after 2.5s of inactivity."));
+    INSERT(UISettings, show_shader_overlay, tr("Show shader indicator in fullscreen"),
+           tr("Shows a compact indicator in the bottom-right corner while shaders are compiling "
+              "in fullscreen."));
     INSERT(UISettings, check_for_updates, tr("Check for updates"),
            tr("Whether or not to check for updates upon startup."));
 

@@ -334,6 +334,14 @@ void EmitX64::EmitVectorSetElement32(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
+    if (code.HasHostFeature(HostFeature::AVX) && !args[2].IsImmediate() && args[2].IsInXmm(ctx.reg_alloc)) {
+        auto const vec = ctx.reg_alloc.UseXmm(code, args[0]);
+        auto const elem = ctx.reg_alloc.UseXmm(code, args[2]);
+        auto const result = ctx.reg_alloc.ScratchXmm(code);
+        code.vinsertps(result, vec, elem, u8(index << 4));
+        ctx.reg_alloc.DefineValue(code, inst, result);
+        return;
+    }
     auto const source_vector = ctx.reg_alloc.UseScratchXmm(code, args[0]);
 
     if (code.HasHostFeature(HostFeature::SSE41)) {
@@ -357,6 +365,18 @@ void EmitX64::EmitVectorSetElement64(EmitContext& ctx, IR::Inst* inst) {
     auto args = ctx.reg_alloc.GetArgumentInfo(inst);
     ASSERT(args[1].IsImmediate());
     const u8 index = args[1].GetImmediateU8();
+    if (code.HasHostFeature(HostFeature::AVX) && !args[2].IsImmediate() && args[2].IsInXmm(ctx.reg_alloc)) {
+        auto const vec = ctx.reg_alloc.UseXmm(code, args[0]);
+        auto const elem = ctx.reg_alloc.UseXmm(code, args[2]);
+        auto const result = ctx.reg_alloc.ScratchXmm(code);
+        if (index == 0) {
+            code.vmovsd(result, vec, elem);
+        } else {
+            code.vpunpcklqdq(result, vec, elem);
+        }
+        ctx.reg_alloc.DefineValue(code, inst, result);
+        return;
+    }
     auto const source_vector = ctx.reg_alloc.UseScratchXmm(code, args[0]);
 
     if (code.HasHostFeature(HostFeature::SSE41)) {

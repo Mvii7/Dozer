@@ -43,6 +43,7 @@
 #include "video_core/buffer_cache/virtual_range_cache.h"
 #include "video_core/control/channel_state_cache.h"
 #include "video_core/nx2.h"
+#include "video_core/nx2_indirect_records.h"
 #include "video_core/rasterizer_download_area.h"
 #include "video_core/nx2_async_readback.h"
 #include "video_core/nx2_reactive_flush.h"
@@ -463,6 +464,7 @@ public:
     /// guest memory gets the value when the query cache writes it): read downloads taken before
     /// it no longer bring the newest bytes, nor are early-landed ones the GPU's any more.
     void OutdateReadDownloads(DAddr device_addr, u64 size) {
+        indirect_records.OnWrite(device_addr, size);
         if (!read_downloads.empty()) [[unlikely]] {
             for (ReadDownload& download : read_downloads) {
                 download.clean_ranges.Subtract(device_addr, size);
@@ -794,6 +796,7 @@ public:
     Runtime& runtime;
     bool any_buffer_uploaded = false;
     bool written_since_indirect = false; ///< See TakeIndirectBarrier
+    Nx2IndirectRecords indirect_records;
     /// EDEN_NX2_LIGHT_SYNC_SKIP: set by the rasterizer around a plain light draw's
     /// BindHostGeometryBuffers only.
     bool plain_light_draw = false;
@@ -981,7 +984,20 @@ private:
     template <bool insert>
     void ChangeRegister(BufferId buffer_id);
 
-    void TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept;
+    void TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
+        if (buffer_id == NULL_BUFFER_ID) {
+            return;
+        }
+        if (touch_skip) {
+            const size_t index = buffer_id.index;
+            if (index < touch_ticks.size() && touch_ticks[index] == frame_tick) {
+                return;
+            }
+        }
+        TouchBufferSlow(buffer, buffer_id);
+    }
+
+    void TouchBufferSlow(Buffer& buffer, BufferId buffer_id) noexcept;
 
     bool SynchronizeBuffer(Buffer& buffer, DAddr device_addr, u32 size);
 
@@ -1619,6 +1635,7 @@ private:
     Common::LeastRecentlyUsedCache<LRUItemParams> lru_cache;
     /// Frame tick of each buffer slot's last LRU touch (TouchBuffer, EDEN_NX2_TOUCH_SKIP).
     std::vector<u64> touch_ticks;
+    bool touch_skip = true;
     VirtualRangeCache virtual_ranges;
     std::vector<MultiRangeSegment> graphics_segments;
     std::vector<MultiRangeSegment> compute_segments;

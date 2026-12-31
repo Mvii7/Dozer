@@ -2093,6 +2093,10 @@ void MainWindow::BootGame(const QString& filename, Service::AM::FrontendAppletPa
         game_list->hide();
         game_list_placeholder->hide();
     }
+    if (QtCommon::system->IsPoweredOn()) {
+        QtCommon::system->GPU().ShaderNotify().SetOverlayEnabled(
+            UISettings::values.show_shader_overlay.GetValue());
+    }
     status_bar_update_timer.start(500);
 #ifdef HAS_LSFG
     frame_gen_frames = Core::g_generated_frames.load(std::memory_order_relaxed);
@@ -2286,6 +2290,9 @@ void MainWindow::OnEmulationStopped() {
     // Disable status bar updates
     status_bar_update_timer.stop();
     shader_building_label->setVisible(false);
+    if (QtCommon::system->IsPoweredOn()) {
+        QtCommon::system->GPU().ShaderNotify().SetOverlayFullscreen(false);
+    }
     res_scale_label->setVisible(false);
     emu_speed_label->setVisible(false);
     game_fps_label->setVisible(false);
@@ -3442,9 +3449,17 @@ void MainWindow::ShowFullscreen() {
         UISettings::values.renderwindow_geometry = render_window->saveGeometry();
         show_fullscreen(render_window);
     }
+    if (QtCommon::system->IsPoweredOn()) {
+        auto& shader_notify = QtCommon::system->GPU().ShaderNotify();
+        shader_notify.SetOverlayEnabled(UISettings::values.show_shader_overlay.GetValue());
+        shader_notify.SetOverlayFullscreen(true);
+    }
 }
 
 void MainWindow::HideFullscreen() {
+    if (QtCommon::system->IsPoweredOn()) {
+        QtCommon::system->GPU().ShaderNotify().SetOverlayFullscreen(false);
+    }
     if (ui->action_Single_Window_Mode->isChecked()) {
         if (UsingExclusiveFullscreen()) {
             showNormal();
@@ -4276,6 +4291,10 @@ void MainWindow::OnEmulatorUpdateAvailable() {
     if (!version)
         return;
 
+    const auto& skipped = UISettings::values.skipped_update_version.GetValue();
+    if (!version->tag.empty() && version->tag == skipped)
+        return;
+
     UpdateDialog dialog(version.value(), this);
     dialog.exec();
 }
@@ -4416,6 +4435,7 @@ void MainWindow::UpdateStatusBar() {
     } else {
         shader_building_label->setVisible(false);
     }
+    shader_notify.SetOverlayEnabled(UISettings::values.show_shader_overlay.GetValue());
 
     const auto res_info = Settings::values.resolution_info;
     const auto res_scale = res_info.up_factor;
