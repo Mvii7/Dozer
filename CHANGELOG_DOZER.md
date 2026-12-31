@@ -6,6 +6,61 @@ switches (`nx2_switches_DOZER.txt`; in the source `dist/nx2_switches.txt`): the 
 off unless a launcher or the menu program's Tuning tab sets them, the per-draw shortcuts are on
 and `=0` brings back the 2.0.0 code path.
 
+## Dozer 0.4.4 (`v0.4.4`)
+
+- **Kirby Air Riders: global memory routing, shader, lighting, video and particle fixes** (`#358`):
+  routes SPIR-V global memory helpers through a single `OpSwitch` (with an indexed `NonUniform`
+  storage buffer descriptor array for NVIDIA compute programs) to avoid driver compile stalls and GPU
+  hangs, skips unfinished readback downloads while popping async flushes on the fence thread,
+  completes `nx2:vdec` fences for images released after `Stop`, and ends movies with an empty
+  end-of-stream frame. Strips bank-17 integer dither bias from native fragment shader float outputs in
+  `BlitConstantsPass`, lowers Ampere bindless opcodes `0xf69`, `0x367`, and `0x36a`, adds
+  `MergeLeftoverPass` (NVIDIA proprietary driver) and an unbuilt-shader wait for the particle
+  emitter reset compute shader, marks texture cache images written by `AccelerateDMA::BufferCopy`,
+  follows texture handle indices spilled through shared memory (`LoadSharedU32` -> `SpilledWord`)
+  with barrier aliasing guards, raises `ComputedHandles::table` to 512 entries, and ignores
+  non-GPU-modified `Remapped` images in `JoinImages`. Defaults `EDEN_NX2_GC_DOWNLOAD_OVERLAPS=1` and
+  `EDEN_NX2_RELEASE_PACE=1` for Kirby Air Riders, adds `EDEN_NX2_PIPELINE_NO_OPT` support for
+  compute pipelines, and logs stalled pipeline hashes when `VulkanWorker` waits over 5 s.
+
+- **Donkey Kong Bananza: level-switch slowdown fix** (`#386`): avoids draining equal semaphore
+  acquires that are already met with no queued release (unless a compute launch is still pending
+  with `EDEN_NX2_FRONT_QMD=0`), registers timestamp words of 16-byte releases as unknown while
+  queued, and checks recent GPU-written pages in `DmaPusher::IsGpuWrittenRange` so
+  `EDEN_NX2_WRITTEN_AGE` is honored.
+
+- **Empty NVN indirect draw skipping (on by default)** (`#320`): enables
+  `EDEN_NX2_SKIP_EMPTY_INDIRECT` by default to drop empty NVN indirect draws before setup on stage B
+  (~19% fewer draws and ~0.8 ms/frame faster in Mario Kart World heavy races). Learns GPU-written
+  indirect record pages and copies them back in one submission, falling back when a pending
+  invalidation, query write, or GPU-address alias overlaps a record.
+
+- **Split ZPass query sync and fence-ticket pruning** (`#382`, `#385`, `#387`, `#388`): enables
+  `EDEN_NX2_SPLIT_ZPASS_SYNC` by default (`=0` disables) to pre-resolve `ZPassPixelCount64` pages on
+  stage B instead of forcing `stage_counters` joins on stage C, clears `stage_query_since_wfi` on
+  fence sync, and adds opt-in `EDEN_NX2_STAGE_COUNTER_DIAG=1`. Bounds `stage_query_later` growth by
+  skipping `Drop(0)` scans, deduplicating ranges on `JoinB`, and forcing a prune join at 512 entries.
+  Routes split ZPass queries into `stage_zpass_later` keyed by `zpass_ticket`, advancing
+  `zpass_landed` via `FenceManager::SyncOperation` so every fence caller retires them without
+  blocking on `JoinB`.
+
+- **Texture cache: `BadOverlap` eviction and GPU zero clears** (`#381`, `#389`): evicts stale
+  `BadOverlap` images without GPU readback/Finish (`EDEN_NX2_TC_EVICT_BAD_OVERLAP=4` by default, `=0`
+  disables; skipped when collector write-back is enabled), tracked in an O(1) intrusive
+  `bad_overlap_ids` list so `RunGarbageCollector` sweeps them directly without walking the full LRU
+  (32/frame below `expected_memory`, 256/frame above). Enables `EDEN_NX2_ZERO_GPU_CLEAR` by default
+  (`=0` disables) to clear all-zero uncompressed color/depth images on the GPU instead of uploading a
+  zeroed staging buffer, and adds opt-in `EDEN_NX2_TC_DIAG=1`.
+
+- **Shader recompiler and `video_core` overhead reductions** (`#384`, `#390`): speeds up
+  `GlobalMemoryToStorageBufferPassTables` (`EDEN_NX2_TABLE_TRACKING`) by pruning failed
+  `TrackIndirect` base-pointer searches, replacing per-miss BFS dominance checks with a lazy
+  Cooper-Harvey-Kennedy immediate-dominator table, and switching hot containers to
+  `Common::unordered_map` / `Common::unordered_set`. Caches `EDEN_NX2_COND_DIAG` /
+  `EDEN_NX2_MACRO_DUMP` in `Maxwell3D::FrontState` and `EDEN_NX2_TOUCH_SKIP` in `BufferCache`, gates
+  `FindUniformSlice` reuse diagnostics behind `Nx2Profile::Enabled()`, and inlines the
+  already-touched `BufferCache::TouchBuffer` fast path.
+
 ## Dozer 0.4.3 (`v0.4.3`)
 
 - **Fast Fusion: boot abort, rendering, HDR and upscaler fixes** (`#357`, `#376`): `nx2:vi2` commands
