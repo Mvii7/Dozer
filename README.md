@@ -88,6 +88,16 @@ repository's Issues, not to them.</p>
 <td></td>
 </tr>
 <tr>
+<td>Kirby Air Riders</td>
+<td>60</td>
+<td></td>
+</tr>
+<tr>
+<td>&nbsp;</td>
+<td></td>
+<td></td>
+</tr>
+<tr>
 <td>Super Mario Bros. Wonder (Nintendo Switch 2 Edition)</td>
 <td>60</td>
 <td></td>
