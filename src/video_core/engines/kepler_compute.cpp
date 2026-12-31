@@ -2144,8 +2144,10 @@ void KeplerCompute::FrontNoteReport(VideoCommon::GpuSplit& split, const FrontSta
     const bool reduction = ((control >> 3) & 1) != 0;
     split.NoteSemaphoreWrite(*device, fs.registers[0x6c2], !reduction);
     if (!reduction && ((control >> 28) & 1) == 0) {
-        // 64 bits (a timestamp follows).
+        // 64 bits, followed by a 64-bit timestamp.
         split.NoteSemaphoreWrite(*device + 4, 0, true);
+        split.NoteSemaphoreWrite(*device + 8, 0, false);
+        split.NoteSemaphoreWrite(*device + 12, 0, false);
     }
 }
 
