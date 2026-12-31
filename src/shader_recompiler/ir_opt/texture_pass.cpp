@@ -1285,9 +1285,15 @@ std::optional<IR::Value> SpilledWord(const IR::Inst& load) {
     }
     const auto [base, offset]{SharedAddress(load.Arg(0))};
     const IR::Inst* store{};
+    bool has_other_offset{};
+    bool has_barrier{};
     for (const IR::Block* const block : g_program->post_order_blocks) {
         for (const IR::Inst& inst : block->Instructions()) {
             switch (inst.GetOpcode()) {
+            case IR::Opcode::Barrier:
+            case IR::Opcode::WorkgroupMemoryBarrier:
+                has_barrier = true;
+                break;
             case IR::Opcode::WriteSharedU32: {
                 const auto [write_base, write_offset]{SharedAddress(inst.Arg(0))};
                 if (write_base != base) {
@@ -1300,6 +1306,8 @@ std::optional<IR::Value> SpilledWord(const IR::Inst& load) {
                     store = &inst;
                 } else if (write_offset - offset + 3 < 7) {
                     return std::nullopt; // a partial overlap
+                } else {
+                    has_other_offset = true;
                 }
                 break;
             }
@@ -1326,7 +1334,7 @@ std::optional<IR::Value> SpilledWord(const IR::Inst& load) {
             }
         }
     }
-    if (store == nullptr) {
+    if (store == nullptr || (base != nullptr && has_barrier && has_other_offset)) {
         return std::nullopt;
     }
     if (!g_dominance) {

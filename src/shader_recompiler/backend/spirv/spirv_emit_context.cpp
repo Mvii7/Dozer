@@ -1060,6 +1060,7 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
             Decorate(ssbo_id, spv::Decoration::NonUniform);
             non_uniform_ids.insert(ssbo_id.value);
             const Id ssbo_pointer{OpAccessChain(element_pointer, ssbo_id, zero, ssbo_index)};
+            Decorate(ssbo_pointer, spv::Decoration::NonUniform);
             const Id result{callback(ssbo_pointer, ssbo_id, ssbo_index)};
             OpBranch(merge_label);
             AddLabel(merge_label);
@@ -1110,12 +1111,17 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
             OpReturnValue(define_body(
                 storage_types.U32, &StorageDefinitions::U32, addr, storage_types.U32.element, 2,
                 type, ConstantNull(type), [&](Id, Id ssbo_id, Id word_index) {
+                    const bool is_non_uniform{non_uniform_ids.contains(ssbo_id.value)};
                     std::array<Id, 4> words;
                     for (u32 i = 0; i < count; ++i) {
                         const Id index{i == 0 ? word_index
                                               : OpIAdd(U32[1], word_index, Const(i))};
-                        words[i] = OpLoad(U32[1], OpAccessChain(storage_types.U32.element,
-                                                                 ssbo_id, zero, index));
+                        const Id word_pointer{
+                            OpAccessChain(storage_types.U32.element, ssbo_id, zero, index)};
+                        if (is_non_uniform) {
+                            Decorate(word_pointer, spv::Decoration::NonUniform);
+                        }
+                        words[i] = OpLoad(U32[1], word_pointer);
                     }
                     return OpCompositeConstruct(type, std::span{words}.first(count));
                 }));
@@ -1139,12 +1145,16 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
             define_body(storage_types.U32, &StorageDefinitions::U32, addr,
                         storage_types.U32.element, 2, void_id, Id{},
                         [&](Id, Id ssbo_id, Id word_index) {
+                            const bool is_non_uniform{non_uniform_ids.contains(ssbo_id.value)};
                             for (u32 i = 0; i < count; ++i) {
                                 const Id index{i == 0 ? word_index
                                                       : OpIAdd(U32[1], word_index, Const(i))};
-                                OpStore(OpAccessChain(storage_types.U32.element, ssbo_id, zero,
-                                                      index),
-                                        OpCompositeExtract(U32[1], data, i));
+                                const Id word_pointer{
+                                    OpAccessChain(storage_types.U32.element, ssbo_id, zero, index)};
+                                if (is_non_uniform) {
+                                    Decorate(word_pointer, spv::Decoration::NonUniform);
+                                }
+                                OpStore(word_pointer, OpCompositeExtract(U32[1], data, i));
                             }
                             return Id{};
                         });
