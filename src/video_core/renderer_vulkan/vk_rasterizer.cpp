@@ -6076,7 +6076,8 @@ void RasterizerVulkan::JoinB(Func&& func, std::source_location site) {
         func();
         b_in_join = was_in_join;
         if (stage_query_later.Size() != 0) {
-            // C parked: the counters the query cache no longer holds were written or cancelled.
+            // C parked: deduplicate first so HoldsQueries runs once per unique range.
+            stage_query_later.Deduplicate();
             stage_query_later.DropIf([this](u64 begin, u64 end) {
                 return !query_cache.HoldsQueries(begin, end - begin);
             });
@@ -6507,9 +6508,10 @@ void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
     namespace Profile = VideoCommon::Nx2Profile;
     namespace Stages = VideoCommon::Nx2Stages;
     TickMemoryB();
-    ++(stage_counters ? stage_fences_joined : stage_fences_split);
+    const bool join_for_queries = stage_counters || stage_query_later.Size() >= 512;
+    ++(join_for_queries ? stage_fences_joined : stage_fences_split);
     if ((stage_fences_split + stage_fences_joined) % 65536 == 1) {
-        LOG_INFO(Render_Vulkan, "nx2 fences to C: {} without a join, {} in one after a counter",
+        LOG_INFO(Render_Vulkan, "nx2 fences to C: {} without a join, {} in one (counter or query prune)",
                  stage_fences_split, stage_fences_joined);
         if (g_stage_counter_diag) {
             std::string breakdown;
@@ -6522,8 +6524,9 @@ void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
                      g_stage_counter_reset_hits, breakdown);
         }
     }
-    if (stage_counters) {
-        // The query cache's sync takes the buffer cache's mutex (F3).
+    if (join_for_queries) {
+        // The query cache's sync takes the buffer cache's mutex (F3); joining also runs DropIf
+        // on stage_query_later so it cannot grow unboundedly when split ZPass skips other joins.
         JoinB(joined);
         return;
     }
