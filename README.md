@@ -18,7 +18,7 @@ repository's Issues, not to them.</p>
 <tr>
 <th align="left" width="340">Game</th>
 <th align="left" width="80" nowrap>FPS</th>
-<th align="left">Notes</th>
+<th align="left" width="460">Notes</th>
 </tr>
 </thead>
 <tbody>
@@ -88,22 +88,39 @@ repository's Issues, not to them.</p>
 <td></td>
 </tr>
 <tr>
-<td>Super Mario Bros. Wonder (Nintendo Switch 2 Edition)</td>
+<td>Kirby Air Riders</td>
+<td>60</td>
+<td>Stutters until shaders are built.</td>
+</tr>
+</tbody>
+</table>
+
+<table align="center">
+<thead>
+<tr>
+<th align="left" width="340">Nintendo Switch 2 Edition</th>
+<th align="left" width="80" nowrap>FPS</th>
+<th align="left" width="460">Notes</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Super Mario Bros. Wonder</td>
 <td>60</td>
 <td></td>
 </tr>
 <tr>
-<td>Kirby and the Forgotten Land (Nintendo Switch 2 Edition)</td>
+<td>Kirby and the Forgotten Land</td>
 <td>60</td>
 <td></td>
 </tr>
 <tr>
-<td>The Legend of Zelda: Breath of the Wild (Nintendo Switch 2 Edition)</td>
+<td>The Legend of Zelda: Breath of the Wild</td>
 <td>60</td>
 <td></td>
 </tr>
 <tr>
-<td>The Legend of Zelda: Tears of the Kingdom (Nintendo Switch 2 Edition)</td>
+<td>The Legend of Zelda: Tears of the Kingdom</td>
 <td>60</td>
 <td></td>
 </tr>
@@ -151,7 +168,7 @@ World options, and frame generation.
 - Changes: [`CHANGELOG_DOZER.md`](CHANGELOG_DOZER.md). Every switch: `dist/nx2_switches.txt`.
 - Building from source: [`BUILDING_DOZER.md`](BUILDING_DOZER.md). Contributing:
   [`CONTRIBUTING.md`](CONTRIBUTING.md).
-- This is an experimental preview release (0.4.3) with no warranty. The commit is in the window
+- This is an experimental preview release (0.4.4) with no warranty. The commit is in the window
   title and the log.
 
 ## AI disclosure
