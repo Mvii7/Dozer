@@ -90,7 +90,7 @@ repository's Issues, not to them.</p>
 <tr>
 <td>Kirby Air Riders</td>
 <td>60</td>
-<td></td>
+<td>Stutters until shaders are built.</td>
 </tr>
 <tr>
 <td>&nbsp;</td>
