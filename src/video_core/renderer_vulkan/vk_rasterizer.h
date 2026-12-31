@@ -726,7 +726,7 @@ private:
     u64 holds_sent{};                ///< B: HoldPayload's tickets
     std::atomic<u64> holds_landed{}; ///< The last ticket whose release is in guest memory
     u64 zpass_ticket{}; ///< B: monotonic ticket for split ZPass queries
-    std::optional<u64> pending_zpass_ticket; ///< C: ticket carried to SignalFence
+    bool zpass_since_fence{}; ///< B: split ZPass noted since the last ticketed StageFence
     std::atomic<u64> zpass_landed{}; ///< The last ticket whose split ZPass fence signaled
     u64 holds_at_once{};             ///< C: written without a fence (logged)
     u64 holds_queued{};              ///< C: written from one (logged)

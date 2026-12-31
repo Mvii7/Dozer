@@ -3047,6 +3047,7 @@ void RasterizerVulkan::Query(GPUVAddr gpu_addr, VideoCommon::QueryType type,
                 stage_query_writes.Note(*cpu_addr, *cpu_addr + 16, NextStageSeq(),
                                         VideoCommon::Nx2Stages::GpuPages().RanSeq());
             } else if (split_zpass) {
+                zpass_since_fence = true;
                 stage_zpass_later.Note(*cpu_addr, *cpu_addr + 16, zpass_ticket + 1,
                                        zpass_landed.load(std::memory_order_acquire));
             } else {
@@ -3945,13 +3946,6 @@ void RasterizerVulkan::SignalFence(std::function<void()>&& func) {
             VideoCore::g_signaling_query_report_fence = false;
         });
         return;
-    }
-    if (pending_zpass_ticket) {
-        func = [this, write = std::move(func),
-                ticket = *std::exchange(pending_zpass_ticket, std::nullopt)] {
-            write();
-            zpass_landed.store(ticket, std::memory_order_release);
-        };
     }
     if (held_ticket) {
         func = [this, write = std::move(func), ticket = *std::exchange(held_ticket, std::nullopt)] {
@@ -6274,7 +6268,7 @@ void RasterizerVulkan::BeginStagesHook(void* context) {
     rasterizer->stage_query_later.Clear();
     rasterizer->stage_zpass_later.Clear();
     rasterizer->zpass_ticket = 0;
-    rasterizer->pending_zpass_ticket.reset();
+    rasterizer->zpass_since_fence = false;
     rasterizer->zpass_landed.store(0, std::memory_order_relaxed);
     rasterizer->stage_holds.Clear();
     rasterizer->stage_c_ranges.clear();
@@ -6575,15 +6569,21 @@ void RasterizerVulkan::StageFence(Joined&& joined, const Record& record,
         stage_query_writes.Note(*writes, *writes + 16, NextStageSeq(),
                                 Stages::GpuPages().RanSeq());
     }
-    if (preresolved != nullptr) {
+    if (preresolved != nullptr || zpass_since_fence) {
+        zpass_since_fence = false;
         const u64 ticket = ++zpass_ticket;
         StageToC([this, record, committed, preresolved, ticket] {
-            query_cache_runtime.SetPreresolvedBuffers(*preresolved);
-            pending_zpass_ticket = ticket;
+            if (preresolved != nullptr) {
+                query_cache_runtime.SetPreresolvedBuffers(*preresolved);
+            }
+            fence_manager.SyncOperation(
+                [this, ticket] { zpass_landed.store(ticket, std::memory_order_release); },
+                VideoCommon::FenceOperation::Cleanup);
             record(committed);
-            pending_zpass_ticket.reset();
-            query_cache_runtime.ClearPreresolvedBuffers();
-            delete preresolved;
+            if (preresolved != nullptr) {
+                query_cache_runtime.ClearPreresolvedBuffers();
+                delete preresolved;
+            }
         });
     } else {
         StageToC([record, committed] { record(committed); });
