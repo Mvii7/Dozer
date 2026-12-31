@@ -61,6 +61,10 @@ and `=0` brings back the 2.0.0 code path.
   `FindUniformSlice` reuse diagnostics behind `Nx2Profile::Enabled()`, and inlines the
   already-touched `BufferCache::TouchBuffer` fast path.
 
+- **Yoshi and the Mysterious Book: bloom explosion fix** (`#393`): replaces
+  `EDEN_NX2_ASYNC_SKIP=0` and `EDEN_NX2_ASYNC_TRANSLATION=0` with `EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE=1`
+  in the per-game defaults (matching The Duskbloods and Fast Fusion).
+
 ## Dozer 0.4.3 (`v0.4.3`)
 
 - **Fast Fusion: boot abort, rendering, HDR and upscaler fixes** (`#357`, `#376`): `nx2:vi2` commands
