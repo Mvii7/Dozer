@@ -448,10 +448,7 @@ void TextureCache<P>::RunGarbageCollector() {
     // (no GPU download/Finish wait) from bad_overlap_ids without walking the full LRU. Runs below
     // expected_memory with a smaller per-frame cap so dead transient RTs do not pile up to the
     // critical line. Skipped when collector write-back is enabled.
-    static const u64 bad_overlap_age = [] {
-        const char* value = std::getenv("EDEN_NX2_TC_EVICT_BAD_OVERLAP");
-        return value != nullptr ? std::strtoull(value, nullptr, 10) : 4ULL;
-    }();
+    const u64 bad_overlap_age = BadOverlapEvictAge();
     if (!write_back_overlaps && bad_overlap_age != 0 && !bad_overlap_ids.empty() &&
         frame_tick >= bad_overlap_age) {
         const size_t max_bad_deletes = total_used_memory >= expected_memory ? 256 : 32;
@@ -466,15 +463,9 @@ void TextureCache<P>::RunGarbageCollector() {
                 break;
             }
             const ImageId image_id = bad_overlap_ids[i];
-            if (!slot_images.contains(image_id)) {
-                bad_overlap_ids[i] = bad_overlap_ids.back();
-                bad_overlap_ids.pop_back();
-                continue;
-            }
             auto& image = slot_images[image_id];
             if (False(image.flags & ImageFlagBits::BadOverlap) || image.lru_index == SIZE_MAX) {
-                bad_overlap_ids[i] = bad_overlap_ids.back();
-                bad_overlap_ids.pop_back();
+                UntrackBadOverlap(image);
                 continue;
             }
             if (True(image.flags & ImageFlagBits::IsDecoding) ||
@@ -493,8 +484,6 @@ void TextureCache<P>::RunGarbageCollector() {
             DeleteImage(image_id, image.scale_tick > frame_tick + 5);
             gc_deleted_any = true;
             ++bad_deleted;
-            bad_overlap_ids[i] = bad_overlap_ids.back();
-            bad_overlap_ids.pop_back();
         }
     }
     if (total_used_memory >= critical_memory) {
@@ -3741,16 +3730,12 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         aliased.overlapping_images.push_back(new_image_id);
         new_image.overlapping_images.push_back(aliased_id);
         if (aliased.info.resources.levels == 1 && aliased.info.block.depth == 0 &&
-            aliased.overlapping_images.size() > 1 &&
-            False(aliased.flags & ImageFlagBits::BadOverlap)) {
-            aliased.flags |= ImageFlagBits::BadOverlap;
-            bad_overlap_ids.push_back(aliased_id);
+            aliased.overlapping_images.size() > 1) {
+            TrackBadOverlap(aliased, aliased_id);
         }
         if (new_image.info.resources.levels == 1 && new_image.info.block.depth == 0 &&
-            new_image.overlapping_images.size() > 1 &&
-            False(new_image.flags & ImageFlagBits::BadOverlap)) {
-            new_image.flags |= ImageFlagBits::BadOverlap;
-            bad_overlap_ids.push_back(new_image_id);
+            new_image.overlapping_images.size() > 1) {
+            TrackBadOverlap(new_image, new_image_id);
         }
     }
 
@@ -4375,6 +4360,7 @@ void TextureCache<P>::UnregisterImage(ImageId image_id) {
                "Trying to unregister an already registered image");
     image.flags &= ~ImageFlagBits::Registered;
     image.flags &= ~ImageFlagBits::BadOverlap;
+    UntrackBadOverlap(image);
     lru_cache.Free(image.lru_index);
     // Page summary: once out of the page tables, its pages no other GPU-modified image covers are
     // unmarked (a sparse image's ranges taken now, before its map views go).
@@ -4711,6 +4697,7 @@ void TextureCache<P>::UntrackImage(ImageBase& image, ImageId image_id) {
 template <class P>
 void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     ImageBase& image = slot_images[image_id];
+    UntrackBadOverlap(image);
     ++images_deleted;
     Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::ImagesDeleted, 1);
     if (image.nx2_read_latched && track_read_latches) [[unlikely]] {

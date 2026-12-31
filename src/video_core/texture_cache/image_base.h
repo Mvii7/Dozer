@@ -130,6 +130,7 @@ struct ImageBase {
     /// frame_tick + 1 of the first GPU write since the image last took guest data (0: none).
     u64 first_gpu_write_frame = 0;
     size_t lru_index = SIZE_MAX;
+    size_t bad_overlap_index = SIZE_MAX;
     /// frame_tick of the last LRU Touch through PrepareImage: never newer than the LRU item's own
     /// tick (EDEN_NX2_TEX_TOUCH_SKIP).
     u64 lru_tick = 0;
