@@ -324,6 +324,23 @@ void DefineSsbos(EmitContext& ctx, StorageTypeDefinition& type_def,
     type_def.array = struct_pointer;
     type_def.element = ctx.TypePointer(spv::StorageClass::StorageBuffer, type);
 
+    if (info.storage_buffer_array) {
+        const u32 count{NumDescriptors(info.storage_buffers_descriptors)};
+        const Id buffers_type{ctx.TypeArray(struct_type, ctx.Const(count))};
+        const Id id{ctx.AddGlobalVariable(
+            ctx.TypePointer(spv::StorageClass::StorageBuffer, buffers_type),
+            spv::StorageClass::StorageBuffer)};
+        ctx.Decorate(id, spv::Decoration::Binding, binding);
+        ctx.Decorate(id, spv::Decoration::DescriptorSet, 0U);
+        ctx.Name(id, "ssbos");
+        if (ctx.profile.supported_spirv >= 0x00010400) {
+            ctx.interfaces.push_back(id);
+        }
+        for (u32 i = 0; i < count; ++i) {
+            ctx.ssbos[i].*member_type = id;
+        }
+        return;
+    }
     u32 index{};
     for (const StorageBufferDescriptor& desc : info.storage_buffers_descriptors) {
         const Id id{ctx.AddGlobalVariable(struct_pointer, spv::StorageClass::StorageBuffer)};
@@ -971,6 +988,12 @@ void EmitContext::DefineWriteStorageCasLoopFunction(const Info& info) {
     write_storage_cas_loop_func = func;
 }
 
+Id EmitContext::StorageBuffer(u32 index, const StorageTypeDefinition& type_def,
+                              Id StorageDefinitions::*member) {
+    const Id ssbo{ssbos[index].*member};
+    return storage_buffer_array ? OpAccessChain(type_def.array, ssbo, Const(index)) : ssbo;
+}
+
 void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
     const Info& info{program.info};
     if (!info.uses_global_memory || !profile.support_int64) {
@@ -978,14 +1001,17 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
     }
     using DefPtr = Id StorageDefinitions::*;
     const Id zero{u32_zero_value};
-    const auto define_body{[&](DefPtr ssbo_member, Id addr, Id element_pointer, u32 shift,
-                               Id result_type, Id fallback, auto&& callback) {
+    const auto define_body{[&](const StorageTypeDefinition& type_def, DefPtr ssbo_member, Id addr,
+                               Id element_pointer, u32 shift, Id result_type, Id fallback,
+                               auto&& callback) {
         const Id header_label{OpLabel()};
         AddLabel(header_label);
         const size_t num_buffers{info.storage_buffers_descriptors.size()};
         const u64 ssbo_align_mask{~(profile.min_ssbo_alignment - 1U)};
         std::vector<Id> bases(num_buffers);
         std::vector<Id> routable(num_buffers);
+        std::vector<u32> candidates;
+        candidates.reserve(num_buffers);
         for (size_t index = 0; index < num_buffers; ++index) {
             if (!info.nvn_buffer_used[index]) {
                 continue;
@@ -1007,41 +1033,72 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
             const Id ssbo_end{OpIAdd(U64, bases[index], ssbo_size)};
             routable[index] = OpLogicalAnd(U1, OpUGreaterThanEqual(U1, addr, bases[index]),
                                            OpULessThan(U1, addr, ssbo_end));
-        }
-        Id route{Const(~0U)};
-        for (size_t index = num_buffers; index-- > 0;) {
-            if (Sirit::ValidId(routable[index])) {
-                route = OpSelect(U32[1], routable[index], Const(static_cast<u32>(index)), route);
-            }
+            candidates.push_back(static_cast<u32>(index));
         }
         const bool has_value{result_type.value != void_id.value};
-        Id value{fallback};
-        Id predecessor{header_label};
-        for (size_t index = 0; index < num_buffers; ++index) {
-            if (!Sirit::ValidId(routable[index])) {
-                continue;
-            }
-            const Id then_label{OpLabel()};
-            const Id merge_label{OpLabel()};
-            const Id routed{OpIEqual(U1, route, Const(static_cast<u32>(index)))};
+        if (candidates.empty()) {
+            return has_value ? fallback : Id{};
+        }
+        Id route{Const(~0U)};
+        Id route_base{Constant(U64, 0ULL)};
+        for (size_t i = candidates.size(); i-- > 0;) {
+            const u32 index{candidates[i]};
+            route = OpSelect(U32[1], routable[index], Const(index), route);
+            route_base = OpSelect(U64, routable[index], bases[index], route_base);
+        }
+        const Id ssbo_offset{OpUConvert(U32[1], OpISub(U64, addr, route_base))};
+        const Id ssbo_index{OpShiftRightLogical(U32[1], ssbo_offset, Const(shift))};
+        const Id merge_label{OpLabel()};
+        if (storage_buffer_array) {
+            const u32 count{static_cast<u32>(num_buffers)};
+            const Id found{OpULessThan(U1, route, Const(count))};
+            const Id found_label{OpLabel()};
             OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
-            OpBranchConditional(routed, then_label, merge_label);
-            AddLabel(then_label);
-            const Id ssbo_id{ssbos[index].*ssbo_member};
-            const Id ssbo_offset{OpUConvert(U32[1], OpISub(U64, addr, bases[index]))};
-            const Id ssbo_index{OpShiftRightLogical(U32[1], ssbo_offset, Const(shift))};
+            OpBranchConditional(found, found_label, merge_label);
+            AddLabel(found_label);
+            const Id ssbo_id{OpAccessChain(type_def.array, ssbos[0].*ssbo_member, route)};
+            Decorate(ssbo_id, spv::Decoration::NonUniform);
+            non_uniform_ids.insert(ssbo_id.value);
             const Id ssbo_pointer{OpAccessChain(element_pointer, ssbo_id, zero, ssbo_index)};
+            Decorate(ssbo_pointer, spv::Decoration::NonUniform);
             const Id result{callback(ssbo_pointer, ssbo_id, ssbo_index)};
             OpBranch(merge_label);
             AddLabel(merge_label);
-            if (has_value) {
-                value = OpPhi(result_type, result, then_label, value, predecessor);
-            }
-            predecessor = merge_label;
+            return has_value ? OpPhi(result_type, fallback, header_label, result, found_label)
+                             : Id{};
         }
-        return value;
+        std::vector<Sirit::Literal> literals;
+        std::vector<Id> labels;
+        literals.reserve(candidates.size());
+        labels.reserve(candidates.size());
+        for (const u32 candidate : candidates) {
+            literals.push_back(Sirit::Literal{candidate});
+            labels.push_back(OpLabel());
+        }
+        OpSelectionMerge(merge_label, spv::SelectionControlMask::MaskNone);
+        OpSwitch(route, merge_label, literals, labels);
+        std::vector<Id> phi_operands;
+        if (has_value) {
+            phi_operands.reserve((candidates.size() + 1) * 2);
+            phi_operands.push_back(fallback);
+            phi_operands.push_back(header_label);
+        }
+        for (size_t i = 0; i < candidates.size(); ++i) {
+            AddLabel(labels[i]);
+            const Id ssbo_id{StorageBuffer(candidates[i], type_def, ssbo_member)};
+            const Id ssbo_pointer{OpAccessChain(element_pointer, ssbo_id, zero, ssbo_index)};
+            const Id result{callback(ssbo_pointer, ssbo_id, ssbo_index)};
+            OpBranch(merge_label);
+            if (has_value) {
+                phi_operands.push_back(result);
+                phi_operands.push_back(labels[i]);
+            }
+        }
+        AddLabel(merge_label);
+        return has_value ? OpPhi(result_type, std::span<const Id>(phi_operands)) : Id{};
     }};
-    const auto define_load{[&](DefPtr ssbo_member, Id element_pointer, Id type, u32 shift) {
+    const auto define_load{[&](const StorageTypeDefinition& type_def, DefPtr ssbo_member,
+                               Id element_pointer, Id type, u32 shift) {
         const Id function_type{TypeFunction(type, U64)};
         const Id func_id{OpFunction(type, spv::FunctionControlMask::MaskNone, function_type)};
         const Id addr{OpFunctionParameter(U64)};
@@ -1052,14 +1109,19 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         if (shift > 2 && profile.min_ssbo_alignment < (1U << shift)) {
             const u32 count = 1U << (shift - 2);
             OpReturnValue(define_body(
-                &StorageDefinitions::U32, addr, storage_types.U32.element, 2, type,
-                ConstantNull(type), [&](Id, Id ssbo_id, Id word_index) {
+                storage_types.U32, &StorageDefinitions::U32, addr, storage_types.U32.element, 2,
+                type, ConstantNull(type), [&](Id, Id ssbo_id, Id word_index) {
+                    const bool is_non_uniform{non_uniform_ids.contains(ssbo_id.value)};
                     std::array<Id, 4> words;
                     for (u32 i = 0; i < count; ++i) {
                         const Id index{i == 0 ? word_index
                                               : OpIAdd(U32[1], word_index, Const(i))};
-                        words[i] = OpLoad(U32[1], OpAccessChain(storage_types.U32.element,
-                                                                 ssbo_id, zero, index));
+                        const Id word_pointer{
+                            OpAccessChain(storage_types.U32.element, ssbo_id, zero, index)};
+                        if (is_non_uniform) {
+                            Decorate(word_pointer, spv::Decoration::NonUniform);
+                        }
+                        words[i] = OpLoad(U32[1], word_pointer);
                     }
                     return OpCompositeConstruct(type, std::span{words}.first(count));
                 }));
@@ -1067,26 +1129,32 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
             return func_id;
         }
         OpReturnValue(define_body(
-            ssbo_member, addr, element_pointer, shift, type, ConstantNull(type),
+            type_def, ssbo_member, addr, element_pointer, shift, type, ConstantNull(type),
             [&](Id ssbo_pointer, Id, Id) { return OpLoad(type, ssbo_pointer); }));
         OpFunctionEnd();
         return func_id;
     }};
-    const auto define_write{[&](DefPtr ssbo_member, Id element_pointer, Id type, u32 shift) {
+    const auto define_write{[&](const StorageTypeDefinition& type_def, DefPtr ssbo_member,
+                                Id element_pointer, Id type, u32 shift) {
         const Id function_type{TypeFunction(void_id, U64, type)};
         const Id func_id{OpFunction(void_id, spv::FunctionControlMask::MaskNone, function_type)};
         const Id addr{OpFunctionParameter(U64)};
         const Id data{OpFunctionParameter(type)};
         if (shift > 2 && profile.min_ssbo_alignment < (1U << shift)) {
             const u32 count = 1U << (shift - 2);
-            define_body(&StorageDefinitions::U32, addr, storage_types.U32.element, 2, void_id, Id{},
+            define_body(storage_types.U32, &StorageDefinitions::U32, addr,
+                        storage_types.U32.element, 2, void_id, Id{},
                         [&](Id, Id ssbo_id, Id word_index) {
+                            const bool is_non_uniform{non_uniform_ids.contains(ssbo_id.value)};
                             for (u32 i = 0; i < count; ++i) {
                                 const Id index{i == 0 ? word_index
                                                       : OpIAdd(U32[1], word_index, Const(i))};
-                                OpStore(OpAccessChain(storage_types.U32.element, ssbo_id, zero,
-                                                      index),
-                                        OpCompositeExtract(U32[1], data, i));
+                                const Id word_pointer{
+                                    OpAccessChain(storage_types.U32.element, ssbo_id, zero, index)};
+                                if (is_non_uniform) {
+                                    Decorate(word_pointer, spv::Decoration::NonUniform);
+                                }
+                                OpStore(word_pointer, OpCompositeExtract(U32[1], data, i));
                             }
                             return Id{};
                         });
@@ -1094,7 +1162,7 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
             OpFunctionEnd();
             return func_id;
         }
-        define_body(ssbo_member, addr, element_pointer, shift, void_id, Id{},
+        define_body(type_def, ssbo_member, addr, element_pointer, shift, void_id, Id{},
                     [&](Id ssbo_pointer, Id, Id) {
                         OpStore(ssbo_pointer, data);
                         return Id{};
@@ -1107,8 +1175,8 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         [&](DefPtr ssbo_member, const StorageTypeDefinition& type_def, Id type, size_t size) {
             const Id element_type{type_def.element};
             const u32 shift{static_cast<u32>(std::countr_zero(size))};
-            const Id load_func{define_load(ssbo_member, element_type, type, shift)};
-            const Id write_func{define_write(ssbo_member, element_type, type, shift)};
+            const Id load_func{define_load(type_def, ssbo_member, element_type, type, shift)};
+            const Id write_func{define_write(type_def, ssbo_member, element_type, type, shift)};
             return std::make_pair(load_func, write_func);
         }};
     std::tie(load_global_func_u32, write_global_func_u32) =
@@ -1131,8 +1199,8 @@ void EmitContext::DefineGlobalMemoryFunctions(const IR::Program& program) {
         const Id func_id{OpFunction(type, spv::FunctionControlMask::MaskNone, function_type)};
         const Id addr{OpFunctionParameter(U64)};
         const Id value{OpFunctionParameter(type)};
-        OpReturnValue(define_body(&StorageDefinitions::U32, addr, storage_types.U32.element, 2,
-                                  type, ConstantNull(type),
+        OpReturnValue(define_body(storage_types.U32, &StorageDefinitions::U32, addr,
+                                  storage_types.U32.element, 2, type, ConstantNull(type),
                                   [&](Id ssbo_pointer, Id ssbo_id, Id word_index) {
                                       return operation(ssbo_pointer, ssbo_id, word_index, value);
                                   }));
@@ -1379,6 +1447,7 @@ void EmitContext::DefineConstantBufferIndirectFunctions(const Info& info) {
 }
 
 void EmitContext::DefineStorageBuffers(const Info& info, u32& binding) {
+    storage_buffer_array = info.storage_buffer_array;
     if (info.storage_buffers_descriptors.empty()) {
         return;
     }
@@ -1424,11 +1493,7 @@ void EmitContext::DefineStorageBuffers(const Info& info, u32& binding) {
     for (const StorageBufferDescriptor& desc : info.storage_buffers_descriptors) {
         binding += desc.count;
     }
-    const bool needs_function{
-        info.uses_global_increment || info.uses_global_decrement || info.uses_atomic_f32_add ||
-        info.uses_atomic_f16x2_add || info.uses_atomic_f16x2_min || info.uses_atomic_f16x2_max ||
-        info.uses_atomic_f32x2_add || info.uses_atomic_f32x2_min || info.uses_atomic_f32x2_max};
-    if (needs_function) {
+    if (UsesStorageCasLoops(info)) {
         AddCapability(spv::Capability::VariablePointersStorageBuffer);
     }
     if (info.uses_global_increment) {

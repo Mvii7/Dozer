@@ -48,6 +48,7 @@ inline constexpr Game BreathOfTheWild{0x04007EF00011E001ULL, "Breath of the Wild
 inline constexpr Game DonkeyKongBananza{0x040074A01BF12000ULL, "Donkey Kong Bananza"};
 inline constexpr Game Duskbloods{0x0400D1D02399A000ULL, "The Duskbloods network test"};
 inline constexpr Game FastFusion{0x040041E0212AE000ULL, "Fast Fusion"};
+inline constexpr Game KirbyAirRiders{0x040077201BE50000ULL, "Kirby Air Riders"};
 inline constexpr Game MarioKartWorld{0x0400C3F00006E000ULL, "Mario Kart World"};
 inline constexpr Game MarioTennisFever{0x0400D4201C6EA000ULL, "Mario Tennis Fever"};
 inline constexpr Game MarioWonder{0x040015100B514000ULL, "Super Mario Bros. Wonder"};
@@ -119,6 +120,15 @@ inline constexpr auto Table = std::to_array<Row>({
      "its race upscaler network's tensor passes are replaced by FSR 3.1 or NVIDIA DLSS"},
     {FastFusion, "EDEN_NX2_DLSS_REPLACEMENT", "temporal",
      "renders its race frame for DLSS: FSR 3.1 or NVIDIA DLSS replaces the upscaler"},
+
+    {KirbyAirRiders, "EDEN_NX2_GC_DOWNLOAD_OVERLAPS", "1",
+     "drops GPU-written overlapping targets (mode cards) without writing them back, so they "
+     "come up black"},
+    {KirbyAirRiders, "EDEN_NX2_TABLE_TRACKING", "1",
+     "binds storage buffers through tables (including nested tables) and reads lighting/probe "
+     "data and texture handles from memory (same pattern as Switch Sports Resort #269)"},
+    {KirbyAirRiders, "EDEN_NX2_RELEASE_PACE", "1",
+     "paces presents by release fences so game speed stays normal"},
 
     {MarioKartWorld, "EDEN_NX2_PRESENT_CORNER", "1",
      "draws into the top-left corner of its present images"},

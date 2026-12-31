@@ -353,6 +353,10 @@ struct Info {
     bool uses_atomic_s32_max{};
     bool uses_int64_bit_atomics{};
     bool uses_global_memory{};
+    /// The storage buffers are one descriptor array at the first one's binding, which global
+    /// accesses index (HostTranslateInfo::index_storage_buffer_array). The SPIR-V and the
+    /// descriptor set layout both follow this.
+    bool storage_buffer_array{};
     bool uses_atomic_image_u32{};
     bool uses_shadow_lod{};
     bool uses_rescaling_uniform{};
@@ -397,10 +401,19 @@ u32 NumDescriptors(const Descriptors& descriptors) {
     return num;
 }
 
+/// Whether storage buffer atomics run as compare-exchange loops, functions that take the buffer
+[[nodiscard]] inline bool UsesStorageCasLoops(const Info& info) noexcept {
+    return info.uses_global_increment || info.uses_global_decrement || info.uses_atomic_f32_add ||
+           info.uses_atomic_f16x2_add || info.uses_atomic_f16x2_min || info.uses_atomic_f16x2_max ||
+           info.uses_atomic_f32x2_add || info.uses_atomic_f32x2_min || info.uses_atomic_f32x2_max;
+}
+
 
 /// Elements of the descriptor array of a handle read from a table at an index each invocation
 /// reads for itself (a light's shadow map): the entries bound, larger indices taking the last one.
 constexpr u32 HANDLE_TABLE_SIZE = 64;
+/// A dispatch's table can reach past 64: Kirby Air Riders' light bake indexes over 400 entries.
+constexpr u32 COMPUTE_HANDLE_TABLE_SIZE = 512;
 
 /// Operations of a handle program, a stack machine over 32-bit words. Operands follow the
 /// operation code in the program; values are popped right operand first.

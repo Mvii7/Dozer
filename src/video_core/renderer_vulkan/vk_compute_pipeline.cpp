@@ -51,11 +51,12 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
                                  Common::ThreadWorker* thread_worker,
                                  PipelineStatistics* pipeline_statistics,
                                  VideoCore::ShaderNotify* shader_notify, const Shader::Info& info_,
-                                 vk::ShaderModule spv_module_, u64 shader_hash_)
+                                 vk::ShaderModule spv_module_, u64 shader_hash_,
+                                 size_t spirv_words_)
     : device{device_},
       pipeline_cache(pipeline_cache_), guest_descriptor_queue{guest_descriptor_queue_},
       descriptor_buffer_ring{descriptor_buffer_ring_}, info{info_},
-      shader_hash{shader_hash_}, spv_module(std::move(spv_module_)) {
+      shader_hash{shader_hash_}, spirv_words{spirv_words_}, spv_module(std::move(spv_module_)) {
     if (shader_notify) {
         shader_notify->MarkShaderBuilding();
     }
@@ -134,6 +135,18 @@ ComputePipeline::ComputePipeline(const Device& device_, Scheduler& scheduler, vk
         }
         if (uses_descriptor_buffer) {
             flags |= VK_PIPELINE_CREATE_DESCRIPTOR_BUFFER_BIT_EXT;
+        }
+        static const std::string no_opt_list = [] {
+            const char* const value = std::getenv("EDEN_NX2_PIPELINE_NO_OPT");
+            return std::string{value != nullptr ? value : ""};
+        }();
+        if (!no_opt_list.empty() &&
+            no_opt_list.find(fmt::format("{:016x}", shader_hash)) != std::string::npos) {
+            flags |= VK_PIPELINE_CREATE_DISABLE_OPTIMIZATION_BIT;
+            LOG_WARNING(Render_Vulkan,
+                        "Compute pipeline {:016x}: building without driver optimization "
+                        "(EDEN_NX2_PIPELINE_NO_OPT)",
+                        shader_hash);
         }
         const VkComputePipelineCreateInfo compute_ci{
             .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
@@ -512,7 +525,22 @@ ComputePipeline::ConfigureResult ComputePipeline::FinishBinds(
         // Wait for the pipeline to be built
         scheduler.Record([this](vk::CommandBuffer) {
             std::unique_lock lock{build_mutex};
-            build_condvar.wait(lock, [this] { return is_built.load(std::memory_order::relaxed); });
+            for (u32 stalls = 0; !build_condvar.wait_for(lock, std::chrono::seconds{5}, [this] {
+                     return is_built.load(std::memory_order::relaxed);
+                 });) {
+                if (++stalls <= 8) {
+                    LOG_WARNING(Render_Vulkan,
+                                "VulkanWorker waiting {} s for compute pipeline {:016x} "
+                                "(driver compile {}, {} spirv words, {} ssbos, ssbo_array {}, "
+                                "cas_loops {}, global_mem {})",
+                                stalls * 5, shader_hash,
+                                build_started.load(std::memory_order::relaxed) ? "running"
+                                                                               : "queued",
+                                spirv_words, info.storage_buffers_descriptors.size(),
+                                info.storage_buffer_array, Shader::UsesStorageCasLoops(info),
+                                info.uses_global_memory);
+                }
+            }
         });
     }
 

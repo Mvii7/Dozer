@@ -485,6 +485,10 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
     if (Settings::values.resolution_info.active) {
         Optimization::RescalingPass(program);
     }
+    if (normalized_host_info.needs_merge_leftover_removal &&
+        Settings::GetCurrentProgramID() == 0x040077201BE50000ULL) {
+        Optimization::MergeLeftoverPass(program);
+    }
     Optimization::DeadCodeEliminationPass(program);
     TightenOutputVertices(program);
     if (Settings::values.renderer_debug) {
@@ -508,6 +512,7 @@ IR::Program TranslateProgram(ObjectPool<IR::Inst>& inst_pool, ObjectPool<IR::Blo
 
     CollectInterpolationInfo(env, program);
     AddNVNStorageBuffers(program);
+    Optimization::ChooseStorageBufferArray(program, normalized_host_info);
     return program;
 }
 
