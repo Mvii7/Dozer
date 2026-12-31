@@ -22,6 +22,8 @@
 #include <boost/container/small_vector.hpp>
 
 #include "common/alignment.h"
+#include "common/container/unordered_map.h"
+#include "common/container/unordered_set.h"
 #include "shader_recompiler/frontend/ir/basic_block.h"
 #include "shader_recompiler/frontend/ir/breadth_first_search.h"
 #include "shader_recompiler/frontend/ir/ir_emitter.h"
@@ -81,13 +83,14 @@ struct StorageInfo {
     /// Track results by the instruction the search starts from, with and without the NVN bias:
     /// accesses through the same address share them, and a search can walk thousands of
     /// instructions (the IR does not change while storage buffers are collected).
-    std::unordered_map<const IR::Inst*, std::optional<StorageBufferAddr>> biased_tracks;
-    std::unordered_map<const IR::Inst*, std::optional<StorageBufferAddr>> unbiased_tracks;
+    Common::unordered_map<const IR::Inst*, std::optional<StorageBufferAddr>> biased_tracks;
+    Common::unordered_map<const IR::Inst*, std::optional<StorageBufferAddr>> unbiased_tracks;
     /// Instructions from which a search with (or without) the bias cannot succeed. Each search
     /// from a new address otherwise walked again what failed searches had walked: 725 failing
     /// biased searches of ~5,600 instructions each in a 28,000 instruction compute shader.
     std::unordered_set<const IR::Inst*> biased_exhausted;
     std::unordered_set<const IR::Inst*> unbiased_exhausted;
+    std::unordered_set<const IR::Inst*> indirect_base_exhausted;
 };
 
 /// Returns true when the instruction is a global memory instruction
@@ -449,21 +452,24 @@ std::optional<std::pair<IR::Inst*, u32>> LoadedWord(const IR::Inst& inst) {
 
 /// Tracks an address whose base is a pointer the program loads from a fixed offset of a buffer
 /// whose own address is in a constant buffer (a table of pointers), or one table further
-std::optional<IndirectAddr> TrackIndirect(IR::Inst& inst, const LowAddrInfo& low_addr,
-                                          bool nested = false) {
+std::optional<IndirectAddr> TrackIndirect(
+    IR::Inst& inst, const LowAddrInfo& low_addr, bool nested = false,
+    std::unordered_set<const IR::Inst*>* base_exhausted = nullptr) {
     const IR::Inst* const addr_inst{inst.Arg(0).IsImmediate() ? nullptr
                                                               : inst.Arg(0).InstRecursive()};
     if (low_addr.value.IsImmediate() || !addr_inst) {
         return std::nullopt;
     }
     // The base pointer's low word, among the terms of the low address
-    const auto base{BreadthFirstSearch(
-        low_addr.value, [](const IR::Inst* candidate) -> std::optional<const IR::Inst*> {
-            if (const auto word{LoadedWord(*candidate)}; word && word->second % 2 == 0) {
-                return candidate;
-            }
-            return std::nullopt;
-        })};
+    const auto base_pred{[](const IR::Inst* candidate) -> std::optional<const IR::Inst*> {
+        if (const auto word{LoadedWord(*candidate)}; word && word->second % 2 == 0) {
+            return candidate;
+        }
+        return std::nullopt;
+    }};
+    const auto base{base_exhausted
+                        ? BreadthFirstSearchPruned(low_addr.value, base_pred, *base_exhausted)
+                        : BreadthFirstSearch(low_addr.value, base_pred)};
     if (!base) {
         return std::nullopt;
     }
@@ -538,7 +544,8 @@ std::optional<IndirectAddr> TrackIndirect(IR::Inst& inst, const LowAddrInfo& low
         }
         // The table's address is itself loaded from a table
         IR::Inst* const table_load{load};
-        const std::optional<IndirectAddr> table{TrackIndirect(*table_load, *load_addr, true)};
+        const std::optional<IndirectAddr> table{
+            TrackIndirect(*table_load, *load_addr, true, base_exhausted)};
         if (!table || table_addr.InstRecursive() != table->base.InstRecursive()) {
             return std::nullopt;
         }
@@ -584,7 +591,7 @@ small_vector<SummedPointer, 2> SummedPointers(const IR::Inst& inst, const LowAdd
     const auto summed_words{[](const IR::Value& value) {
         small_vector<SummedPointer, 4> words;
         std::deque<std::pair<IR::Value, u32>> pending{{value, 0}};
-        std::unordered_set<const IR::Inst*> visited;
+        Common::unordered_set<const IR::Inst*> visited;
         while (!pending.empty()) {
             const auto [term, depth] = pending.front();
             pending.pop_front();
@@ -684,7 +691,8 @@ void CollectStorageBuffers(IR::Block& block, IR::Inst& inst, StorageInfo& info) 
                           std::ranges::find(pointers, *storage_buffer, &SummedPointer::word) !=
                               pointers.end()};
         if (!summed) {
-            if (const std::optional<IndirectAddr> indirect{TrackIndirect(inst, *low_addr_info)}) {
+            if (const std::optional<IndirectAddr> indirect{
+                    TrackIndirect(inst, *low_addr_info, false, &info.indirect_base_exhausted)}) {
                 if (IsGlobalMemoryWrite(inst)) {
                     info.writes.insert(indirect->storage_buffer);
                 }
@@ -1238,8 +1246,8 @@ private:
     StorageBufferAddr buffer;
     const IR::Inst* loaded_pointer{};
     std::array<u32, 3> workgroup;
-    std::unordered_map<const IR::Inst*, std::optional<IdBound>> memo;
-    std::unordered_set<const IR::Inst*> active;
+    Common::unordered_map<const IR::Inst*, std::optional<IdBound>> memo;
+    Common::unordered_set<const IR::Inst*> active;
     std::optional<IdBound> guard;
     bool guard_failed{};
 };
@@ -1497,11 +1505,7 @@ private:
     /// Whether an instruction runs before every way from the entry to another block's access
     bool Dominates(const IR::Inst* inst, IR::Block* access_block) {
         if (inst_blocks.empty()) {
-            for (IR::Block* const block : program.blocks) {
-                for (const IR::Inst& block_inst : block->Instructions()) {
-                    inst_blocks.emplace(&block_inst, block);
-                }
-            }
+            BuildDominance();
         }
         const auto found{inst_blocks.find(inst)};
         if (found == inst_blocks.end()) {
@@ -1511,37 +1515,78 @@ private:
         if (def_block == access_block) {
             return true;
         }
-        const auto [known, inserted]{dominated.try_emplace(std::pair{def_block, access_block}, true)};
-        if (!inserted) {
-            return known->second;
+        const auto def_num{block_numbers.find(def_block)};
+        const auto access_num{block_numbers.find(access_block)};
+        if (def_num == block_numbers.end() || access_num == block_numbers.end()) {
+            return false;
         }
-        std::unordered_set<IR::Block*> visited{access_block};
-        std::vector<IR::Block*> pending{access_block};
-        while (!pending.empty()) {
-            IR::Block* const current{pending.back()};
-            pending.pop_back();
-            if (current == def_block) {
-                continue;
+        const size_t target{def_num->second};
+        for (size_t number = access_num->second; idom[number] != NONE;) {
+            if (idom[number] == number) {
+                return false;
             }
-            const std::span preds{current->ImmPredecessors()};
-            if (preds.empty()) {
-                known->second = false;
-                break;
+            number = idom[number];
+            if (number == target) {
+                return true;
             }
-            for (IR::Block* const pred : preds) {
-                if (visited.insert(pred).second) {
-                    pending.push_back(pred);
+        }
+        return false;
+    }
+
+    void BuildDominance() {
+        for (IR::Block* const block : program.blocks) {
+            for (const IR::Inst& block_inst : block->Instructions()) {
+                inst_blocks.emplace(&block_inst, block);
+            }
+        }
+        const IR::BlockList& order{program.post_order_blocks};
+        block_numbers.reserve(order.size());
+        for (size_t number = 0; number < order.size(); ++number) {
+            block_numbers.emplace(order[number], number);
+        }
+        idom.assign(order.size(), NONE);
+        if (order.empty()) {
+            return;
+        }
+        const size_t entry{order.size() - 1};
+        idom[entry] = entry;
+        const auto intersect{[this](size_t lhs, size_t rhs) {
+            while (lhs != rhs) {
+                while (lhs < rhs) {
+                    lhs = idom[lhs];
+                }
+                while (rhs < lhs) {
+                    rhs = idom[rhs];
+                }
+            }
+            return lhs;
+        }};
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (size_t number = entry; number-- > 0;) {
+                size_t dominator{NONE};
+                for (const IR::Block* const pred : order[number]->ImmPredecessors()) {
+                    const auto it{block_numbers.find(pred)};
+                    if (it == block_numbers.end() || idom[it->second] == NONE) {
+                        continue;
+                    }
+                    dominator = dominator == NONE ? it->second : intersect(it->second, dominator);
+                }
+                if (dominator != idom[number]) {
+                    idom[number] = dominator;
+                    changed = true;
                 }
             }
         }
-        return known->second;
     }
 
+    static constexpr size_t NONE{~size_t{0}};
     IR::Program& program;
     const StorageBufferSet& set;
     u32 alignment;
-    std::unordered_map<const IR::Inst*, IR::Block*> inst_blocks;
-    std::map<std::pair<IR::Block*, IR::Block*>, bool> dominated;
+    Common::unordered_map<const IR::Inst*, IR::Block*> inst_blocks;
+    Common::unordered_map<const IR::Block*, size_t> block_numbers;
+    std::vector<size_t> idom;
 };
 
 /// Replaces a load whose address sums several pointers with a load from each of their buffers,
