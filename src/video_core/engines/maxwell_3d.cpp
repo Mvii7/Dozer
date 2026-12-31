@@ -2557,8 +2557,10 @@ void Maxwell3D::FrontNoteReport(VideoCommon::GpuSplit& split, const FrontState& 
     const bool payload = report.query.report == Regs::ReportSemaphore::Report::Payload;
     split.NoteSemaphoreWrite(*device, report.payload, payload);
     if (report.query.short_query == 0) {
-        // 64 bits (a timestamp follows).
+        // 64 bits, followed by a 64-bit timestamp.
         split.NoteSemaphoreWrite(*device + 4, 0, payload);
+        split.NoteSemaphoreWrite(*device + 8, 0, false);
+        split.NoteSemaphoreWrite(*device + 12, 0, false);
     }
 }
 

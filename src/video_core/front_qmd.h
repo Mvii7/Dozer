@@ -741,6 +741,8 @@ private:
         } else if (four_words) {
             split.NoteSemaphoreWrite(*device, payload, true);
             split.NoteSemaphoreWrite(*device + 4, 0, true);
+            split.NoteSemaphoreWrite(*device + 8, 0, false);
+            split.NoteSemaphoreWrite(*device + 12, 0, false);
             if (profile) {
                 ++stats.queries;
             }
