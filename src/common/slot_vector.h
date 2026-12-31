@@ -173,6 +173,12 @@ public:
         return values_capacity - free_list.size();
     }
 
+    [[nodiscard]] bool contains(SlotId id) const noexcept {
+        const u32 index = id.Value();
+        return id && index / 64 < stored_bitset.size() &&
+               ((stored_bitset[index / 64] >> (index % 64)) & 1) != 0;
+    }
+
 private:
     struct NonTrivialDummy {
         NonTrivialDummy() noexcept {}
