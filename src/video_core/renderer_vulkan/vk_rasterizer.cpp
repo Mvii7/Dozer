@@ -6076,7 +6076,8 @@ void RasterizerVulkan::JoinB(Func&& func, std::source_location site) {
         func();
         b_in_join = was_in_join;
         if (stage_query_later.Size() != 0) {
-            // C parked: the counters the query cache no longer holds were written or cancelled.
+            // C parked: deduplicate first so HoldsQueries runs once per unique range.
+            stage_query_later.Deduplicate();
             stage_query_later.DropIf([this](u64 begin, u64 end) {
                 return !query_cache.HoldsQueries(begin, end - begin);
             });
