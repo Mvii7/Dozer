@@ -174,8 +174,8 @@ inline constexpr auto Table = std::to_array<Row>({
      "dispatches run with garbage sizes: stray lines in the book"},
     {Yoshi, "EDEN_NX2_READ_TRAPS", "0", "objects flash, then draws break"},
     {Yoshi, "EDEN_NX2_ASYNC_READBACK", "0", "draws break"},
-    {Yoshi, "EDEN_NX2_ASYNC_SKIP", "0", "a skipped draw leaves what later ones read unmade"},
-    {Yoshi, "EDEN_NX2_ASYNC_TRANSLATION", "0", "draws are still skipped with ASYNC_SKIP=0 alone"},
+    {Yoshi, "EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE", "1",
+     "a skipped draw leaves what later ones read unmade"},
 });
 
 /// Whether two ids are the same game: the platform byte and the program index don't count.
