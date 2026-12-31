@@ -2859,12 +2859,21 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                     reused_bytes += size;
                 }
                 if ((binds & ((u64{1} << 22) - 1)) == 0) {
-                    LOG_INFO(HW_GPU,
-                             "Uniform buffer reuse: {} of {} streamed binds reused, {} MiB not "
-                             "copied ({} only through EDEN_NX2_UBO_STAGE); {} kept without "
-                             "reading (EDEN_NX2_UBO_KEEP), {} checked, {} changed",
-                             reuses, binds, reused_bytes >> 20, runtime.UniformStageReuses(),
-                             uniform_keeps, uniform_keep_checks, uniform_keep_mismatches);
+                    if (Nx2Profile::Enabled()) {
+                        LOG_INFO(HW_GPU,
+                                 "Uniform buffer reuse: {} of {} streamed binds reused, {} MiB not "
+                                 "copied ({} only through EDEN_NX2_UBO_STAGE); {} kept without "
+                                 "reading (EDEN_NX2_UBO_KEEP), {} checked, {} changed",
+                                 reuses, binds, reused_bytes >> 20, runtime.UniformStageReuses(),
+                                 uniform_keeps, uniform_keep_checks, uniform_keep_mismatches);
+                    } else {
+                        LOG_INFO(HW_GPU,
+                                 "Uniform buffer reuse: {} of {} streamed binds reused, {} MiB not "
+                                 "copied; {} kept without reading (EDEN_NX2_UBO_KEEP), {} checked, "
+                                 "{} changed",
+                                 reuses, binds, reused_bytes >> 20, uniform_keeps,
+                                 uniform_keep_checks, uniform_keep_mismatches);
+                    }
                 }
                 return;
             }

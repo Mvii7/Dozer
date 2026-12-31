@@ -585,7 +585,7 @@ const BufferCacheRuntime::UniformSlice* BufferCacheRuntime::FindUniformSlice(
     }
     if (!slice_differs && slice.tick == tick && slice.device_addr == device_addr &&
         slice.size >= size && std::memcmp(slice.bytes.data(), bytes, size) == 0) {
-        if (slice.size != size) {
+        if (VideoCommon::Nx2Profile::Enabled() && slice.size != size) {
             ++uniform_stage_reuses;
             VideoCommon::Nx2Profile::Add(VideoCommon::Nx2Profile::Counter::UniformStageReuses, 1);
         }
