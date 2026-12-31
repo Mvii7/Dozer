@@ -129,8 +129,6 @@ inline constexpr auto Table = std::to_array<Row>({
      "data and texture handles from memory (same pattern as Switch Sports Resort #269)"},
     {KirbyAirRiders, "EDEN_NX2_RELEASE_PACE", "1",
      "paces presents by release fences so game speed stays normal"},
-    {KirbyAirRiders, "EDEN_NX2_PRESENT_INTERVAL_WORD", "12:16:4",
-     "honors the swap interval word requested by the game"},
 
     {MarioKartWorld, "EDEN_NX2_PRESENT_CORNER", "1",
      "draws into the top-left corner of its present images"},
