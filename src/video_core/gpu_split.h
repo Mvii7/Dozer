@@ -352,7 +352,6 @@ private:
     /// Publish without the held writes or the count (WaitForSpace: a full ring, which the
     /// ring without batching filled elsewhere).
     void PublishRing();
-    void StoreConsumed(u64 position);
     /// Room for any entry but a batch: the macro writes held so far go before it.
     u64* ReserveEntry(size_t words) {
         FlushPending();
@@ -450,8 +449,6 @@ private:
     alignas(128) std::atomic<u64> consumed{};
     alignas(128) std::atomic<bool> back_waiting{};
     std::atomic<u32> wake{};
-    alignas(128) std::atomic<bool> front_waiting{};
-    std::atomic<u32> front_wake{};
     /// The back's read position when it last ran out of work, stored before it waits.
     alignas(128) std::atomic<u64> back_idle_at{~u64{0}};
     std::jthread back_thread;

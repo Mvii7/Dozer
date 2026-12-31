@@ -301,14 +301,14 @@ void PhysicalCore::Idle(KernelCore& kernel) {
     // Guest job systems hand work between cores many times per frame; blocking at once adds the
     // host's thread wake-up latency to every handoff. EDEN_NX2_IDLE_SPIN_US=<n>: poll for up to
     // that many microseconds before blocking (0 blocks at once). Switch 2 titles poll 100 us by
-    // default outside Android.
+    // default outside Android and Windows.
     static const long long spin_setting = [] {
         const char* text = std::getenv("EDEN_NX2_IDLE_SPIN_US");
         return text ? std::strtoll(text, nullptr, 10) : -1LL;
     }();
     long long spin_us = spin_setting;
     if (spin_us < 0) {
-#ifdef __ANDROID__
+#if defined(__ANDROID__) || defined(_WIN32)
         spin_us = 0;
 #else
         const KProcess* process = kernel.ApplicationProcess();

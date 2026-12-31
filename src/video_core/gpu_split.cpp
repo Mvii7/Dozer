@@ -51,14 +51,6 @@ void Pause() {
 [[maybe_unused]] std::atomic<u32> g_back_thread_id{};
 std::atomic<bool> g_back_busy{};
 
-bool SplitSleepEnabled() {
-    static const bool enabled = [] {
-        const char* value = std::getenv("EDEN_NX2_SPLIT_SLEEP");
-        return value != nullptr && value[0] != '0';
-    }();
-    return enabled;
-}
-
 } // Anonymous namespace
 
 void GpuSplit::CheckOwner(const char* where) {
@@ -213,7 +205,6 @@ void GpuSplit::Stop() {
     consumed.store(0, std::memory_order_relaxed);
     back_idle_at.store(~u64{0}, std::memory_order_relaxed);
     back_waiting.store(false, std::memory_order_relaxed);
-    front_waiting.store(false, std::memory_order_relaxed);
 }
 
 u64* GpuSplit::ReserveSlow(size_t words) {
@@ -238,7 +229,6 @@ void GpuSplit::WaitForSpace(size_t words) {
     PublishRing();
     Nx2BackCpu::NoteFront();
     Nx2Profile::Scope scope{Nx2Profile::Zone::SplitDrain};
-    const bool sleep = SplitSleepEnabled();
     for (u32 spins = 0;; ++spins) {
         consumed_cache = consumed.load(std::memory_order_acquire);
         if (write_position + words - consumed_cache <= RingWords) {
@@ -246,14 +236,6 @@ void GpuSplit::WaitForSpace(size_t words) {
         }
         if (spins < 4096) {
             Pause();
-        } else if (sleep) {
-            front_waiting.store(true, std::memory_order_seq_cst);
-            const u32 seen = front_wake.load(std::memory_order_seq_cst);
-            consumed_cache = consumed.load(std::memory_order_seq_cst);
-            if (write_position + words - consumed_cache > RingWords) {
-                front_wake.wait(seen, std::memory_order_seq_cst);
-            }
-            front_waiting.store(false, std::memory_order_relaxed);
         } else {
             std::this_thread::yield();
         }
@@ -279,18 +261,6 @@ void GpuSplit::PublishRing() {
     }
 }
 
-void GpuSplit::StoreConsumed(u64 position) {
-    if (!SplitSleepEnabled()) {
-        consumed.store(position, std::memory_order_release);
-        return;
-    }
-    consumed.store(position, std::memory_order_seq_cst);
-    if (front_waiting.load(std::memory_order_seq_cst)) {
-        front_wake.fetch_add(1, std::memory_order_seq_cst);
-        front_wake.notify_one();
-    }
-}
-
 bool GpuSplit::Drain() {
     FlushPending();
     consumed_cache = consumed.load(std::memory_order_acquire);
@@ -302,7 +272,6 @@ bool GpuSplit::Drain() {
     Nx2Profile::Scope scope{Nx2Profile::Zone::SplitDrain};
     namespace Slow = Common::Nx2SlowFrame;
     const s64 slow_ns = Slow::Enabled() ? Slow::NowNs() : 0;
-    const bool sleep = SplitSleepEnabled();
     for (u32 spins = 0;; ++spins) {
         consumed_cache = consumed.load(std::memory_order_acquire);
         if (consumed_cache == write_position) {
@@ -313,14 +282,6 @@ bool GpuSplit::Drain() {
         }
         if (spins < 16384) {
             Pause();
-        } else if (sleep) {
-            front_waiting.store(true, std::memory_order_seq_cst);
-            const u32 seen = front_wake.load(std::memory_order_seq_cst);
-            consumed_cache = consumed.load(std::memory_order_seq_cst);
-            if (consumed_cache != write_position) {
-                front_wake.wait(seen, std::memory_order_seq_cst);
-            }
-            front_waiting.store(false, std::memory_order_relaxed);
         } else {
             std::this_thread::yield();
         }
@@ -703,13 +664,13 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
             read_position += size != 0 ? size : RingWords - index;
             // Hand ring space back now and then while working through a long batch.
             if (read_position - last_store >= 4096 && read_position != available) {
-                StoreConsumed(read_position);
+                consumed.store(read_position, std::memory_order_release);
                 last_store = read_position;
                 Nx2BackCpu::NoteBack();
             }
         }
         mark_busy(false);
-        StoreConsumed(read_position);
+        consumed.store(read_position, std::memory_order_release);
         if (busy_clock) {
             // EDEN_NX2_GPU_BUSY_CLOCK: caught up while the front waits for a command?
             Nx2BusyClock::BackStored();
@@ -718,7 +679,7 @@ void GpuSplit::BackLoop(std::stop_token stop_token) {
 }
 
 void GpuSplit::StageConsumed(u64 position, bool caught_up) {
-    StoreConsumed(position);
+    consumed.store(position, std::memory_order_release);
     Nx2BackCpu::NoteBack();
     if (caught_up && Nx2BusyClock::Tracked()) {
         // EDEN_NX2_GPU_BUSY_CLOCK: caught up while the front waits for a command?

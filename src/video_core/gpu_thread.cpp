@@ -58,7 +58,11 @@ void ThreadManager::StartThread(VideoCore::RendererBase& renderer, Core::Fronten
         static const std::chrono::nanoseconds PendingPoll = [] {
             const char* text = std::getenv("EDEN_NX2_PENDING_POLL_US");
             if (text == nullptr) {
+#ifdef _WIN32
+                return std::chrono::microseconds{0};
+#else
                 return std::chrono::microseconds{500};
+#endif
             }
             const long long us = std::strtoll(text, nullptr, 10);
             return std::chrono::microseconds{(std::max)(0LL, us)};

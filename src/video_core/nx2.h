@@ -706,13 +706,14 @@ public:
     static bool SleepEnabled() {
         static const bool enabled = [] {
             const char* value = std::getenv("EDEN_NX2_PENDING_SLEEP");
-            return value != nullptr && value[0] != '0';
+            return value == nullptr || value[0] != '0';
         }();
         return enabled;
     }
 
     /// Blocks in the OS until a Notify, for at most `time`; true if notified.
-    /// With EDEN_NX2_PENDING_SLEEP=1 uses Event::SleepFor so Windows sleeps instead of MWAITX/UMWAIT.
+    /// Uses Event::SleepFor by default so Windows sleeps instead of MWAITX/UMWAIT
+    /// (EDEN_NX2_PENDING_SLEEP=0 restores Event::WaitFor).
     bool Sleep(std::chrono::nanoseconds time) {
         static const bool os_sleep = SleepEnabled();
         sleeping.store(true, std::memory_order_seq_cst);
