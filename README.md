@@ -18,7 +18,7 @@ repository's Issues, not to them.</p>
 <tr>
 <th align="left" width="340">Game</th>
 <th align="left" width="80" nowrap>FPS</th>
-<th align="left" width="100%">Notes</th>
+<th align="left" width="460">Notes</th>
 </tr>
 </thead>
 <tbody>
@@ -100,7 +100,7 @@ repository's Issues, not to them.</p>
 <tr>
 <th align="left" width="340">Nintendo Switch 2 Edition</th>
 <th align="left" width="80" nowrap>FPS</th>
-<th align="left" width="100%">Notes</th>
+<th align="left" width="460">Notes</th>
 </tr>
 </thead>
 <tbody>
