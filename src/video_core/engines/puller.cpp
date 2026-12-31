@@ -133,8 +133,10 @@ void NoteSplitRelease(DmaPusher& dma_pusher, GPUVAddr address, u32 payload, bool
     if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address)) {
         split.NoteSemaphoreWrite(*device, payload, true);
         if (timestamp) {
-            // The payload as 64 bits (a timestamp follows).
+            // The payload as 64 bits, followed by a 64-bit timestamp.
             split.NoteSemaphoreWrite(*device + 4, 0, true);
+            split.NoteSemaphoreWrite(*device + 8, 0, false);
+            split.NoteSemaphoreWrite(*device + 12, 0, false);
         }
     } else {
         split.NoteUnknownSemaphoreWrite();

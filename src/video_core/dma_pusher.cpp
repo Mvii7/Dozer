@@ -1229,8 +1229,10 @@ void DmaPusher::NoteBackSemaphore(Engines::EngineTypes type, u32 method, u32 arg
     }
     split.NoteSemaphoreWrite(*device, dma_semaphore[2], true);
     if (semaphore == SemaphoreType::RELEASE_FOUR_WORD_SEMAPHORE) {
-        // 64 bits (a timestamp follows).
+        // 64 bits, followed by a 64-bit timestamp.
         split.NoteSemaphoreWrite(*device + 4, 0, true);
+        split.NoteSemaphoreWrite(*device + 8, 0, false);
+        split.NoteSemaphoreWrite(*device + 12, 0, false);
     }
 }
 
