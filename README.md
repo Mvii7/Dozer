@@ -93,27 +93,25 @@ repository's Issues, not to them.</p>
 <td>Stutters until shaders are built.</td>
 </tr>
 <tr>
-<td>&nbsp;</td>
-<td></td>
-<td></td>
+<td colspan="3"><b>Nintendo Switch 2 Editions</b></td>
 </tr>
 <tr>
-<td>Super Mario Bros. Wonder (Nintendo Switch 2 Edition)</td>
+<td>Super Mario Bros. Wonder</td>
 <td>60</td>
 <td></td>
 </tr>
 <tr>
-<td>Kirby and the Forgotten Land (Nintendo Switch 2 Edition)</td>
+<td>Kirby and the Forgotten Land</td>
 <td>60</td>
 <td></td>
 </tr>
 <tr>
-<td>The Legend of Zelda: Breath of the Wild (Nintendo Switch 2 Edition)</td>
+<td>The Legend of Zelda: Breath of the Wild</td>
 <td>60</td>
 <td></td>
 </tr>
 <tr>
-<td>The Legend of Zelda: Tears of the Kingdom (Nintendo Switch 2 Edition)</td>
+<td>The Legend of Zelda: Tears of the Kingdom</td>
 <td>60</td>
 <td></td>
 </tr>
