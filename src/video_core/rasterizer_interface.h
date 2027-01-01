@@ -344,6 +344,10 @@ public:
 
     virtual void BindChannel(Tegra::Control::ChannelState& channel) {}
 
+    virtual void BindChannelAsync(Tegra::Control::ChannelState& channel) {
+        BindChannel(channel);
+    }
+
     virtual void ReleaseChannel(s32 channel_id) {}
 
     /// Register the address as a Transform Feedback Object

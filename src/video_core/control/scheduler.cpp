@@ -136,11 +136,20 @@ void Scheduler::BindChannelStaged(GPU& gpu, s32 bind_id) {
             gpu_ptr->BindChannel(bind_id);
         };
         if (Stages::Forwarding()) {
-            if (StageJoinDiagEnabled()) {
-                thread_local s32 last_bind{-1};
-                thread_local size_t last_as{};
-                const size_t as_id =
-                    channel->memory_manager != nullptr ? channel->memory_manager->GetID() : 0;
+            static const bool async_channel = [] {
+                const char* value = std::getenv("EDEN_NX2_ASYNC_CHANNEL");
+                return value != nullptr && value[0] != '\0' && value[0] != '0';
+            }();
+            thread_local s32 last_bind{-1};
+            thread_local size_t last_as{};
+            const size_t as_id =
+                channel->memory_manager != nullptr ? channel->memory_manager->GetID() : 0;
+            const bool can_async = async_channel && Stages::Get().ab_primary &&
+                                   Stages::ChannelStaged(*channel) && last_bind != -1 &&
+                                   last_as == as_id;
+            if (can_async) {
+                bind();
+            } else if (StageJoinDiagEnabled()) {
                 const auto start = std::chrono::steady_clock::now();
                 Stages::JoinFromA(Stages::JoinReason::Channel, bind);
                 const u64 ns = static_cast<u64>(
@@ -148,11 +157,11 @@ void Scheduler::BindChannelStaged(GPU& gpu, s32 bind_id) {
                         std::chrono::steady_clock::now() - start)
                         .count());
                 RecordChannelJoin(last_bind, bind_id, last_as, as_id, ns);
-                last_bind = bind_id;
-                last_as = as_id;
             } else {
                 Stages::JoinFromA(Stages::JoinReason::Channel, bind);
             }
+            last_bind = bind_id;
+            last_as = as_id;
         } else {
             bind();
         }

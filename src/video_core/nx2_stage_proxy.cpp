@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <mutex>
@@ -722,6 +723,14 @@ void Nx2StageProxy::InitializeChannel(Tegra::Control::ChannelState& channel) {
 void Nx2StageProxy::BindChannel(Tegra::Control::ChannelState& channel) {
     if (!Forwarding()) {
         return real.BindChannel(channel);
+    }
+    static const bool async_channel = [] {
+        const char* value = std::getenv("EDEN_NX2_ASYNC_CHANNEL");
+        return value != nullptr && value[0] != '\0' && value[0] != '0';
+    }();
+    if (async_channel && Get().ab_primary && ChannelStaged(channel) &&
+        TryRunB([&] { real.BindChannelAsync(channel); })) {
+        return;
     }
     JoinFromA(JoinReason::Channel, [&] { real.BindChannel(channel); });
 }

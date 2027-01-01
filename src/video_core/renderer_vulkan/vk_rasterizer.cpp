@@ -5962,6 +5962,7 @@ void RasterizerVulkan::InitializeChannel(Tegra::Control::ChannelState& channel) 
 void RasterizerVulkan::BindChannel(Tegra::Control::ChannelState& channel) {
     NoteLightWork();
     const s32 channel_id = channel.bind_id;
+    b_channel_state = nullptr;
     BindToChannel(channel_id);
     if (VideoCommon::Nx2Profile::Enabled()) {
         Diagnostics::t_bound_maxwell3d = maxwell3d;
@@ -5977,8 +5978,42 @@ void RasterizerVulkan::BindChannel(Tegra::Control::ChannelState& channel) {
     state_tracker.InvalidateState();
 }
 
+void RasterizerVulkan::BindChannelC(Tegra::Control::ChannelState& channel) {
+    const s32 channel_id = channel.bind_id;
+    BindToChannel(channel_id);
+    {
+        std::scoped_lock lock{texture_cache.mutex};
+        texture_cache.BindToChannel(channel_id);
+    }
+    pipeline_cache.BindToChannel(channel_id);
+    query_cache.BindToChannel(channel_id);
+    state_tracker.ChangeChannel(channel);
+    state_tracker.InvalidateState();
+}
+
+void RasterizerVulkan::BindChannelAsync(Tegra::Control::ChannelState& channel) {
+    if (!SplitOnB()) {
+        BindChannel(channel);
+        return;
+    }
+    NoteLightWork();
+    const s32 channel_id = channel.bind_id;
+    b_channel_state = &channel;
+    {
+        std::scoped_lock lock{buffer_cache.mutex};
+        buffer_cache.BindToChannel(channel_id);
+    }
+    if (VideoCommon::Nx2Profile::Enabled()) {
+        Diagnostics::t_bound_maxwell3d = &EngineB();
+    }
+    StageToC([this, ch = &channel] { BindChannelC(*ch); });
+}
+
 void RasterizerVulkan::ReleaseChannel(s32 channel_id) {
     NoteLightWork();
+    if (b_channel_state != nullptr && b_channel_state->bind_id == channel_id) {
+        b_channel_state = nullptr;
+    }
     EraseChannel(channel_id);
     {
         std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
@@ -6094,8 +6129,8 @@ u32 VertexDirtyMask(const Tegra::Engines::Maxwell3D::DirtyState::Flags& flags, u
 } // Anonymous namespace
 
 Tegra::Engines::Maxwell3D& RasterizerVulkan::EngineB() {
-    return VideoCommon::Nx2Stages::EngineFor(channel_state->channel,
-                                             VideoCommon::Nx2Stages::Role::Memory);
+    auto& channel = b_channel_state != nullptr ? *b_channel_state : channel_state->channel;
+    return VideoCommon::Nx2Stages::EngineFor(channel, VideoCommon::Nx2Stages::Role::Memory);
 }
 
 template <typename Func>

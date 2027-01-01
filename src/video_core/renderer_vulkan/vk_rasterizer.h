@@ -214,6 +214,8 @@ public:
 
     void BindChannel(Tegra::Control::ChannelState& channel) override;
 
+    void BindChannelAsync(Tegra::Control::ChannelState& channel) override;
+
     void ReleaseChannel(s32 channel_id) override;
     std::optional<FramebufferTextureInfo> AccelerateDisplay(const Tegra::FramebufferConfig& config,
                                                             VAddr framebuffer_addr,
@@ -714,6 +716,8 @@ private:
     bool unified_caches{}; ///< Fused AB owns recording and all three caches.
     bool split_draws{}; ///< Set once (constructor): EDEN_NX2_BACK_STAGES with cut c
     bool b_in_join{};   ///< B runs a join of its own (JoinB, the record owner hook)
+    Tegra::Control::ChannelState* b_channel_state{}; ///< B's bound channel during async channel bind
+    void BindChannelC(Tegra::Control::ChannelState& channel);
     /// B: a Query / ResetCounter went to C since the last WaitForIdle made in a join (F3): the
     /// next one may sync query writes (SyncValues takes the buffer cache) and joins.
     bool stage_query_since_wfi{true};
