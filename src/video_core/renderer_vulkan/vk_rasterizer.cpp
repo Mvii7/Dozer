@@ -2583,6 +2583,9 @@ bool RasterizerVulkan::WriteGrid(GPUVAddr address, u64 ticket, const u32* expect
 }
 
 bool RasterizerVulkan::DispatchComputeB() {
+    if (b_channel_state != nullptr) {
+        return false;
+    }
     namespace Profile = VideoCommon::Nx2Profile;
     static const bool sync_dispatch = [] {
         const char* const value = std::getenv("EDEN_NX2_SYNC_DISPATCH");
@@ -5985,7 +5988,6 @@ void RasterizerVulkan::BindChannelC(Tegra::Control::ChannelState& channel) {
         std::scoped_lock lock{texture_cache.mutex};
         texture_cache.BindToChannel(channel_id);
     }
-    pipeline_cache.BindToChannel(channel_id);
     query_cache.BindToChannel(channel_id);
     state_tracker.ChangeChannel(channel);
     state_tracker.InvalidateState();
@@ -6003,6 +6005,7 @@ void RasterizerVulkan::BindChannelAsync(Tegra::Control::ChannelState& channel) {
         std::scoped_lock lock{buffer_cache.mutex};
         buffer_cache.BindToChannel(channel_id);
     }
+    pipeline_cache.BindToChannel(channel_id);
     if (VideoCommon::Nx2Profile::Enabled()) {
         Diagnostics::t_bound_maxwell3d = &EngineB();
     }
