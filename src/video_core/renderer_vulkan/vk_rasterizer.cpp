@@ -2583,19 +2583,18 @@ bool RasterizerVulkan::WriteGrid(GPUVAddr address, u64 ticket, const u32* expect
 }
 
 bool RasterizerVulkan::DispatchComputeB() {
-    if (b_channel_state != nullptr) {
-        return false;
-    }
     namespace Profile = VideoCommon::Nx2Profile;
     static const bool sync_dispatch = [] {
         const char* const value = std::getenv("EDEN_NX2_SYNC_DISPATCH");
         return value != nullptr && value[0] == '1';
     }();
-    if (sync_dispatch || GpuWorkRing::Enabled() || kepler_compute->GetIndirectComputeAddress() ||
-        kepler_compute->ResidentGridTicket() != 0) {
+    auto& compute = b_channel_state != nullptr ? b_channel_state->payload->kepler_compute
+                                               : *kepler_compute;
+    if (sync_dispatch || GpuWorkRing::Enabled() || compute.GetIndirectComputeAddress() ||
+        compute.ResidentGridTicket() != 0) {
         return false;
     }
-    const auto& qmd{kepler_compute->launch_description};
+    const auto& qmd{compute.launch_description};
     const std::array<u32, 3> dim{qmd.grid_dim_x, qmd.grid_dim_y, qmd.grid_dim_z};
     const std::array<u32, 3> max_dim{device.GetMaxComputeWorkGroupCount()};
     if (dim[0] > max_dim[0] || dim[1] > max_dim[1] || dim[2] > max_dim[2]) {
@@ -2606,14 +2605,14 @@ bool RasterizerVulkan::DispatchComputeB() {
     u64 native_key = 0;
     ComputePipeline* const pipeline{pipeline_cache.CurrentComputePipeline(&native_key)};
     if (!pipeline || pipeline->SplitJoins() || native_key == COLLISION_MAP_PROGRAM ||
-        kepler_compute->ShouldInterceptNativeProgram(native_key)) {
+        compute.ShouldInterceptNativeProgram(native_key)) {
         return false;
     }
-    kepler_compute->NoteNativeProgram(native_key);
+    compute.NoteNativeProgram(native_key);
     NoteLightWork();
     Profile::Add(Profile::Counter::ComputeDispatches, 1);
     Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::Dispatches, 1);
-    const auto& regs = kepler_compute->regs;
+    const auto& regs = compute.regs;
     const u32 tsc_limit = qmd.linked_tsc != 0 ? regs.tic.limit : regs.tsc.limit;
     ComputePipeline::StageDispatch head{
         .tic_address = regs.tic.Address(),
@@ -2625,8 +2624,7 @@ bool RasterizerVulkan::DispatchComputeB() {
     {
         Nx2Record::CacheLock lock{buffer_cache.mutex};
         head.seq = buffer_cache_runtime.BeginRecords();
-        pipeline->ConfigureBuffers(*kepler_compute, *gpu_memory, buffer_cache, head,
-                                   stage_dispatch_tail);
+        pipeline->ConfigureBuffers(compute, *gpu_memory, buffer_cache, head, stage_dispatch_tail);
         head.records = buffer_cache_runtime.EndRecords();
         NoteRecordDispatch(*pipeline);
     }
