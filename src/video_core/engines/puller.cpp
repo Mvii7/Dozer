@@ -287,19 +287,26 @@ PeekRead PeekBefore(DmaPusher& dma_pusher, GPUVAddr address, u32 operation, u32 
         constexpr u64 page_mask = 0xfffULL;
         const u64 page = address >> 12;
         const auto* mm = &dma_pusher.memory_manager;
+        const size_t mm_id = mm->GetID();
+        const u64 mapping_epoch = mm->MappingEpoch();
         const u64 generation = mm->TranslationGeneration();
-        thread_local const MemoryManager* cached_mm{};
+        thread_local bool cached_valid{};
+        thread_local size_t cached_mm_id{};
+        thread_local u64 cached_mapping_epoch{};
         thread_local u64 cached_generation{};
         thread_local u64 cached_page{};
         thread_local u64 cached_dev_base{};
         thread_local bool cached_mapped{};
-        if (cached_mm == mm && cached_generation == generation && cached_page == page) {
+        if (cached_valid && cached_mm_id == mm_id && cached_mapping_epoch == mapping_epoch &&
+            cached_generation == generation && cached_page == page) {
             if (cached_mapped) {
                 read.device = cached_dev_base + (address & page_mask);
             }
         } else {
             read.device = mm->GpuToCpuAddress(address);
-            cached_mm = mm;
+            cached_valid = true;
+            cached_mm_id = mm_id;
+            cached_mapping_epoch = mapping_epoch;
             cached_generation = generation;
             cached_page = page;
             cached_mapped = read.device.has_value();
