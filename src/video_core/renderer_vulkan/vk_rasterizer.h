@@ -189,6 +189,13 @@ public:
     bool AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface& src,
                                const Tegra::Engines::Fermi2D::Surface& dst,
                                const Tegra::Engines::Fermi2D::Config& copy_config) override;
+    void PostSurfaceCopy(const Tegra::Engines::Fermi2D::Surface& src,
+                         const Tegra::Engines::Fermi2D::Surface& dst,
+                         const Tegra::Engines::Fermi2D::Config& copy_config,
+                         void (*fallback)(void*, const Tegra::Engines::Fermi2D::Surface&,
+                                          const Tegra::Engines::Fermi2D::Surface&,
+                                          const Tegra::Engines::Fermi2D::Config&),
+                         void* user) override;
     bool AccelerateTemporalUpscale(const Tegra::Engines::Fermi2D::Surface& src,
                                    const Tegra::Engines::Fermi2D::Surface& dst,
                                    const Tegra::Engines::Fermi2D::Surface& motion_vectors,

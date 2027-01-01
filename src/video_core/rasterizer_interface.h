@@ -304,6 +304,18 @@ public:
         return false;
     }
 
+    virtual void PostSurfaceCopy(
+        const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
+        const Tegra::Engines::Fermi2D::Config& copy_config,
+        void (*fallback)(void*, const Tegra::Engines::Fermi2D::Surface&,
+                         const Tegra::Engines::Fermi2D::Surface&,
+                         const Tegra::Engines::Fermi2D::Config&),
+        void* user) {
+        if (!AccelerateSurfaceCopy(src, dst, copy_config) && fallback != nullptr) {
+            fallback(user, src, dst, copy_config);
+        }
+    }
+
     /// Stand-in for a DLSS evaluation: temporal upscale of src into dst along motion_vectors
     /// (jitter in src pixels; motion_scale turns a motion vector into a UV offset to the previous
     /// frame). With use_history=false, only de-jitter src. output_region: the top-left part of

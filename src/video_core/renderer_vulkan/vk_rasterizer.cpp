@@ -4464,6 +4464,26 @@ bool RasterizerVulkan::AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surf
     return texture_cache.BlitImage(dst, src, copy_config);
 }
 
+void RasterizerVulkan::PostSurfaceCopy(
+    const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
+    const Tegra::Engines::Fermi2D::Config& copy_config,
+    void (*fallback)(void*, const Tegra::Engines::Fermi2D::Surface&,
+                     const Tegra::Engines::Fermi2D::Surface&,
+                     const Tegra::Engines::Fermi2D::Config&),
+    void* user) {
+    if (SplitOnB()) {
+        StageToC([this, src, dst, copy_config, fallback, user] {
+            if (!AccelerateSurfaceCopy(src, dst, copy_config) && fallback != nullptr) {
+                fallback(user, src, dst, copy_config);
+            }
+        });
+        return;
+    }
+    if (!AccelerateSurfaceCopy(src, dst, copy_config) && fallback != nullptr) {
+        fallback(user, src, dst, copy_config);
+    }
+}
+
 bool RasterizerVulkan::AccelerateTemporalUpscale(
     const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
     const Tegra::Engines::Fermi2D::Surface& motion_vectors, std::array<f32, 2> jitter,

@@ -32,6 +32,7 @@ Fermi2D::Fermi2D(MemoryManager& memory_manager_) : memory_manager{memory_manager
 
     execution_mask.reset();
     execution_mask[FERMI2D_REG_INDEX(pixels_from_memory.src_y0) + 1] = true;
+    stage_is_fermi2d = true;
     stage_engine_name = "fermi2d";
 }
 
@@ -135,6 +136,22 @@ void Fermi2D::Blit() {
     }
 
     memory_manager.FlushCaching();
+    static const bool stage_fermi2d = [] {
+        const char* value = std::getenv("EDEN_NX2_STAGE_FERMI2D");
+        return value != nullptr && value[0] != '\0' && value[0] != '0';
+    }();
+    if (stage_fermi2d) {
+        rasterizer->PostSurfaceCopy(
+            src, regs.dst, config,
+            [](void* user, const Surface& s, const Surface& d, const Config& c) {
+                auto* self = static_cast<Fermi2D*>(user);
+                if (!self->CopyVolumeSliceInMemory(s, d, c)) {
+                    self->sw_blitter->Blit(s, d, c, *self->rasterizer);
+                }
+            },
+            this);
+        return;
+    }
     if (!rasterizer->AccelerateSurfaceCopy(src, regs.dst, config)) {
         if (!CopyVolumeSliceInMemory(src, regs.dst, config)) {
             sw_blitter->Blit(src, regs.dst, config, *rasterizer);
