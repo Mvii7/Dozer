@@ -1005,9 +1005,15 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
             }
             Nx2Stages::JoinReason reason{};
             if (StagedJoinStarts(&ring[index], reason)) [[unlikely]] {
+                static const bool stage_fermi2d = [] {
+                    const char* value = std::getenv("EDEN_NX2_STAGE_FERMI2D");
+                    return value != nullptr && value[0] != '\0' && value[0] != '0';
+                }();
                 const bool ran_on_b =
                     compute_to_c && reason == Nx2Stages::JoinReason::Engine &&
-                    back_engine->stage_is_compute && Nx2Stages::TryRunB([&] {
+                    (back_engine->stage_is_compute ||
+                     (stage_fermi2d && back_engine->stage_is_fermi2d)) &&
+                    Nx2Stages::TryRunB([&] {
                         read_position += Execute(&ring[index], available - read_position);
                     });
                 if (!ran_on_b) {
