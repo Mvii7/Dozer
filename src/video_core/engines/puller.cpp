@@ -276,14 +276,36 @@ struct PeekRead {
 };
 
 PeekRead PeekBefore(DmaPusher& dma_pusher, GPUVAddr address, u32 operation, u32 value,
-                    PeekSite site) {
+                    PeekSite site, std::optional<u32> known_raw = std::nullopt) {
     PeekRead read;
     if (!PeekTracking()) {
         return read;
     }
     read.tracked = true;
-    read.raw = dma_pusher.memory_manager.Read<u32>(address);
-    read.device = dma_pusher.memory_manager.GpuToCpuAddress(address);
+    read.raw = known_raw ? *known_raw : dma_pusher.memory_manager.Read<u32>(address);
+    {
+        constexpr u64 page_mask = 0xfffULL;
+        const u64 page = address >> 12;
+        const auto* mm = &dma_pusher.memory_manager;
+        const u64 generation = mm->TranslationGeneration();
+        thread_local const MemoryManager* cached_mm{};
+        thread_local u64 cached_generation{};
+        thread_local u64 cached_page{};
+        thread_local u64 cached_dev_base{};
+        thread_local bool cached_mapped{};
+        if (cached_mm == mm && cached_generation == generation && cached_page == page) {
+            if (cached_mapped) {
+                read.device = cached_dev_base + (address & page_mask);
+            }
+        } else {
+            read.device = mm->GpuToCpuAddress(address);
+            cached_mm = mm;
+            cached_generation = generation;
+            cached_page = page;
+            cached_mapped = read.device.has_value();
+            cached_dev_base = read.device ? (*read.device & ~page_mask) : 0;
+        }
+    }
     const bool met = Peek::Matches(operation, read.raw, value);
     if (read.device) {
         auto& tracker = PeekTracker();
@@ -992,6 +1014,7 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
         }
         break;
     }
+    std::optional<u32> known_raw;
     if (undrained && !valve_passed) {
         // A release the back runs latches the waiter, registered before the channel suspended.
         // Anything else (a guest CPU store, a write in the caches) is seen after a drain: at once
@@ -1004,8 +1027,8 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
         }
         const auto now = std::chrono::steady_clock::now();
         const auto since_drain = now - pending_acquire->last_drain;
-        const bool word_met =
-            pending_acquire->Matches(dma_pusher.memory_manager.Read<u32>(pending_acquire->address));
+        const u32 current = dma_pusher.memory_manager.Read<u32>(pending_acquire->address);
+        const bool word_met = pending_acquire->Matches(current);
         const bool back_idle = since_drain >= std::chrono::milliseconds{1} &&
                                VideoCommon::GpuSplit::Get().BackCaughtUp();
         if (!word_met && !back_idle && since_drain < std::chrono::milliseconds{8}) {
@@ -1014,10 +1037,11 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
         }
         CountNoDrain(&NoDrainStats::drained);
         pending_acquire->last_drain = now;
+        known_raw = current;
     }
     const PeekRead peek = PeekBefore(dma_pusher, pending_acquire->address,
                                      pending_acquire->operation, pending_acquire->value,
-                                     PeekSite::Resume);
+                                     PeekSite::Resume, known_raw);
     if (peek.tracked && PeekMode() == Peek::Mode::Skip) {
         // A release that met the value latched the channel, which no drain undoes; or memory
         // meets it where Decide allows.
