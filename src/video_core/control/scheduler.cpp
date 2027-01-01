@@ -151,10 +151,13 @@ void Scheduler::BindChannelStaged(GPU& gpu, s32 bind_id) {
                 bind();
             } else if (StageJoinDiagEnabled()) {
                 const auto start = std::chrono::steady_clock::now();
-                Stages::JoinFromA(Stages::JoinReason::Channel, bind);
+                std::chrono::steady_clock::time_point joined_at{};
+                Stages::JoinFromA(Stages::JoinReason::Channel, [&] {
+                    joined_at = std::chrono::steady_clock::now();
+                    bind();
+                });
                 const u64 ns = static_cast<u64>(
-                    std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        std::chrono::steady_clock::now() - start)
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(joined_at - start)
                         .count());
                 RecordChannelJoin(last_bind, bind_id, last_as, as_id, ns);
             } else {

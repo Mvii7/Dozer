@@ -659,6 +659,20 @@ bool Nx2StageProxy::AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface
     return result;
 }
 
+void Nx2StageProxy::PostSurfaceCopy(
+    const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
+    const Tegra::Engines::Fermi2D::Config& copy_config,
+    void (*fallback)(void*, const Tegra::Engines::Fermi2D::Surface&,
+                     const Tegra::Engines::Fermi2D::Surface&,
+                     const Tegra::Engines::Fermi2D::Config&),
+    void* user) {
+    if (!Forwarding()) {
+        return real.PostSurfaceCopy(src, dst, copy_config, fallback, user);
+    }
+    JoinFromA(JoinReason::Value,
+              [&] { real.PostSurfaceCopy(src, dst, copy_config, fallback, user); });
+}
+
 bool Nx2StageProxy::AccelerateTemporalUpscale(
     const Tegra::Engines::Fermi2D::Surface& src, const Tegra::Engines::Fermi2D::Surface& dst,
     const Tegra::Engines::Fermi2D::Surface& motion_vectors, std::array<f32, 2> jitter,

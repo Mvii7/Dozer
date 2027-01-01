@@ -4473,9 +4473,16 @@ void RasterizerVulkan::PostSurfaceCopy(
                      const Tegra::Engines::Fermi2D::Config&),
     void* user) {
     if (SplitOnB()) {
-        StageToC([this, src, dst, copy_config, fallback, user] {
-            if (!AccelerateSurfaceCopy(src, dst, copy_config) && fallback != nullptr) {
-                fallback(user, src, dst, copy_config);
+        VideoCommon::Nx2Stages::GpuPages().PreSetAll(NextStageSeq());
+        StageToC([this, src, dst, copy_config] {
+            if (!AccelerateSurfaceCopy(src, dst, copy_config)) {
+                static std::atomic<u32> logged{};
+                if (logged.fetch_add(1, std::memory_order_relaxed) < 8) {
+                    LOG_WARNING(HW_GPU,
+                                "EDEN_NX2_STAGE_FERMI2D=1: skipped CPU fallback for non-accelerated "
+                                "blit {:#x} -> {:#x} on stage C",
+                                src.Address(), dst.Address());
+                }
             }
         });
         return;
