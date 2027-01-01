@@ -763,6 +763,7 @@ void InstallProxy(Core::System& system, VideoCore::RasterizerInterface& real) {
         }
         g_proxy = std::make_unique<Nx2StageProxy>(real);
     }
+    g_proxy->Reset();
     g_real = &real;
     g_system = &system;
     g_check = Get().check;

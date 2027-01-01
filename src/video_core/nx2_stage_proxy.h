@@ -133,6 +133,10 @@ public:
     void RegisterTransformFeedback(GPUVAddr tfb_object_addr) override;
     bool HasDrawTransformFeedback() override;
 
+    void Reset() noexcept {
+        hcr_may_be_active = true;
+    }
+
 private:
     VideoCore::RasterizerInterface& real;
     bool hcr_may_be_active{true};
