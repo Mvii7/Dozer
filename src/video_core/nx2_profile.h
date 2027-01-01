@@ -143,6 +143,9 @@ enum class Zone : u32 {
     ClearPass,
     ClearQuery,
     ClearBlit,
+    ClearRescale,
+    ClearPrepare,
+    ClearFb,
     Count,
 };
 
@@ -184,6 +187,9 @@ inline constexpr std::array<const char*, static_cast<size_t>(Zone::Count)> zone_
     "clear pass",
     "clear query",
     "clear blit",
+    "clear rescale",
+    "clear prepare",
+    "clear fb",
 
 };
 
