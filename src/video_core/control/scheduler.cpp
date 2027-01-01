@@ -5,15 +5,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <chrono>
+#include <cstdlib>
 #include <memory>
+#include <string>
 #include <vector>
 
+#include <fmt/format.h>
+
 #include "common/assert.h"
+#include "common/logging.h"
 #include "core/core.h"
 #include "video_core/control/channel_state.h"
 #include "video_core/control/scheduler.h"
 #include "video_core/gpu.h"
 #include "video_core/gpu_split.h"
+#include "video_core/memory_manager.h"
 #include "video_core/nx2_stage_api.h"
 #include "video_core/nx2_stage_proxy.h"
 #include "video_core/nx2_stages.h"
@@ -22,6 +30,59 @@ namespace Tegra::Control {
 
 namespace {
 Scheduler* g_current{};
+
+bool StageJoinDiagEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_STAGE_JOIN_DIAG");
+        return value != nullptr && value[0] != '\0' && value[0] != '0';
+    }();
+    return enabled;
+}
+
+void RecordChannelJoin(s32 from_bind, s32 to_bind, size_t from_as, size_t to_as, u64 ns) {
+    struct Entry {
+        s32 from_bind{};
+        s32 to_bind{};
+        bool same_as{};
+        u64 count{};
+        u64 total_ns{};
+    };
+    using Clock = std::chrono::steady_clock;
+    thread_local std::array<Entry, 32> entries{};
+    thread_local size_t used = 0;
+    thread_local Clock::time_point window_start = Clock::now();
+    const bool same_as = from_as == to_as;
+    for (size_t i = 0; i < used; ++i) {
+        if (entries[i].from_bind == from_bind && entries[i].to_bind == to_bind &&
+            entries[i].same_as == same_as) {
+            ++entries[i].count;
+            entries[i].total_ns += ns;
+            break;
+        }
+        if (i + 1 == used && used < entries.size()) {
+            entries[used++] = {from_bind, to_bind, same_as, 1, ns};
+            break;
+        }
+    }
+    if (used == 0) {
+        entries[used++] = {from_bind, to_bind, same_as, 1, ns};
+    }
+    const auto now = Clock::now();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(now - window_start);
+    if (elapsed >= std::chrono::seconds{2}) {
+        const double secs = static_cast<double>(elapsed.count()) / 1e9;
+        std::string line;
+        for (size_t i = 0; i < used; ++i) {
+            const auto& e = entries[i];
+            line += fmt::format("{}{}->{} ({}) {} ({:.2f} ms/s)", i == 0 ? "" : " | ",
+                                e.from_bind, e.to_bind, e.same_as ? "same_as" : "diff_as",
+                                e.count, static_cast<double>(e.total_ns) / (secs * 1e6));
+        }
+        LOG_INFO(HW_GPU, "nx2 channel join diag ({:.2f} s): {}", secs, line);
+        used = 0;
+        window_start = now;
+    }
+}
 } // Anonymous namespace
 
 Scheduler::Scheduler() {
@@ -75,7 +136,23 @@ void Scheduler::BindChannelStaged(GPU& gpu, s32 bind_id) {
             gpu_ptr->BindChannel(bind_id);
         };
         if (Stages::Forwarding()) {
-            Stages::JoinFromA(Stages::JoinReason::Channel, bind);
+            if (StageJoinDiagEnabled()) {
+                thread_local s32 last_bind{-1};
+                thread_local size_t last_as{};
+                const size_t as_id =
+                    channel->memory_manager != nullptr ? channel->memory_manager->GetID() : 0;
+                const auto start = std::chrono::steady_clock::now();
+                Stages::JoinFromA(Stages::JoinReason::Channel, bind);
+                const u64 ns = static_cast<u64>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        std::chrono::steady_clock::now() - start)
+                        .count());
+                RecordChannelJoin(last_bind, bind_id, last_as, as_id, ns);
+                last_bind = bind_id;
+                last_as = as_id;
+            } else {
+                Stages::JoinFromA(Stages::JoinReason::Channel, bind);
+            }
         } else {
             bind();
         }
