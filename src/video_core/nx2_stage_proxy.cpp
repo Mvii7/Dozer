@@ -621,18 +621,26 @@ void Nx2StageProxy::TickFrame() {
 
 bool Nx2StageProxy::AccelerateConditionalRendering() {
     if (!Forwarding()) {
-        return real.AccelerateConditionalRendering();
+        const bool result = real.AccelerateConditionalRendering();
+        hcr_may_be_active = result;
+        return result;
     }
     // FlushCaching and the query cache, not a device constant (S1).
     bool result{};
     JoinFromA(JoinReason::Condition, [&] { result = real.AccelerateConditionalRendering(); });
+    hcr_may_be_active = result;
     return result;
 }
 
 void Nx2StageProxy::EndConditionalRendering() {
     if (!Forwarding()) {
+        hcr_may_be_active = false;
         return real.EndConditionalRendering();
     }
+    if (!hcr_may_be_active) {
+        return;
+    }
+    hcr_may_be_active = false;
     // No memory read and no value: in order on BC.
     Post(Ring::ToB,
          [] { OnBc("Nx2StageProxy::EndConditionalRendering").EndConditionalRendering(); });
@@ -755,6 +763,7 @@ void InstallProxy(Core::System& system, VideoCore::RasterizerInterface& real) {
         }
         g_proxy = std::make_unique<Nx2StageProxy>(real);
     }
+    g_proxy->Reset();
     g_real = &real;
     g_system = &system;
     g_check = Get().check;
