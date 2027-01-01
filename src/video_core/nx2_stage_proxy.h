@@ -135,6 +135,7 @@ public:
 
 private:
     VideoCore::RasterizerInterface& real;
+    bool hcr_may_be_active{true};
 };
 
 /// Start at =1 and =2, never at =3 (K1; nothing runs behind the front): makes the proxy for
