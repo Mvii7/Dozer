@@ -148,7 +148,8 @@ void Fermi2D::Blit() {
                 if (!self->CopyVolumeSliceInMemory(s, d, c)) {
                     Surface src_copy = s;
                     Surface dst_copy = d;
-                    self->sw_blitter->Blit(src_copy, dst_copy, c, *self->rasterizer);
+                    Config cfg_copy = c;
+                    self->sw_blitter->Blit(src_copy, dst_copy, cfg_copy, *self->rasterizer);
                 }
             },
             this);
