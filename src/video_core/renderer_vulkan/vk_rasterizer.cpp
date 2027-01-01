@@ -2259,23 +2259,30 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
     }
 
     std::scoped_lock lock{texture_cache.mutex};
-    texture_cache.UpdateRenderTargets(true);
-    const Framebuffer* framebuffer = texture_cache.GetFramebuffer();
-    // An unrelated attachment can shrink the Vulkan render area. Fast Fusion leaves a
-    // 128x128 cubemap depth target bound when it clears the full-size lighting target.
-    const auto& targets = texture_cache.GetRenderTargets();
-    const u32 slot = regs.clear_surface.RT;
-    if (use_color && !use_depth && !use_stencil && slot < targets.color_buffer_ids.size() &&
-        targets.color_buffer_ids[slot] &&
-        (framebuffer->RenderArea().width < targets.size.width ||
-         framebuffer->RenderArea().height < targets.size.height)) {
-        framebuffer = texture_cache.GetColorClearFramebuffer(slot);
+    const Framebuffer* framebuffer{};
+    {
+        VideoCommon::Nx2Profile::FineScope scope{VideoCommon::Nx2Profile::Zone::ClearTargets};
+        texture_cache.UpdateRenderTargets(true);
+        framebuffer = texture_cache.GetFramebuffer();
+        // An unrelated attachment can shrink the Vulkan render area. Fast Fusion leaves a
+        // 128x128 cubemap depth target bound when it clears the full-size lighting target.
+        const auto& targets = texture_cache.GetRenderTargets();
+        const u32 slot = regs.clear_surface.RT;
+        if (use_color && !use_depth && !use_stencil && slot < targets.color_buffer_ids.size() &&
+            targets.color_buffer_ids[slot] &&
+            (framebuffer->RenderArea().width < targets.size.width ||
+             framebuffer->RenderArea().height < targets.size.height)) {
+            framebuffer = texture_cache.GetColorClearFramebuffer(slot);
+        }
     }
     const VkExtent2D render_area = framebuffer->RenderArea();
     // Vulkan clears reach only the framebuffer's layers
     const u32 base_array_layer = regs.clear_surface.layer;
-    if (ClearVolumeSlices(framebuffer, base_array_layer, layer_count)) {
-        return;
+    {
+        VideoCommon::Nx2Profile::FineScope scope{VideoCommon::Nx2Profile::Zone::ClearVolume};
+        if (ClearVolumeSlices(framebuffer, base_array_layer, layer_count)) {
+            return;
+        }
     }
     if (base_array_layer >= framebuffer->Layers() || layer_count == 0) {
         return;
@@ -2363,12 +2370,17 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
                                  clears_all_layers && !scheduler.IsRenderPassActive() &&
                                  (!use_color || color_full_channels) && ds_deferrable;
     if (!can_defer_clear) {
+        VideoCommon::Nx2Profile::FineScope scope{VideoCommon::Nx2Profile::Zone::ClearPass};
         scheduler.RequestRenderpass(framebuffer);
     }
 
-    query_cache.NotifySegment(true);
-    query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64, maxwell3d->regs.zpass_pixel_count_enable);
-    UpdateViewportsState(regs);
+    {
+        VideoCommon::Nx2Profile::FineScope scope{VideoCommon::Nx2Profile::Zone::ClearQuery};
+        query_cache.NotifySegment(true);
+        query_cache.CounterEnable(VideoCommon::QueryType::ZPassPixelCount64,
+                                  maxwell3d->regs.zpass_pixel_count_enable);
+        UpdateViewportsState(regs);
+    }
 
     const u32 color_attachment = regs.clear_surface.RT;
     if (use_color && framebuffer->HasAspectColorBit(color_attachment)) {
@@ -2401,6 +2413,7 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
                 });
             }
         } else {
+            VideoCommon::Nx2Profile::FineScope scope{VideoCommon::Nx2Profile::Zone::ClearBlit};
             u8 color_mask = u8(regs.clear_surface.R | regs.clear_surface.G << 1 | regs.clear_surface.B << 2 | regs.clear_surface.A << 3);
             Region2D dst_region = {
                 Offset2D{.x = clear_rect.rect.offset.x, .y = clear_rect.rect.offset.y},
@@ -2427,6 +2440,7 @@ void RasterizerVulkan::ClearRecord(u32 layer_count) {
 
     if (use_stencil && framebuffer->HasAspectStencilBit() && regs.stencil_front_mask != 0xFF &&
         regs.stencil_front_mask != 0) {
+        VideoCommon::Nx2Profile::FineScope scope{VideoCommon::Nx2Profile::Zone::ClearBlit};
         Region2D dst_region = {
             Offset2D{.x = clear_rect.rect.offset.x, .y = clear_rect.rect.offset.y},
             Offset2D{.x = clear_rect.rect.offset.x + s32(clear_rect.rect.extent.width),

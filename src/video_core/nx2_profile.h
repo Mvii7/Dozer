@@ -138,6 +138,11 @@ enum class Zone : u32 {
     BufferLock,
     BufferTick,
     BufferDestroy,
+    ClearTargets,
+    ClearVolume,
+    ClearPass,
+    ClearQuery,
+    ClearBlit,
     Count,
 };
 
@@ -174,6 +179,11 @@ inline constexpr std::array<const char*, static_cast<size_t>(Zone::Count)> zone_
     "buffer lock wait",
     "buffer tick other",
     "buffer destruction",
+    "clear targets",
+    "clear volume",
+    "clear pass",
+    "clear query",
+    "clear blit",
 
 };
 
