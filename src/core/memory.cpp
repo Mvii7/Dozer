@@ -93,9 +93,8 @@ struct Memory::Impl {
         ASSERT_MSG((base & YUZU_PAGEMASK) == 0, "non-page aligned base: {:016X}", GetInteger(base));
         ASSERT_MSG(target >= DramMemoryMap::Base, "Out of bounds target: {:016X}",
                    GetInteger(target));
-        std::unique_lock trap_lock{read_trap_mutex, std::defer_lock};
-        if (current_page_table->fastmem_arena) {
-            trap_lock.lock();
+        if (current_page_table->fastmem_arena && NeedsReadTrapLock()) {
+            std::scoped_lock trap_lock{read_trap_mutex};
             read_traps.Drop(GetInteger(base) >> YUZU_PAGEBITS,
                             (GetInteger(base) + size) >> YUZU_PAGEBITS);
             TrapCheckDrop(GetInteger(base) >> YUZU_PAGEBITS,
@@ -115,7 +114,7 @@ struct Memory::Impl {
         ASSERT_MSG((size & YUZU_PAGEMASK) == 0, "non-page aligned size: {:016X}", size);
         ASSERT_MSG((base & YUZU_PAGEMASK) == 0, "non-page aligned base: {:016X}", GetInteger(base));
         std::unique_lock trap_lock{read_trap_mutex, std::defer_lock};
-        if (current_page_table->fastmem_arena) {
+        if (current_page_table->fastmem_arena && NeedsReadTrapLock()) {
             trap_lock.lock();
             read_traps.Drop(GetInteger(base) >> YUZU_PAGEBITS,
                             (GetInteger(base) + size) >> YUZU_PAGEBITS);
@@ -601,7 +600,9 @@ struct Memory::Impl {
         // whose cached state changed after they looked at it.
         std::unique_lock trap_lock{read_trap_mutex, std::defer_lock};
         if (current_page_table->fastmem_arena) {
-            trap_lock.lock();
+            if (NeedsReadTrapLock()) {
+                trap_lock.lock();
+            }
             Common::MemoryPermission perm{};
             if (!Settings::values.use_reactive_flushing.GetValue() || !cached) {
                 perm |= Common::MemoryPermission::Read;
@@ -610,22 +611,24 @@ struct Memory::Impl {
                 perm |= Common::MemoryPermission::Write;
             }
             host_buffer->Protect(vaddr, size, perm);
-            const u64 page_begin = vaddr >> YUZU_PAGEBITS;
-            const u64 page_end = ((vaddr + size - 1) >> YUZU_PAGEBITS) + 1;
-            if (!cached) {
-                // Nothing is left to flush on pages the GPU no longer caches.
-                read_traps.Drop(page_begin, page_end);
-                TrapCheckDrop(page_begin, page_end);
-            } else if (perm != Common::MemoryPermission{}) {
-                // Armed pages that were just cached again lose read permission again.
-                read_traps.ForEach(page_begin, page_end, [&](u64 page) {
-                    host_buffer->Protect(page << YUZU_PAGEBITS, YUZU_PAGESIZE,
-                                         Common::MemoryPermission{});
-                });
-                for (auto it = trap_check_open.lower_bound(page_begin);
-                     it != trap_check_open.end() && *it < page_end; ++it) {
-                    host_buffer->Protect(*it << YUZU_PAGEBITS, YUZU_PAGESIZE,
-                                         Common::MemoryPermission{});
+            if (trap_lock.owns_lock()) {
+                const u64 page_begin = vaddr >> YUZU_PAGEBITS;
+                const u64 page_end = ((vaddr + size - 1) >> YUZU_PAGEBITS) + 1;
+                if (!cached) {
+                    // Nothing is left to flush on pages the GPU no longer caches.
+                    read_traps.Drop(page_begin, page_end);
+                    TrapCheckDrop(page_begin, page_end);
+                } else if (perm != Common::MemoryPermission{}) {
+                    // Armed pages that were just cached again lose read permission again.
+                    read_traps.ForEach(page_begin, page_end, [&](u64 page) {
+                        host_buffer->Protect(page << YUZU_PAGEBITS, YUZU_PAGESIZE,
+                                             Common::MemoryPermission{});
+                    });
+                    for (auto it = trap_check_open.lower_bound(page_begin);
+                         it != trap_check_open.end() && *it < page_end; ++it) {
+                        host_buffer->Protect(*it << YUZU_PAGEBITS, YUZU_PAGESIZE,
+                                             Common::MemoryPermission{});
+                    }
                 }
             }
         }
@@ -703,6 +706,10 @@ struct Memory::Impl {
         return !Common::Nx2Reactive::ReadTrapsDisabled() && current_page_table->fastmem_arena &&
                !Settings::values.use_reactive_flushing.GetValue() &&
                Settings::values.cpu_backend.GetValue() != Settings::CpuBackend::Nce;
+    }
+
+    bool NeedsReadTrapLock() const {
+        return ReadTrapsEnabled() || !read_traps.Empty() || TrapCheck();
     }
 
     /// EDEN_NX2_TRAP_CHECK (diagnostic, slow): pages a read disarms stay unreadable, and each
