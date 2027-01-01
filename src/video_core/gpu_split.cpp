@@ -1022,9 +1022,13 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
                     const char* engine_name = diag ? back_engine->stage_engine_name : nullptr;
                     const auto start = diag ? std::chrono::steady_clock::now()
                                             : std::chrono::steady_clock::time_point{};
+                    std::chrono::steady_clock::time_point joined_at{};
                     // With the stages parked: this entry and what follows of the engines whose
                     // methods do not run on A, and of Call entries tagged Join (S9/2).
                     Nx2Stages::JoinFromA(reason, [&] {
+                        if (diag) {
+                            joined_at = std::chrono::steady_clock::now();
+                        }
                         do {
                             const size_t at = read_position & RingMask;
                             const size_t size =
@@ -1035,8 +1039,7 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
                     });
                     if (diag) {
                         const u64 ns = static_cast<u64>(
-                            std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                std::chrono::steady_clock::now() - start)
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(joined_at - start)
                                 .count());
                         RecordEngineJoin(engine_name, ns);
                     }
