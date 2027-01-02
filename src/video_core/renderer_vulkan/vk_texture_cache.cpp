@@ -399,7 +399,7 @@ constexpr std::array<VkFormat, 2> OpaqueAstcViewFormats{VK_FORMAT_BC1_RGBA_UNORM
 [[nodiscard]] bool ImagePoolEnabled() noexcept {
     static const bool enabled = [] {
         const char* value = std::getenv("EDEN_NX2_IMAGE_POOL");
-        return value != nullptr && value[0] != '\0' && value[0] != '0';
+        return value == nullptr || value[0] == '\0' || value[0] != '0';
     }();
     return enabled;
 }
