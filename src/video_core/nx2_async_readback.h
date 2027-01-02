@@ -69,9 +69,11 @@ namespace VideoCommon::Nx2AsyncReadback {
 
 // Demand reads only. Early downloads and list prefetch have separate submission rules.
 [[nodiscard]] inline bool StagedReads() noexcept {
-    static const bool enabled = Nx2Stages::PipelineOption(
-        Nx2Stages::Get().fused, Common::Nx2Reactive::GetEnv("EDEN_NX2_STAGE_READBACK"));
-    return enabled && Enabled() && ReaderLanding();
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        return Nx2Stages::PipelineOption(Nx2Stages::Get().fused,
+                                         Common::Nx2Reactive::GetEnv("EDEN_NX2_STAGE_READBACK"));
+    }) && Enabled() && ReaderLanding();
 }
 
 [[nodiscard]] inline bool EarlyDownloads() noexcept {
@@ -90,35 +92,35 @@ namespace VideoCommon::Nx2AsyncReadback {
 }
 
 [[nodiscard]] inline bool ResidentGrid() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_RESIDENT");
         return Nx2Stages::PipelineOption(Nx2Stages::Get().fused, value);
-    }();
-    return enabled;
+    });
 }
 
 [[nodiscard]] inline bool GridHandoff() noexcept {
-    static const bool enabled = ResidentGrid() && Nx2Stages::Get().fused &&
-                                EnvOn("EDEN_NX2_GRID_HANDOFF");
-    return enabled;
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
+        return ResidentGrid() && Nx2Stages::Get().fused && EnvOn("EDEN_NX2_GRID_HANDOFF");
+    });
 }
 
 [[nodiscard]] inline bool GridUniform() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_CB");
         return Nx2Stages::PipelineOption(GridHandoff(), value) && ResidentGrid();
-    }();
-    return enabled;
+    });
 }
 
 [[nodiscard]] inline bool DeferredGrid() noexcept {
-    static const bool enabled = [] {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] {
         const char* value = Common::Nx2Reactive::GetEnv("EDEN_NX2_GRID_DEFER");
         return Nx2Stages::PipelineOption(Nx2Stages::Get().fused, value) && GridHandoff() &&
-               GridUniform() &&
-               !Common::Nx2Reactive::GetEnv("EDEN_NATIVE_DRAW_DIAGNOSTICS");
-    }();
-    return enabled;
+               GridUniform() && !Common::Nx2Reactive::GetEnv("EDEN_NATIVE_DRAW_DIAGNOSTICS");
+    });
 }
 
 /// Learn pages from ordered GPFIFO reads independently of guest CPU read prediction. Off with

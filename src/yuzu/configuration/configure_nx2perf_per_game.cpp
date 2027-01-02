@@ -54,6 +54,9 @@ const Entry* EntryOf(std::size_t key) {
         {&S::oot_dyn, Perf::Game::OcarinaOfTime, QT_TR_NOOP("Dynamic frame rate"),
          QT_TR_NOOP("Keeps the game at full speed when it runs below 60 FPS, instead of in slow "
                     "motion. It does not raise the frame rate.")},
+        {&S::fe_60fps, Perf::Game::FireEmblemFortunesWeave, QT_TR_NOOP("60 FPS mode"),
+         QT_TR_NOOP("Raises the game's target frame rate from 30 to 60 in gameplay at normal "
+                    "speed, falling back to 30 FPS below ~53.5 FPS to avoid slow motion.")},
     };
     return &entries[key];
 }
@@ -111,7 +114,7 @@ ConfigureNx2PerfPerGame::ConfigureNx2PerfPerGame(u64 title_id_, QWidget* parent)
     bool separated = false;
     // Match the global Tuning tab order (Render target fit above Timed frame generation).
     static constexpr std::array<std::size_t, Perf::KeyCount> DisplayOrder{0, 1, 2, 3, 4, 8,
-                                                                           5, 6, 7, 9, 10, 11};
+                                                                           5, 6, 7, 9, 10, 11, 12};
     static_assert(
         [] {
             std::array<bool, Perf::KeyCount> seen{};

@@ -87,6 +87,8 @@
 #include "core/hle/kernel/k_scheduler.h"
 #include "core/hle/kernel/nx2_event_diag.h"
 #include "core/hle/service/nx2_dk_dyn_pace.h"
+#include "core/hle/service/nx2_frame_interval.h"
+#include "core/nx2_game_defaults.h"
 #include "core/hle/service/nx2_osd_speed.h"
 #include "core/hle/service/nx2_present.h"
 #include "core/hle/service/nx2_frame_stats.h"
@@ -1824,6 +1826,13 @@ private:
                      m_previous_fence_id, m_previous_fence_value);
         }
         const auto composited = std::chrono::steady_clock::now();
+        if (auto* const process = system.ApplicationProcess();
+            process != nullptr && process->GetFrameTargetAddress() != 0 &&
+            Core::Nx2GameDefaults::SameGame(
+                process->GetProgramId(),
+                Core::Nx2GameDefaults::FireEmblemFortunesWeave.program_id)) {
+            UpdateFortuneWeaveFrameTarget(*process, composited);
+        }
         const bool pace_one = m_pace_one;
         if (queued) {
             if (queued->hold.count() > 0) {
@@ -2022,6 +2031,110 @@ private:
                  frames[0], frames[1], frames[2], frames[3]);
     }
     std::array<u32, 4> m_mkw_steps{};
+
+    // Fire Emblem: Fortune's Weave 60 FPS mode (EDEN_NX2_FE_60FPS=1, ported from Lichii PR #2147).
+    // The game steps logic by 60 / target and presents by display / target, so raising the field
+    // from 30 to 60 runs gameplay at 60 FPS at normal speed; the controller drops back to 30 below
+    // ~53.5 FPS (1.12x nominal) to avoid slow motion in heavy scenes.
+    struct FortuneWeaveTarget {
+        Nx2FrameInterval::Controller controller{1.12};
+        std::optional<u32> game_value;
+        u32 last{};
+        bool enabled{};
+        u32 presents{};
+        u32 at_thirty{};
+        u32 probes{};
+    } m_fe_target;
+
+    static bool FortuneWeave60FpsEnabled() {
+        static Common::Nx2Switch::Cache<bool> cache;
+        return cache.Get([] {
+            const char* text = Common::Nx2Switch::GetEnv("EDEN_NX2_FE_60FPS");
+            return text != nullptr && text[0] == '1';
+        });
+    }
+
+    void UpdateFortuneWeaveFrameTarget(const Kernel::KProcess& process,
+                                       Nx2FrameInterval::Controller::Clock::time_point now) {
+        const bool enabled = FortuneWeave60FpsEnabled();
+        if (!enabled && !m_fe_target.enabled) {
+            return;
+        }
+        const u64 global = process.GetFrameTargetAddress();
+        if (global == 0) {
+            return;
+        }
+        auto& memory = system.ApplicationMemory();
+        if (!memory.IsValidVirtualAddressRange(global, sizeof(u64))) {
+            return;
+        }
+        const u64 object = memory.Read64(global);
+        if (object == 0) {
+            return;
+        }
+        const u64 address = object + process.GetFrameTargetField();
+        if (address < object || !memory.IsValidVirtualAddressRange(address, sizeof(u32))) {
+            return;
+        }
+
+        const u32 current = memory.Read32(address);
+        const auto sane = [](u32 value) { return value != 0 && value <= 1000; };
+        if (m_fe_target.last == 0 || current != m_fe_target.last) {
+            if (sane(current)) {
+                m_fe_target.game_value = current;
+            }
+        }
+
+        if (!enabled) {
+            if (std::exchange(m_fe_target.enabled, false)) {
+                const u32 restore = m_fe_target.game_value.value_or(0);
+                if (restore == 30 && current != 30) {
+                    memory.Write32(address, 30);
+                } else if (restore != 0 && restore != 30 && restore != 60 && current != restore) {
+                    memory.Write32(address, restore);
+                }
+                LOG_INFO(Service, "nx2:vi2 Fire Emblem: Fortune's Weave 60 FPS mode off");
+            }
+            m_fe_target = {};
+            return;
+        }
+        if (!std::exchange(m_fe_target.enabled, true)) {
+            LOG_INFO(Service, "nx2:vi2 Fire Emblem: Fortune's Weave 60 FPS mode on (EDEN_NX2_FE_60FPS)");
+        }
+
+        const u32 speed =
+            Settings::values.use_speed_limit.GetValue() ? Settings::SpeedLimit() : 100;
+        const Nx2FrameInterval::Controller::Duration nominal{1000.0 / 60.0 * 100.0 /
+                                                             (speed == 0 ? 100 : speed)};
+        const u32 previous = m_fe_target.controller.Interval();
+        const u32 interval = m_fe_target.controller.Update(now, nominal);
+        if (interval != previous) {
+            LOG_DEBUG(Service,
+                      "nx2:vi2 present #{}: Fire Emblem: Fortune's Weave target {} -> {} fps",
+                      m_presents, previous == 1 ? 60 : 30, interval == 1 ? 60 : 30);
+            m_fe_target.probes += previous == 2 ? 1 : 0;
+        }
+        const u32 target = interval == 1 ? 60 : 30;
+        m_fe_target.at_thirty += target == 30 ? 1 : 0;
+        if (++m_fe_target.presents == 600) {
+            LOG_INFO(Service,
+                     "Fire Emblem: Fortune's Weave 60 FPS: {} of the last 600 presents at 30 fps, "
+                     "{} tries at 60",
+                     m_fe_target.at_thirty, m_fe_target.probes);
+            m_fe_target.presents = m_fe_target.at_thirty = m_fe_target.probes = 0;
+        }
+        if (!sane(current)) {
+            return;
+        }
+        if (current != target) {
+            memory.Write32(address, target);
+            LOG_DEBUG(Service,
+                      "nx2:vi2 present #{}: Fire Emblem: Fortune's Weave target frame rate {} -> "
+                      "{}",
+                      m_presents, current, target);
+        }
+        m_fe_target.last = target;
+    }
 
     // EDEN_NX2_RELEASE_PACE=1 (off by default, on for Tears of the Kingdom): pace the game by its
     // buffers' release fences instead of holding the present call. The present returns at once; its buffer's fence is reached at the
@@ -5107,9 +5220,11 @@ public:
              "CalculateDecoderImagePoolBuffer"},
             {901, &INx2GraphicsSystemSession::Stub, "VideoInitialize (guessed)"},
             {902, &INx2GraphicsSystemSession::OpenVideoSession, "OpenVideoDecoderSession (guessed)"},
+            {903, &INx2GraphicsSystemSession::Stub, "VideoFinalize (guessed)"},
             {906, &INx2GraphicsSystemSession::OpenVideoSession, "OpenVideoDecoderSessionWithVersion"},
             {1001, &INx2GraphicsSystemSession::Stub, "VideoInitialize2 (guessed)"},
             {1002, &INx2GraphicsSystemSession::OpenVideoSession, "OpenVideoDecoderSession2 (guessed)"},
+            {1003, &INx2GraphicsSystemSession::Stub, "VideoFinalize2 (guessed)"},
             {601, &INx2GraphicsSystemSession::Stub, "CameraInitialize (guessed)"},
             {602, &INx2GraphicsSystemSession::OpenCameraSession, "OpenCameraContext (guessed)"},
             {1201, &INx2GraphicsSystemSession::Stub, "ChatInitialize (guessed)"},
@@ -5119,6 +5234,7 @@ public:
             {1291, &INx2GraphicsSystemSession::CalculateChatImagePoolSize,
              "CalculateChatImagePoolSize (guessed)"},
             {911, &INx2GraphicsSystemSession::CreateDecoderImage, "CreateDecoderImage"},
+            {912, &INx2GraphicsSystemSession::DestroyNativeImage, "DestroyDecoderImage"},
             {961, &INx2GraphicsSystemSession::GetCpuImageDescriptor, "GetCpuUserImageDescriptor"},
         });
     }

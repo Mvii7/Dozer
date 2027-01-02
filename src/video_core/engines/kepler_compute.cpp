@@ -790,7 +790,8 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
                 return true;
             }
             // A network layer without an upscale of its own (one feeding the layer that has
-            // one): skip it.
+            // one): skip it, after checking whether it carries this frame's DLSS prepass inputs.
+            RememberRejectedDlssPrepass();
             static std::unordered_set<GPUVAddr> skipped;
             if (skipped.insert(regs.code_loc.Address()).second) {
                 LOG_WARNING(HW_GPU, "Skipping matrix multiply program {:#x}: no upscale stands in",
@@ -798,6 +799,7 @@ bool KeplerCompute::DispatchNativeCompute(const NativeQmdScheduler::Descriptor& 
             }
             return true;
         }
+        RememberRejectedDlssPrepass();
         return false;
     }
     return true;
@@ -1086,6 +1088,7 @@ void KeplerCompute::NoteNativeProgram(u64 native_key) {
     constexpr u64 FastFusionPrepassKey = 0x7a06618494a29bcdULL;
     const bool fast_fusion = native_key == FastFusionPrepassKey;
     if (native_key != DuskbloodsPrepassKey && !fast_fusion) {
+        RememberRejectedDlssPrepass();
         return;
     }
     dlss_prepass.reset();
@@ -1116,7 +1119,7 @@ void KeplerCompute::NoteNativeProgram(u64 native_key) {
          (!fast_fusion || color->format != Texture::TextureFormat::R16G16B16A16))) {
         return;
     }
-    DlssPrepass prepass{};
+    DlssPrepass prepass{.color_address = color->Address(), .from_key = true};
     prepass.fast_fusion = fast_fusion;
     const u32 jitter_offset = fast_fusion ? 0x388U : 0x1b0U;
     const f32 jitter_first = std::bit_cast<f32>(memory_manager.Read<u32>(address + jitter_offset));
@@ -1142,6 +1145,63 @@ void KeplerCompute::NoteNativeProgram(u64 native_key) {
         const bool inverted =
             fast_fusion ? false : memory_manager.Read<u32>(address + 0x218) != 0;
         prepass.depth = VideoCommon::UpscaleDepth{.tic = *depth, .inverted = inverted};
+    }
+    dlss_prepass = prepass;
+}
+
+// Fire Emblem: Fortune's Weave's first DLSS pass (rejected, before the network) has the input
+// colour at cbuf0+0x278, its motion vectors (R16G16 float, the input's size) at +0x290, its
+// reversed depth (Z32, the input's size) at +0x298 and this frame's camera jitter (x, y; input
+// pixels) at +0x1b0.
+void KeplerCompute::RememberRejectedDlssPrepass() {
+    if (VideoCommon::GetDlssReplacement() == VideoCommon::DlssReplacement::None ||
+        (dlss_prepass && dlss_prepass->from_key)) {
+        return;
+    }
+    const auto& cbuf = launch_description.const_buffer_config[0];
+    const GPUVAddr address = (GPUVAddr{cbuf.address_high} << 32) | cbuf.address_low;
+    if (!(launch_description.const_buffer_enable_mask & 1) || cbuf.size.Value() < 0x29c ||
+        !memory_manager.IsFullyMappedRange(address, 0x29c)) {
+        return;
+    }
+    const auto image = [&](u32 offset) -> std::optional<Texture::TICEntry> {
+        const u32 index = memory_manager.Read<u32>(address + offset) & 0xfffff;
+        if (index > regs.tic.limit ||
+            !memory_manager.IsFullyMappedRange(regs.tic.Address() + u64{index} *
+                                                                        sizeof(Texture::TICEntry),
+                                               sizeof(Texture::TICEntry))) {
+            return std::nullopt;
+        }
+        return GetTICEntry(index);
+    };
+    const auto color = image(0x278);
+    const auto motion = image(0x290);
+    if (!color || !motion || color->format != Texture::TextureFormat::B10G11R11 ||
+        motion->format != Texture::TextureFormat::R16G16 || color->Address() == 0 ||
+        motion->Address() == 0 || motion->Width() != color->Width() ||
+        motion->Height() != color->Height() || !color->IsBlockLinear() ||
+        !motion->IsBlockLinear()) {
+        return;
+    }
+    DlssPrepass prepass{.color_address = color->Address(), .motion = *motion};
+    const std::array jitter{std::bit_cast<f32>(memory_manager.Read<u32>(address + 0x1b0)),
+                            std::bit_cast<f32>(memory_manager.Read<u32>(address + 0x1b4))};
+    if (std::isfinite(jitter[0]) && std::isfinite(jitter[1]) && std::abs(jitter[0]) <= 0.5f &&
+        std::abs(jitter[1]) <= 0.5f) {
+        prepass.jitter = jitter;
+    }
+    const auto depth = image(0x298);
+    if (depth && depth->Address() != 0 && depth->IsBlockLinear() &&
+        depth->Width() == color->Width() && depth->Height() == color->Height()) {
+        const auto depth_format = VideoCommon::PixelFormatFromTextureInfo(
+            depth->format, depth->r_type, depth->g_type, depth->b_type, depth->a_type,
+            depth->srgb_conversion != 0);
+        if (VideoCommon::IsUpscaleDepthFormat(depth_format)) {
+            prepass.depth = VideoCommon::UpscaleDepth{
+                .tic = *depth,
+                .inverted = depth_format == VideoCore::Surface::PixelFormat::D32_FLOAT,
+            };
+        }
     }
     dlss_prepass = prepass;
 }
@@ -1231,6 +1291,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
     // last column and row are at +0x39c and +0x394. In handheld mode the colour stays 1920x1080 and
     // the output is smaller: the region only has to fit the colour.
     std::optional<std::pair<u32, u32>> region;
+    bool full_frame_dlss = false;
     const auto replacement = VideoCommon::GetDlssReplacement();
     if (fast_fusion_pair) {
         input = fast_fusion_pair->input;
@@ -1260,7 +1321,22 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             }
         }
     }
-    if (region) {
+    // Fire Emblem: Fortune's Weave's DLSS output pass reads the full input colour at +0x328 and
+    // writes the larger output at +0x348 (both B10G11R11, e.g. 720p -> 1440p docked).
+    if (!region && replacement != VideoCommon::DlssReplacement::None &&
+        cbuf.size.Value() >= 0x34c) {
+        const auto in = image(0x328), out = image(0x348);
+        if (in && out && in->format == out->format && in->Address() != 0 && out->Address() != 0 &&
+            in->Address() != out->Address() && in->IsBlockLinear() && out->IsBlockLinear() &&
+            BlitFormat(in->format) && out->Width() > in->Width() &&
+            out->Height() >= in->Height()) {
+            input = in;
+            output = out;
+            input_format = output_format = BlitFormat(in->format);
+            full_frame_dlss = true;
+        }
+    }
+    if (region || full_frame_dlss) {
         // Found above
     } else if (input && output && input->format == output->format && input->Address() != 0 &&
         output->Address() != 0 && output->Width() > input->Width() && input->IsBlockLinear() &&
@@ -1389,12 +1465,11 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             source.format = static_cast<RTFormat>(std::strtoul(value, nullptr, 16));
         }
     }
-    // The Duskbloods: accumulate the jittered frames along the prepass's motion vectors (FSR 3.1,
-    // or the temporal stand-in without a depth; both from Lichii), as a plain scale of the region
-    // shimmers. Without this frame's jitter or motion, the region is still de-jittered without
-    // history; then the blit.
+    // Accumulate the jittered frames along the prepass's motion vectors (NVIDIA DLSS, FSR 3.1, or
+    // the temporal stand-in without a depth; from Lichii), as a plain scale shimmers. Without this
+    // frame's jitter or motion, the frame is still de-jittered without history; then the blit.
     bool temporal = false;
-    if (region) {
+    if (region || full_frame_dlss) {
         const auto prepass = std::exchange(dlss_prepass, std::nullopt);
         const bool supported_hdr =
             input->format == Texture::TextureFormat::B10G11R11 ||
@@ -1403,42 +1478,50 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
         if (replacement != VideoCommon::DlssReplacement::Spatial &&
             source.Address() == input->Address() && supported_hdr &&
             output->format == input->format) {
-            const auto& [width, height] = *region;
-            const bool use_history = prepass && prepass->jitter && prepass->motion &&
-                                     width <= prepass->motion->Width() &&
-                                     height <= prepass->motion->Height();
+            const bool is_region = region.has_value();
+            const u32 width = is_region ? region->first : input->Width();
+            const u32 height = is_region ? region->second : input->Height();
+            const bool prepass_ok =
+                prepass && (is_region || prepass->color_address == input->Address());
+            const auto fits_grid = [&](const Texture::TICEntry& tic) {
+                return is_region ? (width <= tic.Width() && height <= tic.Height())
+                                 : (tic.Width() == width && tic.Height() == height);
+            };
+            const bool use_history =
+                prepass_ok && prepass->jitter && prepass->motion && fits_grid(*prepass->motion);
             const auto motion = use_history
                                     ? BlitSurface(*prepass->motion, RTFormat::R16G16_FLOAT)
                                     : Fermi2D::Surface{};
-            // Fast Fusion's motion vectors are in clip space (2 units wide); The Duskbloods' are
-            // in output pixels pointing to the previous position.
+            // Fast Fusion's motion vectors are in clip space (2 units wide); Duskbloods' are in
+            // output pixels; Fortune's Weave's are already in UV units.
             const std::array motion_scale =
                 prepass && prepass->fast_fusion
                     ? std::array{0.5f, 0.5f}
-                    : std::array{1.0f / static_cast<f32>(output_width),
-                                 1.0f / static_cast<f32>(output_height)};
-            const std::array jitter = prepass && prepass->jitter ? *prepass->jitter
-                                                                 : std::array{0.0f, 0.0f};
+                    : (is_region ? std::array{1.0f / static_cast<f32>(output_width),
+                                              1.0f / static_cast<f32>(output_height)}
+                                 : std::array{1.0f, 1.0f});
+            const std::array jitter = prepass_ok && prepass->jitter ? *prepass->jitter
+                                                                    : std::array{0.0f, 0.0f};
             const VideoCommon::UpscaleDepth* const depth =
-                use_history && prepass->depth && width <= prepass->depth->tic.Width() &&
-                        height <= prepass->depth->tic.Height()
-                    ? &*prepass->depth
-                    : nullptr;
+                use_history && prepass->depth && fits_grid(prepass->depth->tic) ? &*prepass->depth
+                                                                                : nullptr;
+            const std::optional<std::array<u32, 2>> render_region =
+                is_region ? std::optional{std::array{width, height}} : std::nullopt;
             const auto with_history = [&](const VideoCommon::UpscaleDepth* used_depth) {
                 return rasterizer->AccelerateTemporalUpscale(
                     source, BlitSurface(*output, *output_format), motion, jitter, motion_scale,
-                    true, std::array{width, height}, output_region, used_depth);
+                    true, render_region, output_region, used_depth);
             };
             temporal = use_history && ((depth && with_history(depth)) || with_history(nullptr));
             if (!temporal) {
                 temporal = rasterizer->AccelerateTemporalUpscale(
-                    source, BlitSurface(*output, *output_format), Fermi2D::Surface{}, jitter, {0.0f, 0.0f}, false,
-                    std::array{width, height}, output_region);
+                    source, BlitSurface(*output, *output_format), Fermi2D::Surface{}, jitter,
+                    {0.0f, 0.0f}, false, render_region, output_region);
             }
             // The sizes change with the docked mode; logged on each change, with this region.
             const u64 sizes = (u64{input->Width()} << 48) | (u64{input->Height()} << 32) |
                               (u64{output->Width()} << 16) | output->Height();
-            const u32 motion_size = prepass && prepass->motion
+            const u32 motion_size = prepass_ok && prepass->motion
                                         ? (prepass->motion->Width() << 16) |
                                               prepass->motion->Height()
                                         : 0;
@@ -1450,7 +1533,7 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
                     words += fmt::format(" {:x}", memory_manager.Read<u32>(cbuf_address + offset));
                 }
                 LOG_INFO(HW_GPU,
-                         "Duskbloods upscale: region {}x{} of {}x{} to {}x{} of {}x{}, motion "
+                         "DLSS upscale: region {}x{} of {}x{} to {}x{} of {}x{}, motion "
                          "{}x{}, {}, {}; bank 0 +0x380:{}",
                          width, height, input->Width(), input->Height(), output_width,
                          output_height, output->Width(), output->Height(), motion_size >> 16,
@@ -1463,10 +1546,10 @@ bool KeplerCompute::UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Desc
             if (static bool reported{}; !reported && (!temporal || !use_history)) {
                 reported = true;
                 LOG_WARNING(HW_GPU,
-                            "Duskbloods temporal stand-in: {} (prepass {}, jitter {}, motion {})",
-                            temporal ? "no history" : "declined", prepass ? "seen" : "missing",
-                            prepass && prepass->jitter ? "valid" : "missing",
-                            prepass && prepass->motion
+                            "DLSS temporal stand-in: {} (prepass {}, jitter {}, motion {})",
+                            temporal ? "no history" : "declined", prepass_ok ? "seen" : "missing",
+                            prepass_ok && prepass->jitter ? "valid" : "missing",
+                            prepass_ok && prepass->motion
                                 ? fmt::format("{}x{}", prepass->motion->Width(),
                                               prepass->motion->Height())
                                 : std::string{"missing"});
@@ -2269,10 +2352,11 @@ bool KeplerCompute::HandOffGrid(VideoCommon::GpuSplit& split,
         const char* value = std::getenv("EDEN_NX2_GRID_LAZY");
         return !value || !*value || value[0] == '1';
     }();
-    static const bool overwrite = [] {
+    static Common::Nx2Switch::Cache<bool> overwrite_cache;
+    const bool overwrite = overwrite_cache.Get([] {
         const char* value = std::getenv("EDEN_NX2_GRID_OVERWRITE");
         return VideoCommon::Nx2Stages::PipelineOption(VideoCommon::Nx2Stages::Get().fused, value);
-    }();
+    });
     fs.lazy_restore = lazy;
     fs.overwrite = lazy && overwrite;
     fs.deferred.ram_mask = 7;

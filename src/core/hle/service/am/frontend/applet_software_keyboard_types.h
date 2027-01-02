@@ -34,6 +34,7 @@ enum class SwkbdAppletVersion : u32_le {
     Version524301 = 0x8000D,   // 8.0.0+
     Version1310736 = 0x140010, // 20.0.0 native
     Version1376273 = 0x150011, // Switch 2 (Splatoon Raiders): native layout as 0x140010, UTF-8 output
+    Version1441810 = 0x160012, // Switch 2 (Fire Emblem: Fortune's Weave): native 0x530-byte config
 };
 
 enum class SwkbdType : u32 {

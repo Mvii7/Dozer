@@ -4,9 +4,9 @@
 #pragma once
 
 #include <array>
-#include <cstdlib>
 
 #include "common/common_types.h"
+#include "common/nx2_switch.h"
 
 // Root table 0 and the Ampere lowering's bank 17 (both off by default):
 // - NVN2 fullscreen blits read a parameter block from constant bank 24, which the lowering reads
@@ -23,19 +23,19 @@
 // tables and the buffer cache streams table 0 as an unbound bank 17 (buffer_cache.h).
 namespace Shader::Optimization::Nx2Root {
 
-inline bool On(const char* name) {
-    const char* text = std::getenv(name);
+inline bool On(const char* name) noexcept {
+    const char* text = Common::Nx2Switch::GetEnv(name);
     return text != nullptr && text[0] != '0';
 }
 
-inline bool DiagEnabled() {
-    static const bool enabled = On("EDEN_NX2_ROOT_DIAG");
-    return enabled;
+inline bool DiagEnabled() noexcept {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return On("EDEN_NX2_ROOT_DIAG"); });
 }
 
-inline bool TablesEnabled() {
-    static const bool enabled = On("EDEN_NX2_ROOT_TABLES");
-    return enabled;
+inline bool TablesEnabled() noexcept {
+    static Common::Nx2Switch::Cache<bool> cache;
+    return cache.Get([] { return On("EDEN_NX2_ROOT_TABLES"); });
 }
 
 /// Words of the blit block: texel size and size (0x0-0x1c), UV clamp rectangle (0x30-0x48 with

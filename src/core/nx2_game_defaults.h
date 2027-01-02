@@ -48,6 +48,8 @@ inline constexpr Game BreathOfTheWild{0x04007EF00011E001ULL, "Breath of the Wild
 inline constexpr Game DonkeyKongBananza{0x040074A01BF12000ULL, "Donkey Kong Bananza"};
 inline constexpr Game Duskbloods{0x0400D1D02399A000ULL, "The Duskbloods network test"};
 inline constexpr Game FastFusion{0x040041E0212AE000ULL, "Fast Fusion"};
+inline constexpr Game FireEmblemFortunesWeave{0x04007EF01F8AE000ULL,
+                                              "Fire Emblem: Fortune's Weave"};
 inline constexpr Game KirbyAirRiders{0x040077201BE50000ULL, "Kirby Air Riders"};
 inline constexpr Game MarioKartWorld{0x0400C3F00006E000ULL, "Mario Kart World"};
 inline constexpr Game MarioTennisFever{0x0400D4201C6EA000ULL, "Mario Tennis Fever"};
@@ -120,6 +122,26 @@ inline constexpr auto Table = std::to_array<Row>({
      "its race upscaler network's tensor passes are replaced by FSR 3.1 or NVIDIA DLSS"},
     {FastFusion, "EDEN_NX2_DLSS_REPLACEMENT", "temporal",
      "renders its race frame for DLSS: FSR 3.1 or NVIDIA DLSS replaces the upscaler"},
+
+    {FireEmblemFortunesWeave, "EDEN_NX2_TENSOR_STANDIN", "1",
+     "its DLSS network is replaced by the temporal upscaler: skipping its layers avoids long "
+     "pipeline builds"},
+    {FireEmblemFortunesWeave, "EDEN_NX2_DLSS_REPLACEMENT", "temporal",
+     "every 3D frame goes through its DLSS network; replace it with NVIDIA DLSS, FSR 3.1 or the "
+     "temporal stand-in"},
+    {FireEmblemFortunesWeave, "EDEN_NX2_JOIN_WRITEBACK", "1",
+     "reuses GPU-written texture memory after menus, which otherwise leaves sky stripes and bloom"},
+    {FireEmblemFortunesWeave, "EDEN_NX2_GC_DOWNLOAD_OVERLAPS", "1",
+     "the same, for GPU-written images the texture cache dropped"},
+    {FireEmblemFortunesWeave, "EDEN_NX2_ROOT_TABLES", "1",
+     "keeps its material push constants in root table 0 (bank 17); without it, blit constants "
+     "replace them and flood 3D scenes red"},
+    {FireEmblemFortunesWeave, "EDEN_NX2_BACK_STAGES", "0",
+     "EDEN_NX2_ROOT_TABLES does not reach the back-stage replicas"},
+    {FireEmblemFortunesWeave, "EDEN_NX2_RELEASE_PACE", "1",
+     "runs at twice the speed when it asks for two vblanks a frame"},
+    {FireEmblemFortunesWeave, "EDEN_NX2_PRESENT_INTERVAL_WORD", "12:16:4",
+     "presents ignore the swap interval it asks for (30 fps mode runs at 60 fps)"},
 
     {KirbyAirRiders, "EDEN_NX2_GC_DOWNLOAD_OVERLAPS", "1",
      "drops GPU-written overlapping targets (mode cards) without writing them back, so they "

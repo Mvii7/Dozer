@@ -312,12 +312,16 @@ private:
     };
     bool UpscaleInsteadOfNativeProgram(const NativeQmdScheduler::Descriptor& qmd,
                                        const FastFusionUpscalePair* fast_fusion_pair = nullptr);
-    /// The Duskbloods' DLSS prepass inputs, taken by the output pass's stand-in.
+    void RememberRejectedDlssPrepass();
+    /// DLSS prepass inputs (The Duskbloods, Fast Fusion, Fire Emblem: Fortune's Weave), taken by
+    /// the output pass's stand-in.
     struct DlssPrepass {
+        GPUVAddr color_address{};
         std::optional<std::array<f32, 2>> jitter;
         std::optional<Texture::TICEntry> motion;
         std::optional<VideoCommon::UpscaleDepth> depth;
         bool fast_fusion{};
+        bool from_key{};
     };
     std::optional<DlssPrepass> dlss_prepass;
     /// The size of the last prepass's motion target, the DLSS output's size (see

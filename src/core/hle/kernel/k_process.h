@@ -157,6 +157,8 @@ private:
     bool m_is_handle_table_initialized : 1 = false;
 
     std::vector<LoadedModule> m_loaded_modules{};
+    u64 m_frame_target_address{};
+    u32 m_frame_target_field{};
 
 private:
     Result StartTermination(KernelCore& kernel);
@@ -554,6 +556,19 @@ public:
 
     const std::vector<LoadedModule>& GetLoadedModules() const {
         return m_loaded_modules;
+    }
+
+    void SetFrameTarget(u64 global_address, u32 field_offset) {
+        m_frame_target_address = global_address;
+        m_frame_target_field = field_offset;
+    }
+
+    u64 GetFrameTargetAddress() const {
+        return m_frame_target_address;
+    }
+
+    u32 GetFrameTargetField() const {
+        return m_frame_target_field;
     }
 
     void InitializeInterfaces(KernelCore& kernel);
