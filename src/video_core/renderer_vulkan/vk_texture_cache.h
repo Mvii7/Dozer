@@ -606,10 +606,10 @@ private:
     /// Reads the image's sparse requirements; false when it can't be bound by layer.
     bool InitSparseLayers();
 
-    vk::Image original_image;
-    vk::Image scaled_image;
     TextureCacheRuntime::RecycledImageKey original_pool_key{};
     TextureCacheRuntime::RecycledImageKey scaled_pool_key{};
+    vk::Image original_image;
+    vk::Image scaled_image;
 
     vk::Buffer compute_unswizzle_buffer;
     VkDeviceSize compute_unswizzle_buffer_size = 0;
