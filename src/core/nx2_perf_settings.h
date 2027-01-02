@@ -12,6 +12,7 @@
 #include "core/loader/nx2_dk_dynamic_fps.h"
 #include "core/loader/nx2_mkw_dynamic_fps.h"
 #include "core/loader/nx2_oot_dynamic_fps.h"
+#include "core/nx2_game_defaults.h"
 
 // Anka's settings in the Qt program (anka.exe): the EDEN_NX2_* switches of the launchers
 // (dist/dozer/start-*.bat) as on / off settings kept in the [Anka] group of qt-config.ini. The
@@ -78,6 +79,7 @@ struct Switches {
     bool dk_dyn = true;            ///< EDEN_NX2_DK_DYN=1, Bananza only
     bool mkw_dyn = true;           ///< EDEN_NX2_MKW_DYN=1, Mario Kart World only
     bool oot_dyn = true;           ///< EDEN_NX2_OOT_DYN=1, Ocarina of Time only
+    bool fe_60fps = true;          ///< EDEN_NX2_FE_60FPS=1, Fire Emblem: Fortune's Weave only
     /// Bananza's foliage, reflection updates and shadow quality. Not stored: ForGame sets them
     /// from BananzaLevels, and a game's own choices go over them.
     int dk_foliage = FoliageLow;
@@ -121,6 +123,7 @@ constexpr Switches Apply(Setup setup, const Switches& current) {
     switches.dk_dyn = current.dk_dyn;
     switches.mkw_dyn = current.mkw_dyn;
     switches.oot_dyn = current.oot_dyn;
+    switches.fe_60fps = current.fe_60fps;
     return switches;
 }
 
@@ -159,10 +162,11 @@ inline constexpr std::array<Key, 9> Keys{{
 }};
 
 /// The game-specific keys: stored like the others, but no setup sets or clears them.
-inline constexpr std::array<Key, 3> GameKeys{{
+inline constexpr std::array<Key, 4> GameKeys{{
     {"bananza_dynamic_fps", &Switches::dk_dyn},
     {"mariokart_dynamic_fps", &Switches::mkw_dyn},
     {"ocarina_dynamic_fps", &Switches::oot_dyn},
+    {"fire_emblem_60fps", &Switches::fe_60fps},
 }};
 
 inline constexpr std::size_t KeyCount = Keys.size() + GameKeys.size();
@@ -371,6 +375,7 @@ enum class Game : u8 {
     Bananza,
     MarioKartWorld,
     OcarinaOfTime,
+    FireEmblemFortunesWeave,
 };
 
 constexpr Game GameOf(u64 program_id) {
@@ -382,6 +387,9 @@ constexpr Game GameOf(u64 program_id) {
     }
     if (program_id == Loader::Nx2OotDynamicFps::ProgramId) {
         return Game::OcarinaOfTime;
+    }
+    if (Nx2GameDefaults::SameGame(program_id, Nx2GameDefaults::FireEmblemFortunesWeave.program_id)) {
+        return Game::FireEmblemFortunesWeave;
     }
     return Game::Other;
 }
@@ -473,7 +481,7 @@ inline constexpr std::array<std::string_view, 77> SafeOff{
 };
 
 /// The variables a setting can set, besides SafeOff, in the order they are set.
-inline constexpr std::array<std::string_view, 20> Names{
+inline constexpr std::array<std::string_view, 21> Names{
     "EDEN_NX2_BACK_STAGES",   "EDEN_NX2_BACK_CUTS",
     "EDEN_NX2_ACQUIRE_PEEK",  "EDEN_NX2_JIT_SAME",
     "EDEN_NX2_FRONT_MACRO_LEAN", "EDEN_NX2_FG_TIMED",
@@ -485,6 +493,7 @@ inline constexpr std::array<std::string_view, 20> Names{
     "EDEN_NX2_DK_CUBEMAP_INTERVAL",
     "EDEN_NX2_DK_FOLIAGE_DENSITY", "EDEN_NX2_DK_FOLIAGE_DISTANCE",
     "EDEN_NX2_DK_FOLIAGE_THORN_DENSITY", "EDEN_NX2_OOT_DYN",
+    "EDEN_NX2_FE_60FPS",
 };
 
 /// Calls `f(name)` for every variable the settings can set (Names, then SafeOff).
@@ -560,6 +569,9 @@ inline std::vector<Var> Wanted(const Switches& switches, Game game) {
     }
     if (game == Game::OcarinaOfTime && switches.oot_dyn) {
         vars.push_back({"EDEN_NX2_OOT_DYN", "1"});
+    }
+    if (game == Game::FireEmblemFortunesWeave && switches.fe_60fps) {
+        vars.push_back({"EDEN_NX2_FE_60FPS", "1"});
     }
     // On by default (unset). Off is the only value the program sets.
     if (!switches.read_traps) {

@@ -455,7 +455,9 @@ TEST_CASE("Nx2PerfSettings: a variable set outside the program wins", "[core]") 
 TEST_CASE("Nx2PerfSettings: every name is one a setup or a game's setting can set", "[core]") {
     std::set<std::string_view> wanted;
     for (const Setup setup : Setups) {
-        for (const Game game : {Game::Bananza, Game::MarioKartWorld, Game::OcarinaOfTime}) {
+        for (const Game game :
+             {Game::Bananza, Game::MarioKartWorld, Game::OcarinaOfTime,
+              Game::FireEmblemFortunesWeave}) {
             for (const Var& var : Wanted(Apply(setup, Performance()), game)) {
                 wanted.insert(var.name);
             }

@@ -467,7 +467,8 @@
 # MIP_NONE_LODS (on for The Duskbloods network test only): a sampler without mipmap filtering still
 # reads the level the shader asks for.
 #EDEN_NX2_MIP_NONE_LODS=0
-# DLSS_REPLACEMENT (temporal for The Duskbloods network test): what stands in for that game's DLSS.
+# DLSS_REPLACEMENT (temporal for The Duskbloods network test and Fire Emblem: Fortune's Weave):
+# what stands in for that game's DLSS.
 # temporal: NVIDIA DLSS (on in the GraphicsAdvanced tab), then FSR 3.1, then the temporal stand-in
 # where those cannot run. =fsr: the same without DLSS. =standin: the temporal stand-in only.
 # =spatial scales the rendered region without the previous frames. The log names what drew
@@ -711,6 +712,13 @@
 # log line on any other. With it the CPU Clocks and Synchronize Core Speed settings do nothing in
 # this game, as its speed follows the clock they change. Off by default here (the launchers and the Tuning tab turn it on).
 #EDEN_NX2_OOT_DYN=1
+
+# --- Fire Emblem: Fortune's Weave 60 FPS mode (game-specific; core/loader/fps_target.h) ---
+# FE_60FPS=1: raises the game's target frame rate field from 30 to 60 in gameplay so it runs at
+# 60 FPS at normal speed, automatically falling back to 30 FPS below ~53.5 FPS to keep normal
+# speed in heavy scenes (ported from Lichii PR #2147). Off by default here (the Tuning tab turns
+# it on by default).
+#EDEN_NX2_FE_60FPS=1
 
 # --- read traps (core/memory/read_traps.h; ported from the ZendNevs fork) ---
 # On by default: the Default preset leaves it unset, which means on (Switch 2 titles,
