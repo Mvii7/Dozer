@@ -3513,7 +3513,10 @@ inline LoweredProgram LowerToMaxwellWith(std::span<const Instruction> code, u32 
                 return fail(index, "native floating min/max mode");
             const u32 a = operand(0), b = operand(1);
             // .NAN (bit 81): an unordered pair gives the canonical NaN. R252 = ~0 when both are numbers.
-            const bool propagate_nan = insn.Bits(81, 1);
+            static Common::Nx2Switch::Cache<bool> fmnmx_nan_enabled;
+            const bool propagate_nan =
+                insn.Bits(81, 1) &&
+                Common::Nx2Switch::DefaultOnCached(fmnmx_nan_enabled, "EDEN_NX2_FMNMX_NAN");
             if (propagate_nan)
                 emit(0x5800000000000000ULL | predicate | 252 | (u64{a} << 8) | (u64{b} << 20) | (u64{7} << 39) | (u64{7} << 48));
             emit(base(0x5c60000000000000ULL) | (u64{a} << 8) | (u64{b} << 20) |

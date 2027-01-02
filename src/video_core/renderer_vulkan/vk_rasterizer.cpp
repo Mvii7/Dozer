@@ -2175,6 +2175,10 @@ void RasterizerVulkan::Clear(u32 layer_count) {
 // the clear names (from Lichii).
 bool RasterizerVulkan::ClearVolumeSlices(const Framebuffer* framebuffer, u32 first_slice,
                                          u32 slice_count) {
+    static Common::Nx2Switch::Cache<bool> enabled;
+    if (!Common::Nx2Switch::DefaultOnCached(enabled, "EDEN_NX2_CLEAR_VOLUME")) {
+        return false;
+    }
     const auto& regs = maxwell3d->regs;
     const u32 target_index = regs.clear_surface.RT;
     const auto& color_buffer_ids = texture_cache.GetRenderTargets().color_buffer_ids;

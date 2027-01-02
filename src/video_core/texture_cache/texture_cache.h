@@ -1822,7 +1822,9 @@ std::optional<bool> TextureCache<P>::CopyVolumeSlice(const Tegra::Engines::Fermi
     // (the game copies slices in order, each to the same slice): a later slice's base would be
     // guessed from the other side's slice, and a copy between different slices would put the
     // volume over unrelated memory.
-    if (!src_slice || !dst_slice) {
+    static Common::Nx2Switch::Cache<bool> make_missing_volume;
+    if (Common::Nx2Switch::DefaultOnCached(make_missing_volume, "EDEN_NX2_COPY_VOLUME_MAKE") &&
+        (!src_slice || !dst_slice)) {
         const s32 depth = src_slice ? src_slice->depth : dst_slice ? dst_slice->depth : 0;
         const auto make_volume = [&](const Fermi2D::Surface& surface) {
             if (depth != 0) {
