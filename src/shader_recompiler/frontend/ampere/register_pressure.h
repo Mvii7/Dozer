@@ -80,6 +80,7 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
     case 0x809: // FMNMX: B is an immediate, cbuf or uniform register, never a GPR
     case 0xa09:
     case 0xc09:
+    case 0xc0a: // FSET.BF with a uniform B
     case 0x923:
     case 0x820:
     case 0xa20:
@@ -169,6 +170,14 @@ inline RegisterPressure PrepareRegisterPressure(const Instruction& input, u32 re
     case 0x310: // F2F: the F64 side is a pair
         operand(16, input.Bits(75, 2) == 3 ? 2 : 1);
         operand(32, input.Bits(84, 2) == 3 ? 2 : 1);
+        break;
+    case 0x311: // F2I.FTZ.U64.TRUNC: destination pair in Rd, F32 source in Rb
+        operand(16, 2);
+        operand(32);
+        break;
+    case 0x312: // I2F.{F32,F64}.(U|S)64: destination (pair for F64) in Rd, 64-bit source pair in Rb
+        operand(16, input.Bits(75, 2) == 3 ? 2 : 1);
+        operand(32, 2);
         break;
     case 0xa28: // DMUL, DADD, DFMA: every register is a pair
     case 0x629:
