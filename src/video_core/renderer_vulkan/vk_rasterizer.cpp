@@ -4472,7 +4472,16 @@ void RasterizerVulkan::PostSurfaceCopy(
                      const Tegra::Engines::Fermi2D::Config&),
     void* user) {
     if (SplitOnB()) {
+        if (!copy_config.must_accelerate || src.depth > 1 || dst.depth > 1) {
+            JoinB([&] {
+                if (!AccelerateSurfaceCopy(src, dst, copy_config) && fallback != nullptr) {
+                    fallback(user, src, dst, copy_config);
+                }
+            });
+            return;
+        }
         VideoCommon::Nx2Stages::GpuPages().PreSetAll(NextStageSeq());
+        stage_surface_copy_posted.fetch_add(1, std::memory_order_relaxed);
         StageToC([this, src, dst, copy_config] {
             if (!AccelerateSurfaceCopy(src, dst, copy_config)) {
                 static std::atomic<u32> logged{};
@@ -4483,6 +4492,7 @@ void RasterizerVulkan::PostSurfaceCopy(
                                 src.Address(), dst.Address());
                 }
             }
+            stage_surface_copy_done.fetch_add(1, std::memory_order_release);
         });
         return;
     }
@@ -7833,9 +7843,12 @@ void RasterizerVulkan::InlineToMemoryB(GPUVAddr address, size_t copy_size,
         // invalidations in order. The same for pages of images, which C may still upload from
         // the bytes before (EDEN_NX2_COMPUTE_TO_C: without it C is done with its work here).
         // Constant buffer data B writes: CbWriteJoinsB.
+        const bool pending_blit =
+            stage_surface_copy_done.load(std::memory_order_acquire) <
+            stage_surface_copy_posted.load(std::memory_order_relaxed);
         const bool meets_image = Stages::ComputeToC() && cpu_addr &&
                                  MayHoldImages(*cpu_addr, copy_size) &&
-                                 Stages::GpuPages().RanSeq() + 1 < NextStageSeq();
+                                 (pending_blit || Stages::GpuPages().RanSeq() + 1 < NextStageSeq());
         if (meets_image || WritesAnyPoolB(EngineB(), address, copy_size)) {
             JoinB([&] { AccelerateInlineToMemory(address, copy_size, memory); });
             return;
