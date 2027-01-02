@@ -1351,33 +1351,46 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
                             NUM_RT + 1 - std::popcount(rt_active_mask));
             return;
         }
-        for (size_t index = 0; index < NUM_RT; ++index) {
-            ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-            PrepareImageView(color_buffer_id, color_marked(index),
-                             is_clear && IsFullClear(color_buffer_id));
+        {
+            Nx2Profile::Scope scope{Nx2Profile::Zone::ClearPrepare,
+                                    is_clear && Nx2Profile::FineEnabled()};
+            for (size_t index = 0; index < NUM_RT; ++index) {
+                ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
+                PrepareImageView(color_buffer_id, color_marked(index),
+                                 is_clear && IsFullClear(color_buffer_id));
+            }
+            const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
+            PrepareImageView(depth_buffer_id, depth_marked(),
+                             is_clear && IsFullClear(depth_buffer_id));
         }
-        const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
-        PrepareImageView(depth_buffer_id, depth_marked(),
-                         is_clear && IsFullClear(depth_buffer_id));
         return;
     }
 
     const VideoCommon::RenderTargets previous_render_targets = render_targets;
-    const bool rescaled = RescaleRenderTargets();
+    const bool rescaled = [&] {
+        Nx2Profile::Scope scope{Nx2Profile::Zone::ClearRescale,
+                                is_clear && Nx2Profile::FineEnabled()};
+        return RescaleRenderTargets();
+    }();
     if (is_rescaling != rescaled) {
         flags[Dirty::RescaleViewports] = true;
         flags[Dirty::RescaleScissors] = true;
         is_rescaling = rescaled;
     }
 
-    for (size_t index = 0; index < NUM_RT; ++index) {
-        ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
-        PrepareImageView(color_buffer_id, color_marked(index),
-                         is_clear && IsFullClear(color_buffer_id));
-    }
     const ImageViewId depth_buffer_id = render_targets.depth_buffer_id;
+    {
+        Nx2Profile::Scope scope{Nx2Profile::Zone::ClearPrepare,
+                                is_clear && Nx2Profile::FineEnabled()};
+        for (size_t index = 0; index < NUM_RT; ++index) {
+            ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
+            PrepareImageView(color_buffer_id, color_marked(index),
+                             is_clear && IsFullClear(color_buffer_id));
+        }
 
-    PrepareImageView(depth_buffer_id, depth_marked(), is_clear && IsFullClear(depth_buffer_id));
+        PrepareImageView(depth_buffer_id, depth_marked(),
+                         is_clear && IsFullClear(depth_buffer_id));
+    }
 
     rt_active_mask = 0;
     rt_image_id = {};
