@@ -1405,8 +1405,13 @@ AccelerateDMA::AccelerateDMA(BufferCache& buffer_cache_, TextureCache& texture_c
     : buffer_cache{buffer_cache_}, texture_cache{texture_cache_} {}
 
 bool AccelerateDMA::BufferCopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount) {
-    std::scoped_lock lock{buffer_cache.mutex};
-    return buffer_cache.DMACopy(src_address, dest_address, amount);
+    std::scoped_lock lock{buffer_cache.mutex, texture_cache.mutex};
+    boost::container::small_vector<std::pair<DAddr, size_t>, 4> gpu_written;
+    if (!buffer_cache.DMACopy(src_address, dest_address, amount, &gpu_written)) {
+        return false;
+    }
+    texture_cache.WriteDmaCopy(src_address, dest_address, amount, gpu_written);
+    return true;
 }
 
 bool AccelerateDMA::BufferClear(GPUVAddr src_address, u64 amount, u32 value) {

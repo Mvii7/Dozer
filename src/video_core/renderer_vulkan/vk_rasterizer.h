@@ -725,6 +725,9 @@ private:
     std::optional<u64> held_ticket;
     u64 holds_sent{};                ///< B: HoldPayload's tickets
     std::atomic<u64> holds_landed{}; ///< The last ticket whose release is in guest memory
+    u64 zpass_ticket{}; ///< B: monotonic ticket for split ZPass queries
+    bool zpass_since_fence{}; ///< B: split ZPass noted since the last ticketed StageFence
+    std::atomic<u64> zpass_landed{}; ///< The last ticket whose split ZPass fence signaled
     u64 holds_at_once{};             ///< C: written without a fence (logged)
     u64 holds_queued{};              ///< C: written from one (logged)
     u64 stage_fences_split{};  ///< B: fences sent to C (logged)
@@ -801,6 +804,8 @@ private:
     /// B: the counters B sent C, which C writes from a fence after them (QueryWritesAtOnce): kept
     /// until a join finds the query cache no longer holds them, or B cancels them before a write.
     VideoCommon::Nx2Stages::InFlightRanges stage_query_later;
+    /// B: split ZPassPixelCount64 writes, by ticket: dropped once their fence signals.
+    VideoCommon::Nx2Stages::InFlightRanges stage_zpass_later;
     /// B: the same for EDEN_NX2_REPORT_WAIT=3's held releases, by ticket: dropped once landed.
     VideoCommon::Nx2Stages::InFlightRanges stage_holds;
     /// B (geometry mirror): the next draw packet sends every vertex stream (GeometryForced).

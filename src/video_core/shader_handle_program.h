@@ -113,7 +113,7 @@ private:
         }
     }
 
-    std::array<u32, Shader::HANDLE_TABLE_SIZE> table;
+    std::array<u32, Shader::COMPUTE_HANDLE_TABLE_SIZE> table;
 };
 
 } // namespace VideoCommon

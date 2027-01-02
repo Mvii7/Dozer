@@ -49,6 +49,8 @@ BufferCache<P>::BufferCache(Tegra::MaxwellDeviceMemoryManager& device_memory_, R
     reuse_compute_reads = !reads || *reads != '0';
     const char* ids = std::getenv("EDEN_NX2_AB_BUFFER_ID");
     reuse_compute_ids = !ids || *ids != '0';
+    const char* skip = std::getenv("EDEN_NX2_TOUCH_SKIP");
+    touch_skip = !skip || *skip != '0';
     // Ensure the first slot is used for the null buffer
     void(slot_buffers.insert(runtime, NullBufferParams{}));
     gpu_modified_ranges.Clear();
@@ -716,11 +718,15 @@ void BufferCache<P>::FinishReadDownloads(DAddr device_addr, u64 size,
         for (;;) {
             // The newest one over the range: those before it land first.
             const ReadDownload* newest = nullptr;
+            const bool finished_only = AsyncReadback::t_finished_reads_only;
             for (const ReadDownload& download : read_downloads) {
                 if (download.seq > max_seq) {
                     break;
                 }
                 if (download.write_ranges.Intersects(device_addr, size)) {
+                    if (finished_only && !runtime.IsFreeForRead(download.tick)) {
+                        continue;
+                    }
                     newest = &download;
                 }
             }
@@ -1256,7 +1262,9 @@ void BufferCache<P>::ClearDownload(DAddr device_addr, u64 size) {
 }
 
 template <class P>
-bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 amount) {
+bool BufferCache<P>::DMACopy(
+    GPUVAddr src_address, GPUVAddr dest_address, u64 amount,
+    boost::container::small_vector<std::pair<DAddr, size_t>, 4>* gpu_written_dest) {
     const std::optional<DAddr> cpu_src_address = gpu_memory->GpuToCpuAddress(src_address);
     const std::optional<DAddr> cpu_dest_address = gpu_memory->GpuToCpuAddress(dest_address);
     if (!cpu_src_address || !cpu_dest_address) {
@@ -1316,6 +1324,9 @@ bool BufferCache<P>::DMACopy(GPUVAddr src_address, GPUVAddr dest_address, u64 am
     dest_buffer.MarkUsage(copy.dst_offset, copy.size);
     dest_buffer.content_serial = ++next_content_serial;
     runtime.CopyBuffer(dest_buffer, src_buffer, copies, true);
+    if (gpu_written_dest) {
+        *gpu_written_dest = tmp_intervals;
+    }
     if (has_new_downloads) {
         memory_tracker.MarkRegionAsGpuModified(*cpu_dest_address, amount);
         const bool should_sync = Settings::IsGPUFenceBehaviorBalanced() || Settings::IsGPUFenceBehaviorAccurate();
@@ -2857,12 +2868,21 @@ void BufferCache<P>::BindHostGraphicsUniformBuffer(size_t stage, u32 index, u32 
                     reused_bytes += size;
                 }
                 if ((binds & ((u64{1} << 22) - 1)) == 0) {
-                    LOG_INFO(HW_GPU,
-                             "Uniform buffer reuse: {} of {} streamed binds reused, {} MiB not "
-                             "copied ({} only through EDEN_NX2_UBO_STAGE); {} kept without "
-                             "reading (EDEN_NX2_UBO_KEEP), {} checked, {} changed",
-                             reuses, binds, reused_bytes >> 20, runtime.UniformStageReuses(),
-                             uniform_keeps, uniform_keep_checks, uniform_keep_mismatches);
+                    if (Nx2Profile::Enabled()) {
+                        LOG_INFO(HW_GPU,
+                                 "Uniform buffer reuse: {} of {} streamed binds reused, {} MiB not "
+                                 "copied ({} only through EDEN_NX2_UBO_STAGE); {} kept without "
+                                 "reading (EDEN_NX2_UBO_KEEP), {} checked, {} changed",
+                                 reuses, binds, reused_bytes >> 20, runtime.UniformStageReuses(),
+                                 uniform_keeps, uniform_keep_checks, uniform_keep_mismatches);
+                    } else {
+                        LOG_INFO(HW_GPU,
+                                 "Uniform buffer reuse: {} of {} streamed binds reused, {} MiB not "
+                                 "copied; {} kept without reading (EDEN_NX2_UBO_KEEP), {} checked, "
+                                 "{} changed",
+                                 reuses, binds, reused_bytes >> 20, uniform_keeps,
+                                 uniform_keep_checks, uniform_keep_mismatches);
+                    }
                 }
                 return;
             }
@@ -4140,30 +4160,15 @@ void BufferCache<P>::ChangeRegister(BufferId buffer_id) {
 }
 
 template <class P>
-void BufferCache<P>::TouchBuffer(Buffer& buffer, BufferId buffer_id) noexcept {
-    if (buffer_id != NULL_BUFFER_ID) {
-        // The LRU list moves a buffer to its end once per frame tick (Touch returns at once when
-        // its item already has the tick), but finding the item is two dependent loads into a
-        // std::deque of one-item blocks, for each of ~20 bindings a draw (~2.8% of the GPU thread
-        // on title 1). The tick each slot was last touched in, kept in a flat array, skips that;
-        // a slot reused within the tick holds a buffer inserted with this tick, which Touch
-        // skips too. EDEN_NX2_TOUCH_SKIP=0 turns it off.
-        static Common::Nx2Switch::Cache<bool> touch_skip_cache;
-        const bool touch_skip =
-            Common::Nx2Switch::DefaultOnCached(touch_skip_cache, "EDEN_NX2_TOUCH_SKIP");
-        if (touch_skip) {
-            const size_t index = buffer_id.index;
-            if (index < touch_ticks.size()) {
-                if (touch_ticks[index] == frame_tick) {
-                    return;
-                }
-            } else {
-                touch_ticks.resize(index + 1 + index / 2, ~u64{});
-            }
-            touch_ticks[index] = frame_tick;
+void BufferCache<P>::TouchBufferSlow(Buffer& buffer, BufferId buffer_id) noexcept {
+    if (touch_skip) {
+        const size_t index = buffer_id.index;
+        if (index >= touch_ticks.size()) {
+            touch_ticks.resize(index + 1 + index / 2, ~u64{});
         }
-        lru_cache.Touch(buffer.getLRUID(), frame_tick);
+        touch_ticks[index] = frame_tick;
     }
+    lru_cache.Touch(buffer.getLRUID(), frame_tick);
 }
 
 template <class P>

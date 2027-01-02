@@ -50,6 +50,7 @@ inline constexpr Game Duskbloods{0x0400D1D02399A000ULL, "The Duskbloods network 
 inline constexpr Game FastFusion{0x040041E0212AE000ULL, "Fast Fusion"};
 inline constexpr Game FireEmblemFortunesWeave{0x04007EF01F8AE000ULL,
                                               "Fire Emblem: Fortune's Weave"};
+inline constexpr Game KirbyAirRiders{0x040077201BE50000ULL, "Kirby Air Riders"};
 inline constexpr Game MarioKartWorld{0x0400C3F00006E000ULL, "Mario Kart World"};
 inline constexpr Game MarioTennisFever{0x0400D4201C6EA000ULL, "Mario Tennis Fever"};
 inline constexpr Game MarioWonder{0x040015100B514000ULL, "Super Mario Bros. Wonder"};
@@ -142,6 +143,15 @@ inline constexpr auto Table = std::to_array<Row>({
     {FireEmblemFortunesWeave, "EDEN_NX2_PRESENT_INTERVAL_WORD", "12:16:4",
      "presents ignore the swap interval it asks for (30 fps mode runs at 60 fps)"},
 
+    {KirbyAirRiders, "EDEN_NX2_GC_DOWNLOAD_OVERLAPS", "1",
+     "drops GPU-written overlapping targets (mode cards) without writing them back, so they "
+     "come up black"},
+    {KirbyAirRiders, "EDEN_NX2_TABLE_TRACKING", "1",
+     "binds storage buffers through tables (including nested tables) and reads lighting/probe "
+     "data and texture handles from memory (same pattern as Switch Sports Resort #269)"},
+    {KirbyAirRiders, "EDEN_NX2_RELEASE_PACE", "1",
+     "paces presents by release fences so game speed stays normal"},
+
     {MarioKartWorld, "EDEN_NX2_PRESENT_CORNER", "1",
      "draws into the top-left corner of its present images"},
     {MarioKartWorld, "EDEN_NX2_VDEC_EOS_DRAIN", "1",
@@ -186,8 +196,8 @@ inline constexpr auto Table = std::to_array<Row>({
      "dispatches run with garbage sizes: stray lines in the book"},
     {Yoshi, "EDEN_NX2_READ_TRAPS", "0", "objects flash, then draws break"},
     {Yoshi, "EDEN_NX2_ASYNC_READBACK", "0", "draws break"},
-    {Yoshi, "EDEN_NX2_ASYNC_SKIP", "0", "a skipped draw leaves what later ones read unmade"},
-    {Yoshi, "EDEN_NX2_ASYNC_TRANSLATION", "0", "draws are still skipped with ASYNC_SKIP=0 alone"},
+    {Yoshi, "EDEN_NX2_ASYNC_WAIT_UNSKIPPABLE", "1",
+     "a skipped draw leaves what later ones read unmade"},
 });
 
 /// Whether two ids are the same game: the platform byte and the program index don't count.

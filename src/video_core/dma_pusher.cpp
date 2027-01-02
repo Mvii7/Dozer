@@ -1229,8 +1229,10 @@ void DmaPusher::NoteBackSemaphore(Engines::EngineTypes type, u32 method, u32 arg
     }
     split.NoteSemaphoreWrite(*device, dma_semaphore[2], true);
     if (semaphore == SemaphoreType::RELEASE_FOUR_WORD_SEMAPHORE) {
-        // 64 bits (a timestamp follows).
+        // 64 bits, followed by a 64-bit timestamp.
         split.NoteSemaphoreWrite(*device + 4, 0, true);
+        split.NoteSemaphoreWrite(*device + 8, 0, false);
+        split.NoteSemaphoreWrite(*device + 12, 0, false);
     }
 }
 
@@ -1240,7 +1242,10 @@ bool DmaPusher::IsGpuWrittenRange(GPUVAddr address, size_t size) const {
         if (!device) {
             continue;
         }
-        if (Tegra::Nx2IsGpuWritten(*device)) {
+        // Intentional trade-off for EDEN_NX2_WRITTEN_AGE (default 600 frames): command lists and
+        // macro parameter blocks skip drains on aged-out pages, accepting rare stale reads if a
+        // producer is queued after aging out. EDEN_NX2_WRITTEN_AGE=0 restores exact checking.
+        if (Tegra::Nx2RecentlyGpuWritten(*device)) {
             return true;
         }
         if (Common::Nx2Reactive::StatsEnabled()) {

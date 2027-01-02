@@ -678,6 +678,7 @@ std::string DescribeHandleLeaf(const IR::Value& value, int depth = 0) {
 
 bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget,
                      const IR::Block* block);
+std::optional<IR::Value> SpilledWord(const IR::Inst& load);
 
 bool BuildHandleProgram(const IR::Value& value, std::vector<u32>& code, int& budget,
                         const IR::Block* block) {
@@ -1090,6 +1091,14 @@ bool BuildHandleNode(const IR::Value& value, std::vector<u32>& code, int& budget
         }
         g_handle_failure = inst->GetOpcode();
         return false;
+    case IR::Opcode::LoadSharedU32:
+        if (g_handle_load_depth > 0) {
+            if (const std::optional word{SpilledWord(*inst)}) {
+                return BuildHandleProgram(*word, code, budget, block);
+            }
+        }
+        g_handle_failure = inst->GetOpcode();
+        return false;
     }
 }
 
@@ -1140,6 +1149,202 @@ std::vector<u32> FixHandleLeaves(std::vector<u32> code, u32 values) {
 
 // Programs built while making the texture instructions of the pass running on this thread.
 thread_local std::vector<std::vector<u32>>* g_handle_programs{};
+
+// The block of each instruction and the immediate dominator of each block of the program the
+// pass on this thread runs on, built when a handle program first needs them (Cooper, Harvey and
+// Kennedy, over post order numbers).
+class Dominance {
+public:
+    explicit Dominance(const IR::Program& program) : order{program.post_order_blocks} {
+        for (size_t number = 0; number < order.size(); ++number) {
+            numbers.emplace(order[number], number);
+            for (const IR::Inst& inst : order[number]->Instructions()) {
+                blocks.emplace(&inst, order[number]);
+            }
+        }
+        idom.assign(order.size(), NONE);
+        if (order.empty()) {
+            return;
+        }
+        const size_t entry{order.size() - 1};
+        idom[entry] = entry;
+        const auto intersect = [this](size_t lhs, size_t rhs) {
+            while (lhs != rhs) {
+                while (lhs < rhs) lhs = idom[lhs];
+                while (rhs < lhs) rhs = idom[rhs];
+            }
+            return lhs;
+        };
+        for (bool changed = true; changed;) {
+            changed = false;
+            for (size_t number = entry; number-- > 0;) {
+                size_t dominator{NONE};
+                for (const IR::Block* const predecessor : order[number]->ImmPredecessors()) {
+                    const auto it{numbers.find(predecessor)};
+                    if (it == numbers.end() || idom[it->second] == NONE) {
+                        continue;
+                    }
+                    dominator = dominator == NONE ? it->second : intersect(it->second, dominator);
+                }
+                if (dominator != idom[number]) {
+                    idom[number] = dominator;
+                    changed = true;
+                }
+            }
+        }
+    }
+
+    /// Whether def runs before use on every path to use.
+    [[nodiscard]] bool Dominates(const IR::Inst* def, const IR::Inst* use) const {
+        const auto def_block{blocks.find(def)};
+        const auto use_block{blocks.find(use)};
+        if (def_block == blocks.end() || use_block == blocks.end()) {
+            return false;
+        }
+        if (def_block->second == use_block->second) {
+            for (const IR::Inst& inst : def_block->second->Instructions()) {
+                if (&inst == def) return true;
+                if (&inst == use) return false;
+            }
+            return false;
+        }
+        const size_t target{numbers.at(def_block->second)};
+        for (size_t number = numbers.at(use_block->second); idom[number] != NONE;) {
+            if (idom[number] == number) {
+                return false; // the entry
+            }
+            number = idom[number];
+            if (number == target) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+private:
+    static constexpr size_t NONE{~size_t{0}};
+    const IR::BlockList& order;
+    std::unordered_map<const IR::Block*, size_t> numbers;
+    std::unordered_map<const IR::Inst*, const IR::Block*> blocks;
+    std::vector<size_t> idom;
+};
+
+thread_local const IR::Program* g_program{};
+thread_local std::optional<Dominance> g_dominance;
+
+// The one value a web of Phis carries (a stack pointer through loops), else the value itself.
+IR::Value ThroughPhis(const IR::Value& value) {
+    const IR::Value start{value.Resolve()};
+    std::optional<IR::Value> leaf;
+    std::unordered_set<const IR::Inst*> visited;
+    std::vector<IR::Value> pending{start};
+    while (!pending.empty()) {
+        const IR::Value current{pending.back().Resolve()};
+        pending.pop_back();
+        if (!current.IsImmediate() && current.InstRecursive()->GetOpcode() == IR::Opcode::Phi) {
+            const IR::Inst* const phi{current.InstRecursive()};
+            if (visited.insert(phi).second) {
+                for (size_t arg = 0; arg < phi->NumArgs(); ++arg) {
+                    pending.push_back(phi->Arg(arg));
+                }
+            }
+            continue;
+        }
+        if (leaf && !(*leaf == current)) {
+            return start;
+        }
+        leaf = current;
+    }
+    return leaf ? *leaf : start;
+}
+
+std::pair<const IR::Inst*, u32> SharedAddress(const IR::Value& address) {
+    const IR::Value value{ThroughPhis(address)};
+    if (value.IsImmediate()) {
+        return {nullptr, value.U32()};
+    }
+    const IR::Inst* const inst{value.InstRecursive()};
+    if (inst->GetOpcode() == IR::Opcode::IAdd32) {
+        const IR::Value lhs{ThroughPhis(inst->Arg(0))};
+        const IR::Value rhs{ThroughPhis(inst->Arg(1))};
+        if (rhs.IsImmediate() && !lhs.IsImmediate()) {
+            return {lhs.InstRecursive(), rhs.U32()};
+        }
+        if (lhs.IsImmediate() && !rhs.IsImmediate()) {
+            return {rhs.InstRecursive(), lhs.U32()};
+        }
+    }
+    return {inst, 0};
+}
+
+// The value of the only store a shared memory load can read: one 32-bit store to its address
+// that runs before it, with every other shared memory write provably elsewhere.
+std::optional<IR::Value> SpilledWord(const IR::Inst& load) {
+    if (g_program == nullptr) {
+        return std::nullopt;
+    }
+    const auto [base, offset]{SharedAddress(load.Arg(0))};
+    const IR::Inst* store{};
+    bool has_other_offset{};
+    bool has_barrier{};
+    for (const IR::Block* const block : g_program->post_order_blocks) {
+        for (const IR::Inst& inst : block->Instructions()) {
+            switch (inst.GetOpcode()) {
+            case IR::Opcode::Barrier:
+            case IR::Opcode::WorkgroupMemoryBarrier:
+                has_barrier = true;
+                break;
+            case IR::Opcode::WriteSharedU32: {
+                const auto [write_base, write_offset]{SharedAddress(inst.Arg(0))};
+                if (write_base != base) {
+                    return std::nullopt;
+                }
+                if (write_offset == offset) {
+                    if (store != nullptr) {
+                        return std::nullopt;
+                    }
+                    store = &inst;
+                } else if (write_offset - offset + 3 < 7) {
+                    return std::nullopt; // a partial overlap
+                } else {
+                    has_other_offset = true;
+                }
+                break;
+            }
+            case IR::Opcode::WriteSharedU8:
+            case IR::Opcode::WriteSharedU16:
+            case IR::Opcode::WriteSharedU64:
+            case IR::Opcode::WriteSharedU128:
+            case IR::Opcode::SharedAtomicIAdd32:
+            case IR::Opcode::SharedAtomicSMin32:
+            case IR::Opcode::SharedAtomicUMin32:
+            case IR::Opcode::SharedAtomicSMax32:
+            case IR::Opcode::SharedAtomicUMax32:
+            case IR::Opcode::SharedAtomicInc32:
+            case IR::Opcode::SharedAtomicDec32:
+            case IR::Opcode::SharedAtomicAnd32:
+            case IR::Opcode::SharedAtomicOr32:
+            case IR::Opcode::SharedAtomicXor32:
+            case IR::Opcode::SharedAtomicExchange32:
+            case IR::Opcode::SharedAtomicExchange64:
+            case IR::Opcode::SharedAtomicExchange32x2:
+                return std::nullopt;
+            default:
+                break;
+            }
+        }
+    }
+    if (store == nullptr || (base != nullptr && has_barrier && has_other_offset)) {
+        return std::nullopt;
+    }
+    if (!g_dominance) {
+        g_dominance.emplace(*g_program);
+    }
+    if (!g_dominance->Dominates(store, &load)) {
+        return std::nullopt;
+    }
+    return store->Arg(1);
+}
 
 std::optional<u32> TryGetConstant(IR::Value& value, Environment& env) {
     const IR::Inst* inst = value.InstRecursive();
@@ -1572,7 +1777,9 @@ TextureInst MakeInst(Environment& env, IR::Block* block, IR::Inst& inst, const H
                     .secondary_offset = 0,
                     .secondary_shift_left = 0,
                     .dynamic_offset = table ? IR::U32{table_index} : IR::U32{},
-                    .count = table ? HANDLE_TABLE_SIZE : 1U,
+                    .count = table ? (env.ShaderStage() == Stage::Compute ? COMPUTE_HANDLE_TABLE_SIZE
+                                                                            : HANDLE_TABLE_SIZE)
+                                   : 1U,
                     .has_secondary = false,
                     .handle_program = static_cast<u32>(it - programs.begin()),
                     .handle_table = table,
@@ -1818,6 +2025,12 @@ void TexturePass(Environment& env, IR::Program& program, const HostTranslateInfo
     g_handle_programs = &program.info.handle_programs;
     g_handle_blocks = &program.blocks;
     g_handle_info = &program.info;
+    g_program = &program;
+    g_dominance.reset();
+    SCOPE_EXIT {
+        g_program = nullptr;
+        g_dominance.reset();
+    };
     program.info.handle_program_ssbo_alignment =
         static_cast<u32>((std::max)(u64{host_info.min_ssbo_alignment}, u64{1}));
     for (IR::Block* const block : program.post_order_blocks) {

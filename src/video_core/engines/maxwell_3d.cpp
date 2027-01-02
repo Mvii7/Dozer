@@ -1928,6 +1928,10 @@ struct Maxwell3D::FrontState {
     bool hle_indirect{};
     bool front_verify{};
     bool indirect_batch{};
+    /// EDEN_NX2_COND_DIAG: cached once in Front().
+    bool cond_diag{};
+    /// EDEN_NX2_MACRO_DUMP: cached once in Front().
+    bool macro_dump{};
     /// EDEN_NX2_COND_DIAG: the macro running is NVN's render enable macro (FrontDmaRead counts
     /// its read).
     bool cond_call{};
@@ -2391,6 +2395,8 @@ Maxwell3D::FrontState& Maxwell3D::Front(Core::System& system, VideoCommon::GpuSp
             front->hle_indirect = HleIndirectEnabled();
             front->front_verify = FrontVerifyEnabled();
             front->indirect_batch = IndirectBatchEnabled();
+            front->cond_diag = VideoCommon::Nx2CondDiag::On();
+            front->macro_dump = VideoCommon::Nx2MacroDump::On();
             front->hle_render_enable = VideoCommon::Nx2HleRenderEnable::Mode();
             if (front->hle_render_enable != 0) {
                 LOG_INFO(HW_GPU, "NVN's render enable macro: EDEN_NX2_HLE_RENDER_ENABLE={}",
@@ -2557,8 +2563,10 @@ void Maxwell3D::FrontNoteReport(VideoCommon::GpuSplit& split, const FrontState& 
     const bool payload = report.query.report == Regs::ReportSemaphore::Report::Payload;
     split.NoteSemaphoreWrite(*device, report.payload, payload);
     if (report.query.short_query == 0) {
-        // 64 bits (a timestamp follows).
+        // 64 bits, followed by a 64-bit timestamp.
         split.NoteSemaphoreWrite(*device + 4, 0, payload);
+        split.NoteSemaphoreWrite(*device + 8, 0, false);
+        split.NoteSemaphoreWrite(*device + 12, 0, false);
     }
 }
 
@@ -2717,7 +2725,7 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
         return;
     }
     // EDEN_NX2_MACRO_DUMP: before the C++ macros below take theirs.
-    if (VideoCommon::Nx2MacroDump::On() && fs.indirect_record == 0) [[unlikely]] {
+    if (fs.macro_dump && fs.indirect_record == 0) [[unlikely]] {
         VideoCommon::Nx2MacroDump::Get().Note(engine.native_code, engine.native_code_generation,
                                               start, fs.parameters, native_data_ram, fs.regs);
     }
@@ -2957,7 +2965,7 @@ void Maxwell3D::FrontRunMacro(Core::System& system, VideoCommon::GpuSplit& split
         };
         // =1: BackRenderEnable notes the calls, with the mode it set.
         const bool cond_diag =
-            VideoCommon::Nx2CondDiag::On() && fs.hle_render_enable != 1 &&
+            fs.cond_diag && fs.hle_render_enable != 1 &&
             VideoCommon::Nx2CondDiag::Get().IsMacro(engine.native_code,
                                                     engine.native_code_generation, start);
         const u32 cond_parameter = cond_diag && !fs.parameters.empty() ? fs.parameters[0] : 0;

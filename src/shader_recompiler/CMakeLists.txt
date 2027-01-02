@@ -193,6 +193,7 @@ add_library(shader_recompiler STATIC
     ir_opt/lower_fp16_to_fp32.cpp
     ir_opt/lower_fp64_to_fp32.cpp
     ir_opt/lower_int64_to_int32.cpp
+    ir_opt/merge_leftover_pass.cpp
     ir_opt/nx2_root.h
     ir_opt/passes.h
     ir_opt/predicate_mask.h

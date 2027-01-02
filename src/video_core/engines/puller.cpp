@@ -133,8 +133,10 @@ void NoteSplitRelease(DmaPusher& dma_pusher, GPUVAddr address, u32 payload, bool
     if (const auto device = dma_pusher.memory_manager.GpuToCpuAddress(address)) {
         split.NoteSemaphoreWrite(*device, payload, true);
         if (timestamp) {
-            // The payload as 64 bits (a timestamp follows).
+            // The payload as 64 bits, followed by a 64-bit timestamp.
             split.NoteSemaphoreWrite(*device + 4, 0, true);
+            split.NoteSemaphoreWrite(*device + 8, 0, false);
+            split.NoteSemaphoreWrite(*device + 12, 0, false);
         }
     } else {
         split.NoteUnknownSemaphoreWrite();
@@ -274,14 +276,43 @@ struct PeekRead {
 };
 
 PeekRead PeekBefore(DmaPusher& dma_pusher, GPUVAddr address, u32 operation, u32 value,
-                    PeekSite site) {
+                    PeekSite site, std::optional<u32> known_raw = std::nullopt) {
     PeekRead read;
     if (!PeekTracking()) {
         return read;
     }
     read.tracked = true;
-    read.raw = dma_pusher.memory_manager.Read<u32>(address);
-    read.device = dma_pusher.memory_manager.GpuToCpuAddress(address);
+    read.raw = known_raw ? *known_raw : dma_pusher.memory_manager.Read<u32>(address);
+    {
+        constexpr u64 page_mask = 0xfffULL;
+        const u64 page = address >> 12;
+        const auto* mm = &dma_pusher.memory_manager;
+        const size_t mm_id = mm->GetID();
+        const u64 mapping_epoch = mm->MappingEpoch();
+        const u64 generation = mm->TranslationGeneration();
+        thread_local bool cached_valid{};
+        thread_local size_t cached_mm_id{};
+        thread_local u64 cached_mapping_epoch{};
+        thread_local u64 cached_generation{};
+        thread_local u64 cached_page{};
+        thread_local u64 cached_dev_base{};
+        thread_local bool cached_mapped{};
+        if (cached_valid && cached_mm_id == mm_id && cached_mapping_epoch == mapping_epoch &&
+            cached_generation == generation && cached_page == page) {
+            if (cached_mapped) {
+                read.device = cached_dev_base + (address & page_mask);
+            }
+        } else {
+            read.device = mm->GpuToCpuAddress(address);
+            cached_valid = true;
+            cached_mm_id = mm_id;
+            cached_mapping_epoch = mapping_epoch;
+            cached_generation = generation;
+            cached_page = page;
+            cached_mapped = read.device.has_value();
+            cached_dev_base = read.device ? (*read.device & ~page_mask) : 0;
+        }
+    }
     const bool met = Peek::Matches(operation, read.raw, value);
     if (read.device) {
         auto& tracker = PeekTracker();
@@ -732,14 +763,22 @@ AcquireCheck CheckWithoutDrain(DmaPusher& dma_pusher, const Puller::PendingAcqui
         note(&NoDrainStats::drain_queued, SyncDiag::DrainWhy::Queued);
         return AcquireCheck::Drain;
     }
-    // Without a queued release the word in memory decides only for the words that only advance.
+    // Without a queued release (and no unknown write or GPU-written page above), memory already
+    // holds every release sent to the back. With EDEN_NX2_FRONT_QMD=0, a pending compute launch
+    // only sets compute_launch_position (no word entry), so still drain for equal acquires.
+    if (equal && split.ComputeLaunchQueued()) {
+        note(&NoDrainStats::drain_compute, SyncDiag::DrainWhy::Compute);
+        return AcquireCheck::Drain;
+    }
+    const u32 current = dma_pusher.memory_manager.Read<u32>(acquire.address);
+    if (acquire.Matches(current)) {
+        return AcquireCheck::Met;
+    }
     if (equal) {
         note(&NoDrainStats::drain_operation, SyncDiag::DrainWhy::Operation);
         return AcquireCheck::Drain;
     }
-    return acquire.Matches(dma_pusher.memory_manager.Read<u32>(acquire.address))
-               ? AcquireCheck::Met
-               : AcquireCheck::NotMet;
+    return AcquireCheck::NotMet;
 }
 
 // Verify mode: drains anyway and counts where the word after it disagrees with `decided`. A
@@ -982,6 +1021,7 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
         }
         break;
     }
+    std::optional<u32> known_raw;
     if (undrained && !valve_passed) {
         // A release the back runs latches the waiter, registered before the channel suspended.
         // Anything else (a guest CPU store, a write in the caches) is seen after a drain: at once
@@ -994,8 +1034,8 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
         }
         const auto now = std::chrono::steady_clock::now();
         const auto since_drain = now - pending_acquire->last_drain;
-        const bool word_met =
-            pending_acquire->Matches(dma_pusher.memory_manager.Read<u32>(pending_acquire->address));
+        const u32 current = dma_pusher.memory_manager.Read<u32>(pending_acquire->address);
+        const bool word_met = pending_acquire->Matches(current);
         const bool back_idle = since_drain >= std::chrono::milliseconds{1} &&
                                VideoCommon::GpuSplit::Get().BackCaughtUp();
         if (!word_met && !back_idle && since_drain < std::chrono::milliseconds{8}) {
@@ -1004,10 +1044,11 @@ bool Puller::CanResumeAcquire(DmaPusher& dma_pusher) {
         }
         CountNoDrain(&NoDrainStats::drained);
         pending_acquire->last_drain = now;
+        known_raw = current;
     }
     const PeekRead peek = PeekBefore(dma_pusher, pending_acquire->address,
                                      pending_acquire->operation, pending_acquire->value,
-                                     PeekSite::Resume);
+                                     PeekSite::Resume, known_raw);
     if (peek.tracked && PeekMode() == Peek::Mode::Skip) {
         // A release that met the value latched the channel, which no drain undoes; or memory
         // meets it where Decide allows.

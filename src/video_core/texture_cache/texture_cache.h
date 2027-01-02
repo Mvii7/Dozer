@@ -444,33 +444,37 @@ void TextureCache<P>::RunGarbageCollector() {
             lru_cache.ForEachItemBelow(frame_tick - grace, Cleanup);
         }
     }
-    // EDEN_NX2_TC_EVICT_BAD_OVERLAP=<frames> (default 4, 0 = off): past the expected line, evict
-    // unused BadOverlap images (no GPU download/Finish wait) with a shorter age and higher
-    // per-frame cap. Skipped when collector write-back is enabled so GPU-written overlaps are kept.
-    static const u64 bad_overlap_age = [] {
-        const char* value = std::getenv("EDEN_NX2_TC_EVICT_BAD_OVERLAP");
-        return value != nullptr ? std::strtoull(value, nullptr, 10) : 4ULL;
-    }();
-    if (!write_back_overlaps && bad_overlap_age != 0 && total_used_memory >= expected_memory &&
+    // EDEN_NX2_TC_EVICT_BAD_OVERLAP=<frames> (default 4, 0 = off): evict unused BadOverlap images
+    // (no GPU download/Finish wait) from bad_overlap_ids without walking the full LRU. Runs below
+    // expected_memory with a smaller per-frame cap so dead transient RTs do not pile up to the
+    // critical line. Skipped when collector write-back is enabled.
+    const u64 bad_overlap_age = BadOverlapEvictAge();
+    if (!write_back_overlaps && bad_overlap_age != 0 && !bad_overlap_ids.empty() &&
         frame_tick >= bad_overlap_age) {
+        const size_t max_bad_deletes = total_used_memory >= expected_memory ? 256 : 32;
+        const u64 cutoff_tick = frame_tick - bad_overlap_age;
         size_t bad_deleted = 0;
-        size_t bad_examined = 0;
-        constexpr size_t MaxBadOverlapDeletes = 256;
-        constexpr size_t MaxBadOverlapExamined = 2048;
-        const auto CleanupBadOverlap = [&](ImageId image_id) {
-            if (bad_deleted >= MaxBadOverlapDeletes || bad_examined >= MaxBadOverlapExamined) {
-                return true;
+        for (size_t i = 0; i < bad_overlap_ids.size();) {
+            if (bad_deleted >= max_bad_deletes) {
+                break;
             }
             if (pass_budget_us != 0 && std::chrono::steady_clock::now() - start_time >
                                            std::chrono::microseconds{pass_budget_us}) {
-                return true;
+                break;
             }
-            ++bad_examined;
+            const ImageId image_id = bad_overlap_ids[i];
             auto& image = slot_images[image_id];
-            if (False(image.flags & ImageFlagBits::BadOverlap) ||
-                True(image.flags & ImageFlagBits::IsDecoding) ||
-                True(image.flags & ImageFlagBits::CostlyLoad)) {
-                return false;
+            if (False(image.flags & ImageFlagBits::BadOverlap) || image.lru_index == SIZE_MAX) {
+                UntrackBadOverlap(image);
+                continue;
+            }
+            if (True(image.flags & ImageFlagBits::IsDecoding) ||
+                True(image.flags & ImageFlagBits::CostlyLoad) ||
+                static_cast<s64>(cutoff_tick) -
+                        static_cast<s64>(lru_cache.GetTick(image.lru_index)) <
+                    0) {
+                ++i;
+                continue;
             }
             if (True(image.flags & ImageFlagBits::Tracked)) {
                 UntrackImage(image, image_id);
@@ -480,9 +484,7 @@ void TextureCache<P>::RunGarbageCollector() {
             DeleteImage(image_id, image.scale_tick > frame_tick + 5);
             gc_deleted_any = true;
             ++bad_deleted;
-            return total_used_memory < expected_memory;
-        };
-        lru_cache.ForEachItemBelow(frame_tick - bad_overlap_age, CleanupBadOverlap);
+        }
     }
     if (total_used_memory >= critical_memory) {
         Configure(true);
@@ -1483,25 +1485,66 @@ FramebufferId TextureCache<P>::GetFramebufferId(const RenderTargets& key) {
 template <class P>
 void TextureCache<P>::WriteMemory(DAddr cpu_addr, size_t size) {
     ForEachImageInRegion(cpu_addr, size, [this, cpu_addr, size](ImageId image_id, Image& image) {
-        write_hits.fetch_add(1, std::memory_order_relaxed);
-        if (True(image.flags & ImageFlagBits::UnwrittenSparse)) {
-            // Written at last: a backed image replaces it where it is used next.
-            image.flags |= ImageFlagBits::CpuModified | ImageFlagBits::Remapped;
+        MarkImageWritten(image_id, image, cpu_addr, size);
+    });
+}
+
+template <class P>
+void TextureCache<P>::MarkImageWritten(ImageId image_id, Image& image, DAddr cpu_addr,
+                                       size_t size) {
+    write_hits.fetch_add(1, std::memory_order_relaxed);
+    if (True(image.flags & ImageFlagBits::UnwrittenSparse)) {
+        // Written at last: a backed image replaces it where it is used next.
+        image.flags |= ImageFlagBits::CpuModified | ImageFlagBits::Remapped;
+        return;
+    }
+    if (UploadsByLayer(image)) {
+        MarkLayersWritten(image, cpu_addr, size);
+        return;
+    }
+    if (MarkPartialWrite(image, cpu_addr, size)) {
+        return;
+    }
+    if (True(image.flags & ImageFlagBits::CpuModified)) {
+        return;
+    }
+    image.flags |= ImageFlagBits::CpuModified;
+    if (True(image.flags & ImageFlagBits::Tracked)) {
+        UntrackImage(image, image_id);
+    }
+}
+
+template <class P>
+void TextureCache<P>::WriteDmaCopy(GPUVAddr src_addr, GPUVAddr dest_addr, size_t size,
+                                   std::span<const std::pair<DAddr, size_t>> gpu_written_dest) {
+    const std::optional<DAddr> src = gpu_memory->GpuToCpuAddress(src_addr);
+    const std::optional<DAddr> dest = gpu_memory->GpuToCpuAddress(dest_addr);
+    if (!src || !dest) {
+        return;
+    }
+    // Destination bytes guest memory doesn't hold yet: the buffer cache's GPU writes and the
+    // bytes of images the GPU wrote over the source.
+    boost::container::small_vector<std::pair<DAddr, size_t>, 8> unheld(gpu_written_dest.begin(),
+                                                                       gpu_written_dest.end());
+    ForEachImageInRegion(*src, size, [&](ImageId, Image& image) {
+        if (False(image.flags & ImageFlagBits::GpuModified)) {
             return;
         }
-        if (UploadsByLayer(image)) {
-            MarkLayersWritten(image, cpu_addr, size);
-            return;
-        }
-        if (MarkPartialWrite(image, cpu_addr, size)) {
-            return;
-        }
-        if (True(image.flags & ImageFlagBits::CpuModified)) {
-            return;
-        }
-        image.flags |= ImageFlagBits::CpuModified;
-        if (True(image.flags & ImageFlagBits::Tracked)) {
-            UntrackImage(image, image_id);
+        const DAddr begin = (std::max)(static_cast<DAddr>(image.cpu_addr), *src);
+        const DAddr end = (std::min)(static_cast<DAddr>(image.cpu_addr_end), *src + size);
+        unheld.emplace_back(*dest + (begin - *src), end - begin);
+    });
+    const DAddr dest_end = *dest + size;
+    ForEachImageInRegion(*dest, size, [&](ImageId image_id, Image& image) {
+        // An upload would take bytes guest memory doesn't hold.
+        const bool takes_unheld = std::ranges::any_of(unheld, [&image](const auto& range) {
+            return range.first < image.cpu_addr_end && image.cpu_addr < range.first + range.second;
+        });
+        // GPU-written contents outside the copy are only in the image.
+        const bool keeps_gpu_contents = True(image.flags & ImageFlagBits::GpuModified) &&
+                                        (image.cpu_addr < *dest || image.cpu_addr_end > dest_end);
+        if (!takes_unheld && !keeps_gpu_contents) {
+            MarkImageWritten(image_id, image, *dest, size);
         }
     });
 }
@@ -3583,6 +3626,16 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
     };
     ForEachSparseImageInRegion(channel_state->gpu_memory.GetID(), gpu_addr, size_bytes,
                                region_check_gpu);
+    // A remapped image whose memory moved is not in the device range checked above, but views
+    // cached for its descriptors still name it, and draws would go on reading it instead of the
+    // new image. Keep GPU-modified images so their contents are not dropped.
+    ForEachImageInRegionGPU(channel_state->gpu_memory.GetID(), gpu_addr, size_bytes,
+                            [this](ImageId overlap_id, ImageBase& overlap) {
+                                if (True(overlap.flags & ImageFlagBits::Remapped) &&
+                                    False(overlap.flags & ImageFlagBits::GpuModified)) {
+                                    join_ignore_textures.insert(overlap_id);
+                                }
+                            });
 
     bool can_rescale = info.rescaleable;
     bool any_rescaled = false;
@@ -3729,11 +3782,11 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         new_image.overlapping_images.push_back(aliased_id);
         if (aliased.info.resources.levels == 1 && aliased.info.block.depth == 0 &&
             aliased.overlapping_images.size() > 1) {
-            aliased.flags |= ImageFlagBits::BadOverlap;
+            TrackBadOverlap(aliased, aliased_id);
         }
         if (new_image.info.resources.levels == 1 && new_image.info.block.depth == 0 &&
             new_image.overlapping_images.size() > 1) {
-            new_image.flags |= ImageFlagBits::BadOverlap;
+            TrackBadOverlap(new_image, new_image_id);
         }
     }
 
@@ -4358,6 +4411,7 @@ void TextureCache<P>::UnregisterImage(ImageId image_id) {
                "Trying to unregister an already registered image");
     image.flags &= ~ImageFlagBits::Registered;
     image.flags &= ~ImageFlagBits::BadOverlap;
+    UntrackBadOverlap(image);
     lru_cache.Free(image.lru_index);
     // Page summary: once out of the page tables, its pages no other GPU-modified image covers are
     // unmarked (a sparse image's ranges taken now, before its map views go).
@@ -4694,6 +4748,7 @@ void TextureCache<P>::UntrackImage(ImageBase& image, ImageId image_id) {
 template <class P>
 void TextureCache<P>::DeleteImage(ImageId image_id, bool immediate_delete) {
     ImageBase& image = slot_images[image_id];
+    UntrackBadOverlap(image);
     ++images_deleted;
     Common::Nx2SlowFrame::Add(Common::Nx2SlowFrame::Counter::ImagesDeleted, 1);
     if (image.nx2_read_latched && track_read_latches) [[unlikely]] {

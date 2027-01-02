@@ -805,6 +805,9 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .support_handle_table_arrays = device.IsSampledImageArrayNonUniformIndexingSupported() &&
                                        device.GetMaxDescriptorSetSamplers() >= 4096 &&
                                        device.GetMaxPerStageDescriptorSampledImages() >= 4096,
+        .index_storage_buffer_array = driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
+                                      device.IsStorageBufferArrayNonUniformIndexingSupported(),
+        .needs_merge_leftover_removal = driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY,
     };
     host_info.ApplyDescriptorLimitPolicy();
 
@@ -1270,6 +1273,12 @@ GraphicsPipeline* PipelineCache::BuiltPipeline(GraphicsPipeline* pipeline) {
 }
 
 bool PipelineCache::WaitForUnbuiltDispatch(ComputePipeline& pipeline) {
+    // Kirby Air Riders empties a particle emitter in this compute shader before reusing it;
+    // skipping it lets the next effect return old blocks with its own page count (Lichii #4194).
+    if (Settings::GetCurrentProgramID() == 0x040077201BE50000ULL &&
+        pipeline.ShaderHash() == 0x7d63fb0c018396d9ULL) {
+        return true;
+    }
     switch (native_draw_wait) {
     case NativeDrawWait::Full:
         return true;
@@ -2151,6 +2160,10 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
     }
 
     auto program{TranslateProgram(pools.inst, pools.block, env, cfg, host_info)};
+    // Ocarina programs that hang NVIDIA's Linux driver when their accesses are routed differently
+    if (key.unique_hash == 0xf98012dc9a4465ffULL || key.unique_hash == 0xe78efceda31f97a8ULL) {
+        program.info.storage_buffer_array = false;
+    }
     translate_timer.reset();
     const VkDriverIdKHR driver_id = device.GetDriverID();
     const bool needs_shared_mem_clamp =
@@ -2204,7 +2217,7 @@ std::unique_ptr<ComputePipeline> PipelineCache::CreateComputePipeline(
                                              guest_descriptor_queue, descriptor_buffer_ring,
                                              thread_worker, statistics,
                                              &shader_notify, program.info, std::move(spv_module),
-                                             key.unique_hash);
+                                             key.unique_hash, code.size());
 
 } catch (const Shader::Exception& exception) {
     LOG_ERROR(Render_Vulkan, "Compute shader {:#x}: {}", env.ProgramAddress(),
