@@ -189,6 +189,13 @@ public:
     bool AccelerateSurfaceCopy(const Tegra::Engines::Fermi2D::Surface& src,
                                const Tegra::Engines::Fermi2D::Surface& dst,
                                const Tegra::Engines::Fermi2D::Config& copy_config) override;
+    void PostSurfaceCopy(const Tegra::Engines::Fermi2D::Surface& src,
+                         const Tegra::Engines::Fermi2D::Surface& dst,
+                         const Tegra::Engines::Fermi2D::Config& copy_config,
+                         void (*fallback)(void*, const Tegra::Engines::Fermi2D::Surface&,
+                                          const Tegra::Engines::Fermi2D::Surface&,
+                                          const Tegra::Engines::Fermi2D::Config&),
+                         void* user) override;
     bool AccelerateTemporalUpscale(const Tegra::Engines::Fermi2D::Surface& src,
                                    const Tegra::Engines::Fermi2D::Surface& dst,
                                    const Tegra::Engines::Fermi2D::Surface& motion_vectors,
@@ -707,6 +714,8 @@ private:
     bool unified_caches{}; ///< Fused AB owns recording and all three caches.
     bool split_draws{}; ///< Set once (constructor): EDEN_NX2_BACK_STAGES with cut c
     bool b_in_join{};   ///< B runs a join of its own (JoinB, the record owner hook)
+    std::atomic<u64> stage_surface_copy_posted{};
+    std::atomic<u64> stage_surface_copy_done{};
     /// B: a Query / ResetCounter went to C since the last WaitForIdle made in a join (F3): the
     /// next one may sync query writes (SyncValues takes the buffer cache) and joins.
     bool stage_query_since_wfi{true};
