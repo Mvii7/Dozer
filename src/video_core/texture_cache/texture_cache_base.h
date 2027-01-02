@@ -356,7 +356,7 @@ public:
 
     /// Updates the Render Targets if they can be rescaled
     /// @retval True if the Render Targets have been rescaled.
-    bool RescaleRenderTargets();
+    bool RescaleRenderTargets(bool is_clear = false);
 
     /// Update bound render targets and upload memory if necessary
     /// @param is_clear True when the render targets are being used for clears
@@ -931,6 +931,11 @@ private:
     /// EDEN_NX2_RX_RT_FIT: the surface clip and engine RescaleRenderTargets last saw
     /// (Nx2FitForcesLookup)
     Nx2Reactive::FitClipMemo nx2_fit_clip{};
+    /// EDEN_NX2_SKIP_CLEAR_UPLOAD=1: skip initial guest-memory upload in JoinImages when a full
+    /// clear of the newly created render target immediately follows.
+    bool nx2_skip_clear_upload{};
+    u64 nx2_clear_uploads_skipped{};
+    u64 nx2_clear_upload_bytes_skipped{};
     /// EDEN_NX2_REACTIVE_STATS: per image, draws it kept off the light way and the last reason;
     /// per (image, alias) pair, synchronizations (Nx2ReportTop)
     struct Nx2RepeatCount {

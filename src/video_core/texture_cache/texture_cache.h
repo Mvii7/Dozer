@@ -696,6 +696,12 @@ void TextureCache<P>::TickFrame() {
         join_writebacks = join_writeback_bytes = 0;
         gc_writebacks = gc_writeback_bytes = gc_lost = gc_lost_bytes = 0;
         images_uploaded = uploaded_bytes = largest_upload = layer_uploads = 0;
+        if (nx2_clear_uploads_skipped != 0) {
+            LOG_INFO(HW_GPU,
+                     "Texture cache last 600 frames: skipped {} clear uploads ({} MiB)",
+                     nx2_clear_uploads_skipped, nx2_clear_upload_bytes_skipped >> 20);
+            nx2_clear_uploads_skipped = nx2_clear_upload_bytes_skipped = 0;
+        }
         astc_opaque_images = astc_alpha_images = 0;
         std::vector<std::pair<u32, u64>> shapes;
         for (const auto& [key, value] : created_shapes) shapes.emplace_back(value.first, key);
@@ -1207,8 +1213,18 @@ void TextureCache<P>::SynchronizeDescriptors(bool compute) {
 }
 
 template <class P>
-bool TextureCache<P>::RescaleRenderTargets() {
+bool TextureCache<P>::RescaleRenderTargets(bool is_clear) {
+    static const bool skip_clear_upload = [] {
+        const char* value = std::getenv("EDEN_NX2_SKIP_CLEAR_UPLOAD");
+        return value != nullptr && value[0] != '\0' && value[0] != '0';
+    }();
     auto& flags = maxwell3d->dirty.flags;
+    const auto& regs = maxwell3d->regs;
+    const bool clear_color_full = is_clear && skip_clear_upload && regs.clear_surface.layer == 0 &&
+                                  regs.clear_surface.R && regs.clear_surface.G &&
+                                  regs.clear_surface.B && regs.clear_surface.A;
+    const bool clear_depth_full =
+        is_clear && skip_clear_upload && regs.clear_surface.layer == 0 && regs.clear_surface.Z;
     u32 scale_rating = 0;
     bool rescaled = false;
     std::array<ImageId, NUM_RT> tmp_color_images{};
@@ -1247,14 +1263,18 @@ bool TextureCache<P>::RescaleRenderTargets() {
             ImageViewId& color_buffer_id = render_targets.color_buffer_ids[index];
             if (flags[Dirty::ColorBuffer0 + index] || force) {
                 flags[Dirty::ColorBuffer0 + index] = false;
+                nx2_skip_clear_upload = clear_color_full && regs.clear_surface.RT == index;
                 BindRenderTarget(&color_buffer_id, FindColorBuffer(index));
+                nx2_skip_clear_upload = false;
             }
             check_rescale(color_buffer_id, tmp_color_images[index]);
         }
         // The surface clip, which a padded depth target's size depends on, has no flag of its own.
         if (flags[Dirty::ZetaBuffer] || force || depth_target_padded) {
             flags[Dirty::ZetaBuffer] = false;
+            nx2_skip_clear_upload = clear_depth_full;
             BindRenderTarget(&render_targets.depth_buffer_id, FindDepthBuffer());
+            nx2_skip_clear_upload = false;
         }
         check_rescale(render_targets.depth_buffer_id, tmp_depth_image);
 
@@ -1370,7 +1390,7 @@ void TextureCache<P>::UpdateRenderTargets(bool is_clear) {
     const bool rescaled = [&] {
         Nx2Profile::Scope scope{Nx2Profile::Zone::ClearRescale,
                                 is_clear && Nx2Profile::FineEnabled()};
-        return RescaleRenderTargets();
+        return RescaleRenderTargets(is_clear);
     }();
     if (is_rescaling != rescaled) {
         flags[Dirty::RescaleViewports] = true;
@@ -3755,8 +3775,63 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         stale_joins += written_overlaps != 0;
     }
 
-    // TODO: Only upload what we need
-    RefreshContents(new_image, new_image_id);
+    bool skip_initial_upload = false;
+    if (nx2_skip_clear_upload && !JoinWritebackEnabled() &&
+        new_image.info.type == ImageType::e2D && new_image.info.resources.levels == 1 &&
+        new_image.info.resources.layers == 1 &&
+        False(new_image.flags & (ImageFlagBits::Converted | ImageFlagBits::Sparse |
+                                 ImageFlagBits::Unbacked | ImageFlagBits::TrimmedLevels))) {
+        using RenderEnable = Tegra::Engines::Maxwell3D::Regs::RenderEnable;
+        const auto& regs = maxwell3d->regs;
+        const auto& scissor = regs.scissor_test[0];
+        const auto& clip = regs.surface_clip;
+        const bool unconditional =
+            regs.render_enable_override == RenderEnable::Override::AlwaysRender ||
+            (regs.render_enable_override == RenderEnable::Override::UseRenderEnable &&
+             regs.render_enable.mode == RenderEnable::Mode::True);
+        const bool clip_covers_all = clip.x.Value() == 0 && clip.y.Value() == 0 &&
+                                     clip.width.Value() >= new_image.info.size.width &&
+                                     clip.height.Value() >= new_image.info.size.height;
+        const bool scissor_covers_all = regs.clear_control.use_scissor == 0 ||
+                                        (scissor.min_x == 0 && scissor.min_y == 0 &&
+                                         scissor.max_x >= new_image.info.size.width &&
+                                         scissor.max_y >= new_image.info.size.height);
+        const bool color_only_clear = !regs.clear_surface.Z && !regs.clear_surface.S;
+        bool no_smaller_attachment = true;
+        if (!color_only_clear) {
+            for (u32 i = 0; i < regs.rt_control.count; ++i) {
+                const auto& rt = regs.rt[i];
+                if (rt.Address() != 0 && rt.format != Tegra::RenderTargetFormat::NONE &&
+                    (rt.width < new_image.info.size.width ||
+                     rt.height < new_image.info.size.height)) {
+                    no_smaller_attachment = false;
+                    break;
+                }
+            }
+            if (no_smaller_attachment && regs.zeta_enable && regs.zeta.Address() != 0 &&
+                (regs.zeta_size.width < new_image.info.size.width ||
+                 regs.zeta_size.height < new_image.info.size.height)) {
+                no_smaller_attachment = false;
+            }
+        }
+        const auto format_type = GetFormatType(new_image.info.format);
+        const bool has_stencil =
+            format_type == SurfaceType::DepthStencil || format_type == SurfaceType::Stencil;
+        const bool stencil_ok = !has_stencil || (regs.clear_surface.S &&
+                                                 (regs.stencil_front_mask == 0xFF ||
+                                                  regs.stencil_front_mask == 0));
+        skip_initial_upload =
+            unconditional && clip_covers_all && scissor_covers_all && no_smaller_attachment &&
+            stencil_ok;
+    }
+    if (skip_initial_upload) {
+        runtime.TransitionImageLayout(new_image);
+        ++nx2_clear_uploads_skipped;
+        nx2_clear_upload_bytes_skipped += new_image.guest_size_bytes;
+    } else {
+        // TODO: Only upload what we need
+        RefreshContents(new_image, new_image_id);
+    }
 
     if (can_rescale) {
         ScaleUp(new_image);
