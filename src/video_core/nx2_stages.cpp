@@ -501,8 +501,9 @@ const Config& Get() {
         std::scoped_lock lock{mutex};
         if (cached_gen.load(std::memory_order_relaxed) != gen) {
             const StageOptions options = ParseStageOptions(
-                std::getenv("EDEN_NX2_BACK_STAGES"), std::getenv("EDEN_NX2_BACK_CUTS"),
-                std::getenv("EDEN_NX2_STAGE_CHECK"), std::getenv("EDEN_NX2_BACK_STAGES_EVERY"));
+                Common::Nx2Switch::GetEnv("EDEN_NX2_BACK_STAGES"),
+                std::getenv("EDEN_NX2_BACK_CUTS"), std::getenv("EDEN_NX2_STAGE_CHECK"),
+                std::getenv("EDEN_NX2_BACK_STAGES_EVERY"));
             const char* buffers = std::getenv("EDEN_NX2_STAGE_A_BUFFERS");
             const bool fused = UseFusedBuffers(options.mode, buffers);
             const bool cut_c =
