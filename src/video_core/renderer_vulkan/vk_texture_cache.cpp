@@ -2900,11 +2900,16 @@ void TextureCacheRuntime::TickFrame() {
         return scheduler.IsFree(pending.first);
     });
     if (ImagePoolEnabled() && ++image_pool_frames % 600 == 0) {
+        static constexpr u64 MIN_POOLED_BYTES = 128ULL * 1024 * 1024;
+        static constexpr u64 MAX_POOLED_BYTES = 512ULL * 1024 * 1024;
+        const u64 budget = device.GetDeviceMemoryBudget();
+        const u64 total = budget != 0 ? budget : device.GetDeviceLocalMemory();
+        image_pool_cap_bytes = std::clamp(total / 32, MIN_POOLED_BYTES, MAX_POOLED_BYTES);
         LOG_INFO(Render_Vulkan,
                  "Image pool last 600 frames: hits {}, misses {}, recycled {}, evicted {} "
-                 "(pooled {} images, {} MiB)",
+                 "(pooled {} images, {} MiB / {} MiB cap)",
                  image_pool_hits, image_pool_misses, image_pool_recycled, image_pool_evicted,
-                 image_pool.size(), image_pool_bytes >> 20);
+                 image_pool.size(), image_pool_bytes >> 20, image_pool_cap_bytes >> 20);
         image_pool_hits = 0;
         image_pool_misses = 0;
         image_pool_recycled = 0;
@@ -2937,9 +2942,12 @@ void TextureCacheRuntime::RecyclePooledImage(const RecycledImageKey& key, vk::Im
     static constexpr size_t MAX_POOLED_IMAGES = 256;
     static constexpr u64 MIN_POOLED_BYTES = 128ULL * 1024 * 1024;
     static constexpr u64 MAX_POOLED_BYTES = 512ULL * 1024 * 1024;
-    const u64 budget = device.GetDeviceMemoryBudget();
-    const u64 total = budget != 0 ? budget : device.GetDeviceLocalMemory();
-    const u64 cap_bytes = std::clamp(total / 32, MIN_POOLED_BYTES, MAX_POOLED_BYTES);
+    if (image_pool_cap_bytes == 0) {
+        const u64 budget = device.GetDeviceMemoryBudget();
+        const u64 total = budget != 0 ? budget : device.GetDeviceLocalMemory();
+        image_pool_cap_bytes = std::clamp(total / 32, MIN_POOLED_BYTES, MAX_POOLED_BYTES);
+    }
+    const u64 cap_bytes = image_pool_cap_bytes;
     const u64 bytes = device.GetLogical().GetImageMemoryRequirements(*image).size;
     if (bytes == 0 || bytes > cap_bytes) {
         return;

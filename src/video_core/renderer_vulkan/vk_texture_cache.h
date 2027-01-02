@@ -340,6 +340,7 @@ public:
     };
     std::deque<PooledImage> image_pool;
     u64 image_pool_bytes{};
+    u64 image_pool_cap_bytes{};
     u64 image_pool_hits{};
     u64 image_pool_misses{};
     u64 image_pool_recycled{};
