@@ -802,9 +802,14 @@ PipelineCache::PipelineCache(Tegra::MaxwellDeviceMemoryManager& device_memory_,
         .single_lane_geometry_subgroups = !profile.SupportsSubgroupStage(Shader::Stage::Geometry),
         // Combined image samplers count as samplers too: with few of those a 64 element array
         // could make a pipeline that fits without it too large.
-        .support_handle_table_arrays = device.IsSampledImageArrayNonUniformIndexingSupported() &&
-                                       device.GetMaxDescriptorSetSamplers() >= 4096 &&
-                                       device.GetMaxPerStageDescriptorSampledImages() >= 4096,
+        .support_handle_table_arrays =
+            [] {
+                const char* const value = Common::Nx2Switch::GetEnv("EDEN_NX2_HANDLE_TABLE_ARRAYS");
+                return value == nullptr || value[0] != '0';
+            }() &&
+            device.IsSampledImageArrayNonUniformIndexingSupported() &&
+            device.GetMaxDescriptorSetSamplers() >= 4096 &&
+            device.GetMaxPerStageDescriptorSampledImages() >= 4096,
         .index_storage_buffer_array = driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY &&
                                       device.IsStorageBufferArrayNonUniformIndexingSupported(),
         .needs_merge_leftover_removal = driver_id == VK_DRIVER_ID_NVIDIA_PROPRIETARY,

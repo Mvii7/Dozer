@@ -389,7 +389,10 @@ inline void PushImageDescriptors(TextureCache& texture_cache,
             const VideoCommon::SamplerId sampler_id{*(samplers++)};
             // An unused entry of a handle table can name any texture, and a depth comparison of
             // one whose format has none is undefined.
+            static Common::Nx2Switch::Cache<bool> null_nondepth_cache;
             if (desc.is_depth && desc.handle_program != ~0U &&
+                Common::Nx2Switch::DefaultOnCached(null_nondepth_cache,
+                                                   "EDEN_NX2_NULL_NONDEPTH_HANDLE") &&
                 !texture_cache.GetImageView(image_view_id).SupportsDepthComparison()) {
                 image_view_id = VideoCommon::NULL_IMAGE_VIEW_ID;
             }

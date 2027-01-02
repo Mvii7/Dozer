@@ -847,10 +847,13 @@ void TextureCache<P>::FillImageViews(std::span<ImageViewInOut> views, bool compu
         if (blacklist) {
             has_blacklisted = false;
         }
+        static Common::Nx2Switch::Cache<bool> fill_view_dedup_cache;
+        const bool dedup_views =
+            Common::Nx2Switch::DefaultOnCached(fill_view_dedup_cache, "EDEN_NX2_FILL_VIEW_DEDUP");
         const ImageViewInOut* previous = nullptr;
         for (ImageViewInOut& view : views) {
             // The unused end of a handle table repeats one index.
-            if (!blacklist && previous && previous->index == view.index) {
+            if (dedup_views && !blacklist && previous && previous->index == view.index) {
                 view.id = previous->id;
                 continue;
             }
