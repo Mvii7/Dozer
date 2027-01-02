@@ -321,6 +321,7 @@ private:
         std::optional<Texture::TICEntry> motion;
         std::optional<VideoCommon::UpscaleDepth> depth;
         bool fast_fusion{};
+        bool from_key{};
     };
     std::optional<DlssPrepass> dlss_prepass;
     /// The size of the last prepass's motion target, the DLSS output's size (see

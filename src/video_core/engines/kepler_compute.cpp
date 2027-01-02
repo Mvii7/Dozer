@@ -1119,7 +1119,7 @@ void KeplerCompute::NoteNativeProgram(u64 native_key) {
          (!fast_fusion || color->format != Texture::TextureFormat::R16G16B16A16))) {
         return;
     }
-    DlssPrepass prepass{.color_address = color->Address()};
+    DlssPrepass prepass{.color_address = color->Address(), .from_key = true};
     prepass.fast_fusion = fast_fusion;
     const u32 jitter_offset = fast_fusion ? 0x388U : 0x1b0U;
     const f32 jitter_first = std::bit_cast<f32>(memory_manager.Read<u32>(address + jitter_offset));
@@ -1154,7 +1154,8 @@ void KeplerCompute::NoteNativeProgram(u64 native_key) {
 // reversed depth (Z32, the input's size) at +0x298 and this frame's camera jitter (x, y; input
 // pixels) at +0x1b0.
 void KeplerCompute::RememberRejectedDlssPrepass() {
-    if (VideoCommon::GetDlssReplacement() == VideoCommon::DlssReplacement::None) {
+    if (VideoCommon::GetDlssReplacement() == VideoCommon::DlssReplacement::None ||
+        (dlss_prepass && dlss_prepass->from_key)) {
         return;
     }
     const auto& cbuf = launch_description.const_buffer_config[0];

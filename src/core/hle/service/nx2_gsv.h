@@ -2123,6 +2123,9 @@ private:
                      m_fe_target.at_thirty, m_fe_target.probes);
             m_fe_target.presents = m_fe_target.at_thirty = m_fe_target.probes = 0;
         }
+        if (!sane(current)) {
+            return;
+        }
         if (current != target) {
             memory.Write32(address, target);
             LOG_DEBUG(Service,

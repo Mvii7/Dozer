@@ -66,6 +66,8 @@ std::vector<Var> GameVars(Game game) {
         return MkwVars;
     case Game::OcarinaOfTime:
         return {{"EDEN_NX2_OOT_DYN", "1"}};
+    case Game::FireEmblemFortunesWeave:
+        return {{"EDEN_NX2_FE_60FPS", "1"}};
     case Game::Other:
         break;
     }
