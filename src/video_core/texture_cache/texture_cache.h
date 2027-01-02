@@ -1264,10 +1264,8 @@ bool TextureCache<P>::RescaleRenderTargets(bool is_clear) {
             if (flags[Dirty::ColorBuffer0 + index] || force) {
                 flags[Dirty::ColorBuffer0 + index] = false;
                 nx2_skip_clear_upload = clear_color_full && regs.clear_surface.RT == index;
-                SCOPE_EXIT {
-                    nx2_skip_clear_upload = false;
-                };
                 BindRenderTarget(&color_buffer_id, FindColorBuffer(index));
+                nx2_skip_clear_upload = false;
             }
             check_rescale(color_buffer_id, tmp_color_images[index]);
         }
@@ -1275,10 +1273,8 @@ bool TextureCache<P>::RescaleRenderTargets(bool is_clear) {
         if (flags[Dirty::ZetaBuffer] || force || depth_target_padded) {
             flags[Dirty::ZetaBuffer] = false;
             nx2_skip_clear_upload = clear_depth_full;
-            SCOPE_EXIT {
-                nx2_skip_clear_upload = false;
-            };
             BindRenderTarget(&render_targets.depth_buffer_id, FindDepthBuffer());
+            nx2_skip_clear_upload = false;
         }
         check_rescale(render_targets.depth_buffer_id, tmp_depth_image);
 
