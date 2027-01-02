@@ -2352,10 +2352,11 @@ bool KeplerCompute::HandOffGrid(VideoCommon::GpuSplit& split,
         const char* value = std::getenv("EDEN_NX2_GRID_LAZY");
         return !value || !*value || value[0] == '1';
     }();
-    static const bool overwrite = [] {
+    static Common::Nx2Switch::Cache<bool> overwrite_cache;
+    const bool overwrite = overwrite_cache.Get([] {
         const char* value = std::getenv("EDEN_NX2_GRID_OVERWRITE");
         return VideoCommon::Nx2Stages::PipelineOption(VideoCommon::Nx2Stages::Get().fused, value);
-    }();
+    });
     fs.lazy_restore = lazy;
     fs.overwrite = lazy && overwrite;
     fs.deferred.ram_mask = 7;

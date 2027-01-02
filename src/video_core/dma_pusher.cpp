@@ -260,8 +260,10 @@ bool DmaPusher::QueueList(GPUVAddr address, size_t size, ListSource source) {
     read->bytes = size;
     read->words.resize(size / sizeof(u32));
     read->queued_ns = Profile::GpfifoProfileEnabled() ? Profile::Now() : 0;
-    static const bool handoff = VideoCommon::Nx2AsyncReadback::GridHandoff() &&
-                                !std::getenv("EDEN_NX2_PB_CHECK");
+    static Common::Nx2Switch::Cache<bool> handoff_cache;
+    const bool handoff = handoff_cache.Get([] {
+        return VideoCommon::Nx2AsyncReadback::GridHandoff() && !std::getenv("EDEN_NX2_PB_CHECK");
+    });
     if (handoff && kind == Read::ComputeTriple && VideoCommon::Nx2Stages::Get().fused &&
         (dma_state.non_incrementing || dma_increment_once)) {
         auto grid_handoff = std::make_shared<ResidentGrid::Handoff>();
