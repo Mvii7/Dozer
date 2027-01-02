@@ -396,10 +396,50 @@ constexpr std::array<VkFormat, 2> OpaqueAstcViewFormats{VK_FORMAT_BC1_RGBA_UNORM
     return image_ci;
 }
 
+[[nodiscard]] bool ImagePoolEnabled() noexcept {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_IMAGE_POOL");
+        return value == nullptr || value[0] == '\0' || value[0] != '0';
+    }();
+    return enabled;
+}
+
+[[nodiscard]] TextureCacheRuntime::RecycledImageKey MakeRecycledImageKey(
+    const VkImageCreateInfo& image_ci, std::span<const VkFormat> view_formats) noexcept {
+    TextureCacheRuntime::RecycledImageKey key{};
+    constexpr VkImageCreateFlags sparse_flags = VK_IMAGE_CREATE_SPARSE_BINDING_BIT |
+                                                VK_IMAGE_CREATE_SPARSE_RESIDENCY_BIT |
+                                                VK_IMAGE_CREATE_SPARSE_ALIASED_BIT;
+    if (image_ci.imageType != VK_IMAGE_TYPE_2D || image_ci.tiling != VK_IMAGE_TILING_OPTIMAL ||
+        (image_ci.flags & sparse_flags) != 0 || view_formats.size() > key.view_formats.size()) {
+        return key;
+    }
+    key.flags = image_ci.flags;
+    key.type = image_ci.imageType;
+    key.format = image_ci.format;
+    key.width = image_ci.extent.width;
+    key.height = image_ci.extent.height;
+    key.depth = image_ci.extent.depth;
+    key.levels = image_ci.mipLevels;
+    key.layers = image_ci.arrayLayers;
+    key.samples = image_ci.samples;
+    key.tiling = image_ci.tiling;
+    key.usage = image_ci.usage;
+    key.view_format_count = static_cast<u32>(view_formats.size());
+    for (u32 i = 0; i < key.view_format_count; ++i) {
+        key.view_formats[i] = view_formats[i];
+    }
+    std::sort(key.view_formats.begin(), key.view_formats.begin() + key.view_format_count);
+    key.valid = true;
+    return key;
+}
+
 [[nodiscard]] vk::Image MakeImage(const Device& device, const MemoryAllocator& allocator,
                                   const ImageInfo& info, std::span<const VkFormat> view_formats,
                                   std::optional<VkFormat> format_override = {},
-                                  bool unbacked = false) {
+                                  bool unbacked = false,
+                                  TextureCacheRuntime* pool_runtime = nullptr,
+                                  TextureCacheRuntime::RecycledImageKey* out_key = nullptr) {
     if (info.type == ImageType::Buffer) {
         return vk::Image{};
     }
@@ -430,6 +470,15 @@ constexpr std::array<VkFormat, 2> OpaqueAstcViewFormats{VK_FORMAT_BC1_RGBA_UNORM
     if (unbacked) {
         if (vk::Image image = allocator.CreateUnbackedImage(image_ci)) {
             return image;
+        }
+    }
+    if (pool_runtime != nullptr && out_key != nullptr && ImagePoolEnabled()) {
+        const auto key = MakeRecycledImageKey(image_ci, view_formats);
+        if (key.valid) {
+            *out_key = key;
+            if (vk::Image recycled = pool_runtime->TakePooledImage(key)) {
+                return recycled;
+            }
         }
     }
     return allocator.CreateImage(image_ci);
@@ -2850,6 +2899,73 @@ void TextureCacheRuntime::TickFrame() {
     std::erase_if(pending_resolve_shadows, [this](const auto& pending) {
         return scheduler.IsFree(pending.first);
     });
+    if (ImagePoolEnabled() && ++image_pool_frames % 600 == 0) {
+        static constexpr u64 MIN_POOLED_BYTES = 128ULL * 1024 * 1024;
+        static constexpr u64 MAX_POOLED_BYTES = 512ULL * 1024 * 1024;
+        const u64 budget = device.GetDeviceMemoryBudget();
+        const u64 total = budget != 0 ? budget : device.GetDeviceLocalMemory();
+        image_pool_cap_bytes = std::clamp(total / 32, MIN_POOLED_BYTES, MAX_POOLED_BYTES);
+        LOG_INFO(Render_Vulkan,
+                 "Image pool last 600 frames: hits {}, misses {}, recycled {}, evicted {} "
+                 "(pooled {} images, {} MiB / {} MiB cap)",
+                 image_pool_hits, image_pool_misses, image_pool_recycled, image_pool_evicted,
+                 image_pool.size(), image_pool_bytes >> 20, image_pool_cap_bytes >> 20);
+        image_pool_hits = 0;
+        image_pool_misses = 0;
+        image_pool_recycled = 0;
+        image_pool_evicted = 0;
+    }
+}
+
+vk::Image TextureCacheRuntime::TakePooledImage(const RecycledImageKey& key) {
+    if (!key.valid) {
+        return vk::Image{};
+    }
+    for (auto it = image_pool.end(); it != image_pool.begin();) {
+        --it;
+        if (it->key == key && scheduler.IsFree(it->ready_tick)) {
+            vk::Image result = std::move(it->image);
+            image_pool_bytes -= it->bytes;
+            image_pool.erase(it);
+            ++image_pool_hits;
+            return result;
+        }
+    }
+    ++image_pool_misses;
+    return vk::Image{};
+}
+
+void TextureCacheRuntime::RecyclePooledImage(const RecycledImageKey& key, vk::Image image) {
+    if (!key.valid || !image || image.IsUnbacked() || !ImagePoolEnabled()) {
+        return;
+    }
+    static constexpr size_t MAX_POOLED_IMAGES = 256;
+    static constexpr u64 MIN_POOLED_BYTES = 128ULL * 1024 * 1024;
+    static constexpr u64 MAX_POOLED_BYTES = 512ULL * 1024 * 1024;
+    if (image_pool_cap_bytes == 0) {
+        const u64 budget = device.GetDeviceMemoryBudget();
+        const u64 total = budget != 0 ? budget : device.GetDeviceLocalMemory();
+        image_pool_cap_bytes = std::clamp(total / 32, MIN_POOLED_BYTES, MAX_POOLED_BYTES);
+    }
+    const u64 cap_bytes = image_pool_cap_bytes;
+    const u64 bytes = device.GetLogical().GetImageMemoryRequirements(*image).size;
+    if (bytes == 0 || bytes > cap_bytes) {
+        return;
+    }
+    while (!image_pool.empty() &&
+           (image_pool.size() >= MAX_POOLED_IMAGES || image_pool_bytes + bytes > cap_bytes)) {
+        image_pool_bytes -= image_pool.front().bytes;
+        image_pool.pop_front();
+        ++image_pool_evicted;
+    }
+    image_pool_bytes += bytes;
+    image_pool.push_back(PooledImage{
+        .key = key,
+        .image = std::move(image),
+        .bytes = bytes,
+        .ready_tick = scheduler.CurrentTick(),
+    });
+    ++image_pool_recycled;
 }
 
 Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu_addr_,
@@ -2865,7 +2981,8 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
                                    : runtime->ViewFormats(info.format),
                                AstcHostFormat(runtime_.device, info),
                                UsesSparseLayers(runtime_.device, info, gpu_addr_) ||
-                                   IsUnwrittenSparse(runtime_.device, info, gpu_addr_))),
+                                   IsUnwrittenSparse(runtime_.device, info, gpu_addr_),
+                               &runtime_, &original_pool_key)),
       aspect_mask(ImageAspectMask(info.format)) {
     if (original_image.IsUnbacked()) {
         flags |= VideoCommon::ImageFlagBits::Unbacked;
@@ -2927,12 +3044,22 @@ Image::Image(TextureCacheRuntime& runtime_, const ImageInfo& info_, GPUVAddr gpu
 Image::Image(const VideoCommon::NullImageParams& params) : VideoCommon::ImageBase{params} {}
 
 Image::~Image() {
-    if (ENABLE_MSAA_RESOLVE_CONSUME && runtime != nullptr) {
-        if (original_image) {
-            runtime->EraseResolveShadow(*original_image);
+    if (runtime != nullptr) {
+        if (ENABLE_MSAA_RESOLVE_CONSUME) {
+            if (original_image) {
+                runtime->EraseResolveShadow(*original_image);
+            }
+            if (scaled_image) {
+                runtime->EraseResolveShadow(*scaled_image);
+            }
         }
-        if (scaled_image) {
-            runtime->EraseResolveShadow(*scaled_image);
+        if (original_pool_key.valid && original_image &&
+            False(flags & (VideoCommon::ImageFlagBits::SparseLayers |
+                           VideoCommon::ImageFlagBits::UnwrittenSparse))) {
+            runtime->RecyclePooledImage(original_pool_key, std::move(original_image));
+        }
+        if (scaled_pool_key.valid && scaled_image) {
+            runtime->RecyclePooledImage(scaled_pool_key, std::move(scaled_image));
         }
     }
 }
@@ -3625,7 +3752,8 @@ bool Image::ScaleUp(bool ignore) {
         scaled_info.size.width = scaled_width;
         scaled_info.size.height = scaled_height;
         scaled_image = MakeImage(runtime->device, runtime->memory_allocator, scaled_info,
-                                 runtime->ViewFormats(info.format));
+                                 runtime->ViewFormats(info.format), {}, false, runtime,
+                                 &scaled_pool_key);
         ignore = false;
     }
     current_image = &Image::scaled_image;

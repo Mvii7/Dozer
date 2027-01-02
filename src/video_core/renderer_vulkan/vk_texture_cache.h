@@ -86,6 +86,28 @@ public:
 
     bool CanDownloadMsaa(const VideoCommon::ImageInfo& info) const;
 
+    struct RecycledImageKey {
+        VkImageCreateFlags flags{};
+        VkImageType type{};
+        VkFormat format{};
+        u32 width{};
+        u32 height{};
+        u32 depth{};
+        u32 levels{};
+        u32 layers{};
+        VkSampleCountFlagBits samples{};
+        VkImageTiling tiling{};
+        VkImageUsageFlags usage{};
+        std::array<VkFormat, 4> view_formats{};
+        u32 view_format_count{};
+        bool valid{};
+
+        bool operator==(const RecycledImageKey&) const noexcept = default;
+    };
+
+    [[nodiscard]] vk::Image TakePooledImage(const RecycledImageKey& key);
+    void RecyclePooledImage(const RecycledImageKey& key, vk::Image image);
+
     [[nodiscard]] VkImage AcquireMsaaScratchImage(const VkImageCreateInfo& image_ci);
 
     void ReleaseMsaaScratchImage(VkImage image);
@@ -310,6 +332,21 @@ public:
         bool used_this_frame{};
     };
     std::vector<ColorFeedbackSnapshot> color_feedback_snapshots;
+    struct PooledImage {
+        RecycledImageKey key{};
+        vk::Image image;
+        u64 bytes{};
+        u64 ready_tick{};
+    };
+    std::deque<PooledImage> image_pool;
+    u64 image_pool_bytes{};
+    u64 image_pool_cap_bytes{};
+    u64 image_pool_hits{};
+    u64 image_pool_misses{};
+    u64 image_pool_recycled{};
+    u64 image_pool_evicted{};
+    u64 image_pool_frames{};
+
     ::Common::unordered_map<VkImage, ResolveShadow> resolve_shadows;
     std::vector<std::pair<u64, ResolveShadow>> pending_resolve_shadows;
 };
@@ -570,6 +607,8 @@ private:
     /// Reads the image's sparse requirements; false when it can't be bound by layer.
     bool InitSparseLayers();
 
+    TextureCacheRuntime::RecycledImageKey original_pool_key{};
+    TextureCacheRuntime::RecycledImageKey scaled_pool_key{};
     vk::Image original_image;
     vk::Image scaled_image;
 
