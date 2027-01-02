@@ -3781,18 +3781,51 @@ ImageId TextureCache<P>::JoinImages(const ImageInfo& info, GPUVAddr gpu_addr, DA
         new_image.info.resources.layers == 1 &&
         False(new_image.flags & (ImageFlagBits::Converted | ImageFlagBits::Sparse |
                                  ImageFlagBits::Unbacked | ImageFlagBits::TrimmedLevels))) {
+        using RenderEnable = Tegra::Engines::Maxwell3D::Regs::RenderEnable;
         const auto& regs = maxwell3d->regs;
         const auto& scissor = regs.scissor_test[0];
-        const bool covers_all = regs.clear_control.use_scissor == 0 ||
-                                (scissor.min_x == 0 && scissor.min_y == 0 &&
-                                 scissor.max_x >= new_image.info.size.width &&
-                                 scissor.max_y >= new_image.info.size.height);
-        const bool stencil_ok = GetFormatType(new_image.info.format) != SurfaceType::DepthStencil ||
-                                (regs.clear_surface.S && (regs.stencil_front_mask == 0xFF ||
-                                                          regs.stencil_front_mask == 0));
-        skip_initial_upload = covers_all && stencil_ok;
+        const auto& clip = regs.surface_clip;
+        const bool unconditional =
+            regs.render_enable_override == RenderEnable::Override::AlwaysRender ||
+            (regs.render_enable_override == RenderEnable::Override::UseRenderEnable &&
+             regs.render_enable.mode == RenderEnable::Mode::True);
+        const bool clip_covers_all = clip.x.Value() == 0 && clip.y.Value() == 0 &&
+                                     clip.width.Value() >= new_image.info.size.width &&
+                                     clip.height.Value() >= new_image.info.size.height;
+        const bool scissor_covers_all = regs.clear_control.use_scissor == 0 ||
+                                        (scissor.min_x == 0 && scissor.min_y == 0 &&
+                                         scissor.max_x >= new_image.info.size.width &&
+                                         scissor.max_y >= new_image.info.size.height);
+        const bool color_only_clear = !regs.clear_surface.Z && !regs.clear_surface.S;
+        bool no_smaller_attachment = true;
+        if (!color_only_clear) {
+            for (u32 i = 0; i < regs.rt_control.count; ++i) {
+                const auto& rt = regs.rt[i];
+                if (rt.Address() != 0 && rt.format != Tegra::RenderTargetFormat::NONE &&
+                    (rt.width < new_image.info.size.width ||
+                     rt.height < new_image.info.size.height)) {
+                    no_smaller_attachment = false;
+                    break;
+                }
+            }
+            if (no_smaller_attachment && regs.zeta_enable && regs.zeta.Address() != 0 &&
+                (regs.zeta_size.width < new_image.info.size.width ||
+                 regs.zeta_size.height < new_image.info.size.height)) {
+                no_smaller_attachment = false;
+            }
+        }
+        const auto format_type = GetFormatType(new_image.info.format);
+        const bool has_stencil =
+            format_type == SurfaceType::DepthStencil || format_type == SurfaceType::Stencil;
+        const bool stencil_ok = !has_stencil || (regs.clear_surface.S &&
+                                                 (regs.stencil_front_mask == 0xFF ||
+                                                  regs.stencil_front_mask == 0));
+        skip_initial_upload =
+            unconditional && clip_covers_all && scissor_covers_all && no_smaller_attachment &&
+            stencil_ok;
     }
     if (skip_initial_upload) {
+        runtime.TransitionImageLayout(new_image);
         ++nx2_clear_uploads_skipped;
         nx2_clear_upload_bytes_skipped += new_image.guest_size_bytes;
     } else {
