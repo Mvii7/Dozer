@@ -2934,14 +2934,18 @@ void TextureCacheRuntime::RecyclePooledImage(const RecycledImageKey& key, vk::Im
     if (!key.valid || !image || image.IsUnbacked() || !ImagePoolEnabled()) {
         return;
     }
-    static constexpr size_t MAX_POOLED_IMAGES = 64;
-    static constexpr u64 MAX_POOLED_BYTES = 256ULL * 1024 * 1024;
+    static constexpr size_t MAX_POOLED_IMAGES = 256;
+    static constexpr u64 MIN_POOLED_BYTES = 128ULL * 1024 * 1024;
+    static constexpr u64 MAX_POOLED_BYTES = 512ULL * 1024 * 1024;
+    const u64 budget = device.GetDeviceMemoryBudget();
+    const u64 total = budget != 0 ? budget : device.GetDeviceLocalMemory();
+    const u64 cap_bytes = std::clamp(total / 32, MIN_POOLED_BYTES, MAX_POOLED_BYTES);
     const u64 bytes = device.GetLogical().GetImageMemoryRequirements(*image).size;
-    if (bytes == 0 || bytes > MAX_POOLED_BYTES) {
+    if (bytes == 0 || bytes > cap_bytes) {
         return;
     }
     while (!image_pool.empty() &&
-           (image_pool.size() >= MAX_POOLED_IMAGES || image_pool_bytes + bytes > MAX_POOLED_BYTES)) {
+           (image_pool.size() >= MAX_POOLED_IMAGES || image_pool_bytes + bytes > cap_bytes)) {
         image_pool_bytes -= image_pool.front().bytes;
         image_pool.pop_front();
         ++image_pool_evicted;
