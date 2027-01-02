@@ -2,8 +2,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 #include <algorithm>
+#include <array>
+#include <chrono>
 #include <cstdlib>
+#include <string>
 #include <thread>
+
+#include <fmt/format.h>
 
 #ifdef _MSC_VER
 #include <intrin.h>
@@ -734,6 +739,54 @@ void CountJoinCandidate(const Tegra::Engines::EngineInterface& engine) {
     }
 }
 
+bool StageJoinDiagEnabled() {
+    static const bool enabled = [] {
+        const char* value = std::getenv("EDEN_NX2_STAGE_JOIN_DIAG");
+        return value != nullptr && value[0] != '\0' && value[0] != '0';
+    }();
+    return enabled;
+}
+
+void RecordEngineJoin(const char* name, u64 ns) {
+    struct Entry {
+        const char* name{};
+        u64 count{};
+        u64 total_ns{};
+    };
+    using Clock = std::chrono::steady_clock;
+    thread_local std::array<Entry, 16> entries{};
+    thread_local size_t used = 0;
+    thread_local Clock::time_point window_start = Clock::now();
+    for (size_t i = 0; i < used; ++i) {
+        if (entries[i].name == name) {
+            ++entries[i].count;
+            entries[i].total_ns += ns;
+            break;
+        }
+        if (i + 1 == used && used < entries.size()) {
+            entries[used++] = {name, 1, ns};
+            break;
+        }
+    }
+    if (used == 0) {
+        entries[used++] = {name, 1, ns};
+    }
+    const auto now = Clock::now();
+    const auto elapsed = std::chrono::duration_cast<std::chrono::nanoseconds>(now - window_start);
+    if (elapsed >= std::chrono::seconds{2}) {
+        const double secs = static_cast<double>(elapsed.count()) / 1e9;
+        std::string line;
+        for (size_t i = 0; i < used; ++i) {
+            const auto& e = entries[i];
+            line += fmt::format("{}{} {} ({:.2f} ms/s)", i == 0 ? "" : " | ", e.name, e.count,
+                                static_cast<double>(e.total_ns) / (secs * 1e6));
+        }
+        LOG_INFO(HW_GPU, "nx2 engine join diag ({:.2f} s): {}", secs, line);
+        used = 0;
+        window_start = now;
+    }
+}
+
 } // Anonymous namespace
 
 bool GpuSplit::StagedJoinStarts(const u64* entry, Nx2Stages::JoinReason& reason) {
@@ -958,9 +1011,18 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
                         read_position += Execute(&ring[index], available - read_position);
                     });
                 if (!ran_on_b) {
+                    const bool diag =
+                        StageJoinDiagEnabled() && reason == Nx2Stages::JoinReason::Engine;
+                    const char* engine_name = diag ? back_engine->stage_engine_name : nullptr;
+                    const auto start = diag ? std::chrono::steady_clock::now()
+                                            : std::chrono::steady_clock::time_point{};
+                    std::chrono::steady_clock::time_point joined_at{};
                     // With the stages parked: this entry and what follows of the engines whose
                     // methods do not run on A, and of Call entries tagged Join (S9/2).
                     Nx2Stages::JoinFromA(reason, [&] {
+                        if (diag) {
+                            joined_at = std::chrono::steady_clock::now();
+                        }
                         do {
                             const size_t at = read_position & RingMask;
                             const size_t size =
@@ -969,6 +1031,12 @@ void GpuSplit::RunStagedBack(std::stop_token stop_token) {
                         } while (read_position != available &&
                                  StagedJoinContinues(&ring[read_position & RingMask]));
                     });
+                    if (diag) {
+                        const u64 ns = static_cast<u64>(
+                            std::chrono::duration_cast<std::chrono::nanoseconds>(joined_at - start)
+                                .count());
+                        RecordEngineJoin(engine_name, ns);
+                    }
                 }
             } else {
                 const size_t size = ExecuteStagedA(&ring[index], available - read_position);

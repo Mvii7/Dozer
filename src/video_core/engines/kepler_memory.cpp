@@ -26,6 +26,7 @@ void KeplerMemory::BindRasterizer(VideoCore::RasterizerInterface* rasterizer_) {
     execution_mask.reset();
     execution_mask[KEPLERMEMORY_REG_INDEX(exec)] = true;
     execution_mask[KEPLERMEMORY_REG_INDEX(data)] = true;
+    stage_engine_name = "inline";
 }
 
 void KeplerMemory::ConsumeSinkImpl(Core::System& system) {

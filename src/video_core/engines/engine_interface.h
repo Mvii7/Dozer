@@ -79,6 +79,7 @@ public:
     /// KeplerCompute: with EDEN_NX2_STAGE_COMPUTE=1 its entries run on BC (GpuSplit::StageExecute)
     /// instead of in a join.
     bool stage_is_compute{};
+    const char* stage_engine_name{"unknown"};
     /// Methods whose consecutive macro writes go to CallMethodRun together (none by default).
     static constexpr u32 MaxMethodRun = 64;
     u32 method_run_begin{};

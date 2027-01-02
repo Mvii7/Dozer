@@ -32,6 +32,7 @@ Fermi2D::Fermi2D(MemoryManager& memory_manager_) : memory_manager{memory_manager
 
     execution_mask.reset();
     execution_mask[FERMI2D_REG_INDEX(pixels_from_memory.src_y0) + 1] = true;
+    stage_engine_name = "fermi2d";
 }
 
 Fermi2D::~Fermi2D() = default;

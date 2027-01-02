@@ -30,6 +30,7 @@ MaxwellDMA::MaxwellDMA(MemoryManager& memory_manager_)
 {
     execution_mask.reset();
     execution_mask[offsetof(Regs, launch_dma) / sizeof(u32)] = true;
+    stage_engine_name = "dma";
 }
 
 MaxwellDMA::~MaxwellDMA() = default;
